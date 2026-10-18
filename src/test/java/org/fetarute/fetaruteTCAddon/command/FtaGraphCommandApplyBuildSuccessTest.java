@@ -58,6 +58,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeReposito
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailInterlockingSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailPendingRebuildCellRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
@@ -100,6 +101,9 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     var provider = mock(StorageProvider.class);
     var nodeRepo = mock(RailNodeRepository.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railSnapshotNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railPendingRebuildCells())
+        .thenReturn(mock(RailPendingRebuildCellRepository.class));
     when(nodeRepo.listByWorld(worldId)).thenReturn(nodes);
     var edgeRepo = mock(RailEdgeRepository.class);
     when(provider.railEdges()).thenReturn(edgeRepo);
@@ -312,6 +316,9 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     StorageTransactionManager txManager = new InlineTransactionManager();
     StorageProvider provider = mock(StorageProvider.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railSnapshotNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railPendingRebuildCells())
+        .thenReturn(mock(RailPendingRebuildCellRepository.class));
     when(provider.railEdges()).thenReturn(edgeRepo);
     when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
     when(provider.railInterlockingSnapshots()).thenReturn(interlockingSnapshotRepo);

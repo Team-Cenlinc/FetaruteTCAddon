@@ -140,6 +140,8 @@ sign:
 graph:
   alert:
     stale: "<prefix> <red>调度图已失效</red> <gray>世界</gray> <white><world></white><gray>：节点牌子移除</gray> <white><removed></white> <gray>处、新增</gray> <white><added></white> <gray>处。重建前该世界的调度无法使用调度图，开启跨世界时经过该世界的交路也受影响。</gray>"
+    retained-blocked: "<prefix> <yellow>调度图与节点牌子不一致</yellow> <gray>世界</gray> <white><world></white><gray>：节点牌子移除</gray> <white><removed></white> <gray>处、新增</gray> <white><added></white> <gray>处。有交路在用的变化处已封锁</gray> <white><count></white> <gray>个区间，重建前列车不会进入；其余线路照常运行。</gray>"
+    blocked-hint: "<gray>请到改动处执行</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click><gray>，重新走过的区间会自动解封；若属误删，按原文字把牌子放回原处也会解封。</gray>"
     retained: "<prefix> <yellow>调度图与节点牌子不一致</yellow> <gray>世界</gray> <white><world></white><gray>：节点牌子移除</gray> <white><removed></white> <gray>处、新增</gray> <white><added></white> <gray>处，均无交路使用，调度继续使用原图。新增的节点要重建后才会纳入调度。</gray>"
     entry: "<gray>  - <action></gray> <white><type></white> <white><node></white> <gray>@ <x>, <y>, <z></gray>"
     entry-used: "<gray>  - <action></gray> <white><type></white> <white><node></white> <gray>@ <x>, <y>, <z></gray> <red>（<usage>）</red>"
@@ -153,7 +155,7 @@ graph:
     recovered: "<prefix> <green>调度图已恢复</green> <gray>世界</gray> <white><world></white><gray>：节点牌子与快照重新一致，已重新载入调度图。</gray>"
     join-retained: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>的调度图与节点牌子不一致，调度仍在使用原图，建议重建。</yellow>"
     join: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>的调度图处于失效状态，重建前该世界的调度无法使用调度图，开启跨世界时经过该世界的交路也受影响。</yellow>"
-    join-track-edited: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>有</yellow> <white><count></white> <yellow>个区间因 TCC 轨道改动封锁，重建前列车不会进入；其余线路照常运行。</yellow>"
+    join-blocked: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>有</yellow> <white><count></white> <yellow>个区间待重建封锁（TCC 轨道改动或有交路在用的节点牌子变化），重建前列车不会进入；其余线路照常运行。</yellow>"
   tcc-edit-notice-evicted: "<prefix> <red>这段 TCC 轨道可能在调度图里，但当前调度图无法定位受影响的区间，已停止使用调度图。改完请在附近执行</red> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
   tcc-edit-notice: "<prefix> <yellow>这段 TCC 轨道在调度图里：改动处的区间已封锁，列车在重建前不会进入。改完请在附近执行</yellow> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
 
@@ -605,7 +607,8 @@ command:
       merged: "<prefix> <dark_aqua>已合并到现有调度图</dark_aqua> <gray>(action=<white><action></white>, removed_edges=<white><removed_edges></white>, total_nodes=<white><total_nodes></white>, total_edges=<white><total_edges></white>)</gray>"
       paused: "<prefix> <yellow>已达到 maxChunks，已保存续跑状态</yellow> <gray>(pending_chunks=<white><pending_chunks></white>)</gray> <dark_aqua>/fta graph continue</dark_aqua>"
       reroute-hint: "<prefix> <gray>建议执行 TrainCarts reroute 以同步寻路缓存：</gray> <click:run_command:'/train reroute'><hover:show_text:'<gray>点击执行：</gray> <white>/train reroute</white>'><dark_aqua>[/train reroute]</dark_aqua></hover></click>"
-      track-edit-remaining: "<prefix> <yellow>仍有</yellow> <white><count></white> <yellow>个区间因 TCC 轨道改动封锁</yellow> <gray>本次构建没有完整走过改动处（--all、区块未全部加载或达到 maxChunks 时足迹不完整，解不了封），请到改动处附近执行</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click><gray>；可用 /fta graph edge block list 查看。</gray>"
+      pending-rebuild-evicted: "<prefix> <red>调度图已停止使用</red> <gray>有待重建的位置可能落在足迹不完整的区间上，无法只封锁受影响的区间。请到改动处附近完整重建：</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
+      pending-rebuild-remaining: "<prefix> <yellow>仍有</yellow> <white><count></white> <yellow>个区间待重建封锁</yellow> <gray>本次构建没有完整走过改动处（--all、区块未全部加载或达到 maxChunks 时足迹不完整，解不了封），请到改动处附近执行</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click><gray>；可用 /fta graph edge block list 查看。</gray>"
       missing-switcher:
         header: "<prefix> <red>发现 <white><count></white> 处道岔附近缺少 switcher 牌子</red> <gray>(world=<white><world></white>)</gray>"
         entry: "<gray>-</gray> <location>"
@@ -729,9 +732,9 @@ command:
             ttl: "TTL"
             both: "手动+TTL"
           entry: "<gray>-</gray> <white><a></white> <gray>↔</gray> <white><b></white> <gray>(mode=<white><mode></white>, status=<white><status></white>, until=<white><until></white>, remaining=<white><remaining></white>, updatedAt=<white><updated_at></white>)</gray>"
-          track-edit-header: "<prefix> <yellow>TCC 改轨封锁</yellow> <gray>(count=<white><count></white>，重建改动处后自动解除，不能手动清除)</gray>"
-          track-edit-entry: "<gray>-</gray> <white><a></white> <gray>↔</gray> <white><b></white>"
-          track-edit-more: "<gray>… 另有 <white><count></white> 个区间未显示</gray>"
+          pending-rebuild-header: "<prefix> <yellow>待重建封锁</yellow> <gray>(count=<white><count></white>，TCC 轨道改动或有交路在用的节点牌子变化处；重建改动处后自动解除，不能手动清除)</gray>"
+          pending-rebuild-entry: "<gray>-</gray> <white><a></white> <gray>↔</gray> <white><b></white>"
+          pending-rebuild-more: "<gray>… 另有 <white><count></white> 个区间未显示</gray>"
       overrides:
         orphan:
           header: "<prefix> <yellow>孤儿 overrides</yellow> <gray>(world=<white><world></white>, count=<white><count></white>)</gray>"
@@ -746,7 +749,7 @@ command:
           header: "<prefix> <dark_aqua>区间信息</dark_aqua> <gray>(<white><a></white> ↔ <white><b></white>, len=<white><len_blocks></white> blocks, blocked=<white><blocked></white>, effective=<white><effective_speed></white>)</gray>"
           speed: "<gray>-</gray> <dark_aqua>speed</dark_aqua> <gray>(base=<white><base_speed></white>, speed_limit=<white><speed_limit></white>, restrict=<white><restrict_speed></white>, until=<white><restrict_until></white>, remaining=<white><restrict_remaining></white>, effective=<white><effective_speed></white>)</gray>"
           block: "<gray>-</gray> <dark_aqua>block</dark_aqua> <gray>(manual=<white><blocked_manual></white>, until=<white><blocked_until></white>, remaining=<white><blocked_remaining></white>)</gray>"
-          track-edit-blocked: "<gray>-</gray> <yellow>TCC 改轨封锁</yellow> <gray>(轨道改动后尚未重建，重建改动处后自动解除)</gray>"
+          pending-rebuild-blocked: "<gray>-</gray> <yellow>待重建封锁</yellow> <gray>(TCC 轨道或有交路在用的节点牌子改动后尚未重建，重建改动处后自动解除)</gray>"
         adjacent:
           header: "<prefix> <dark_aqua>相邻区间</dark_aqua> <gray>(node=<white><node></white>, edges=<white><count></white>)</gray>"
           page: "<gray>第 <white><page></white>/<white><pages></white> 页</gray>"
@@ -819,7 +822,7 @@ command:
       meta: "<gray>-</gray> <dark_aqua>builtAt</dark_aqua>=<white><built_at></white> <dark_aqua>components</dark_aqua>=<white><components></white> <dark_aqua>blocked</dark_aqua>=<white><blocked_edges></white> <dark_aqua>isolated</dark_aqua>=<white><isolated_nodes></white>"
       nodes: "<gray>-</gray> <dark_aqua>nodes</dark_aqua> <gray>(waypoint=<white><waypoint></white>, station=<white><station></white>, depot=<white><depot></white>, destination=<white><destination></white>, switcher=<white><switcher></white>)</gray>"
       switcher: "<gray>-</gray> <dark_aqua>switcher</dark_aqua> <gray>(sign=<white><switcher_sign></white>, auto=<white><switcher_auto></white>)</gray>"
-      track-edit-blocked: "<gray>-</gray> <yellow>TCC 改轨封锁</yellow> <gray>(区间=<white><count></white>，重建改动处后自动解除)</gray>"
+      pending-rebuild-blocked: "<gray>-</gray> <yellow>待重建封锁</yellow> <gray>(区间=<white><count></white>，TCC 轨道或有交路在用的节点牌子改动处，重建后自动解除)</gray>"
       auto-block: "<gray>-</gray> <dark_aqua>自动闭塞点</dark_aqua> <gray>(数量=<white><count></white>，所在区间=<white><spans></white>)</gray>"
       interlocking: "<gray>-</gray> <dark_aqua>稀疏物理联锁</dark_aqua> <gray>(catalog=<white><status></white>, covered_edges=<white><captured></white>/<white><expected></white>, zone_cells=<white><cells></white>, multi_zone_cells=<white><shared_cells></white>, exact_zones=<white><zones></white>)</gray>"
       edge-top-header: "<gray>-</gray> <dark_aqua>top edges</dark_aqua> <gray>(by length_blocks)</gray>"

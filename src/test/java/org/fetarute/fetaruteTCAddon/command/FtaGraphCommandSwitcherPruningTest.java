@@ -40,6 +40,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeReposito
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailInterlockingSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailPendingRebuildCellRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
@@ -231,6 +232,9 @@ final class FtaGraphCommandSwitcherPruningTest {
     }
     StorageProvider provider = mock(StorageProvider.class);
     when(provider.railNodes()).thenReturn(nodes);
+    when(provider.railSnapshotNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railPendingRebuildCells())
+        .thenReturn(mock(RailPendingRebuildCellRepository.class));
     when(provider.railEdges()).thenReturn(mock(RailEdgeRepository.class));
     when(provider.railGraphSnapshots()).thenReturn(mock(RailGraphSnapshotRepository.class));
     when(provider.railInterlockingSnapshots())

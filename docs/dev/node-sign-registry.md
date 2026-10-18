@@ -50,7 +50,7 @@ WorldEdit、命令替换方块等场景可能不会触发 `destroy/BlockBreakEve
 ## 与调度图（RailGraph）快照的关系
 
 - 建牌/拆牌会对 `rail_nodes` 做增量同步，并据此计算节点集合签名（`node_signature`），用于标记 `RailGraph` 快照是否 stale。
-- 当 `node_signature` 不一致时，内存中的图快照会被清空，`/fta graph info` 会提示 stale。
+- 当 `node_signature` 不一致时，图标为 stale（`/fta graph info` 会提示），但旧图继续供调度使用：变化的节点没有交路在用时只告警；有交路在用或换了位置时只封锁变化处的区间（记为待重建，写进 `rail_pending_rebuild_cells`）；定位不到变化处时才清空内存中的图快照。按原文字把牌子放回原处会撤销它引起的封锁。规则详见 `docs/dev/graph-build.md`「快照失效判断」。
 - 在 stale 状态下执行 HERE build：命令会优先从存储加载旧图作为 merge base，避免只重建一个联通分量却误删其他分量。
 
 ## 运维排查建议

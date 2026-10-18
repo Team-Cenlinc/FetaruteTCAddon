@@ -8,7 +8,6 @@ import com.bergerkiller.bukkit.coasters.events.CoasterDeleteNodeEvent;
 import com.bergerkiller.bukkit.coasters.events.CoasterEvent;
 import com.bergerkiller.bukkit.coasters.tracks.TrackNode;
 import com.bergerkiller.bukkit.common.bases.IntVector3;
-import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,28 +26,16 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.util.Vector;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
-import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.RailNodeIncrementalSync.TrackEditOutcome;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
 /**
- * TCC 改轨处理：玩家改动的 TCC 节点或连接落在调度图的区间上时，封锁受影响的区间并把图标为失效，提醒他重建。
+ * TCC 改轨处理：玩家改动的 TCC 节点或连接交给 {@link TrackEditSink}，落在调度图的区间上时封锁受影响的区间并把图标为失效，并提醒他重建。
  *
- * <p>调度图是建图时的快照，TCC 的轨道改动不经过节点牌子、不会同步进图；改动后 TrainCarts 立刻按新轨道开车，调度层却还按旧的区间长度、 足迹与自动闭塞点算距离与冲突。
- *
- * <p>定位分两步：
- *
- * <ul>
- *   <li>先按生效图的方块索引找足迹含改动位置的区间，找到就只封锁它们；
- *   <li>足迹没进索引的区间（不完整取证建的）没法精确定位：改动位置离它某一端不超过半个区间长度时可能落在它上面（长 L 的轨道上任一点离较近一端不超过
- *       L/2），按判不了处理，整图失效；更远的改动与它无关。
- * </ul>
+ * <p>调度图是建图时的快照，TCC 的轨道改动不经过节点牌子、不会同步进图；改动后 TrainCarts 立刻按新轨道开车，调度层却还按旧的区间长度、 足迹与自动闭塞点算距离与冲突。 定位规则见
+ * {@link RailGraphService#placementOf}。
  *
  * <p>本类直接引用 TCC 的事件类，只能在 TCCoasters 已启用时实例化并注册。
  */
@@ -56,17 +43,13 @@ public final class TccTrackEditListener implements Listener {
 
   static final Duration NOTICE_INTERVAL = Duration.ofSeconds(30);
 
-  /** 几何上界的余量（格）：节点位置到轨道路径的距离与取整误差。 */
-  static final double REACH_MARGIN_BLOCKS = 2.0;
-
-  /** 接收改轨的一方：封锁、标失效与告警（{@code RailNodeIncrementalSync#markTrackEdited}）。 */
+  /** 接收改轨的一方：定位、封锁、标失效与告警（{@code RailNodeIncrementalSync#markTrackEdited}）。 */
   @FunctionalInterface
   public interface TrackEditSink {
     /**
      * @param cells 改动涉及的足迹方块
-     * @param located 是否已按方块索引定位到受影响的区间；为 false 表示判不了
      */
-    void trackEdited(World world, Set<RailFootprintCell> cells, boolean located);
+    TrackEditOutcome trackEdited(World world, Set<RailFootprintCell> cells);
   }
 
   private final RailGraphService railGraphService;
@@ -75,11 +58,6 @@ public final class TccTrackEditListener implements Listener {
   private final Consumer<String> debugLogger;
   private final Supplier<Instant> clock;
   private final Map<UUID, Instant> lastNotice = new HashMap<>();
-
-  /** 上次算过"足迹进了索引的区间"的图：TCC 拖动节点会连续触发，图不换就不重算（反转索引要遍历全部足迹）。弱引用：换图后旧图不该因这份缓存留在内存里。 */
-  private WeakReference<RailGraph> indexedEdgesGraph = new WeakReference<>(null);
-
-  private Set<EdgeId> indexedEdges = Set.of();
 
   public TccTrackEditListener(
       RailGraphService railGraphService,
@@ -154,33 +132,25 @@ public final class TccTrackEditListener implements Listener {
 
   private void check(CoasterEvent event, List<Vector> positions) {
     World world = event.getWorld();
-    if (world == null) {
+    // 图已移出（失效）时也交给 sink：它要把失效写进库，见 RailNodeIncrementalSync#markTrackEdited。
+    if (world == null
+        || (railGraphService.getSnapshot(world).isEmpty()
+            && railGraphService.getStaleState(world).isEmpty())) {
       return;
     }
-    RailGraph graph =
-        railGraphService
-            .getSnapshot(world)
-            .map(RailGraphService.RailGraphSnapshot::graph)
-            .orElse(null);
-    if (graph == null) {
+    TrackEditOutcome outcome = sink.trackEdited(world, cellsOf(positions));
+    if (outcome == TrackEditOutcome.IGNORED) {
       return;
     }
-    Set<RailFootprintCell> cells = cellsOf(positions);
-    RailInterlockingState state =
-        graph instanceof RailGraphInterlockingSupport support
-            ? support.interlockingState()
-            : RailInterlockingState.unavailable();
-    boolean located = touchesIndexedEdge(state, cells);
-    if (!located && !mayTouchUnindexedEdge(graph, indexedEdges(graph, state), positions)) {
-      return;
-    }
-    debugLogger.accept("TCC 改轨触及调度图: world=" + world.getName() + " located=" + located);
-    sink.trackEdited(world, cells, located);
+    debugLogger.accept("TCC 改轨触及调度图: world=" + world.getName() + " outcome=" + outcome);
     // 这些事件都由 TCC 编辑器的操作记录发出，玩家就是正在编辑的人。
     Player player = event.getPlayer();
     if (shouldNotify(player.getUniqueId())) {
       player.sendMessage(
-          locale.component(located ? "graph.tcc-edit-notice" : "graph.tcc-edit-notice-evicted"));
+          locale.component(
+              outcome == TrackEditOutcome.BLOCKED
+                  ? "graph.tcc-edit-notice"
+                  : "graph.tcc-edit-notice-evicted"));
     }
   }
 
@@ -194,58 +164,6 @@ public final class TccTrackEditListener implements Listener {
       }
     }
     return Set.copyOf(cells);
-  }
-
-  static boolean touchesIndexedEdge(RailInterlockingState state, Set<RailFootprintCell> cells) {
-    if (!state.cellCoverageAvailable()) {
-      return false;
-    }
-    return cells.stream().anyMatch(cell -> !state.edgesForCell(cell).isEmpty());
-  }
-
-  private Set<EdgeId> indexedEdges(RailGraph graph, RailInterlockingState state) {
-    if (graph != indexedEdgesGraph.get()) {
-      indexedEdges = indexedEdgesOf(state);
-      indexedEdgesGraph = new WeakReference<>(graph);
-    }
-    return indexedEdges;
-  }
-
-  /** 足迹进了方块索引的区间。 */
-  static Set<EdgeId> indexedEdgesOf(RailInterlockingState state) {
-    return state.cellCoverageAvailable()
-        ? Set.copyOf(state.footprintCellsByEdge().keySet())
-        : Set.of();
-  }
-
-  /**
-   * 改动位置是否可能落在足迹没进索引的区间上。
-   *
-   * <p>长 L 的区间上任一点离较近一端不超过 L/2，所以离两端都超过 L/2（加余量）的位置一定不在它上面。
-   *
-   * @param indexed 足迹进了方块索引的区间（见 {@link #indexedEdgesOf}）
-   */
-  static boolean mayTouchUnindexedEdge(
-      RailGraph graph, Set<EdgeId> indexed, List<Vector> positions) {
-    for (RailEdge edge : graph.edges()) {
-      if (indexed.contains(edge.id())) {
-        continue;
-      }
-      double reach = edge.lengthBlocks() / 2.0 + REACH_MARGIN_BLOCKS;
-      double reachSquared = reach * reach;
-      Vector a = graph.findNode(edge.from()).map(RailNode::worldPosition).orElse(null);
-      Vector b = graph.findNode(edge.to()).map(RailNode::worldPosition).orElse(null);
-      for (Vector position : positions) {
-        if (position == null) {
-          continue;
-        }
-        if ((a != null && a.distanceSquared(position) <= reachSquared)
-            || (b != null && b.distanceSquared(position) <= reachSquared)) {
-          return true;
-        }
-      }
-    }
-    return false;
   }
 
   /** 同一名玩家在提示间隔内只提示一次。 */

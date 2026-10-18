@@ -21,6 +21,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeReposito
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailInterlockingSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailPendingRebuildCellRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.plan.TimetablePlanRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.repository.TimetableRepository;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.repository.PidsBulletinRepository;
@@ -55,6 +56,7 @@ import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcRailEdgeReposito
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcRailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcRailInterlockingSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcRailNodeRepository;
+import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcRailPendingRebuildCellRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcRouteRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcRouteStopRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcStationGroupRepository;
@@ -85,6 +87,8 @@ public final class JdbcStorageProvider implements StorageProvider {
   private final RouteRepository routeRepository;
   private final RouteStopRepository routeStopRepository;
   private final RailNodeRepository railNodeRepository;
+  private final RailNodeRepository railSnapshotNodeRepository;
+  private final RailPendingRebuildCellRepository railPendingRebuildCellRepository;
   private final RailEdgeRepository railEdgeRepository;
   private final RailEdgeOverrideRepository railEdgeOverrideRepository;
   private final RailComponentCautionRepository railComponentCautionRepository;
@@ -129,6 +133,15 @@ public final class JdbcStorageProvider implements StorageProvider {
         new JdbcRouteStopRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.railNodeRepository =
         new JdbcRailNodeRepository(dataSource, dialect, tablePrefix, logger::debug);
+    this.railSnapshotNodeRepository =
+        new JdbcRailNodeRepository(
+            dataSource,
+            dialect,
+            tablePrefix,
+            JdbcRailNodeRepository.SNAPSHOT_NODES_TABLE,
+            logger::debug);
+    this.railPendingRebuildCellRepository =
+        new JdbcRailPendingRebuildCellRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.railEdgeRepository =
         new JdbcRailEdgeRepository(dataSource, dialect, tablePrefix, logger::warn);
     this.railEdgeOverrideRepository =
@@ -229,6 +242,16 @@ public final class JdbcStorageProvider implements StorageProvider {
   @Override
   public RailNodeRepository railNodes() {
     return railNodeRepository;
+  }
+
+  @Override
+  public RailNodeRepository railSnapshotNodes() {
+    return railSnapshotNodeRepository;
+  }
+
+  @Override
+  public RailPendingRebuildCellRepository railPendingRebuildCells() {
+    return railPendingRebuildCellRepository;
   }
 
   @Override

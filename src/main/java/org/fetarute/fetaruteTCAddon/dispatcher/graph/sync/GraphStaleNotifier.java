@@ -180,16 +180,27 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
     }
   }
 
-  /** 启动载入图之后调用：控制台报告已经处于失效状态的世界。 */
+  /** 启动载入图并核对交路之后调用：控制台报告已经处于失效状态、或有待重建封锁的世界。 */
   public void logStaleWorlds() {
     for (World world : host.worlds()) {
-      if (level(world) == Level.EVICTED) {
+      Level level = level(world);
+      if (level == Level.EVICTED) {
         logger.warn(
             "调度图快照已失效: world="
                 + world.getName()
                 + "，节点牌子或 TCC 轨道与快照不一致，"
                 + IMPACT
                 + "；请执行 /fta graph build");
+        continue;
+      }
+      int blocked = blockedEdges(world);
+      if (level == Level.RETAINED && blocked > 0) {
+        logger.warn(
+            "调度图有待重建的区间: world="
+                + world.getName()
+                + " blocked="
+                + blocked
+                + "，建图后改过的轨道或有交路在用的节点牌子处已封锁，其余线路照常；请到改动处执行 /fta graph build");
       }
     }
   }
@@ -208,19 +219,19 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
       return;
     }
     boolean signs = false;
-    boolean trackEdits = false;
+    boolean pendingRebuild = false;
     for (World world : host.worlds()) {
       Level level = level(world);
       if (level == Level.NONE) {
         continue;
       }
-      int blocked = railGraphService.trackEditBlockedOperatorEdges(world.getUID()).size();
+      int blocked = blockedEdges(world);
       if (blocked > 0) {
         player.sendMessage(
             locale.component(
-                "graph.alert.join-track-edited",
+                "graph.alert.join-blocked",
                 Map.of("world", world.getName(), "count", String.valueOf(blocked))));
-        trackEdits = true;
+        pendingRebuild = true;
         continue;
       }
       player.sendMessage(
@@ -232,8 +243,8 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
     if (signs) {
       player.sendMessage(locale.component("graph.alert.hint"));
     }
-    if (trackEdits) {
-      player.sendMessage(locale.component("graph.alert.track-edited-hint"));
+    if (pendingRebuild) {
+      player.sendMessage(locale.component("graph.alert.blocked-hint"));
     }
   }
 
@@ -248,28 +259,50 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
       logger.info("节点牌子变更后调度图已重新有效: " + summary);
       return;
     }
-    if (now.compareTo(batch.startLevel) <= 0) {
+    // 有交路在用的变化处被封锁了：程度没升也要告诉管理员，列车会停在那里。
+    int blocked =
+        now == Level.RETAINED
+                && batch.changes.stream().anyMatch(change -> change.usage().isPresent())
+            ? blockedEdges(batch.world)
+            : 0;
+    if (now.compareTo(batch.startLevel) <= 0 && blocked == 0) {
       logger.info(
           (now == Level.EVICTED ? "调度图仍处于失效状态" : "调度图仍与节点牌子不一致、继续使用原图") + "，又有节点牌子变更: " + summary);
       return;
     }
     if (now == Level.EVICTED) {
       logger.warn("调度图已失效: " + summary + "；" + IMPACT + "，请执行 /fta graph build");
+    } else if (blocked > 0) {
+      logger.warn(
+          "调度图与节点牌子不一致，有交路在用的变化处已封锁 "
+              + blocked
+              + " 个区间，其余线路照常: "
+              + summary
+              + "；请执行 /fta graph build");
     } else {
       logger.info("调度图与节点牌子不一致，变化的节点均无交路使用，继续使用原图: " + summary);
     }
-    broadcast(adminMessage(batch, now));
+    broadcast(adminMessage(batch, now, blocked));
   }
 
-  private List<Component> adminMessage(PendingBatch batch, Level now) {
+  private int blockedEdges(World world) {
+    return railGraphService.pendingRebuildBlockedOperatorEdges(world.getUID()).size();
+  }
+
+  private List<Component> adminMessage(PendingBatch batch, Level now, int blocked) {
     List<Component> lines = new ArrayList<>();
+    String header =
+        now == Level.EVICTED
+            ? "graph.alert.stale"
+            : blocked > 0 ? "graph.alert.retained-blocked" : "graph.alert.retained";
     lines.add(
         locale.component(
-            now == Level.EVICTED ? "graph.alert.stale" : "graph.alert.retained",
+            header,
             Map.of(
                 "world", batch.world.getName(),
                 "removed", String.valueOf(batch.count(true)),
-                "added", String.valueOf(batch.count(false)))));
+                "added", String.valueOf(batch.count(false)),
+                "count", String.valueOf(blocked))));
     int listed = Math.min(batch.changes.size(), MAX_LISTED_CHANGES);
     for (int i = 0; i < listed; i++) {
       NodeChange change = batch.changes.get(i);
@@ -298,7 +331,7 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
           locale.component(
               "graph.alert.more", Map.of("count", String.valueOf(batch.changes.size() - listed))));
     }
-    lines.add(locale.component("graph.alert.hint"));
+    lines.add(locale.component(blocked > 0 ? "graph.alert.blocked-hint" : "graph.alert.hint"));
     return lines;
   }
 

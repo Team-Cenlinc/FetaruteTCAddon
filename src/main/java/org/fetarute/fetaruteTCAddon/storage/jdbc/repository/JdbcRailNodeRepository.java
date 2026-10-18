@@ -19,16 +19,41 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.fetarute.fetaruteTCAddon.storage.dialect.SqlDialect;
 
-/** JDBC 实现的 RailNode 仓库。 */
+/**
+ * JDBC 实现的 RailNode 仓库。
+ *
+ * <p>同一套读写也用于建图时的节点（{@code rail_snapshot_nodes}，见 {@link #SNAPSHOT_NODES_TABLE}）：两张表列相同。
+ */
 public final class JdbcRailNodeRepository extends JdbcRepositorySupport
     implements RailNodeRepository {
+
+  /** 节点牌子的当前状态。 */
+  public static final String NODES_TABLE = "rail_nodes";
+
+  /** 最近一次建图时的节点：载入调度图时用它，与当前状态比对得出建图后改过的牌子。 */
+  public static final String SNAPSHOT_NODES_TABLE = "rail_snapshot_nodes";
+
+  private final String baseTable;
 
   public JdbcRailNodeRepository(
       DataSource dataSource,
       SqlDialect dialect,
       String tablePrefix,
       java.util.function.Consumer<String> debugLogger) {
+    this(dataSource, dialect, tablePrefix, NODES_TABLE, debugLogger);
+  }
+
+  /**
+   * @param baseTable 不带前缀的表名：{@link #NODES_TABLE} 或 {@link #SNAPSHOT_NODES_TABLE}
+   */
+  public JdbcRailNodeRepository(
+      DataSource dataSource,
+      SqlDialect dialect,
+      String tablePrefix,
+      String baseTable,
+      java.util.function.Consumer<String> debugLogger) {
     super(dataSource, dialect, tablePrefix, debugLogger);
+    this.baseTable = Objects.requireNonNull(baseTable, "baseTable");
   }
 
   @Override
@@ -36,7 +61,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
     Objects.requireNonNull(worldId, "worldId");
     String sql =
         "SELECT world_id, node_id, node_type, x, y, z, tc_destination, waypoint_operator, waypoint_origin, waypoint_destination, waypoint_track, waypoint_sequence, waypoint_kind, door_direction FROM "
-            + table("rail_nodes")
+            + table(baseTable)
             + " WHERE world_id = ?"
             + " ORDER BY node_id ASC";
     List<RailNodeRecord> results = new ArrayList<>();
@@ -50,7 +75,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       }
       return results;
     } catch (SQLException ex) {
-      throw new StorageException("读取 rail_nodes 失败", ex);
+      throw new StorageException("读取 " + baseTable + " 失败", ex);
     }
   }
 
@@ -59,7 +84,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
     Objects.requireNonNull(node, "node");
     String insert =
         "INSERT INTO "
-            + table("rail_nodes")
+            + table(baseTable)
             + " (world_id, node_id, node_type, x, y, z, tc_destination, waypoint_operator, waypoint_origin, waypoint_destination, waypoint_track, waypoint_sequence, waypoint_kind, door_direction)"
             + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     String sql =
@@ -86,7 +111,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       statement.executeUpdate();
       connection.commitIfNecessary();
     } catch (SQLException ex) {
-      throw new StorageException("写入 rail_nodes 失败", ex);
+      throw new StorageException("写入 " + baseTable + " 失败", ex);
     }
   }
 
@@ -95,7 +120,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
     Objects.requireNonNull(worldId, "worldId");
     String sql =
         "SELECT world_id, node_id, node_type, x, y, z, tc_destination, waypoint_operator, waypoint_origin, waypoint_destination, waypoint_track, waypoint_sequence, waypoint_kind, door_direction FROM "
-            + table("rail_nodes")
+            + table(baseTable)
             + " WHERE world_id = ? AND x = ? AND y = ? AND z = ?";
     List<RailNodeRecord> results = new ArrayList<>();
     try (var connection = openConnection();
@@ -111,7 +136,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       }
       return results;
     } catch (SQLException ex) {
-      throw new StorageException("读取 rail_nodes 失败", ex);
+      throw new StorageException("读取 " + baseTable + " 失败", ex);
     }
   }
 
@@ -119,7 +144,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
   public int delete(UUID worldId, NodeId nodeId) {
     Objects.requireNonNull(worldId, "worldId");
     Objects.requireNonNull(nodeId, "nodeId");
-    String sql = "DELETE FROM " + table("rail_nodes") + " WHERE world_id = ? AND node_id = ?";
+    String sql = "DELETE FROM " + table(baseTable) + " WHERE world_id = ? AND node_id = ?";
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
       setUuid(statement, 1, worldId);
@@ -128,7 +153,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       connection.commitIfNecessary();
       return removed;
     } catch (SQLException ex) {
-      throw new StorageException("删除 rail_nodes 失败", ex);
+      throw new StorageException("删除 " + baseTable + " 失败", ex);
     }
   }
 
@@ -136,7 +161,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
   public void deleteByPosition(UUID worldId, int x, int y, int z) {
     Objects.requireNonNull(worldId, "worldId");
     String sql =
-        "DELETE FROM " + table("rail_nodes") + " WHERE world_id = ? AND x = ? AND y = ? AND z = ?";
+        "DELETE FROM " + table(baseTable) + " WHERE world_id = ? AND x = ? AND y = ? AND z = ?";
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
       setUuid(statement, 1, worldId);
@@ -146,7 +171,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       statement.executeUpdate();
       connection.commitIfNecessary();
     } catch (SQLException ex) {
-      throw new StorageException("删除 rail_nodes 失败", ex);
+      throw new StorageException("删除 " + baseTable + " 失败", ex);
     }
   }
 
@@ -161,7 +186,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
 
     String insert =
         "INSERT INTO "
-            + table("rail_nodes")
+            + table(baseTable)
             + " (world_id, node_id, node_type, x, y, z, tc_destination, waypoint_operator, waypoint_origin, waypoint_destination, waypoint_track, waypoint_sequence, waypoint_kind, door_direction)"
             + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
@@ -174,21 +199,21 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       statement.executeBatch();
       connection.commitIfNecessary();
     } catch (SQLException ex) {
-      throw new StorageException("写入 rail_nodes 失败", ex);
+      throw new StorageException("写入 " + baseTable + " 失败", ex);
     }
   }
 
   @Override
   public void deleteWorld(UUID worldId) {
     Objects.requireNonNull(worldId, "worldId");
-    String sql = "DELETE FROM " + table("rail_nodes") + " WHERE world_id = ?";
+    String sql = "DELETE FROM " + table(baseTable) + " WHERE world_id = ?";
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
       setUuid(statement, 1, worldId);
       statement.executeUpdate();
       connection.commitIfNecessary();
     } catch (SQLException ex) {
-      throw new StorageException("清空 rail_nodes 失败", ex);
+      throw new StorageException("清空 " + baseTable + " 失败", ex);
     }
   }
 
@@ -229,13 +254,13 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
     Integer y = readNullableInteger(rs, "y");
     Integer z = readNullableInteger(rs, "z");
     if (nodeIdRaw == null || nodeTypeRaw == null || x == null || y == null || z == null) {
-      throw new StorageException("rail_nodes 行缺少必要字段");
+      throw new StorageException(baseTable + " 行缺少必要字段");
     }
     NodeType nodeType;
     try {
       nodeType = NodeType.valueOf(nodeTypeRaw.toUpperCase(java.util.Locale.ROOT));
     } catch (IllegalArgumentException ex) {
-      throw new StorageException("rail_nodes.node_type 无法解析: " + nodeTypeRaw, ex);
+      throw new StorageException(baseTable + ".node_type 无法解析: " + nodeTypeRaw, ex);
     }
 
     Optional<String> tcDestination = Optional.ofNullable(rs.getString("tc_destination"));
@@ -278,11 +303,11 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
     try {
       kind = WaypointKind.valueOf(kindRaw.toUpperCase(java.util.Locale.ROOT));
     } catch (IllegalArgumentException ex) {
-      debug("rail_nodes.waypoint_kind 无法解析: " + kindRaw);
+      debug(baseTable + ".waypoint_kind 无法解析: " + kindRaw);
       return Optional.empty();
     }
     if (operator == null || origin == null || track == null) {
-      debug("rail_nodes waypoint 字段不完整: kind=" + kindRaw);
+      debug(baseTable + " waypoint 字段不完整: kind=" + kindRaw);
       return Optional.empty();
     }
     try {
@@ -295,7 +320,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
               Optional.ofNullable(sequence),
               kind));
     } catch (RuntimeException ex) {
-      debug("rail_nodes waypoint 元数据无效: kind=" + kindRaw + " msg=" + ex.getMessage());
+      debug(baseTable + " waypoint 元数据无效: kind=" + kindRaw + " msg=" + ex.getMessage());
       return Optional.empty();
     }
   }

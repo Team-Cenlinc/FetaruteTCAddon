@@ -313,6 +313,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     preloadRailGraphFromStorage();
     initOccupancyManager();
     initRouteDefinitionCache();
+    reconcileRailGraphWithRoutes();
     initConsistPlans();
     initRuntimeDispatch();
     initTimetable();
@@ -1109,9 +1110,6 @@ public final class FetaruteTCAddon extends JavaPlugin {
     storageManager
         .provider()
         .ifPresent(provider -> service.loadFromStorage(provider, getServer().getWorlds()));
-    if (graphStaleNotifier != null) {
-      graphStaleNotifier.logStaleWorlds();
-    }
     storageManager
         .provider()
         .ifPresent(
@@ -1122,6 +1120,16 @@ public final class FetaruteTCAddon extends JavaPlugin {
                 getLogger().warning("读取传送门连接失败: " + ex.getMessage());
               }
             });
+  }
+
+  /** 交路载入之后核对调度图：建图后改过、有交路在用的节点牌子补记为待重建（载入图时交路还没载入，判不了在不在用），再报告失效的世界。 */
+  private void reconcileRailGraphWithRoutes() {
+    if (railNodeSync != null && storageManager != null && storageManager.isReady()) {
+      railNodeSync.reconcileAfterLoad(getServer().getWorlds());
+    }
+    if (graphStaleNotifier != null) {
+      graphStaleNotifier.logStaleWorlds();
+    }
   }
 
   /** 传送门连接（跨世界）。 */

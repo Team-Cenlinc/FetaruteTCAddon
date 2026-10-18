@@ -319,18 +319,48 @@ final class GraphStaleNotifierTest {
   }
 
   @Test
-  void adminJoiningWhileEdgesAreBlockedByTrackEditsGetsTheTrackEditReminder() {
+  void adminJoiningWhileEdgesAreBlockedGetsTheBlockedReminder() {
     markRetained();
-    when(graph.trackEditBlockedOperatorEdges(world.getUID()))
+    when(graph.pendingRebuildBlockedOperatorEdges(world.getUID()))
         .thenReturn(Set.of(EdgeId.undirected(NodeId.of("A"), NodeId.of("B"))));
 
     notifier.remind(admin);
 
     List<String> lines = messages(admin);
     assertEquals(2, lines.size(), lines.toString());
-    assertTrue(lines.get(0).startsWith("graph.alert.join-track-edited"), lines.get(0));
+    assertTrue(lines.get(0).startsWith("graph.alert.join-blocked"), lines.get(0));
     assertTrue(lines.get(0).contains("count=1"), lines.get(0));
-    assertEquals("graph.alert.track-edited-hint", lines.get(1));
+    assertEquals("graph.alert.blocked-hint", lines.get(1));
+  }
+
+  @Test
+  void usedChangeBlockedLocallyIsBroadcastWithTheBlockedCount() {
+    markRetained();
+    when(graph.pendingRebuildBlockedOperatorEdges(world.getUID()))
+        .thenReturn(Set.of(EdgeId.undirected(NodeId.of("A"), NodeId.of("B"))));
+
+    notifier.onStale(
+        world, used(change("SURC:S:DPB:2", 1, 64, 2, true)), Level.NONE, Level.RETAINED);
+    host.runNextTick();
+
+    List<String> lines = messages(admin);
+    assertTrue(lines.get(0).startsWith("graph.alert.retained-blocked"), lines.toString());
+    assertTrue(lines.get(0).contains("count=1"), lines.get(0));
+    assertEquals("graph.alert.blocked-hint", lines.get(lines.size() - 1));
+  }
+
+  @Test
+  void furtherUsedChangeOnARetainedWorldIsStillBroadcastWhenItBlocks() {
+    markRetained();
+    when(graph.pendingRebuildBlockedOperatorEdges(world.getUID()))
+        .thenReturn(Set.of(EdgeId.undirected(NodeId.of("A"), NodeId.of("B"))));
+
+    // 程度没升（本来就在保留旧图），但又有区间被封锁：管理员要知道列车会停在那里。
+    notifier.onStale(
+        world, used(change("SURC:S:DPB:2", 1, 64, 2, true)), Level.RETAINED, Level.RETAINED);
+    host.runNextTick();
+
+    assertTrue(messages(admin).get(0).startsWith("graph.alert.retained-blocked"));
   }
 
   @Test

@@ -3,50 +3,43 @@ package org.fetarute.fetaruteTCAddon.integration.tcc;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.bergerkiller.bukkit.coasters.events.CoasterAfterChangeNodeEvent;
 import com.bergerkiller.bukkit.coasters.tracks.TrackNode;
 import com.bergerkiller.bukkit.common.bases.IntVector3;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import net.kyori.adventure.text.Component;
+import org.bukkit.World;
+import org.bukkit.entity.Player;
 import org.bukkit.util.Vector;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
-import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
-import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
-import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.RailNodeIncrementalSync.TrackEditOutcome;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.junit.jupiter.api.Test;
 
-/** TCC 改轨：提示限频（每名玩家在提示间隔内只提示一次），以及按方块索引与几何上界定位受影响的区间。 */
+/** TCC 改轨：牵涉的位置、交给 sink 的时机，以及提示限频（每名玩家在提示间隔内只提示一次）。定位规则见 RailGraphService 的测试。 */
 class TccTrackEditListenerTest {
 
   private static final Instant START = Instant.parse("2026-01-01T00:00:00Z");
-  private static final UUID WORLD = UUID.randomUUID();
-  private static final NodeId A = NodeId.of("A");
-  private static final NodeId B = NodeId.of("B");
-  private static final EdgeId AB = EdgeId.undirected(A, B);
 
   private final AtomicReference<Instant> now = new AtomicReference<>(START);
   private final TccTrackEditListener listener =
       new TccTrackEditListener(
           new RailGraphService(),
-          (world, cells, located) -> {},
+          (world, cells) -> TrackEditOutcome.IGNORED,
           mock(LocaleManager.class),
           message -> {},
           now::get);
@@ -101,42 +94,6 @@ class TccTrackEditListenerTest {
   }
 
   @Test
-  void editOnAnIndexedFootprintIsLocated() {
-    RailInterlockingState state = indexedState();
-
-    assertTrue(
-        TccTrackEditListener.touchesIndexedEdge(state, Set.of(new RailFootprintCell(5, 64, 0))));
-    assertFalse(
-        TccTrackEditListener.touchesIndexedEdge(state, Set.of(new RailFootprintCell(50, 64, 0))));
-    assertFalse(
-        TccTrackEditListener.touchesIndexedEdge(
-            RailInterlockingState.unavailable(), Set.of(new RailFootprintCell(5, 64, 0))));
-  }
-
-  @Test
-  void unindexedEdgeIsSuspectedWithinHalfItsLengthOfAnEnd() {
-    // A(0,64,0)–B(100,64,0)，长 100：离较近一端不超过 50（加余量）的位置都可能在它上面。
-    RailGraph graph = graph(100);
-    Set<EdgeId> none = TccTrackEditListener.indexedEdgesOf(RailInterlockingState.unavailable());
-
-    assertTrue(
-        TccTrackEditListener.mayTouchUnindexedEdge(graph, none, List.of(new Vector(30, 64, 40))));
-    assertFalse(
-        TccTrackEditListener.mayTouchUnindexedEdge(graph, none, List.of(new Vector(200, 64, 0))));
-  }
-
-  @Test
-  void indexedEdgeIsNotSuspectedByTheGeometricBound() {
-    RailGraph graph = graph(100);
-
-    assertFalse(
-        TccTrackEditListener.mayTouchUnindexedEdge(
-            graph,
-            TccTrackEditListener.indexedEdgesOf(indexedState()),
-            List.of(new Vector(30, 64, 40))));
-  }
-
-  @Test
   void cellsAreTheBlocksOfThePositions() {
     assertEquals(
         Set.of(new RailFootprintCell(1, 64, -1), new RailFootprintCell(-2, 63, 0)),
@@ -162,6 +119,93 @@ class TccTrackEditListenerTest {
         TccTrackEditListener.cellsOf(TccTrackEditListener.trackPositions(moved, false)));
   }
 
+  @Test
+  void blockedEditNotifiesTheEditingPlayer() {
+    World world = world();
+    RailGraphService service = serving(world);
+    Player player = mock(Player.class);
+    when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+    LocaleManager locale = mock(LocaleManager.class);
+    when(locale.component("graph.tcc-edit-notice")).thenReturn(Component.text("notice"));
+    AtomicReference<Set<RailFootprintCell>> received = new AtomicReference<>();
+    TccTrackEditListener blocking =
+        new TccTrackEditListener(
+            service,
+            (w, cells) -> {
+              received.set(cells);
+              return TrackEditOutcome.BLOCKED;
+            },
+            locale,
+            message -> {},
+            now::get);
+
+    blocking.onNodeChanged(nodeChanged(world, player));
+
+    assertTrue(received.get().contains(new RailFootprintCell(5, 64, 0)));
+    assertTrue(received.get().contains(new RailFootprintCell(1, 64, 0)), "旧位置也算");
+    verify(player).sendMessage(Component.text("notice"));
+  }
+
+  @Test
+  void editOffTheGraphStaysQuiet() {
+    World world = world();
+    Player player = mock(Player.class);
+    TccTrackEditListener ignoring =
+        new TccTrackEditListener(
+            serving(world),
+            (w, cells) -> TrackEditOutcome.IGNORED,
+            mock(LocaleManager.class),
+            message -> {},
+            now::get);
+
+    ignoring.onNodeChanged(nodeChanged(world, player));
+
+    verify(player, never()).sendMessage(any(Component.class));
+  }
+
+  @Test
+  void worldWithoutAnyGraphIsNotHandedToTheSink() {
+    World world = world();
+    AtomicReference<Boolean> called = new AtomicReference<>(false);
+    TccTrackEditListener withoutGraph =
+        new TccTrackEditListener(
+            new RailGraphService(),
+            (w, cells) -> {
+              called.set(true);
+              return TrackEditOutcome.IGNORED;
+            },
+            mock(LocaleManager.class),
+            message -> {},
+            now::get);
+
+    withoutGraph.onNodeChanged(nodeChanged(world, mock(Player.class)));
+
+    assertFalse(called.get());
+  }
+
+  private static CoasterAfterChangeNodeEvent nodeChanged(World world, Player player) {
+    TrackNode node = trackNode(new Vector(5.5, 64, 0.5), new IntVector3(5, 64, 0));
+    CoasterAfterChangeNodeEvent event = mock(CoasterAfterChangeNodeEvent.class);
+    when(event.getWorld()).thenReturn(world);
+    when(event.getPlayer()).thenReturn(player);
+    when(event.getNode()).thenReturn(node);
+    when(event.getPreviousPosition()).thenReturn(new Vector(1.5, 64, 0.5));
+    return event;
+  }
+
+  private static RailGraphService serving(World world) {
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, new SimpleRailGraph(Map.of(), Map.of(), Set.of()), START);
+    return service;
+  }
+
+  private static World world() {
+    World world = mock(World.class);
+    when(world.getUID()).thenReturn(UUID.randomUUID());
+    when(world.getName()).thenReturn("world");
+    return world;
+  }
+
   private static TrackNode trackNode(
       Vector position, IntVector3 railBlock, TrackNode... neighbours) {
     TrackNode node = mock(TrackNode.class);
@@ -169,31 +213,6 @@ class TccTrackEditListenerTest {
     when(node.getRailBlock(true)).thenReturn(railBlock);
     when(node.getNeighbours()).thenReturn(List.of(neighbours));
     return node;
-  }
-
-  /** A–B 的足迹 x=0..9 进了索引。 */
-  private static RailInterlockingState indexedState() {
-    Set<RailFootprintCell> cells = new java.util.TreeSet<>();
-    for (int x = 0; x <= 9; x++) {
-      cells.add(new RailFootprintCell(x, 64, 0));
-    }
-    return RailInterlockingState.from(
-        WORLD,
-        Set.of(AB),
-        Map.of(AB, new RailEdgeFootprint(RailEdgeFootprint.CURRENT_FORMAT_VERSION, true, cells)));
-  }
-
-  private static RailGraph graph(int length) {
-    Map<NodeId, RailNode> nodes = new HashMap<>();
-    nodes.put(A, node(A, new Vector(0, 64, 0)));
-    nodes.put(B, node(B, new Vector(length, 64, 0)));
-    Map<EdgeId, RailEdge> edges = new HashMap<>();
-    edges.put(AB, new RailEdge(AB, AB.a(), AB.b(), length, 0.0, true, Optional.empty()));
-    return new SimpleRailGraph(nodes, edges, Set.of());
-  }
-
-  private static RailNode node(NodeId id, Vector position) {
-    return new SignRailNode(id, NodeType.WAYPOINT, position, Optional.empty(), Optional.empty());
   }
 
   private void advance(Duration duration) {
