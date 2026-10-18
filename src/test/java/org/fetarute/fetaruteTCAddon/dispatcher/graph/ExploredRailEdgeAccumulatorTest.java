@@ -2,12 +2,26 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplit;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.junit.jupiter.api.Test;
 
 final class ExploredRailEdgeAccumulatorTest {
+
+  private static final RailFootprintCell START = new RailFootprintCell(0, 64, 0);
+  private static final RailFootprintCell MIDDLE_1 = new RailFootprintCell(1, 64, 0);
+  private static final RailFootprintCell MIDDLE_2 = new RailFootprintCell(2, 64, 0);
+  private static final RailFootprintCell END = new RailFootprintCell(3, 64, 0);
+  private static final RailFootprintCell DETOUR = new RailFootprintCell(2, 64, 5);
 
   @Test
   void oneUncapturedCandidateMakesMergedPhysicalFootprintIncomplete() {
@@ -30,5 +44,117 @@ final class ExploredRailEdgeAccumulatorTest {
     accumulator.recordCandidate(12, Set.of(new RailFootprintCell(1, 64, 1)), true);
 
     assertFalse(accumulator.snapshot(false).footprint().complete());
+  }
+
+  @Test
+  void singleCandidateKeepsItsSplit() {
+    AutoBlockSplit split = split(200);
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        200, Set.of(START, MIDDLE_1, END), true, Optional.of(split), Set.of(MIDDLE_1));
+
+    assertEquals(Optional.of(split), accumulator.snapshot(true).autoBlockSplit());
+  }
+
+  @Test
+  void identicalInteriorKeepsTheShortestCandidatesSplit() {
+    // 两个方向走同一条线：后一条少记了起点节点自己的轨道段，但中间轨迹相同
+    AutoBlockSplit longer = split(210);
+    AutoBlockSplit shorter = split(200);
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        210,
+        Set.of(START, MIDDLE_1, MIDDLE_2, END),
+        true,
+        Optional.of(longer),
+        Set.of(MIDDLE_1, MIDDLE_2));
+    accumulator.recordCandidate(
+        200,
+        Set.of(MIDDLE_1, MIDDLE_2, END),
+        true,
+        Optional.of(shorter),
+        Set.of(MIDDLE_2, MIDDLE_1));
+
+    ExploredRailEdge result = accumulator.snapshot(true);
+
+    assertEquals(200, result.lengthBlocks());
+    assertEquals(Optional.of(shorter), result.autoBlockSplit());
+  }
+
+  @Test
+  void shortestSplitIsKeptRegardlessOfArrivalOrder() {
+    AutoBlockSplit shorter = split(200);
+    AutoBlockSplit longer = split(210);
+    AutoBlockSplit tie = split(200);
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        200, Set.of(START, MIDDLE_1, END), true, Optional.of(shorter), Set.of(MIDDLE_1));
+    accumulator.recordCandidate(
+        210, Set.of(START, MIDDLE_1, END), true, Optional.of(longer), Set.of(MIDDLE_1));
+    accumulator.recordCandidate(
+        200, Set.of(START, MIDDLE_1, END), true, Optional.of(tie), Set.of(MIDDLE_1));
+
+    assertSame(shorter, accumulator.snapshot(true).autoBlockSplit().orElseThrow(), "等长时保留先到的");
+  }
+
+  @Test
+  void differingInteriorDropsTheSplit() {
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        200,
+        Set.of(START, MIDDLE_1, MIDDLE_2, END),
+        true,
+        Optional.of(split(200)),
+        Set.of(MIDDLE_1, MIDDLE_2));
+    accumulator.recordCandidate(
+        220,
+        Set.of(START, MIDDLE_1, DETOUR, END),
+        true,
+        Optional.of(split(220)),
+        Set.of(MIDDLE_1, DETOUR));
+
+    ExploredRailEdge result = accumulator.snapshot(true);
+
+    assertTrue(result.autoBlockSplit().isEmpty());
+    assertEquals(200, result.lengthBlocks());
+    assertEquals(Set.of(START, MIDDLE_1, MIDDLE_2, DETOUR, END), result.footprint().cells());
+  }
+
+  @Test
+  void uncapturedCandidateDropsTheSplit() {
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        200, Set.of(START, MIDDLE_1, END), true, Optional.of(split(200)), Set.of(MIDDLE_1));
+    accumulator.recordCandidate(
+        210, Set.of(START, MIDDLE_1, END), false, Optional.of(split(210)), Set.of(MIDDLE_1));
+
+    assertTrue(accumulator.snapshot(true).autoBlockSplit().isEmpty());
+  }
+
+  @Test
+  void candidateWithoutCellsCountsAsUncapturedAndDropsTheSplit() {
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(200, Set.of(), true, Optional.of(split(200)), Set.of());
+
+    assertTrue(accumulator.snapshot(true).autoBlockSplit().isEmpty());
+  }
+
+  @Test
+  void candidateRecordedWithoutInteriorCountsAsDifferentTrack() {
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        200, Set.of(START, MIDDLE_1, END), true, Optional.of(split(200)), Set.of(MIDDLE_1));
+    accumulator.recordCandidate(210, Set.of(START, MIDDLE_1, END), true);
+
+    assertTrue(accumulator.snapshot(true).autoBlockSplit().isEmpty());
+  }
+
+  private static AutoBlockSplit split(int length) {
+    RailBlockPos anchor = new RailBlockPos(length / 2, 64, 0);
+    return new AutoBlockSplit(
+        NodeId.of("A"),
+        List.of(new AutoBlockSplit.Anchor(AutoBlockIds.nodeIdFor("world", anchor), anchor)),
+        List.of(length / 2, length - length / 2),
+        List.of(Set.of(START, MIDDLE_1), Set.of(MIDDLE_1, END)));
   }
 }

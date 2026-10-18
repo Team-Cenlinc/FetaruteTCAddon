@@ -225,6 +225,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private volatile org.fetarute.fetaruteTCAddon.call.CallService callService;
   private org.bukkit.scheduler.BukkitTask runtimeMonitorTask;
   private org.bukkit.scheduler.BukkitTask runtimeRecoveryTask;
+  private org.bukkit.scheduler.BukkitTask autoBlockCrossingTask;
 
   /** 连续恢复请求达到该次数时打一条警告（20 tick 退避后约 2 秒一次，这一串已持续 10 秒以上）。 */
   private static final int RECOVERY_STORM_WARNING_THRESHOLD = 10;
@@ -399,6 +400,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
     if (runtimeRecoveryTask != null) {
       runtimeRecoveryTask.cancel();
       runtimeRecoveryTask = null;
+    }
+    if (autoBlockCrossingTask != null) {
+      autoBlockCrossingTask.cancel();
+      autoBlockCrossingTask = null;
     }
     if (displayService != null) {
       displayService.stop();
@@ -1582,6 +1587,33 @@ public final class FetaruteTCAddon extends JavaPlugin {
                 railGraphService::isOutsideRetainedStaleSnapshot,
                 loggerManager.debugSink()),
             this);
+    if (autoBlockCrossingTask != null) {
+      autoBlockCrossingTask.cancel();
+    }
+    org.bukkit.plugin.Plugin coasters = getServer().getPluginManager().getPlugin("TCCoasters");
+    if (coasters != null && coasters.isEnabled()) {
+      // 监听器直接引用 TCC 的事件类，只在 TCC 已启用时加载。
+      getServer()
+          .getPluginManager()
+          .registerEvents(
+              new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditListener(
+                  railGraphService, localeManager, loggerManager::debug),
+              this);
+    }
+    // 自动闭塞点没有牌子，车头越过要逐 tick 判；图里没有闭塞点时每 tick 只比较一下各世界的图。
+    autoBlockCrossingTask =
+        getServer()
+            .getScheduler()
+            .runTaskTimer(
+                this,
+                new org.fetarute
+                    .fetaruteTCAddon
+                    .dispatcher
+                    .runtime
+                    .autoblock
+                    .AutoBlockCrossingDetector(railGraphService),
+                1L,
+                1L);
     initCouplerService();
     initEtaService();
     if (etaService != null) {

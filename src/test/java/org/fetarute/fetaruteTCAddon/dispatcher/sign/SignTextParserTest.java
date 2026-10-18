@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.sign;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -44,6 +45,15 @@ final class SignTextParserTest {
     assertTrue(defOpt.isPresent());
     assertEquals(WaypointKind.STATION_THROAT, defOpt.get().waypointMetadata().orElseThrow().kind());
     assertEquals("00", defOpt.get().waypointMetadata().orElseThrow().sequence().orElseThrow());
+  }
+
+  @Test
+  void autoBlockIdIsReservedAndNeverParsed() {
+    assertDoesNotThrow(
+        () -> SignTextParser.parseWaypointLike("AUTO:world:1:64:-3", NodeType.WAYPOINT));
+    assertTrue(SignTextParser.parseWaypointLike("AUTO:world:1:64:-3", NodeType.WAYPOINT).isEmpty());
+    assertTrue(SignTextParser.parseWaypointLike("auto:world:1:64:3", NodeType.WAYPOINT).isEmpty());
+    assertTrue(SignTextParser.parseWaypointLike(" AUTO :S:PTK:2", NodeType.STATION).isEmpty());
   }
 
   @Test

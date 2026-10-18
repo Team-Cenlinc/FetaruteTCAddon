@@ -150,6 +150,7 @@ graph:
     recovered: "<prefix> <green>调度图已恢复</green> <gray>世界</gray> <white><world></white><gray>：节点牌子与快照重新一致，已重新载入调度图。</gray>"
     join-retained: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>的调度图与节点牌子不一致，调度仍在使用原图，建议重建。</yellow>"
     join: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>的调度图处于失效状态，重建前该世界的调度无法使用调度图，开启跨世界时经过该世界的交路也受影响。</yellow>"
+  tcc-edit-notice: "<prefix> <yellow>这段 TCC 轨道在调度图里：轨道改动不会自动同步到调度图（区间长度、自动闭塞点等），改完请执行</yellow> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
 
 command:
   common:
@@ -808,6 +809,7 @@ command:
       meta: "<gray>-</gray> <dark_aqua>builtAt</dark_aqua>=<white><built_at></white> <dark_aqua>components</dark_aqua>=<white><components></white> <dark_aqua>blocked</dark_aqua>=<white><blocked_edges></white> <dark_aqua>isolated</dark_aqua>=<white><isolated_nodes></white>"
       nodes: "<gray>-</gray> <dark_aqua>nodes</dark_aqua> <gray>(waypoint=<white><waypoint></white>, station=<white><station></white>, depot=<white><depot></white>, destination=<white><destination></white>, switcher=<white><switcher></white>)</gray>"
       switcher: "<gray>-</gray> <dark_aqua>switcher</dark_aqua> <gray>(sign=<white><switcher_sign></white>, auto=<white><switcher_auto></white>)</gray>"
+      auto-block: "<gray>-</gray> <dark_aqua>自动闭塞点</dark_aqua> <gray>(数量=<white><count></white>，所在区间=<white><spans></white>)</gray>"
       interlocking: "<gray>-</gray> <dark_aqua>稀疏物理联锁</dark_aqua> <gray>(catalog=<white><status></white>, covered_edges=<white><captured></white>/<white><expected></white>, zone_cells=<white><cells></white>, multi_zone_cells=<white><shared_cells></white>, exact_zones=<white><zones></white>)</gray>"
       edge-top-header: "<gray>-</gray> <dark_aqua>top edges</dark_aqua> <gray>(by length_blocks)</gray>"
       edge: "<gray>-</gray> <white><a></white> <gray>↔</gray> <white><b></white> <gray>(len=<white><len></white>)</gray>"
@@ -1031,6 +1033,7 @@ command:
       invalid-line: "<prefix> <red>第 <white><line></white> 行无效：</red><gray><text></gray>"
       station-not-found: "<prefix> <red>第 <white><line></white> 行站点不存在：</red><white><station></white>"
       cret-multi: "<prefix> <red>CRET 只能出现一次</red>"
+      auto-block-stop: "<prefix> <red>自动闭塞点不能写入停靠表：</red><white><node></white> <gray>(seq=<white><seq></white>；需要途经点请在该处挂区间点牌子)</gray>"
       cret-not-first: "<prefix> <red>CRET 只能出现在首个停靠点</red> <gray>(seq=<white><seq></white>)</gray>"
       dsty-multi: "<prefix> <red>DSTY 只能出现一次</red>"
       dsty-not-last: "<prefix> <red>DSTY 必须为最后一个停靠点</red> <gray>(seq=<white><seq></white>)</gray>"

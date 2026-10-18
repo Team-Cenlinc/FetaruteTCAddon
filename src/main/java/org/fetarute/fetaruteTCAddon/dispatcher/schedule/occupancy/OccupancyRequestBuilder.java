@@ -1231,13 +1231,18 @@ public final class OccupancyRequestBuilder {
         .orElse(false);
   }
 
+  /** 出联锁区后可以作为原子进路终点的普通区间节点：路径点、destination 与自动闭塞点。 */
   private boolean isInterlockingClearanceNode(NodeId nodeId) {
     if (nodeId == null) {
       return false;
     }
     return graph
         .findNode(nodeId)
-        .map(node -> node.type() == NodeType.WAYPOINT || node.type() == NodeType.DESTINATION)
+        .map(
+            node ->
+                node.type() == NodeType.WAYPOINT
+                    || node.type() == NodeType.DESTINATION
+                    || node.type() == NodeType.AUTO_BLOCK)
         .orElse(false);
   }
 

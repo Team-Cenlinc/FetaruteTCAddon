@@ -10,6 +10,7 @@ import java.util.Properties;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSettings;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpeedCurveType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.supervisor.SmartDispatcherMode;
@@ -1119,7 +1120,27 @@ public final class ConfigManager {
         speed,
         signAnchorRadius,
         switcherAnchorRadius,
-        graphSection.getBoolean("cross-world", false));
+        graphSection.getBoolean("cross-world", false),
+        parseAutoBlock(graphSection.getConfigurationSection("auto-block"), logger));
+  }
+
+  /** 解析 graph.auto-block 配置段；缺省为开启、默认间隔。 */
+  private static AutoBlockSettings parseAutoBlock(
+      ConfigurationSection section, java.util.logging.Logger logger) {
+    if (section == null) {
+      return AutoBlockSettings.defaults();
+    }
+    int spacing = section.getInt("spacing-blocks", AutoBlockSettings.DEFAULT_SPACING_BLOCKS);
+    if (spacing < AutoBlockSettings.MIN_SPACING_BLOCKS) {
+      logger.warning(
+          "graph.auto-block.spacing-blocks 不能小于 "
+              + AutoBlockSettings.MIN_SPACING_BLOCKS
+              + ": "
+              + spacing
+              + "，已回退为默认值");
+      spacing = AutoBlockSettings.DEFAULT_SPACING_BLOCKS;
+    }
+    return new AutoBlockSettings(section.getBoolean("enabled", true), spacing);
   }
 
   /** 解析 autostation 配置段。 */
@@ -2414,14 +2435,19 @@ public final class ConfigManager {
     }
   }
 
-  /** 调度图相关配置（默认速度 + 牌子锚点搜索半径）。 */
+  /**
+   * 调度图相关配置（默认速度、牌子锚点搜索半径、跨世界与自动闭塞点）。
+   *
+   * @param autoBlock 长 TCC 区间的自动闭塞点
+   */
   public record GraphSettings(
       double defaultSpeedBlocksPerSecond,
       int signAnchorSearchRadius,
       int switcherAnchorSearchRadius,
-      boolean crossWorld) {
+      boolean crossWorld,
+      AutoBlockSettings autoBlock) {
 
-    /** 不启用跨世界。 */
+    /** 不启用跨世界，自动闭塞点取默认。 */
     public GraphSettings(
         double defaultSpeedBlocksPerSecond,
         int signAnchorSearchRadius,
@@ -2429,7 +2455,22 @@ public final class ConfigManager {
       this(defaultSpeedBlocksPerSecond, signAnchorSearchRadius, switcherAnchorSearchRadius, false);
     }
 
+    /** 自动闭塞点取默认。 */
+    public GraphSettings(
+        double defaultSpeedBlocksPerSecond,
+        int signAnchorSearchRadius,
+        int switcherAnchorSearchRadius,
+        boolean crossWorld) {
+      this(
+          defaultSpeedBlocksPerSecond,
+          signAnchorSearchRadius,
+          switcherAnchorSearchRadius,
+          crossWorld,
+          AutoBlockSettings.defaults());
+    }
+
     public GraphSettings {
+      java.util.Objects.requireNonNull(autoBlock, "autoBlock");
       if (!Double.isFinite(defaultSpeedBlocksPerSecond) || defaultSpeedBlocksPerSecond <= 0.0) {
         throw new IllegalArgumentException("defaultSpeedBlocksPerSecond 必须为正数");
       }

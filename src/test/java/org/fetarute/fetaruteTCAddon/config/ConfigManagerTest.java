@@ -17,6 +17,7 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSettings;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.supervisor.SmartDispatcherMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.supervisor.SmartDispatcherPlannerMode;
@@ -595,6 +596,94 @@ class ConfigManagerTest {
             .timetableSettings()
             .stationStopOverheadSeconds(),
         "负数回退缺省值");
+  }
+
+  @Test
+  void autoBlockDefaultsToEnabledWithDefaultSpacing() {
+    assertEquals(
+        AutoBlockSettings.defaults(),
+        ConfigManager.parse(new YamlConfiguration(), Logger.getLogger("config-test"))
+            .graphSettings()
+            .autoBlock(),
+        "整个 graph 段缺省");
+
+    YamlConfiguration withoutSection = new YamlConfiguration();
+    withoutSection.set("graph.default-speed-blocks-per-second", 9.0);
+    assertEquals(
+        AutoBlockSettings.defaults(),
+        ConfigManager.parse(withoutSection, Logger.getLogger("config-test"))
+            .graphSettings()
+            .autoBlock(),
+        "只缺 auto-block 段");
+
+    YamlConfiguration partial = new YamlConfiguration();
+    partial.set("graph.auto-block.spacing-blocks", 200);
+    assertEquals(
+        new AutoBlockSettings(true, 200),
+        ConfigManager.parse(partial, Logger.getLogger("config-test")).graphSettings().autoBlock(),
+        "enabled 缺省为开启");
+  }
+
+  @Test
+  void autoBlockCanBeDisabledAndRespaced() {
+    YamlConfiguration config = new YamlConfiguration();
+    config.set("graph.auto-block.enabled", false);
+    config.set("graph.auto-block.spacing-blocks", 64);
+
+    assertEquals(
+        new AutoBlockSettings(false, 64),
+        ConfigManager.parse(config, Logger.getLogger("config-test")).graphSettings().autoBlock());
+  }
+
+  @Test
+  void autoBlockSpacingBelowMinimumFallsBackToDefaultWithAWarning() {
+    YamlConfiguration config = new YamlConfiguration();
+    config.set("graph.auto-block.spacing-blocks", 16);
+    List<String> warnings = new ArrayList<>();
+    Logger logger = Logger.getAnonymousLogger();
+    logger.setUseParentHandlers(false);
+    Handler capture =
+        new Handler() {
+          @Override
+          public void publish(LogRecord record) {
+            if (record.getLevel() == Level.WARNING) {
+              warnings.add(record.getMessage());
+            }
+          }
+
+          @Override
+          public void flush() {}
+
+          @Override
+          public void close() {}
+        };
+    logger.addHandler(capture);
+    AutoBlockSettings parsed;
+    try {
+      parsed = ConfigManager.parse(config, logger).graphSettings().autoBlock();
+    } finally {
+      logger.removeHandler(capture);
+    }
+
+    assertEquals(new AutoBlockSettings(true, AutoBlockSettings.DEFAULT_SPACING_BLOCKS), parsed);
+    assertTrue(
+        warnings.stream().anyMatch(message -> message.contains("graph.auto-block.spacing-blocks")),
+        () -> "应当提示间隔无效：" + warnings);
+  }
+
+  @Test
+  void bundledTemplateAutoBlockMatchesTheCodeDefaults() throws IOException {
+    YamlConfiguration template;
+    try (InputStream in =
+            Objects.requireNonNull(
+                ConfigManagerTest.class.getClassLoader().getResourceAsStream("config.yml"));
+        Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+      template = YamlConfiguration.loadConfiguration(reader);
+    }
+
+    assertEquals(
+        AutoBlockSettings.defaults(),
+        ConfigManager.parse(template, Logger.getLogger("config-test")).graphSettings().autoBlock());
   }
 
   /**

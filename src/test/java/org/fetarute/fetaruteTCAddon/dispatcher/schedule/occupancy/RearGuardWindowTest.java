@@ -43,9 +43,11 @@ class RearGuardWindowTest {
   }
 
   @Test
-  void onlyWaypointsAndSwitchersAreTrackedBetweenRouteNodes() {
+  void onlyWaypointsSwitchersAndAutoBlocksAreTrackedBetweenRouteNodes() {
     assertTrue(RearGuardWindow.tracksIntermediateNode(NodeType.WAYPOINT));
     assertTrue(RearGuardWindow.tracksIntermediateNode(NodeType.SWITCHER));
+    assertTrue(RearGuardWindow.tracksIntermediateNode(NodeType.AUTO_BLOCK));
+    assertFalse(RearGuardWindow.tracksIntermediateNode(NodeType.PORTAL));
     assertFalse(RearGuardWindow.tracksIntermediateNode(NodeType.STATION));
     assertFalse(RearGuardWindow.tracksIntermediateNode(NodeType.DEPOT));
     assertFalse(RearGuardWindow.tracksIntermediateNode(null));

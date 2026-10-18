@@ -12,6 +12,7 @@ import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPath;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
@@ -46,7 +47,7 @@ public final class SectionSpeedService {
     Objects.requireNonNull(to, "to");
     return pathFinder
         .shortestPath(graph, from, to, RailGraphPathFinder.Options.shortestDistance())
-        .map(SectionSpeedPlan::fromPath);
+        .map(path -> SectionSpeedPlan.fromPath(graph, path));
   }
 
   /**
@@ -190,13 +191,22 @@ public final class SectionSpeedService {
       }
     }
 
-    static SectionSpeedPlan fromPath(RailGraphPath path) {
+    /**
+     * 由最短路生成计划：同一有名区间的子区间合成一条、中间的自动闭塞点去掉，限速写在有名区间上。
+     *
+     * @param graph 路径所在的图
+     * @param path 最短路
+     */
+    static SectionSpeedPlan fromPath(RailGraph graph, RailGraphPath path) {
+      List<RailEdge> edges = AutoBlockSpans.foldPath(graph, path.edges());
+      List<NodeId> nodes =
+          path.nodes().stream().filter(node -> !AutoBlockSpans.isAutoBlock(graph, node)).toList();
       List<EdgeId> ids = new ArrayList<>();
-      for (RailEdge edge : path.edges()) {
+      for (RailEdge edge : edges) {
         ids.add(EdgeId.undirected(edge.id().a(), edge.id().b()));
       }
       return new SectionSpeedPlan(
-          path.from(), path.to(), path.nodes(), path.edges(), ids, path.totalLengthBlocks());
+          path.from(), path.to(), nodes, edges, ids, path.totalLengthBlocks());
     }
   }
 

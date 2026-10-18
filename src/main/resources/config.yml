@@ -95,6 +95,13 @@ graph:
   # 跨世界（实验）：把 TrainCarts 的 [portal] 牌子（MyWorlds 传送门）建成图节点，并可用 /fta graph portal 把两边的门连起来。
   # 关闭时传送门牌子不进图，与旧版行为一致；改动后需重建调度图
   cross-world: false
+  # 自动闭塞点：建图时在没放区间点的长 TCC 区间里，按间隔自动加匿名闭塞点，细分闭塞、让进度更新更勤。
+  # 只在 TCC 轨道上生成，不进运行图，也不能当途经点；普通轨道不生成。改动后需重建调度图
+  auto-block:
+    # 是否开启
+    enabled: true
+    # 目标间隔（格，最小 32）：区间长度超过它才切，切出的各段尽量等长
+    spacing-blocks: 128
 
 autostation:
   # 关门提示音（Bukkit Sound 名称或自定义声音键）

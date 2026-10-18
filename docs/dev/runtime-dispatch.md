@@ -42,6 +42,18 @@
 - 仅在停稳后才会执行居中、启动 dwell，并通过 `addActionWaitState()` 真正 hold 住列车。
 - Waypoint 居中会强制使用 train-sign 语义调用 `centerTrain()`，确保以整个 `MinecartGroup` 为中心对齐，不退化为单车居中。
 
+## 自动闭塞点（AUTO_BLOCK）
+
+- 自动闭塞点没有牌子，TCC 的一段轨道在 TrainCarts 眼里又只是一个轨道方块，所以车头在段内走动不会产生事件。`AutoBlockCrossingDetector` 每 tick 比较受管列车车头（`RailTracker` 状态，与建图量距离的口径一致）上一 tick 与本 tick 的位置。
+- 越过判定（`AutoBlockCrossing`）：以锚点方块中心为准，沿本 tick 实际位移方向再往前 1 格作为触发面。真实锚点离方块中心不超过 √3/2 格，所以触发时一定已经过了真实锚点。倒车按真实走向判断；单 tick 位移超过 8 格视为传送，不判越过。
+- 只认锚点所属的那段轨道：锚点方块按位置反查得到唯一的轨道段，车头最近经过的几个轨道方块里必须有它。触发面在锚点前方，触发时车头可能已进了下一段。查不到所属段（区块未加载、反查不唯一）时不缓存，下次靠近再查。
+- 按区块找闭塞点时，查的是本 tick 位移两端的包围盒外扩约 4 格后覆盖的全部区块：锚点在区块最边上一排时，触发那一 tick 的车头可能前后都已在下一个区块。
+- 越过时用 `AutoBlockSign`（TrainCarts 的 `TrackedFakeSign`）先对车头发 `MEMBER_ENTER`、再对编组发 `GROUP_ENTER`，与真牌子一致（`GROUP_ENTER` 会在进度记录缺失时先按标签补建）：
+  - 事件照常经过 Bukkit 分发；`FTA_BYPASS` 旁路照常生效；牌子文字没有对应的 SignAction，TrainCarts 只分发事件、不执行动作。
+  - `RuntimeDispatchListener` 按 `AutoBlockSign` 类型认出节点，与未声明的中间区间点走同一路径：闭塞点不在交路里，只记作最后经过的图节点（`RearGuardWindow.tracksIntermediateNode` 认 `AUTO_BLOCK`），尾部保护、信号起点与航位推算从它往回量。
+- 原子进路窗口里，闭塞点和路径点一样算作出联锁区后的普通区间节点。
+- 图里没有闭塞点时，检测器每 tick 只比较一下各世界的生效图，不遍历列车。
+
 ## AutoStation PASS
 - AutoStation 的 STOP/TERMINATE 仍由停稳后的 `handleStationArrival` 推进，避免提前推进导致列车跳站。
 - AutoStation 持有 `DepartureGate` 的中间站只推进 routeIndex 与 DYNAMIC effective node，不在 dwell/WaitState 窗口提前写下一跳 TrainCarts destination；下一跳 destination 由门控释放后的 signal tick 在最终授权通过时提交，避免静止停站期间被 TrainCarts 按出口方向反向。

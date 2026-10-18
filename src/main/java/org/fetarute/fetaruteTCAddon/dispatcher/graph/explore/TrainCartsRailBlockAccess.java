@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.explore;
 
+import com.bergerkiller.bukkit.common.offline.OfflineBlock;
 import com.bergerkiller.bukkit.tc.controller.components.RailJunction;
 import com.bergerkiller.bukkit.tc.controller.components.RailPath;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
@@ -14,6 +15,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -65,6 +67,10 @@ public final class TrainCartsRailBlockAccess implements RailBlockAccess {
     if (!world.isChunkLoaded(center.x() >> 4, center.z() >> 4)) {
       return Set.of();
     }
+    if (type == NodeType.AUTO_BLOCK) {
+      // 自动闭塞点记的是锚点所在方块，不一定是轨道方块：按位置反查唯一的轨道段，反查不唯一就当找不到。
+      return uniqueRailAtPosition(center).map(Set::of).orElse(Set.of());
+    }
     Block block = world.getBlockAt(center.x(), center.y(), center.z());
     if (block.getState() instanceof Sign) {
       RailPiece piece = RailLookup.discoverRailPieceFromSign(block);
@@ -81,6 +87,31 @@ public final class TrainCartsRailBlockAccess implements RailBlockAccess {
     return type == NodeType.SWITCHER || type == NodeType.PORTAL
         ? findNearestRailBlocks(center, radius)
         : Set.of();
+  }
+
+  /**
+   * 按方块位置反查经过这里的轨道段，只有恰好一段时返回它的轨道方块。
+   *
+   * <p>TCC 的一段轨道挂在节点的轨道方块上，沿线的其它方块要靠 TrainCarts 按位置反查；平行股道、交叉轨道穿过同一方块时无法确定归属， 返回空。区块未加载时也返回空，不加载区块。
+   *
+   * @param positionBlock 轨道经过的方块
+   */
+  public Optional<RailBlockPos> uniqueRailAtPosition(RailBlockPos positionBlock) {
+    Objects.requireNonNull(positionBlock, "positionBlock");
+    if (!world.isChunkLoaded(positionBlock.x() >> 4, positionBlock.z() >> 4)) {
+      return Optional.empty();
+    }
+    RailPiece[] pieces =
+        RailLookup.findAtBlockPosition(
+            OfflineBlock.of(
+                world.getBlockAt(positionBlock.x(), positionBlock.y(), positionBlock.z())));
+    if (pieces == null || pieces.length != 1 || pieces[0] == null || pieces[0].isNone()) {
+      return Optional.empty();
+    }
+    Block rail = pieces[0].block();
+    return rail == null
+        ? Optional.empty()
+        : Optional.of(new RailBlockPos(rail.getX(), rail.getY(), rail.getZ()));
   }
 
   @Override

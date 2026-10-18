@@ -13,10 +13,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -24,6 +26,11 @@ import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.ExploredRailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.ExploredRailEdgeAccumulator;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockPlanner;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSettings;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplit;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailPathFootprintRasterizer;
@@ -53,6 +60,9 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
  * <p>超过 maxDistance 仍未遇到节点的方向按尽头线处理（{@link UnterminatedDirection}）：另一侧视为没有 FTA 节点（非 FTA
  * 轨道或施工中），不产生区间，也不降级本轮足迹证据。上限默认取 {@link EdgeExploreMode#NODE_TO_NODE_MAX_DISTANCE}，
  * 远大于正常区间长度，使"很长但确实接回线网"的区间仍能被发现，而不是被误当成尽头线。
+ *
+ * <p>开启自动闭塞时，walker 顺路记下经过的每段轨道（进入距离、足迹、能否放点），到达对端后按 {@link AutoBlockPlanner}
+ * 给区间附上切分方案；方案随区间证据交给组图，在跨股道过滤之后才执行。
  */
 public final class NodeToNodeEdgeExplorer {
 
@@ -71,6 +81,8 @@ public final class NodeToNodeEdgeExplorer {
   private final double maxDistance;
   private final Consumer<String> debugLogger;
   private final Consumer<String> warnLogger;
+  private final AutoBlockSettings autoBlockSettings;
+  private final AutoBlockTrackProbe autoBlockProbe;
 
   /** 已经告警过的零长度区间（同一对节点从几个方向都会撞上，只报一次）。 */
   private final Set<EdgeId> zeroLengthEdges = new HashSet<>();
@@ -114,12 +126,40 @@ public final class NodeToNodeEdgeExplorer {
       double maxDistance,
       Consumer<String> debugLogger,
       Consumer<String> warnLogger) {
+    this(
+        world,
+        anchorIndex,
+        switcherNodeIds,
+        maxDistance,
+        debugLogger,
+        warnLogger,
+        AutoBlockSettings.disabled(),
+        AutoBlockTrackProbe.NONE);
+  }
+
+  /**
+   * 创建带自动闭塞切分的边探索器。
+   *
+   * @param autoBlockSettings 自动闭塞配置；关闭时与不切分的构造一致
+   * @param autoBlockProbe 判断轨道能否放闭塞点的现场查询
+   */
+  public NodeToNodeEdgeExplorer(
+      World world,
+      Map<RailBlockPos, NodeId> anchorIndex,
+      Set<NodeId> switcherNodeIds,
+      double maxDistance,
+      Consumer<String> debugLogger,
+      Consumer<String> warnLogger,
+      AutoBlockSettings autoBlockSettings,
+      AutoBlockTrackProbe autoBlockProbe) {
     this.world = Objects.requireNonNull(world, "world");
     this.anchorIndex = Objects.requireNonNull(anchorIndex, "anchorIndex");
     this.switcherNodeIds = switcherNodeIds == null ? Set.of() : Set.copyOf(switcherNodeIds);
     this.maxDistance = maxDistance > 0 ? maxDistance : DEFAULT_MAX_DISTANCE;
     this.debugLogger = debugLogger != null ? debugLogger : msg -> {};
     this.warnLogger = warnLogger != null ? warnLogger : this.debugLogger;
+    this.autoBlockSettings = Objects.requireNonNull(autoBlockSettings, "autoBlockSettings");
+    this.autoBlockProbe = Objects.requireNonNull(autoBlockProbe, "autoBlockProbe");
   }
 
   /**
@@ -302,7 +342,7 @@ public final class NodeToNodeEdgeExplorer {
   private WalkerState createWalker(RailState state) {
     TrackWalkingPoint walker = new TrackWalkingPoint(state);
     walker.setLoopFilter(true); // 防止环路
-    return new WalkerState(walker);
+    return new WalkerState(walker, autoBlockSettings.enabled());
   }
 
   private boolean stepCurrentTask() {
@@ -335,9 +375,14 @@ public final class NodeToNodeEdgeExplorer {
 
     // 起点那段轨道只在第一步取一次；之后每步移动后取新的一段，上一步的终点就是这一步的起点，不必重复光栅化。
     if (!ws.startCaptured) {
-      captureCurrentPath(ws);
+      Set<RailFootprintCell> startCells = captureCurrentPath(ws);
       ws.startCaptured = true;
       ws.previousRailPos = currentTask.startAnchor;
+      if (ws.samples != null) {
+        WalkSample start = new WalkSample(currentTask.startAnchor, 0.0, null, null);
+        start.cells.addAll(startCells);
+        ws.samples.add(start);
+      }
     }
 
     // 移动一个轨道块
@@ -357,7 +402,7 @@ public final class NodeToNodeEdgeExplorer {
               + walker.movedTotal);
       return true;
     }
-    captureCurrentPath(ws);
+    Set<RailFootprintCell> capturedCells = captureCurrentPath(ws);
 
     Block currentBlock = walker.state.railBlock();
     if (currentBlock == null) {
@@ -367,12 +412,18 @@ public final class NodeToNodeEdgeExplorer {
 
     RailBlockPos currentPos =
         new RailBlockPos(currentBlock.getX(), currentBlock.getY(), currentBlock.getZ());
+    NodeId targetNodeId = anchorIndex.get(currentPos);
     if (!currentPos.equals(ws.previousRailPos)) {
       ws.railBlockSteps++;
       ws.previousRailPos = currentPos;
+      if (ws.samples != null) {
+        ws.samples.add(sampleAt(walker, currentPos, targetNodeId == null));
+      }
+    }
+    if (ws.samples != null && !ws.samples.isEmpty()) {
+      ws.samples.get(ws.samples.size() - 1).cells.addAll(capturedCells);
     }
     double measuredDistance = measuredDistance(walker.movedTotal, ws.railBlockSteps);
-    NodeId targetNodeId = anchorIndex.get(currentPos);
     WalkerStep step = classifyStep(startNodeId, targetNodeId, measuredDistance, maxDistance);
     if (step == WalkerStep.UNTERMINATED) {
       recordUnterminatedDirection(new UnterminatedDirection(startNodeId, currentPos));
@@ -400,9 +451,17 @@ public final class NodeToNodeEdgeExplorer {
         distance = 1;
       }
 
+      Optional<AutoBlockSplit> split =
+          ws.samples == null
+              ? Optional.empty()
+              : planAutoBlockSplit(ws.samples, startNodeId, measuredDistance, distance);
+      Set<RailFootprintCell> interior =
+          ws.samples == null || ws.samples.size() < 3
+              ? Set.of()
+              : cellsOf(ws.samples, 1, ws.samples.size() - 2);
       discoveredEdges
           .computeIfAbsent(edgeId, ignored -> new ExploredRailEdgeAccumulator())
-          .recordCandidate(distance, ws.footprintCells, ws.footprintCaptured);
+          .recordCandidate(distance, ws.footprintCells, ws.footprintCaptured, split, interior);
       debugLogger.accept(
           "发现边: " + startNodeId + " ↔ " + targetNodeId + " len=" + distance + " blocks");
 
@@ -466,22 +525,108 @@ public final class NodeToNodeEdgeExplorer {
     return movedTotal > maxDistance ? WalkerStep.UNTERMINATED : WalkerStep.CONTINUE;
   }
 
-  private void captureCurrentPath(WalkerState walkerState) {
+  private Set<RailFootprintCell> captureCurrentPath(WalkerState walkerState) {
     TrackWalkingPoint walker = walkerState.walker;
     Block railBlock = walker.state.railBlock();
     RailPath path = walker.currentRailPath;
     if (railBlock == null || path == null || path.isEmpty()) {
       walkerState.footprintCaptured = false;
-      return;
+      return Set.of();
     }
     Set<RailFootprintCell> cells =
         RailPathFootprintRasterizer.rasterize(
             path, new RailBlockPos(railBlock.getX(), railBlock.getY(), railBlock.getZ()));
     if (cells.isEmpty()) {
       walkerState.footprintCaptured = false;
-      return;
+      return Set.of();
     }
     walkerState.footprintCells.addAll(cells);
+    return cells;
+  }
+
+  /**
+   * 记下 walker 刚进入的一段轨道。
+   *
+   * <p>能放闭塞点的段另存进入时的状态与路径，切分时从这里沿路径前进到锚点；节点自己的轨道段不放点。
+   */
+  private WalkSample sampleAt(TrackWalkingPoint walker, RailBlockPos pos, boolean notNodeAnchor) {
+    boolean eligible = notNodeAnchor && autoBlockProbe.eligible(walker.state.railPiece());
+    return eligible
+        ? new WalkSample(pos, walker.movedTotal, walker.state.clone(), walker.currentRailPath)
+        : new WalkSample(pos, walker.movedTotal, null, null);
+  }
+
+  /**
+   * 按一次行走的证据给区间算切分方案。
+   *
+   * <p>锚点从所在段的进入状态沿路径前进得到；锚点方块按位置反查不唯一时放弃这个点（运行时无法确认车头是否在这股道上）。
+   *
+   * @param samples 行走依次经过的轨道段，最后一段是对端节点
+   * @param from 行走起点节点
+   * @param measuredDistance 区间实测长度
+   * @param lengthBlocks 区间长度（取整）
+   */
+  private Optional<AutoBlockSplit> planAutoBlockSplit(
+      List<WalkSample> samples, NodeId from, double measuredDistance, int lengthBlocks) {
+    List<AutoBlockPlanner.Piece> pieces = new ArrayList<>(samples.size());
+    for (int index = 0; index < samples.size(); index++) {
+      WalkSample sample = samples.get(index);
+      double exit = index + 1 < samples.size() ? samples.get(index + 1).entry : measuredDistance;
+      pieces.add(new AutoBlockPlanner.Piece(sample.entry, exit, sample.eligible()));
+    }
+    List<AutoBlockPlanner.Cut> cuts =
+        AutoBlockPlanner.plan(pieces, measuredDistance, autoBlockSettings);
+    if (cuts.isEmpty()) {
+      return Optional.empty();
+    }
+    List<AutoBlockSplit.Anchor> anchors = new ArrayList<>();
+    List<Double> distances = new ArrayList<>();
+    List<Integer> pieceIndexes = new ArrayList<>();
+    for (AutoBlockPlanner.Cut cut : cuts) {
+      WalkSample sample = samples.get(cut.pieceIndex());
+      RailState state = sample.entryState.clone();
+      double offset = cut.distance() - sample.entry;
+      // 同一轨道方块下换了路径时，进入时的那条路径可能不够长；走不到就放弃，锚点不能比图里的位置靠前。
+      if (Math.abs(sample.path.move(state, offset) - offset) > 1.0e-3) {
+        debugLogger.accept("自动闭塞点放弃（轨道段内路径不够长）: from=" + from.value());
+        continue;
+      }
+      Location location = state.positionLocation();
+      RailBlockPos anchorBlock =
+          new RailBlockPos(location.getBlockX(), location.getBlockY(), location.getBlockZ());
+      if (!autoBlockProbe.resolvesUniquely(anchorBlock, sample.rail)) {
+        debugLogger.accept(
+            "自动闭塞点放弃（锚点方块反查不唯一）: from=" + from.value() + " anchor=" + formatPos(anchorBlock));
+        continue;
+      }
+      anchors.add(
+          new AutoBlockSplit.Anchor(
+              AutoBlockIds.nodeIdFor(world.getName(), anchorBlock), anchorBlock));
+      distances.add(cut.distance());
+      pieceIndexes.add(cut.pieceIndex());
+    }
+    if (anchors.isEmpty()) {
+      return Optional.empty();
+    }
+    List<Set<RailFootprintCell>> cells = new ArrayList<>(anchors.size() + 1);
+    int segmentStart = 0;
+    for (int pieceIndex : pieceIndexes) {
+      cells.add(cellsOf(samples, segmentStart, pieceIndex));
+      segmentStart = pieceIndex;
+    }
+    cells.add(cellsOf(samples, segmentStart, samples.size() - 1));
+    return Optional.of(
+        new AutoBlockSplit(
+            from, anchors, AutoBlockPlanner.segmentLengths(distances, lengthBlocks), cells));
+  }
+
+  /** 第 {@code from} 到第 {@code to} 段（含两端）的足迹。 */
+  private static Set<RailFootprintCell> cellsOf(List<WalkSample> samples, int from, int to) {
+    Set<RailFootprintCell> cells = new TreeSet<>();
+    for (int index = from; index <= to; index++) {
+      cells.addAll(samples.get(index).cells);
+    }
+    return cells;
   }
 
   public boolean isDone() {
@@ -552,13 +697,41 @@ public final class NodeToNodeEdgeExplorer {
   private static class WalkerState {
     final TrackWalkingPoint walker;
     final Set<RailFootprintCell> footprintCells = new TreeSet<>();
+
+    /** 依次经过的轨道段；不做自动闭塞时为 null，不占内存。 */
+    final List<WalkSample> samples;
+
     boolean footprintCaptured = true;
     boolean startCaptured;
     RailBlockPos previousRailPos;
     int railBlockSteps;
 
-    WalkerState(TrackWalkingPoint walker) {
+    WalkerState(TrackWalkingPoint walker, boolean recordSamples) {
       this.walker = walker;
+      this.samples = recordSamples ? new ArrayList<>() : null;
+    }
+  }
+
+  /** walker 经过的一段轨道。 */
+  private static final class WalkSample {
+    final RailBlockPos rail;
+    final double entry;
+    final Set<RailFootprintCell> cells = new TreeSet<>();
+
+    /** 进入该段时的状态与路径；不能放闭塞点的段为 null。 */
+    final RailState entryState;
+
+    final RailPath path;
+
+    WalkSample(RailBlockPos rail, double entry, RailState entryState, RailPath path) {
+      this.rail = rail;
+      this.entry = entry;
+      this.entryState = entryState;
+      this.path = path;
+    }
+
+    boolean eligible() {
+      return entryState != null && path != null;
     }
   }
 }

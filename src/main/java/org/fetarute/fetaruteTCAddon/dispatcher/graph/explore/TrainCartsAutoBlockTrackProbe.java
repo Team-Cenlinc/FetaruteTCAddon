@@ -1,0 +1,46 @@
+package org.fetarute.fetaruteTCAddon.dispatcher.graph.explore;
+
+import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
+import com.bergerkiller.bukkit.tc.rails.type.RailType;
+import java.util.Objects;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockTrackProbe;
+
+/**
+ * 用 TrainCarts 的轨道接口判断能否放自动闭塞点。
+ *
+ * <p>只认 TCC 轨道：按轨道类型的类名判断，不引用 TCC 的类，没装 TCC 时自然一个点都不放。道岔与牌子用 TrainCarts 的通用接口判断， TCC 的虚拟牌子同样会出现在
+ * {@link RailPiece#signs()} 里。
+ */
+public final class TrainCartsAutoBlockTrackProbe implements AutoBlockTrackProbe {
+
+  /** TCC 注册给 TrainCarts 的轨道类型。 */
+  static final String TCC_RAIL_TYPE = "com.bergerkiller.bukkit.coasters.CoasterRailType";
+
+  private final TrainCartsRailBlockAccess access;
+
+  public TrainCartsAutoBlockTrackProbe(TrainCartsRailBlockAccess access) {
+    this.access = Objects.requireNonNull(access, "access");
+  }
+
+  @Override
+  public boolean eligible(RailPiece piece) {
+    if (piece == null || piece.isNone()) {
+      return false;
+    }
+    RailType type = piece.type();
+    if (type == null || !TCC_RAIL_TYPE.equals(type.getClass().getName())) {
+      return false;
+    }
+    // 两个以上的出入口就是道岔：道岔段的走向取决于扳向，不能当闭塞边界。
+    if (piece.getJunctions().size() > 2) {
+      return false;
+    }
+    return piece.signs().length == 0;
+  }
+
+  @Override
+  public boolean resolvesUniquely(RailBlockPos anchorBlock, RailBlockPos pieceRail) {
+    Objects.requireNonNull(pieceRail, "pieceRail");
+    return access.uniqueRailAtPosition(anchorBlock).filter(pieceRail::equals).isPresent();
+  }
+}

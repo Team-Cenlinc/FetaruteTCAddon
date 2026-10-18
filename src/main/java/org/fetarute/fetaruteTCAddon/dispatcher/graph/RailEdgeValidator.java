@@ -86,17 +86,19 @@ public final class RailEdgeValidator {
    *
    * @param nodeA 节点 A 的 ID
    * @param nodeB 节点 B 的 ID
-   * @param nodeTypeA 节点 A 的类型（可为 null，若为 SWITCHER 则跳过检查）
-   * @param nodeTypeB 节点 B 的类型（可为 null，若为 SWITCHER 则跳过检查）
+   * @param nodeTypeA 节点 A 的类型（可为 null，若为 SWITCHER/PORTAL/AUTO_BLOCK 则跳过检查）
+   * @param nodeTypeB 节点 B 的类型（可为 null，若为 SWITCHER/PORTAL/AUTO_BLOCK 则跳过检查）
    * @return 若违反约束返回 true
    */
   public static boolean violatesCrossTrackConstraint(
       String nodeA, String nodeB, NodeType nodeTypeA, NodeType nodeTypeB) {
-    // Switcher 节点可以连接不同轨道
+    // Switcher 节点可以连接不同轨道；自动闭塞点的 ID 是坐标，没有区间与股道含义
     if (nodeTypeA == NodeType.SWITCHER
         || nodeTypeB == NodeType.SWITCHER
         || nodeTypeA == NodeType.PORTAL
-        || nodeTypeB == NodeType.PORTAL) {
+        || nodeTypeB == NodeType.PORTAL
+        || nodeTypeA == NodeType.AUTO_BLOCK
+        || nodeTypeB == NodeType.AUTO_BLOCK) {
       return false;
     }
 

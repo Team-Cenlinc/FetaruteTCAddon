@@ -3,11 +3,13 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph;
 import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -26,6 +28,9 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
  * <p>同一区间两边都有时：完整 build 以本次为准（重新走过的轨道才是现状），局部 build 取较短的。联锁足迹逐边取：重扫到的区间只认本次的证据，没重扫的沿用旧图； 缺证据的区间让整体
  * coverage 不完整。局部合并无法证明完整 Edge universe，即使足迹齐全也按不完整发布，但已测到的足迹保留下来。
  *
+ * <p>自动闭塞点按所属有名区间（{@link AutoBlockSpans}）整段对待：同一对端点在本次结果里换了走法（多了、少了或换了闭塞点）时，
+ * 先把旧图里的旧走法整段去掉再合并，免得新旧两串闭塞点并存成两条平行进路；本次没有重新走过的有名区间连同闭塞点原样保留。
+ *
  * <p>注意：该合并仅基于节点 ID 与 base 图的连通性判断，不会主动访问世界轨道或加载区块。
  */
 public final class RailGraphMerger {
@@ -37,9 +42,10 @@ public final class RailGraphMerger {
    *
    * <p>用途：在“未加载区块视为不可达”或达到 maxChunks 限制时，本次 build 的节点集合可能只是子集；此时不应替换旧分量， 否则会误删旧图中尚未扫描到的节点/边。
    */
-  public static MergeResult upsert(RailGraph base, RailGraph update) {
-    Objects.requireNonNull(base, "base");
+  public static MergeResult upsert(RailGraph original, RailGraph update) {
+    Objects.requireNonNull(original, "original");
     Objects.requireNonNull(update, "update");
+    RailGraph base = withoutChangedRepresentations(original, update);
 
     Map<NodeId, RailNode> nodesById = new HashMap<>();
     for (RailNode node : base.nodes()) {
@@ -157,9 +163,19 @@ public final class RailGraphMerger {
   public static RailGraph retainNodes(RailGraph base, Set<NodeId> keep) {
     Objects.requireNonNull(base, "base");
     Objects.requireNonNull(keep, "keep");
+    // 自动闭塞点不在节点表的牌子里：两端都保留的有名区间，中间的闭塞点跟着保留。
+    Set<NodeId> effectiveKeep = new HashSet<>(keep);
+    AutoBlockSpans.byNamedEdge(base)
+        .values()
+        .forEach(
+            span -> {
+              if (keep.contains(span.namedEdge().a()) && keep.contains(span.namedEdge().b())) {
+                effectiveKeep.addAll(span.autoBlocks());
+              }
+            });
     Map<NodeId, RailNode> nodesById = new HashMap<>();
     for (RailNode node : base.nodes()) {
-      if (keep.contains(node.id())) {
+      if (effectiveKeep.contains(node.id())) {
         nodesById.put(node.id(), node);
       }
     }
@@ -169,6 +185,82 @@ public final class RailGraphMerger {
     Map<EdgeId, RailEdge> edgesById = new HashMap<>();
     for (RailEdge edge : base.edges()) {
       if (nodesById.containsKey(edge.from()) && nodesById.containsKey(edge.to())) {
+        edgesById.put(edge.id(), edge);
+      }
+    }
+    return copyWith(base, nodesById, edgesById, retainInterlockingState(base, edgesById));
+  }
+
+  /**
+   * 局部合并前：本次结果里同一对端点换了走法、且新旧有一边带自动闭塞点时，去掉旧图里的旧走法。
+   *
+   * <p>两边都是直连区间时不动，交给 {@link #upsert} 照旧取较短的；走法相同（同一串闭塞点）时也不动，逐段合并即可。
+   */
+  private static RailGraph withoutChangedRepresentations(RailGraph base, RailGraph update) {
+    Map<EdgeId, List<NodeId>> before = AutoBlockSpans.representations(base);
+    Map<EdgeId, List<NodeId>> after = AutoBlockSpans.representations(update);
+    Set<NodeId> dropNodes = new HashSet<>();
+    Set<EdgeId> dropEdges = new HashSet<>();
+    Map<EdgeId, AutoBlockSpans.Span> baseSpans = AutoBlockSpans.byNamedEdge(base);
+    after.forEach(
+        (namedEdge, sequence) -> {
+          List<NodeId> previous = before.get(namedEdge);
+          if (previous == null
+              || previous.equals(sequence)
+              || (previous.size() == 2 && sequence.size() == 2)) {
+            return;
+          }
+          AutoBlockSpans.Span span = baseSpans.get(namedEdge);
+          if (span == null) {
+            dropEdges.add(namedEdge);
+          } else {
+            dropNodes.addAll(span.autoBlocks());
+            dropEdges.addAll(span.subEdges());
+          }
+        });
+    return withoutParts(base, dropNodes, dropEdges);
+  }
+
+  /**
+   * 完整 build 前：两端都在本次结果里的有名区间整段去掉（闭塞点由本次重新生成）。
+   *
+   * <p>完整 build 不删节点，只替换两端都在本次结果里的边；旧闭塞点不在本次结果里，不先去掉的话它们和连向它们的子区间会留下来。
+   */
+  private static RailGraph withoutReplacedSpans(RailGraph base, RailGraph update) {
+    Set<NodeId> updateNodeIds = new HashSet<>();
+    update.nodes().forEach(node -> updateNodeIds.add(node.id()));
+    Set<NodeId> dropNodes = new HashSet<>();
+    Set<EdgeId> dropEdges = new HashSet<>();
+    AutoBlockSpans.byNamedEdge(base)
+        .values()
+        .forEach(
+            span -> {
+              if (updateNodeIds.contains(span.namedEdge().a())
+                  && updateNodeIds.contains(span.namedEdge().b())) {
+                dropNodes.addAll(span.autoBlocks());
+                dropEdges.addAll(span.subEdges());
+              }
+            });
+    return withoutParts(base, dropNodes, dropEdges);
+  }
+
+  /** 去掉指定节点与区间（连着被去掉节点的区间一并去掉），足迹按剩下的区间保留。 */
+  private static RailGraph withoutParts(
+      RailGraph base, Set<NodeId> dropNodes, Set<EdgeId> dropEdges) {
+    if (dropNodes.isEmpty() && dropEdges.isEmpty()) {
+      return base;
+    }
+    Map<NodeId, RailNode> nodesById = new HashMap<>();
+    for (RailNode node : base.nodes()) {
+      if (!dropNodes.contains(node.id())) {
+        nodesById.put(node.id(), node);
+      }
+    }
+    Map<EdgeId, RailEdge> edgesById = new HashMap<>();
+    for (RailEdge edge : base.edges()) {
+      if (!dropEdges.contains(edge.id())
+          && nodesById.containsKey(edge.from())
+          && nodesById.containsKey(edge.to())) {
         edgesById.put(edge.id(), edge);
       }
     }
@@ -246,9 +338,10 @@ public final class RailGraphMerger {
    *
    * <p>若需要完全替换某个区域，请先用 {@code /fta graph delete here} 清理后再 build。
    */
-  public static MergeResult appendOrReplaceComponents(RailGraph base, RailGraph update) {
-    Objects.requireNonNull(base, "base");
+  public static MergeResult appendOrReplaceComponents(RailGraph original, RailGraph update) {
+    Objects.requireNonNull(original, "original");
     Objects.requireNonNull(update, "update");
+    RailGraph base = withoutReplacedSpans(original, update);
 
     // 收集 update 中的节点 ID
     Set<NodeId> updateNodeIds = new HashSet<>();

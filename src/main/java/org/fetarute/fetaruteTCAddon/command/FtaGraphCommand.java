@@ -56,6 +56,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSuppor
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphMerger;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.ChunkLoadOptions;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.DuplicateNodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.EdgeExploreMode;
@@ -78,6 +79,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGra
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.RailControlParsers;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.RailSpeed;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlockAccess;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.InterlockingZoneInfo;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -311,6 +313,7 @@ public final class FtaGraphCommand {
                           chunkLoadOptions,
                           signAnchorRadius,
                           switcherAnchorRadius,
+                          plugin.getConfigManager().current().graphSettings().autoBlock(),
                           buildFinished(sender, world, cacheKey, startNanos, locale),
                           buildFailed(sender, worldId, locale),
                           plugin.getLoggerManager()::debug);
@@ -429,6 +432,7 @@ public final class FtaGraphCommand {
                           new ChunkLoadOptions(true, maxChunks, CONCURRENT_CHUNK_LOADS),
                           graphSettings.signAnchorSearchRadius(),
                           graphSettings.switcherAnchorSearchRadius(),
+                          graphSettings.autoBlock(),
                           buildFinished(sender, world, cacheKey, startNanos, locale),
                           buildFailed(sender, worldId, locale),
                           plugin.getLoggerManager()::debug);
@@ -772,6 +776,7 @@ public final class FtaGraphCommand {
                   int switcherNodes = 0;
                   int switcherSignNodes = 0;
                   int switcherAutoNodes = 0;
+                  int autoBlockNodes = 0;
                   int isolatedNodes = 0;
                   List<RailNode> isolatedNodeList = new ArrayList<>();
                   for (RailNode node : graph.nodes()) {
@@ -790,6 +795,7 @@ public final class FtaGraphCommand {
                       case PORTAL -> {
                         // 传送门节点只用于跨世界连接，不计入站点统计。
                       }
+                      case AUTO_BLOCK -> autoBlockNodes++;
                       case SWITCHER -> {
                         switcherNodes++;
                         // Switcher 节点不用于 TC destination，因此复用 trainCartsDestination 字段存放内部 marker，
@@ -899,6 +905,17 @@ public final class FtaGraphCommand {
                                   String.valueOf(switcherSignNodes),
                                   "switcher_auto",
                                   String.valueOf(switcherAutoNodes))));
+                  if (autoBlockNodes > 0) {
+                    ctx.sender()
+                        .sendMessage(
+                            locale.component(
+                                "command.graph.info.auto-block",
+                                Map.of(
+                                    "count",
+                                    String.valueOf(autoBlockNodes),
+                                    "spans",
+                                    String.valueOf(AutoBlockSpans.byNamedEdge(graph).size()))));
+                  }
 
                   RailInterlockingState interlockingState =
                       graph instanceof RailGraphInterlockingSupport support
@@ -1509,7 +1526,7 @@ public final class FtaGraphCommand {
                                 "to",
                                 to.value(),
                                 "edges",
-                                String.valueOf(path.edges().size()),
+                                String.valueOf(AutoBlockSpans.foldPath(graph, path.edges()).size()),
                                 "speed",
                                 speed.formatWithAllUnits())));
                     sender.sendMessage(locale.component("command.common.confirm-required"));
@@ -1524,7 +1541,7 @@ public final class FtaGraphCommand {
                   RailGraphService service = plugin.getRailGraphService();
 
                   List<RailEdgeOverrideRecord> updates = new ArrayList<>();
-                  for (RailEdge edge : path.edges()) {
+                  for (RailEdge edge : AutoBlockSpans.foldPath(graph, path.edges())) {
                     if (edge == null) {
                       continue;
                     }
@@ -1678,7 +1695,7 @@ public final class FtaGraphCommand {
                                 "to",
                                 to.value(),
                                 "edges",
-                                String.valueOf(path.edges().size()),
+                                String.valueOf(AutoBlockSpans.foldPath(graph, path.edges()).size()),
                                 "speed",
                                 speed.formatWithAllUnits(),
                                 "ttl",
@@ -1696,7 +1713,7 @@ public final class FtaGraphCommand {
 
                   Instant until = now.plus(ttl);
                   List<RailEdgeOverrideRecord> updates = new ArrayList<>();
-                  for (RailEdge edge : path.edges()) {
+                  for (RailEdge edge : AutoBlockSpans.foldPath(graph, path.edges())) {
                     if (edge == null) {
                       continue;
                     }
@@ -2272,7 +2289,7 @@ public final class FtaGraphCommand {
                                 "to",
                                 to.value(),
                                 "edges",
-                                String.valueOf(path.edges().size()),
+                                String.valueOf(AutoBlockSpans.foldPath(graph, path.edges()).size()),
                                 "speed",
                                 speed.formatWithAllUnits(),
                                 "ttl",
@@ -2290,7 +2307,7 @@ public final class FtaGraphCommand {
 
                   Instant until = now.plus(ttl);
                   List<RailEdgeOverrideRecord> updates = new ArrayList<>();
-                  for (RailEdge edge : path.edges()) {
+                  for (RailEdge edge : AutoBlockSpans.foldPath(graph, path.edges())) {
                     if (edge == null) {
                       continue;
                     }
@@ -2826,7 +2843,8 @@ public final class FtaGraphCommand {
                                 "to",
                                 to.value(),
                                 "edges",
-                                String.valueOf(path.edges().size()))));
+                                String.valueOf(
+                                    AutoBlockSpans.foldPath(graph, path.edges()).size()))));
                     sender.sendMessage(locale.component("command.common.confirm-required"));
                     return;
                   }
@@ -2840,7 +2858,7 @@ public final class FtaGraphCommand {
 
                   Instant now = Instant.now();
                   List<RailEdgeOverrideRecord> updates = new ArrayList<>();
-                  for (RailEdge edge : path.edges()) {
+                  for (RailEdge edge : AutoBlockSpans.foldPath(graph, path.edges())) {
                     if (edge == null) {
                       continue;
                     }
@@ -2985,7 +3003,7 @@ public final class FtaGraphCommand {
                                 "to",
                                 to.value(),
                                 "edges",
-                                String.valueOf(path.edges().size()),
+                                String.valueOf(AutoBlockSpans.foldPath(graph, path.edges()).size()),
                                 "ttl",
                                 formatDuration(ttl))));
                     sender.sendMessage(locale.component("command.common.confirm-required"));
@@ -3002,7 +3020,7 @@ public final class FtaGraphCommand {
                   Instant now = Instant.now();
                   Instant until = now.plus(ttl);
                   List<RailEdgeOverrideRecord> updates = new ArrayList<>();
-                  for (RailEdge edge : path.edges()) {
+                  for (RailEdge edge : AutoBlockSpans.foldPath(graph, path.edges())) {
                     if (edge == null) {
                       continue;
                     }
@@ -3524,7 +3542,8 @@ public final class FtaGraphCommand {
                   RailGraphPath path = pathOpt.get();
 
                   int page = ctx.optional("page").map(Integer.class::cast).orElse(1);
-                  ListPage<RailEdge> pageResult = paginate(path.edges(), page, 10);
+                  ListPage<RailEdge> pageResult =
+                      paginate(AutoBlockSpans.foldPath(graph, path.edges()), page, 10);
 
                   double defaultSpeed = defaultSpeedBlocksPerSecond();
                   RailTravelTimeModel timeModel =
@@ -3542,7 +3561,7 @@ public final class FtaGraphCommand {
                               "to",
                               to.value(),
                               "hops",
-                              String.valueOf(path.edges().size()),
+                              String.valueOf(AutoBlockSpans.foldPath(graph, path.edges()).size()),
                               "distance_blocks",
                               String.valueOf(path.totalLengthBlocks()),
                               "eta",
@@ -5016,7 +5035,7 @@ public final class FtaGraphCommand {
     return RailControlParsers.parseTtl(raw);
   }
 
-  /** 判断图中是否存在某条“直接区间边”。 */
+  /** 两节点之间有直连区间，或由自动闭塞点串起来的有名区间（运维按两端有名节点操作）。 */
   private static boolean graphHasEdge(RailGraph graph, EdgeId edgeId) {
     Objects.requireNonNull(graph, "graph");
     Objects.requireNonNull(edgeId, "edgeId");
@@ -5025,7 +5044,7 @@ public final class FtaGraphCommand {
         return true;
       }
     }
-    return false;
+    return AutoBlockSpans.byNamedEdge(graph).containsKey(EdgeId.undirected(edgeId.a(), edgeId.b()));
   }
 
   private static RailEdge findEdgeOrNull(RailGraph graph, EdgeId edgeId) {
@@ -5052,7 +5071,8 @@ public final class FtaGraphCommand {
         return edge;
       }
     }
-    return null;
+    // 中间串着自动闭塞点时，按两端有名节点合成一条区间给运维看。
+    return AutoBlockSpans.spanEdge(graph, normalized).orElse(null);
   }
 
   /**
@@ -6503,7 +6523,8 @@ public final class FtaGraphCommand {
       List<RailNodeRecord> loaded,
       List<RailNodeRecord> stale) {
     UUID worldId = world.getUID();
-    List<RailNodeRecord> nodes = withoutNodes(loaded, stale);
+    // 自动闭塞点由本轮探索重新生成，旧的不参与探索；合并时按有名区间整段替换或保留。
+    List<RailNodeRecord> nodes = signNodes(withoutNodes(loaded, stale));
     if (nodes.isEmpty()) {
       sender.sendMessage(locale.component("command.graph.build.no-nodes"));
       return Optional.empty();
@@ -6548,7 +6569,9 @@ public final class FtaGraphCommand {
             switcherNodeIds,
             EdgeExploreMode.NODE_TO_NODE_MAX_DISTANCE,
             plugin.getLoggerManager()::debug,
-            plugin.getLogger()::warning);
+            plugin.getLogger()::warning,
+            graphSettings.autoBlock(),
+            new TrainCartsAutoBlockTrackProbe(access));
     anchorsByNode.forEach(explorer::addNode);
 
     long startNanos = System.nanoTime();
@@ -6600,7 +6623,7 @@ public final class FtaGraphCommand {
       LocaleManager locale,
       RailGraphBuildTask task) {
     UUID worldId = world.getUID();
-    List<RailNodeRecord> nodes = withoutNodes(loaded, stale);
+    List<RailNodeRecord> nodes = signNodes(withoutNodes(loaded, stale));
     Map<EdgeId, ExploredRailEdge> explored = explorer.getExploredEdges();
     RailGraphService service = plugin.getRailGraphService();
     new GraphSwitch<Optional<RailGraph>, RefreshPlan>(world, task, sender, locale, "调度图快速刷新收尾") {
@@ -6682,7 +6705,7 @@ public final class FtaGraphCommand {
       sender.sendMessage(locale.component("command.graph.refresh.nodes-changed"));
       return;
     }
-    List<RailNodeRecord> nodes = withoutNodes(loaded, stale);
+    List<RailNodeRecord> nodes = signNodes(withoutNodes(loaded, stale));
     RailGraph built =
         fresh != null
             ? fresh
@@ -6876,6 +6899,11 @@ public final class FtaGraphCommand {
       return;
     }
     job.start();
+  }
+
+  /** 去掉自动闭塞点，只留牌子节点（含道岔、传送门）。 */
+  private static List<RailNodeRecord> signNodes(List<RailNodeRecord> nodes) {
+    return nodes.stream().filter(node -> node.nodeType() != NodeType.AUTO_BLOCK).toList();
   }
 
   private static List<RailNodeRecord> withoutNodes(

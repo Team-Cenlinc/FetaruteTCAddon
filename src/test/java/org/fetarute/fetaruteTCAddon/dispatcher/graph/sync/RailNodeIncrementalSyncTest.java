@@ -109,7 +109,8 @@ final class RailNodeIncrementalSyncTest {
 
     sync.upsert(block, definition);
 
-    verify(nodeRepo).deleteByPosition(worldId, 1, 64, 2);
+    // 同一位置原本没有节点：不删任何行，直接写入。
+    verify(nodeRepo, never()).delete(any(), any());
     ArgumentCaptor<RailNodeRecord> recordCaptor = ArgumentCaptor.forClass(RailNodeRecord.class);
     verify(nodeRepo).upsert(recordCaptor.capture());
     assertEquals(definition.nodeId(), recordCaptor.getValue().nodeId());
@@ -121,6 +122,68 @@ final class RailNodeIncrementalSyncTest {
     assertEquals("deadbeef", stale.snapshotSignature());
     assertEquals(currentSignature, stale.currentSignature());
     verify(railGraphService, never()).reloadFromStorage(any(), any(), any(), any());
+  }
+
+  @Test
+  void upsertKeepsAutoBlockRowAtSamePositionAndReplacesSignRowById() {
+    UUID worldId = UUID.randomUUID();
+    World world = mock(World.class);
+    when(world.getUID()).thenReturn(worldId);
+
+    Block block = mockBlock(world, 1, 64, 2);
+    SignNodeDefinition definition =
+        new SignNodeDefinition(
+            NodeId.of("SURN:PTK:GPT:1:01"),
+            NodeType.WAYPOINT,
+            Optional.of("SURN:PTK:GPT:1:01"),
+            Optional.empty());
+    // 自动闭塞点的锚点方块与新牌子所在的轨道方块重合，另有一块旧牌子被顶掉。
+    RailNodeRecord autoBlock =
+        new RailNodeRecord(
+            worldId,
+            NodeId.of("AUTO:world:1:64:2"),
+            NodeType.AUTO_BLOCK,
+            1,
+            64,
+            2,
+            Optional.empty(),
+            Optional.empty());
+    RailNodeRecord oldSign =
+        new RailNodeRecord(
+            worldId,
+            NodeId.of("SURN:PTK:GPT:1:00"),
+            NodeType.WAYPOINT,
+            1,
+            64,
+            2,
+            Optional.of("SURN:PTK:GPT:1:00"),
+            Optional.empty());
+
+    RailNodeRepository nodeRepo = mock(RailNodeRepository.class);
+    when(nodeRepo.listByPosition(worldId, 1, 64, 2)).thenReturn(List.of(autoBlock, oldSign));
+    when(nodeRepo.listByWorld(worldId)).thenReturn(List.of(autoBlock));
+
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    when(snapshotRepo.findByWorld(worldId)).thenReturn(Optional.empty());
+
+    StorageProvider provider = mock(StorageProvider.class);
+    when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
+    when(provider.transactionManager()).thenReturn(directTransactionManager());
+
+    StorageManager storageManager = mock(StorageManager.class);
+    when(storageManager.isReady()).thenReturn(true);
+    when(storageManager.provider()).thenReturn(Optional.of(provider));
+
+    RailNodeIncrementalSync sync =
+        new RailNodeIncrementalSync(storageManager, mock(RailGraphService.class), null);
+
+    sync.upsert(block, definition);
+
+    verify(nodeRepo).delete(worldId, oldSign.nodeId());
+    verify(nodeRepo, never()).delete(worldId, autoBlock.nodeId());
+    verify(nodeRepo, never()).deleteByPosition(any(), anyInt(), anyInt(), anyInt());
+    verify(nodeRepo).upsert(any(RailNodeRecord.class));
   }
 
   @Test
@@ -180,7 +243,7 @@ final class RailNodeIncrementalSyncTest {
 
     sync.upsert(block, definition);
 
-    verify(nodeRepo).deleteByPosition(worldId, 1, 64, 2);
+    verify(nodeRepo, never()).delete(any(), any());
     verify(nodeRepo).upsert(any(RailNodeRecord.class));
     verify(railGraphService).reloadFromStorage(eq(provider), eq(world), any(), any());
     verify(railGraphService, never()).markStale(any(), any());

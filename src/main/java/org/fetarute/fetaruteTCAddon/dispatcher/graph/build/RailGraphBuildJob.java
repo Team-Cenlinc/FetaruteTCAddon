@@ -22,7 +22,10 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdgeValidator;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSettings;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplitter;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlockAccess;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
@@ -57,6 +60,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
   private final BuildMode mode;
   private final int signAnchorSearchRadius;
   private final int switcherAnchorSearchRadius;
+  private final AutoBlockSettings autoBlockSettings;
   private final Set<RailBlockPos> seedRails;
   private final Optional<RailGraphBuildContinuation> continuation;
   private final ChunkLoadOptions chunkLoadOptions;
@@ -81,6 +85,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
    * @param seedRails HERE 模式的起始轨道锚点集合（优先来自 TCC 编辑器选中位置，其次来自牌子/脚下轨道）
    * @param tickBudgetMs 每 tick 可消耗的时间预算（毫秒）；越小越不易卡服但构建更慢
    * @param chunkLoadOptions 是否启用沿轨道异步加载区块（HERE 模式默认开启）
+   * @param autoBlockSettings 长 TCC 区间的自动闭塞点
    */
   public RailGraphBuildJob(
       JavaPlugin plugin,
@@ -91,6 +96,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       ChunkLoadOptions chunkLoadOptions,
       int signAnchorSearchRadius,
       int switcherAnchorSearchRadius,
+      AutoBlockSettings autoBlockSettings,
       Consumer<RailGraphBuildOutcome> onFinish,
       Consumer<Throwable> onFailure,
       Consumer<String> debugLogger) {
@@ -102,6 +108,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
     }
     this.signAnchorSearchRadius = signAnchorSearchRadius;
     this.switcherAnchorSearchRadius = switcherAnchorSearchRadius;
+    this.autoBlockSettings = Objects.requireNonNull(autoBlockSettings, "autoBlockSettings");
     this.seedRails = seedRails != null ? Set.copyOf(seedRails) : Set.of();
     this.continuation = Optional.empty();
     this.chunkLoadOptions =
@@ -123,6 +130,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
    * @param continuation 续跑状态快照
    * @param tickBudgetMs 每 tick 可消耗的时间预算（毫秒）
    * @param chunkLoadOptions 本次续跑允许加载的 chunk 配额
+   * @param autoBlockSettings 长 TCC 区间的自动闭塞点
    */
   public RailGraphBuildJob(
       JavaPlugin plugin,
@@ -132,6 +140,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       ChunkLoadOptions chunkLoadOptions,
       int signAnchorSearchRadius,
       int switcherAnchorSearchRadius,
+      AutoBlockSettings autoBlockSettings,
       Consumer<RailGraphBuildOutcome> onFinish,
       Consumer<Throwable> onFailure,
       Consumer<String> debugLogger) {
@@ -143,6 +152,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
     }
     this.signAnchorSearchRadius = signAnchorSearchRadius;
     this.switcherAnchorSearchRadius = switcherAnchorSearchRadius;
+    this.autoBlockSettings = Objects.requireNonNull(autoBlockSettings, "autoBlockSettings");
     this.seedRails = Set.of();
     this.continuation = Optional.ofNullable(continuation);
     this.chunkLoadOptions =
@@ -289,12 +299,14 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       Map<EdgeId, ExploredRailEdge> publishedEdges =
           applyBuildCompletion(exploredEdges, completion, allNodeAnchorsResolved);
       RailGraph graph = buildGraph(world.getUID(), currentFinalNodes, publishedEdges);
+      List<RailNodeRecord> resultNodes =
+          withAutoBlockNodes(world.getUID(), currentFinalNodes, graph);
       Instant builtAt = Instant.now();
-      String signature = RailGraphSignature.signatureForNodes(currentFinalNodes);
+      String signature = RailGraphSignature.signatureForNodes(resultNodes);
       cancel();
       RailGraphBuildResult result =
           new RailGraphBuildResult(
-              graph, builtAt, signature, currentFinalNodes, List.of(), currentDuplicateNodeIds);
+              graph, builtAt, signature, resultNodes, List.of(), currentDuplicateNodeIds);
       Optional<RailGraphBuildContinuation> nextContinuation = Optional.empty();
       if (mode == BuildMode.HERE && connectedDiscovery != null && connectedDiscovery.isPaused()) {
         nextContinuation =
@@ -508,13 +520,14 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       anchorsByNode.put(node.nodeId(), anchors);
     }
 
-    initNodeToNodeExplorer(nodes, anchorsByNode, missingAnchors);
+    initNodeToNodeExplorer(nodes, anchorsByNode, missingAnchors, currentAccess);
   }
 
   private void initNodeToNodeExplorer(
       List<RailNodeRecord> nodes,
       Map<NodeId, Set<RailBlockPos>> anchorsByNode,
-      int missingAnchors) {
+      int missingAnchors,
+      TrainCartsRailBlockAccess currentAccess) {
     Set<NodeId> switcherNodes = new HashSet<>();
     for (RailNodeRecord node : nodes) {
       if (node == null) {
@@ -540,7 +553,9 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
             switcherNodes,
             EdgeExploreMode.NODE_TO_NODE_MAX_DISTANCE,
             debugLogger,
-            plugin.getLogger()::warning);
+            plugin.getLogger()::warning,
+            autoBlockSettings,
+            new TrainCartsAutoBlockTrackProbe(currentAccess));
 
     // 添加所有节点作为探索起点
     for (Map.Entry<NodeId, Set<RailBlockPos>> entry : anchorsByNode.entrySet()) {
@@ -612,7 +627,11 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
     }
   }
 
-  /** 由节点记录与探索到的区间组装图：过滤跨股道直连边，按足迹建联锁状态。 */
+  /**
+   * 由节点记录与探索到的区间组装图：过滤跨股道直连边，执行自动闭塞切分，按足迹建联锁状态。
+   *
+   * <p>切分放在过滤之后：过滤看的是区间两端牌子节点的股道，先切的话子区间一端变成匿名闭塞点，跨股道的错误区间就漏过去了。
+   */
   public static RailGraph buildGraph(
       java.util.UUID worldId,
       List<RailNodeRecord> nodeRecords,
@@ -634,8 +653,23 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
     }
 
     // 过滤跨轨道直连边（同一区间的不同轨道应通过 switcher 连接）
-    Map<EdgeId, ExploredRailEdge> filteredEdges =
-        RailEdgeValidator.filterCrossTrackExploredEdges(exploredEdges, nodesById);
+    AutoBlockSplitter.Result split =
+        AutoBlockSplitter.apply(
+            RailEdgeValidator.filterCrossTrackExploredEdges(exploredEdges, nodesById),
+            nodesById.keySet());
+    split
+        .autoNodes()
+        .forEach(
+            (nodeId, anchor) ->
+                nodesById.put(
+                    nodeId,
+                    new SignRailNode(
+                        nodeId,
+                        NodeType.AUTO_BLOCK,
+                        new Vector(anchor.x(), anchor.y(), anchor.z()),
+                        Optional.empty(),
+                        Optional.empty())));
+    Map<EdgeId, ExploredRailEdge> filteredEdges = split.edges();
 
     Map<EdgeId, RailEdge> edgesById = new HashMap<>();
     for (Map.Entry<EdgeId, ExploredRailEdge> entry : filteredEdges.entrySet()) {
@@ -668,6 +702,33 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
   }
 
   /**
+   * 牌子节点加上组图时生成的自动闭塞点，作为本次结果的节点表（写库与签名都用它）。
+   *
+   * <p>续跑状态只保存牌子节点：闭塞点由每次探索重新生成。
+   */
+  public static List<RailNodeRecord> withAutoBlockNodes(
+      java.util.UUID worldId, List<RailNodeRecord> signNodes, RailGraph graph) {
+    List<RailNodeRecord> records = new ArrayList<>(signNodes);
+    for (RailNode node : graph.nodes()) {
+      if (node.type() != NodeType.AUTO_BLOCK) {
+        continue;
+      }
+      Vector position = node.worldPosition();
+      records.add(
+          new RailNodeRecord(
+              worldId,
+              node.id(),
+              NodeType.AUTO_BLOCK,
+              position.getBlockX(),
+              position.getBlockY(),
+              position.getBlockZ(),
+              Optional.empty(),
+              Optional.empty()));
+    }
+    return List.copyOf(records);
+  }
+
+  /**
    * 把世界发现阶段的完整性约束应用到每条已捕获足迹。
    *
    * <p>即使局部 edge walker 已经自然耗尽，未加载区块、加载失败或达到续跑配额都表示世界级探索尚不完整；此时保留已捕获坐标用于诊断，但不得发布 {@code
@@ -694,8 +755,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
           RailEdgeFootprint footprint = edge.footprint();
           incomplete.put(
               edgeId,
-              new ExploredRailEdge(
-                  edge.lengthBlocks(),
+              edge.withFootprint(
                   new RailEdgeFootprint(footprint.formatVersion(), false, footprint.cells())));
         });
     return Map.copyOf(incomplete);

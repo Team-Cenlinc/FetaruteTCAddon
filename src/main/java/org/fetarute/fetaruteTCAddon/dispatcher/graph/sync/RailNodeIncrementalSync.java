@@ -23,6 +23,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailGraphSnapshotRe
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeStorageSynchronizer;
 import org.fetarute.fetaruteTCAddon.storage.StorageManager;
@@ -138,11 +139,17 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
                             () -> {
                               List<GraphStaleListener.NodeChange> changes = new ArrayList<>();
                               boolean unchanged = false;
+                              List<RailNodeRecord> replaced = new ArrayList<>();
                               for (RailNodeRecord existing :
                                   provider
                                       .railNodes()
                                       .listByPosition(
                                           worldId, record.x(), record.y(), record.z())) {
+                                if (existing.nodeType() == NodeType.AUTO_BLOCK) {
+                                  // 自动闭塞点的坐标是锚点方块，可能正好与 TCC 节点的轨道方块重合；它不是这块牌子顶掉的，留给重建处理。
+                                  continue;
+                                }
+                                replaced.add(existing);
                                 if (existing.nodeId().equals(record.nodeId())) {
                                   // 同一节点只改了开门方向不算图的变化：照常写库，内存里的节点等下次建图或刷新时换上
                                   unchanged = true;
@@ -154,9 +161,9 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
                               changes.add(
                                   new GraphStaleListener.NodeChange(
                                       definition, record.x(), record.y(), record.z(), false));
-                              provider
-                                  .railNodes()
-                                  .deleteByPosition(worldId, record.x(), record.y(), record.z());
+                              for (RailNodeRecord existing : replaced) {
+                                provider.railNodes().delete(worldId, existing.nodeId());
+                              }
                               provider.railNodes().upsert(record);
                               return new Written(!unchanged || changes.size() > 1, changes);
                             });

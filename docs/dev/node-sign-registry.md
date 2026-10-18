@@ -7,6 +7,10 @@
 - 目标：把“节点牌子”稳定抽象为 `Node`，供调度层与 `/fta graph` 建图/诊断使用。
 - 边界：这里只同步节点（`rail_nodes`）。区间距离/边（`rail_edges`）仍需要运维执行 `/fta graph build` 刷新。
 
+## 保留前缀 AUTO
+
+`AUTO:` 开头的节点 ID 由建图自动生成（自动闭塞点，见 `docs/dev/graph-build.md`「自动闭塞点」）。牌子解析会拒绝这个前缀，运营商代码不能取 `AUTO`。
+
 ## 建牌（注册）
 
 当你放置/编辑一个符合 TrainCarts 牌子格式的节点牌子时（`[train]`/`[cart]` + `waypoint/autostation/depot` + `nodeId`）：

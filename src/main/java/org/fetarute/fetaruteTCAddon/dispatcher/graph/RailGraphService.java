@@ -17,6 +17,7 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.bukkit.World;
 import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphSignature;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
@@ -58,6 +59,14 @@ public final class RailGraphService {
    * <p>改覆盖与建快照都在 {@link #edgeOverrideLock} 里做，建好的快照不会漏掉一次修改；读已有快照不加锁。
    */
   private final ConcurrentMap<UUID, Map<EdgeId, RailEdgeOverrideRecord>> edgeOverrideSnapshots =
+      new ConcurrentHashMap<>();
+
+  /**
+   * 生效图里自动闭塞点串成的有名区间：有名区间 ID → 依次经过的子区间。
+   *
+   * <p>运维覆盖写在有名区间上（A–B），{@link #edgeOverrides(UUID)} 按它把同一条覆盖套到每个子区间；随图激活更新，与覆盖快照同锁。
+   */
+  private final ConcurrentMap<UUID, Map<EdgeId, List<EdgeId>>> autoBlockSubEdges =
       new ConcurrentHashMap<>();
 
   private final Object edgeOverrideLock = new Object();
@@ -246,6 +255,13 @@ public final class RailGraphService {
     RailInterlockingState nextState = interlockingState(graph);
     RailGraphComponentIndex nextComponentIndex = componentIndexOf(graph);
     long previousVersion = snapshotVersion.get();
+    Map<EdgeId, List<EdgeId>> subEdges = new HashMap<>();
+    AutoBlockSpans.byNamedEdge(graph)
+        .forEach((namedEdge, span) -> subEdges.put(namedEdge, span.subEdges()));
+    synchronized (edgeOverrideLock) {
+      autoBlockSubEdges.put(worldId, Map.copyOf(subEdges));
+      edgeOverrideSnapshots.remove(worldId);
+    }
     snapshots.put(worldId, new RailGraphSnapshot(graph, builtAt));
     long version = snapshotVersion.incrementAndGet();
     componentIndexes.put(worldId, nextComponentIndex);
@@ -757,7 +773,11 @@ public final class RailGraphService {
     return Map.copyOf(componentCautions.getOrDefault(worldId, new ConcurrentHashMap<>()));
   }
 
-  /** 返回指定世界的边运维覆盖快照（只读）。 */
+  /**
+   * 返回指定世界的边运维覆盖快照（只读），供运行时按区间查覆盖。
+   *
+   * <p>写在有名区间（两端有名节点、中间串着自动闭塞点）上的覆盖，会以同一条记录同时挂在各子区间上；记录本身的 {@code edgeId} 仍是有名区间。列出、清理覆盖请用存储里的原始记录。
+   */
   public Map<EdgeId, RailEdgeOverrideRecord> edgeOverrides(UUID worldId) {
     Objects.requireNonNull(worldId, "worldId");
     Map<EdgeId, RailEdgeOverrideRecord> cached = edgeOverrideSnapshots.get(worldId);
@@ -765,9 +785,26 @@ public final class RailGraphService {
       return cached;
     }
     synchronized (edgeOverrideLock) {
-      return edgeOverrideSnapshots.computeIfAbsent(
-          worldId, id -> Map.copyOf(edgeOverrides.getOrDefault(id, new ConcurrentHashMap<>())));
+      return edgeOverrideSnapshots.computeIfAbsent(worldId, this::expandedEdgeOverrides);
     }
+  }
+
+  /** 原始覆盖加上有名区间覆盖在各子区间上的副本；同一子区间若自己也有覆盖，以它自己的为准。 */
+  private Map<EdgeId, RailEdgeOverrideRecord> expandedEdgeOverrides(UUID worldId) {
+    Map<EdgeId, RailEdgeOverrideRecord> raw =
+        edgeOverrides.getOrDefault(worldId, new ConcurrentHashMap<>());
+    Map<EdgeId, List<EdgeId>> spans = autoBlockSubEdges.getOrDefault(worldId, Map.of());
+    if (spans.isEmpty()) {
+      return Map.copyOf(raw);
+    }
+    Map<EdgeId, RailEdgeOverrideRecord> expanded = new HashMap<>();
+    raw.forEach(
+        (edgeId, record) ->
+            spans
+                .getOrDefault(edgeId, List.of())
+                .forEach(subEdge -> expanded.put(subEdge, record)));
+    expanded.putAll(raw);
+    return Map.copyOf(expanded);
   }
 
   /** 查询某条边的运维覆盖。 */
@@ -866,8 +903,7 @@ public final class RailGraphService {
       return base * slowdown;
     }
     EdgeId normalized = EdgeId.undirected(edgeId.a(), edgeId.b());
-    RailEdgeOverrideRecord override =
-        edgeOverrides.getOrDefault(worldId, new ConcurrentHashMap<>()).get(normalized);
+    RailEdgeOverrideRecord override = edgeOverrides(worldId).get(normalized);
     double effective = base;
     if (override != null && override.speedLimitBlocksPerSecond().isPresent()) {
       effective = override.speedLimitBlocksPerSecond().getAsDouble() * factor;
