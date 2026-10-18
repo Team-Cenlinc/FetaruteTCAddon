@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -54,21 +55,70 @@ public final class AutoBlockCrossingDetector implements Runnable {
   /** 上一 tick 各列车的车头；编组按对象身份区分（编组本身是车厢列表，equals 随车厢变化），每 tick 换一份。 */
   private Map<MinecartGroup, HeadSample> previousHeads = new IdentityHashMap<>();
 
-  public AutoBlockCrossingDetector(RailGraphService railGraphService) {
+  /** 同一类异常的告警间隔：每 tick 都会跑，出错时不刷屏。 */
+  static final long FAILURE_LOG_INTERVAL_MILLIS = 60_000L;
+
+  private final Consumer<String> warnLogger;
+  private long lastFailureLogMillis = Long.MIN_VALUE;
+
+  /** 与当前 TrainCarts 版本不兼容（链接错误）后停用：每 tick 都会再错一次，没有重试的意义。 */
+  private boolean disabled;
+
+  /**
+   * @param warnLogger 出错时的告警出口（按 {@link #FAILURE_LOG_INTERVAL_MILLIS} 限频）
+   */
+  public AutoBlockCrossingDetector(RailGraphService railGraphService, Consumer<String> warnLogger) {
     this.railGraphService = Objects.requireNonNull(railGraphService, "railGraphService");
+    this.warnLogger = warnLogger != null ? warnLogger : message -> {};
   }
 
+  /**
+   * 每 tick 的检查；单列车出错只跳过这一列，整体出错跳过这一 tick，与 TrainCarts 版本不兼容时停用。
+   *
+   * <p>漏判一次只会让"最后经过的节点"晚一点更新（偏保守），不能让异常每 tick 抛进调度器刷屏或打断别的列车。停用后列车越过闭塞点不再推进进度、
+   * 占用要到下一个有名节点才释放，同样偏保守。
+   */
   @Override
   public void run() {
-    if (!refreshIndexes()) {
-      previousHeads = new IdentityHashMap<>();
+    if (disabled) {
       return;
     }
-    Map<MinecartGroup, HeadSample> heads = new IdentityHashMap<>();
-    for (MinecartGroup group : MinecartGroupStore.getGroups()) {
-      observe(group, heads);
+    try {
+      if (!refreshIndexes()) {
+        previousHeads = new IdentityHashMap<>();
+        return;
+      }
+      Map<MinecartGroup, HeadSample> heads = new IdentityHashMap<>();
+      for (MinecartGroup group : MinecartGroupStore.getGroups()) {
+        try {
+          observe(group, heads);
+        } catch (RuntimeException ex) {
+          reportFailure("train", ex);
+        }
+      }
+      previousHeads = heads;
+    } catch (RuntimeException ex) {
+      reportFailure("tick", ex);
+    } catch (LinkageError error) {
+      disabled = true;
+      previousHeads = new IdentityHashMap<>();
+      warnLogger.accept("自动闭塞点越过检测与当前 TrainCarts 版本不兼容，已停用（列车越过闭塞点不再推进进度，占用到下一个有名节点才释放）: " + error);
     }
-    previousHeads = heads;
+  }
+
+  /** 是否已因与 TrainCarts 版本不兼容而停用。 */
+  boolean isDisabled() {
+    return disabled;
+  }
+
+  private void reportFailure(String scope, RuntimeException ex) {
+    long now = System.currentTimeMillis();
+    if (lastFailureLogMillis != Long.MIN_VALUE
+        && now - lastFailureLogMillis < FAILURE_LOG_INTERVAL_MILLIS) {
+      return;
+    }
+    lastFailureLogMillis = now;
+    warnLogger.accept("自动闭塞点越过检测出错（" + scope + "，已跳过）: " + ex);
   }
 
   /**

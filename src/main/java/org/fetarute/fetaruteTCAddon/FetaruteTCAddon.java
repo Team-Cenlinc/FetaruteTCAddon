@@ -93,6 +93,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPresenceTracker;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopObserverHub;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopCurveAction;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.autoblock.AutoBlockCrossingDetector;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpawnMotionTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
@@ -181,6 +182,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private RoutePathPrewarmer routePathPrewarmer;
   private GraphStaleNotifier graphStaleNotifier;
   private SignNodeStorageSynchronizer signNodeStorageSync = SignNodeStorageSynchronizer.noop();
+
+  /** 节点表增量同步；TCC 改轨也经它封锁区间、标记失效。 */
+  private RailNodeIncrementalSync railNodeSync;
+
   private final PortalLinkRegistry portalLinks = new PortalLinkRegistry();
   private WaypointSignAction waypointSignAction;
   private AutoStationSignAction autoStationSignAction;
@@ -988,6 +993,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
     return signNodeStorageSync;
   }
 
+  /** 节点牌子增量同步与图失效标记；牌子动作未注册（插件未完成初始化）时为空。 */
+  public Optional<RailNodeIncrementalSync> getRailNodeSync() {
+    return Optional.ofNullable(railNodeSync);
+  }
+
   /** 返回调度图失效告警器（若未初始化则为 null）。 */
   public GraphStaleNotifier getGraphStaleNotifier() {
     return graphStaleNotifier;
@@ -1200,7 +1210,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     this.graphStaleNotifier =
         GraphStaleNotifier.forPlugin(this, railGraphService, localeManager, loggerManager);
     getServer().getPluginManager().registerEvents(graphStaleNotifier, this);
-    SignNodeStorageSynchronizer storageSync =
+    RailNodeIncrementalSync storageSync =
         new RailNodeIncrementalSync(
             storageManager,
             railGraphService,
@@ -1209,6 +1219,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
             this::findRouteNodeUsage,
             task -> getServer().getScheduler().runTask(this, task));
     this.signNodeStorageSync = storageSync;
+    this.railNodeSync = storageSync;
     this.waypointSignAction =
         new WaypointSignAction(signNodeRegistry, loggerManager::debug, localeManager, storageSync);
     this.autoStationSignAction =
@@ -1591,13 +1602,16 @@ public final class FetaruteTCAddon extends JavaPlugin {
       autoBlockCrossingTask.cancel();
     }
     org.bukkit.plugin.Plugin coasters = getServer().getPluginManager().getPlugin("TCCoasters");
-    if (coasters != null && coasters.isEnabled()) {
+    if (coasters != null && coasters.isEnabled() && railNodeSync != null) {
       // 监听器直接引用 TCC 的事件类，只在 TCC 已启用时加载。
       getServer()
           .getPluginManager()
           .registerEvents(
               new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditListener(
-                  railGraphService, localeManager, loggerManager::debug),
+                  railGraphService,
+                  railNodeSync::markTrackEdited,
+                  localeManager,
+                  loggerManager::debug),
               this);
     }
     // 自动闭塞点没有牌子，车头越过要逐 tick 判；图里没有闭塞点时每 tick 只比较一下各世界的图。
@@ -1605,15 +1619,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
         getServer()
             .getScheduler()
             .runTaskTimer(
-                this,
-                new org.fetarute
-                    .fetaruteTCAddon
-                    .dispatcher
-                    .runtime
-                    .autoblock
-                    .AutoBlockCrossingDetector(railGraphService),
-                1L,
-                1L);
+                this, new AutoBlockCrossingDetector(railGraphService, loggerManager::warn), 1L, 1L);
     initCouplerService();
     initEtaService();
     if (etaService != null) {

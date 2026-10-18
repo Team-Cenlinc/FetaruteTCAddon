@@ -129,7 +129,7 @@ final class FtaGraphCommandApplyBuildSuccessTest {
             List.of());
     assertThrows(
         IllegalStateException.class,
-        () -> command.activatePersistedGraph(sender, world, result, locale));
+        () -> command.activatePersistedGraph(sender, world, result, Optional.empty(), locale));
     assertSame(old, service.getSnapshot(world).orElseThrow().graph());
     org.mockito.Mockito.verify(nodeRepo, org.mockito.Mockito.never()).replaceWorld(any(), any());
     var store =

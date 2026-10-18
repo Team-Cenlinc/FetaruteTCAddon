@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.sync;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,6 +20,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.RailGraphSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.RailGraphStaleState;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphSignature;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailGraphSnapshotRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
@@ -228,6 +230,91 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
   }
 
   /**
+   * TCC 改轨触及调度图：封锁受影响的区间，并把该世界的图标为失效（继续使用旧图）。
+   *
+   * <p>TCC 的轨道改动不经过节点牌子，节点签名不会变，现有的签名比对发现不了；改动处的区间长度、足迹与自动闭塞点从此与现场不符，
+   * 在重建前不能再为它们授权。生效图能按方块定位区间时只封锁受影响的区间，其余照常；定位不了（旧版图没有方块索引）时按在用处理，旧图移出内存。
+   *
+   * <p>失效同时写进库里的快照记录，重启后从库载入时判为失效，直到重建；内存里的封锁不跨重启。
+   *
+   * @param cells 改动涉及的足迹方块
+   * @param located 调用方是否已按生效图的方块索引确认改动落在区间上；为 false 表示判不了
+   */
+  public void markTrackEdited(World world, Collection<RailFootprintCell> cells, boolean located) {
+    Objects.requireNonNull(world, "world");
+    Objects.requireNonNull(cells, "cells");
+    Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
+    Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
+    if (snapshot.isEmpty() && existing.isEmpty()) {
+      return;
+    }
+    if (located) {
+      railGraphService.markTrackEdited(world.getUID(), cells);
+    }
+    int blocked = railGraphService.trackEditBlockedOperatorEdges(world.getUID()).size();
+    persistUnsyncedOnce(world, existing);
+    GraphStaleListener.Level before = level(world);
+    boolean retain = located && before != GraphStaleListener.Level.EVICTED && snapshot.isPresent();
+    railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, retain));
+    GraphStaleListener.Level after = level(world);
+    notifyListener(() -> staleListener.onTrackEdited(world, blocked, before, after));
+  }
+
+  /**
+   * 激活新图之后：仍有 TCC 改轨封锁时，重新把图标为失效（继续使用）并写进库。
+   *
+   * <p>激活会撤掉失效状态、按新图重写库里的快照签名；若本次没有重新走到改动处，封锁只剩在内存里，重启后就会按旧几何放行。这里把失效标记补回去， 重启后照样判为失效，直到改动处被重建。
+   *
+   * @return 仍因改轨封锁的区间数（运维视角）
+   */
+  public int reassertTrackEdits(World world) {
+    Objects.requireNonNull(world, "world");
+    int blocked = railGraphService.trackEditBlockedOperatorEdges(world.getUID()).size();
+    Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
+    if (blocked == 0 || snapshot.isEmpty()) {
+      return blocked;
+    }
+    Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
+    persistUnsyncedOnce(world, existing);
+    railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, true));
+    return blocked;
+  }
+
+  /**
+   * 把库里的快照标为未同步，同一段失效期内只写一次。
+   *
+   * <p>TCC 拖动节点会连续触发很多次：失效标记写进库一次就够。重建会撤掉失效状态，之后再标要重新写。写不进去时记下，下次签名比对时补写。
+   *
+   * @param existing 标记前的失效状态
+   */
+  private void persistUnsyncedOnce(World world, Optional<RailGraphStaleState> existing) {
+    UUID worldId = world.getUID();
+    boolean alreadyPersisted =
+        existing.isPresent()
+            && unsyncedWorlds.contains(worldId)
+            && !unpersistedWorlds.contains(worldId);
+    if (!alreadyPersisted) {
+      provider().ifPresent(provider -> persistUnsyncedOrRemember(provider, worldId));
+    }
+    unsyncedWorlds.add(worldId);
+  }
+
+  /** 把库里的快照标为未同步；写不进去时记下，下次签名比对时补写。 */
+  private void persistUnsyncedOrRemember(StorageProvider provider, UUID worldId) {
+    try {
+      provider
+          .transactionManager()
+          .execute(
+              () -> {
+                persistUnsynced(provider, worldId);
+                return null;
+              });
+    } catch (RuntimeException persistFailure) {
+      unpersistedWorlds.add(worldId);
+    }
+  }
+
+  /**
    * 写库失败：告警，并把该世界的图标为失效。
    *
    * <p>在用判定与签名不一致时相同：变化的节点都没有交路在用就只打标记、旧图继续在用，否则旧图移出内存。该世界还没有图时只告警——重建图会按世界里的牌子重写 rail_nodes。
@@ -253,18 +340,8 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
             + ":"
             + failure.getMessage()
             + "；请执行 /fta graph build 重建调度图");
-    try {
-      provider
-          .transactionManager()
-          .execute(
-              () -> {
-                persistUnsynced(provider, world.getUID());
-                return null;
-              });
-    } catch (RuntimeException persistFailure) {
-      // 库还写不进去：下次签名比对时先补写。
-      unpersistedWorlds.add(world.getUID());
-    }
+    // 库还写不进去时记下：下次签名比对时先补写。
+    persistUnsyncedOrRemember(provider, world.getUID());
     Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
     Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
     if (snapshot.isEmpty() && existing.isEmpty()) {

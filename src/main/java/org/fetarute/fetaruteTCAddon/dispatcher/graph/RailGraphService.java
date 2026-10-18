@@ -2,12 +2,14 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -21,6 +23,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphSignature;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingEdgeSignature;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.network.RailNetworkCache;
@@ -67,6 +70,16 @@ public final class RailGraphService {
    * <p>运维覆盖写在有名区间上（A–B），{@link #edgeOverrides(UUID)} 按它把同一条覆盖套到每个子区间；随图激活更新，与覆盖快照同锁。
    */
   private final ConcurrentMap<UUID, Map<EdgeId, List<EdgeId>>> autoBlockSubEdges =
+      new ConcurrentHashMap<>();
+
+  /**
+   * TCC 改轨触及调度图、尚未重建的位置（足迹方块）。
+   *
+   * <p>生效图里足迹含这些方块的区间（连同整段有名区间）在 {@link #edgeOverrides(UUID)} 里按封锁处理；重建激活新图后由 {@link
+   * #resolveTrackEdits} 去掉本次重新走过的方块。只在内存里：重启后的安全由库里的失效标记保证（见 {@code
+   * RailNodeIncrementalSync#markTrackEdited}）。与覆盖快照同锁。
+   */
+  private final ConcurrentMap<UUID, Set<RailFootprintCell>> trackEditCells =
       new ConcurrentHashMap<>();
 
   private final Object edgeOverrideLock = new Object();
@@ -789,12 +802,17 @@ public final class RailGraphService {
     }
   }
 
-  /** 原始覆盖加上有名区间覆盖在各子区间上的副本；同一子区间若自己也有覆盖，以它自己的为准。 */
+  /**
+   * 原始覆盖加上有名区间覆盖在各子区间上的副本；同一子区间若自己也有覆盖，以它自己的为准。
+   *
+   * <p>TCC 改轨待重建的区间最后叠上手动封锁（保留原有的限速等字段），见 {@link #trackEditBlockedEdges}。
+   */
   private Map<EdgeId, RailEdgeOverrideRecord> expandedEdgeOverrides(UUID worldId) {
     Map<EdgeId, RailEdgeOverrideRecord> raw =
         edgeOverrides.getOrDefault(worldId, new ConcurrentHashMap<>());
     Map<EdgeId, List<EdgeId>> spans = autoBlockSubEdges.getOrDefault(worldId, Map.of());
-    if (spans.isEmpty()) {
+    Set<EdgeId> trackEditBlocked = trackEditBlockedEdges(worldId);
+    if (spans.isEmpty() && trackEditBlocked.isEmpty()) {
       return Map.copyOf(raw);
     }
     Map<EdgeId, RailEdgeOverrideRecord> expanded = new HashMap<>();
@@ -804,7 +822,154 @@ public final class RailGraphService {
                 .getOrDefault(edgeId, List.of())
                 .forEach(subEdge -> expanded.put(subEdge, record)));
     expanded.putAll(raw);
+    for (EdgeId edgeId : trackEditBlocked) {
+      expanded.put(edgeId, blockedForTrackEdit(worldId, edgeId, expanded.get(edgeId)));
+    }
     return Map.copyOf(expanded);
+  }
+
+  /** 在原有覆盖上叠一层手动封锁；没有覆盖时新建一条只封锁的记录。 */
+  private static RailEdgeOverrideRecord blockedForTrackEdit(
+      UUID worldId, EdgeId edgeId, RailEdgeOverrideRecord existing) {
+    if (existing == null) {
+      return new RailEdgeOverrideRecord(
+          worldId,
+          edgeId,
+          OptionalDouble.empty(),
+          OptionalDouble.empty(),
+          Optional.empty(),
+          true,
+          Optional.empty(),
+          Instant.EPOCH);
+    }
+    return new RailEdgeOverrideRecord(
+        existing.worldId(),
+        existing.edgeId(),
+        existing.speedLimitBlocksPerSecond(),
+        existing.tempSpeedLimitBlocksPerSecond(),
+        existing.tempSpeedLimitUntil(),
+        true,
+        existing.blockedUntil(),
+        existing.updatedAt());
+  }
+
+  /**
+   * 记下 TCC 改轨触及调度图的位置，生效图里足迹含这些方块的区间立即按封锁处理。
+   *
+   * @param cells 改动涉及的足迹方块（节点新旧位置、连接两端）
+   * @return 此刻因改轨而封锁的区间（含所在有名区间的全部子区间）
+   */
+  public Set<EdgeId> markTrackEdited(UUID worldId, Collection<RailFootprintCell> cells) {
+    Objects.requireNonNull(worldId, "worldId");
+    Objects.requireNonNull(cells, "cells");
+    synchronized (edgeOverrideLock) {
+      boolean added =
+          trackEditCells
+              .computeIfAbsent(worldId, ignored -> ConcurrentHashMap.newKeySet())
+              .addAll(cells);
+      // TCC 拖动节点会连续触发很多次同样的位置：没有新方块时不作废缓存，免得每个事件都让运行时与跨世界路网重算。
+      if (added) {
+        edgeOverrideSnapshots.remove(worldId);
+        snapshotVersion.incrementAndGet();
+      }
+    }
+    return trackEditBlockedEdges(worldId);
+  }
+
+  /**
+   * 激活新图后整理改轨位置：本次重新走过（探索结果的足迹里有）的不再封锁，生效图里已经没有区间覆盖的也去掉（它们不再封锁任何区间， 留着只会让以后在原处新铺的轨道被误封）。
+   *
+   * <p>局部构建没走到的位置继续封锁；合并时保留下来的旧区间若仍含这些方块，也继续封锁。
+   *
+   * @param explored 本次探索得到的图（合并前）；没有探索结果（局部删除、激活候选图等）时为空，只做第二步
+   */
+  public void resolveTrackEdits(UUID worldId, Optional<RailGraph> explored) {
+    Objects.requireNonNull(worldId, "worldId");
+    Objects.requireNonNull(explored, "explored");
+    Optional<RailInterlockingState> walked = explored.flatMap(RailGraphService::cellIndexOf);
+    Optional<RailInterlockingState> active =
+        Optional.ofNullable(snapshots.get(worldId))
+            .map(RailGraphSnapshot::graph)
+            .flatMap(RailGraphService::cellIndexOf);
+    synchronized (edgeOverrideLock) {
+      Set<RailFootprintCell> cells = trackEditCells.get(worldId);
+      if (cells == null) {
+        return;
+      }
+      boolean changed =
+          cells.removeIf(
+              cell ->
+                  walked.map(state -> !state.edgesForCell(cell).isEmpty()).orElse(false)
+                      || active.map(state -> state.edgesForCell(cell).isEmpty()).orElse(false));
+      if (cells.isEmpty()) {
+        trackEditCells.remove(worldId);
+      }
+      if (changed) {
+        edgeOverrideSnapshots.remove(worldId);
+        snapshotVersion.incrementAndGet();
+      }
+    }
+  }
+
+  /** 图的方块到区间索引；没有索引（旧版图、不完整取证）时为空。 */
+  private static Optional<RailInterlockingState> cellIndexOf(RailGraph graph) {
+    if (graph instanceof RailGraphInterlockingSupport support
+        && support.interlockingState().cellCoverageAvailable()) {
+      return Optional.of(support.interlockingState());
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * 运维视角下因 TCC 改轨封锁的区间：直连区间照列，有名区间只列两端有名节点组成的那一条。
+   *
+   * <p>给告警计数、{@code /fta graph info}、{@code edge get}、{@code edge block list} 用。
+   */
+  public Set<EdgeId> trackEditBlockedOperatorEdges(UUID worldId) {
+    Set<EdgeId> runtime = trackEditBlockedEdges(worldId);
+    if (runtime.isEmpty()) {
+      return Set.of();
+    }
+    Set<EdgeId> subEdges = new java.util.HashSet<>();
+    autoBlockSubEdges.getOrDefault(worldId, Map.of()).values().forEach(subEdges::addAll);
+    Set<EdgeId> operator = new java.util.HashSet<>(runtime);
+    operator.removeAll(subEdges);
+    return Set.copyOf(operator);
+  }
+
+  /**
+   * 生效图里因 TCC 改轨待重建而封锁的区间：足迹含改轨位置的区间；属于有名区间时连同整段的全部子区间，以及两端有名节点组成的那条合成区间 （运维命令与对外 API 按它查封锁）。
+   *
+   * <p>生效图没有方块到区间的索引时无从判断，返回空；这种情况下改轨会按整图失效处理（见 {@code RailNodeIncrementalSync}）。
+   */
+  public Set<EdgeId> trackEditBlockedEdges(UUID worldId) {
+    Objects.requireNonNull(worldId, "worldId");
+    Set<RailFootprintCell> cells = trackEditCells.get(worldId);
+    RailGraphSnapshot snapshot = snapshots.get(worldId);
+    if (cells == null || cells.isEmpty() || snapshot == null) {
+      return Set.of();
+    }
+    if (!(snapshot.graph() instanceof RailGraphInterlockingSupport support)
+        || !support.interlockingState().cellCoverageAvailable()) {
+      return Set.of();
+    }
+    RailInterlockingState state = support.interlockingState();
+    Map<EdgeId, List<EdgeId>> spans = autoBlockSubEdges.getOrDefault(worldId, Map.of());
+    Map<EdgeId, EdgeId> namedBySub = new HashMap<>();
+    spans.forEach((named, subs) -> subs.forEach(sub -> namedBySub.put(sub, named)));
+    Set<EdgeId> blocked = new java.util.HashSet<>();
+    for (RailFootprintCell cell : List.copyOf(cells)) {
+      for (EdgeId edgeId : state.edgesForCell(cell)) {
+        EdgeId named = namedBySub.get(edgeId);
+        if (named == null) {
+          blocked.add(edgeId);
+        } else {
+          blocked.add(named);
+          blocked.addAll(spans.getOrDefault(named, List.of(edgeId)));
+        }
+      }
+    }
+    return Set.copyOf(blocked);
   }
 
   /** 查询某条边的运维覆盖。 */

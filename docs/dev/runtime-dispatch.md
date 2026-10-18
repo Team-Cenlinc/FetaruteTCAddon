@@ -53,6 +53,7 @@
   - `RuntimeDispatchListener` 按 `AutoBlockSign` 类型认出节点，与未声明的中间区间点走同一路径：闭塞点不在交路里，只记作最后经过的图节点（`RearGuardWindow.tracksIntermediateNode` 认 `AUTO_BLOCK`），尾部保护、信号起点与航位推算从它往回量。
 - 原子进路窗口里，闭塞点和路径点一样算作出联锁区后的普通区间节点。
 - 图里没有闭塞点时，检测器每 tick 只比较一下各世界的生效图，不遍历列车。
+- 出错兜底：单列车出 `RuntimeException` 只跳过这一列，整体出错跳过这一 tick，同类告警 60 秒最多一次；`LinkageError`（与当前 TrainCarts 版本不兼容）则停用检测器并告警一次。停用或漏判时列车越过闭塞点不推进"最后经过的节点"，占用要到下一个有名节点才释放，偏保守。
 
 ## AutoStation PASS
 - AutoStation 的 STOP/TERMINATE 仍由停稳后的 `handleStationArrival` 推进，避免提前推进导致列车跳站。

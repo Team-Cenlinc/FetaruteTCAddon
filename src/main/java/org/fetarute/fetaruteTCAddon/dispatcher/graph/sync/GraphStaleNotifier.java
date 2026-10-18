@@ -1,11 +1,14 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.sync;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import org.bukkit.World;
@@ -16,6 +19,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.Plugin;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.RailGraphStaleState;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeTypeNames;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.fetarute.fetaruteTCAddon.utils.LoggerManager;
@@ -52,6 +56,9 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
   private final LocaleManager locale;
   private final LoggerManager logger;
   private final Map<UUID, PendingBatch> pending = new LinkedHashMap<>();
+
+  /** 各世界上次改轨告警：TCC 编辑会连续触发很多次，同一段失效期内只在首次、失效升级或封锁变多时再告警。 */
+  private final Map<UUID, TrackEditAlert> trackEditAlerted = new HashMap<>();
 
   GraphStaleNotifier(
       Host host, RailGraphService railGraphService, LocaleManager locale, LoggerManager logger) {
@@ -116,11 +123,53 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
   }
 
   @Override
+  public void onTrackEdited(World world, int blockedEdges, Level before, Level after) {
+    if (world == null) {
+      return;
+    }
+    UUID worldId = world.getUID();
+    // 失效期以失效状态记录的建图时间区分：重建换上新图后再改轨是新的一段，哪怕中途没有恢复过（仍有没走到的改动）。
+    Optional<Instant> episode =
+        railGraphService.getStaleState(world).map(RailGraphStaleState::builtAt);
+    TrackEditAlert alerted = trackEditAlerted.get(worldId);
+    boolean sameEpisode =
+        before != Level.NONE && alerted != null && alerted.episode().equals(episode);
+    boolean escalated = after != before && after == Level.EVICTED;
+    if (sameEpisode && !escalated && blockedEdges <= alerted.blockedEdges()) {
+      logger.debug("TCC 改轨触及调度图: world=" + world.getName() + " blocked=" + blockedEdges);
+      return;
+    }
+    trackEditAlerted.put(worldId, new TrackEditAlert(episode, blockedEdges));
+    if (after == Level.EVICTED) {
+      logger.warn("TCC 改轨触及调度图，无法定位受影响的区间，旧图已移出内存: world=" + world.getName() + "；" + IMPACT);
+      broadcast(
+          List.of(
+              locale.component(
+                  "graph.alert.track-edited-evicted", Map.of("world", world.getName())),
+              locale.component("graph.alert.track-edited-hint")));
+      return;
+    }
+    logger.warn(
+        "TCC 改轨触及调度图，已封锁受影响的区间: world="
+            + world.getName()
+            + " blocked="
+            + blockedEdges
+            + "；重建前列车不会进入这些区间");
+    broadcast(
+        List.of(
+            locale.component(
+                "graph.alert.track-edited",
+                Map.of("world", world.getName(), "count", String.valueOf(blockedEdges))),
+            locale.component("graph.alert.track-edited-hint")));
+  }
+
+  @Override
   public void onRecovered(World world) {
     if (world == null) {
       return;
     }
     UUID worldId = world.getUID();
+    trackEditAlerted.remove(worldId);
     PendingBatch batch = pending.remove(worldId);
     String detail = batch != null ? "；同一 tick 内的变更: " + batch.consoleSummary() : "";
     logger.info("调度图已恢复: world=" + world.getName() + "，节点牌子与快照重新一致" + detail);
@@ -138,7 +187,7 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
         logger.warn(
             "调度图快照已失效: world="
                 + world.getName()
-                + "，节点牌子与快照不一致，"
+                + "，节点牌子或 TCC 轨道与快照不一致，"
                 + IMPACT
                 + "；请执行 /fta graph build");
       }
@@ -158,19 +207,33 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
     if (!player.isOnline()) {
       return;
     }
-    boolean any = false;
+    boolean signs = false;
+    boolean trackEdits = false;
     for (World world : host.worlds()) {
       Level level = level(world);
-      if (level != Level.NONE) {
+      if (level == Level.NONE) {
+        continue;
+      }
+      int blocked = railGraphService.trackEditBlockedOperatorEdges(world.getUID()).size();
+      if (blocked > 0) {
         player.sendMessage(
             locale.component(
-                level == Level.EVICTED ? "graph.alert.join" : "graph.alert.join-retained",
-                Map.of("world", world.getName())));
-        any = true;
+                "graph.alert.join-track-edited",
+                Map.of("world", world.getName(), "count", String.valueOf(blocked))));
+        trackEdits = true;
+        continue;
       }
+      player.sendMessage(
+          locale.component(
+              level == Level.EVICTED ? "graph.alert.join" : "graph.alert.join-retained",
+              Map.of("world", world.getName())));
+      signs = true;
     }
-    if (any) {
+    if (signs) {
       player.sendMessage(locale.component("graph.alert.hint"));
+    }
+    if (trackEdits) {
+      player.sendMessage(locale.component("graph.alert.track-edited-hint"));
     }
   }
 
@@ -255,6 +318,14 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
         ? Level.RETAINED
         : Level.EVICTED;
   }
+
+  /**
+   * 上次改轨告警。
+   *
+   * @param episode 告警时失效状态记录的建图时间，用来区分失效期
+   * @param blockedEdges 告警时的封锁区间数
+   */
+  private record TrackEditAlert(Optional<Instant> episode, int blockedEdges) {}
 
   /** 同一世界在同一 tick 内的节点变更。 */
   private static final class PendingBatch {

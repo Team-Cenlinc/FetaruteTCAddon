@@ -2360,6 +2360,12 @@ graph:
     recovered: "<prefix> <green>Rail graph restored</green> <gray>in world</gray> <white><world></white><gray>: node signs match the snapshot again and the graph was reloaded.</gray>"
     join-retained: "<prefix> <yellow>The rail graph of world</yellow> <white><world></white> <yellow>is out of date; dispatch still uses the existing graph. A rebuild is recommended.</yellow>"
     join: "<prefix> <yellow>The rail graph of world</yellow> <white><world></white> <yellow>is invalid; dispatch there, and cross-world routes through it when cross-world is on, cannot use the graph until it is rebuilt.</yellow>"
+    join-track-edited: "<prefix> <yellow>World</yellow> <white><world></white> <yellow>has</yellow> <white><count></white> <yellow>section(s) blocked by TCC track edits; trains will not enter them until a rebuild. Other lines run as usual.</yellow>"
+    track-edited: "<prefix> <yellow>A TCC track edit touched the rail graph</yellow> <gray>in world</gray> <white><world></white><gray>: the</gray> <white><count></white> <gray>affected section(s) are blocked and trains will not enter them until a rebuild. Other lines run as usual.</gray>"
+    track-edited-evicted: "<prefix> <red>A TCC track edit touched the rail graph</red> <gray>in world</gray> <white><world></white><gray>: the current graph cannot locate the affected sections, so it is no longer used. Dispatch in this world cannot use the graph until it is rebuilt.</gray>"
+    track-edited-hint: "<gray>When done, run</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <gray>at the edited track; sections walked again by that build are unblocked automatically.</gray>"
+  tcc-edit-notice: "<prefix> <yellow>This TCC track is in the rail graph: the edited sections are blocked and trains will not enter them until a rebuild. When done, run</yellow> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <yellow>nearby</yellow>"
+  tcc-edit-notice-evicted: "<prefix> <red>This TCC track may be in the rail graph, but the current graph cannot locate the affected sections, so it is no longer used. When done, run</red> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <red>nearby</red>"
 
 command:
   train:

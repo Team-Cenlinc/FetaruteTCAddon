@@ -15,12 +15,14 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.GraphStaleListener.Level;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -268,11 +270,89 @@ final class GraphStaleNotifierTest {
     assertTrue(lines.get(0).startsWith("graph.alert.join-retained"), lines.toString());
   }
 
+  @Test
+  void trackEditIsBroadcastOnceUntilMoreEdgesAreBlocked() {
+    markRetained();
+
+    notifier.onTrackEdited(world, 2, Level.NONE, Level.RETAINED);
+
+    List<String> lines = messages(admin);
+    assertTrue(lines.get(0).startsWith("graph.alert.track-edited"), lines.toString());
+    assertTrue(lines.get(0).contains("count=2"), lines.get(0));
+    assertEquals("graph.alert.track-edited-hint", lines.get(1));
+
+    notifier.onTrackEdited(world, 2, Level.RETAINED, Level.RETAINED);
+    verify(admin, org.mockito.Mockito.times(2))
+        .sendMessage(org.mockito.ArgumentMatchers.any(Component.class));
+
+    notifier.onTrackEdited(world, 3, Level.RETAINED, Level.RETAINED);
+    verify(admin, org.mockito.Mockito.times(4))
+        .sendMessage(org.mockito.ArgumentMatchers.any(Component.class));
+    verify(visitor, never()).sendMessage(org.mockito.ArgumentMatchers.any(Component.class));
+  }
+
+  @Test
+  void trackEditAfterARebuildIsANewEpisode() {
+    markRetained();
+    notifier.onTrackEdited(world, 2, Level.NONE, Level.RETAINED);
+
+    // 重建换上新图，但没走到改动处：图又被标为失效，失效状态记的是新图的建图时间。
+    markRetained(Instant.EPOCH.plusSeconds(60));
+    notifier.onTrackEdited(world, 2, Level.RETAINED, Level.RETAINED);
+
+    verify(admin, org.mockito.Mockito.times(4))
+        .sendMessage(org.mockito.ArgumentMatchers.any(Component.class));
+  }
+
+  @Test
+  void trackEditAfterRecoveryIsBroadcastEvenIfTheWorldWentStaleForOtherReasons() {
+    markRetained();
+    notifier.onTrackEdited(world, 2, Level.NONE, Level.RETAINED);
+    notifier.onRecovered(world);
+
+    // 恢复后又因牌子变化失效（同一建图时间），再改轨仍是新的一段。
+    notifier.onTrackEdited(world, 1, Level.RETAINED, Level.RETAINED);
+
+    List<String> lines = messages(admin);
+    assertEquals(5, lines.size(), lines.toString());
+    assertTrue(lines.get(3).startsWith("graph.alert.track-edited"), lines.get(3));
+  }
+
+  @Test
+  void adminJoiningWhileEdgesAreBlockedByTrackEditsGetsTheTrackEditReminder() {
+    markRetained();
+    when(graph.trackEditBlockedOperatorEdges(world.getUID()))
+        .thenReturn(Set.of(EdgeId.undirected(NodeId.of("A"), NodeId.of("B"))));
+
+    notifier.remind(admin);
+
+    List<String> lines = messages(admin);
+    assertEquals(2, lines.size(), lines.toString());
+    assertTrue(lines.get(0).startsWith("graph.alert.join-track-edited"), lines.get(0));
+    assertTrue(lines.get(0).contains("count=1"), lines.get(0));
+    assertEquals("graph.alert.track-edited-hint", lines.get(1));
+  }
+
+  @Test
+  void unlocatedTrackEditBroadcastsTheEviction() {
+    markStale(true);
+
+    notifier.onTrackEdited(world, 0, Level.NONE, Level.EVICTED);
+
+    List<String> lines = messages(admin);
+    assertTrue(lines.get(0).startsWith("graph.alert.track-edited-evicted"), lines.toString());
+    verify(logger).warn(contains("无法定位"));
+  }
+
   private void markRetained() {
+    markRetained(Instant.EPOCH);
+  }
+
+  private void markRetained(Instant builtAt) {
     when(graph.getStaleState(world))
         .thenReturn(
             Optional.of(
-                new RailGraphService.RailGraphStaleState(Instant.EPOCH, "a", "b", 1, 0, 1, true)));
+                new RailGraphService.RailGraphStaleState(builtAt, "a", "b", 1, 0, 1, true)));
     when(graph.isServingRetainedStaleSnapshot(world.getUID())).thenReturn(true);
   }
 
