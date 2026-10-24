@@ -1,7 +1,9 @@
 package org.fetarute.fetaruteTCAddon.integration.tcc;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -10,6 +12,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.bergerkiller.bukkit.coasters.events.CoasterAfterChangeNodeEvent;
+import com.bergerkiller.bukkit.coasters.events.CoasterBeforeChangeNodeEvent;
+import com.bergerkiller.bukkit.coasters.events.CoasterDeleteConnectionEvent;
+import com.bergerkiller.bukkit.coasters.events.CoasterEvent;
+import com.bergerkiller.bukkit.coasters.tracks.TrackConnection;
 import com.bergerkiller.bukkit.coasters.tracks.TrackNode;
 import com.bergerkiller.bukkit.common.bases.IntVector3;
 import java.time.Duration;
@@ -22,6 +28,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import net.kyori.adventure.text.Component;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
@@ -29,6 +37,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintC
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.RailNodeIncrementalSync.TrackEditOutcome;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** TCC 改轨：牵涉的位置、交给 sink 的时机，以及提示限频（每名玩家在提示间隔内只提示一次）。定位规则见 RailGraphService 的测试。 */
 class TccTrackEditListenerTest {
@@ -37,7 +47,7 @@ class TccTrackEditListenerTest {
 
   private final AtomicReference<Instant> now = new AtomicReference<>(START);
   private final TccTrackEditListener listener =
-      new TccTrackEditListener(
+      listener(
           new RailGraphService(),
           (world, cells) -> TrackEditOutcome.IGNORED,
           mock(LocaleManager.class),
@@ -113,10 +123,140 @@ class TccTrackEditListenerTest {
             new RailFootprintCell(5, 64, 0),
             new RailFootprintCell(5, 63, 0),
             new RailFootprintCell(10, 64, 0)),
-        TccTrackEditListener.cellsOf(TccTrackEditListener.trackPositions(moved, true)));
-    assertEquals(
-        Set.of(new RailFootprintCell(5, 64, 0), new RailFootprintCell(5, 63, 0)),
-        TccTrackEditListener.cellsOf(TccTrackEditListener.trackPositions(moved, false)));
+        TccTrackEditListener.cellsOf(TccTrackEditListener.trackPositions(moved)));
+  }
+
+  @Test
+  void beginningToDragBlocksTheOldCurveBeforeTheNodeMoves() throws ReflectiveOperationException {
+    World world = world();
+    TrackNode node = trackNode(new Vector(5.5, 64, 0.5), new IntVector3(5, 63, 0));
+    CoasterBeforeChangeNodeEvent event = mock(CoasterBeforeChangeNodeEvent.class);
+    when(event.getWorld()).thenReturn(world);
+    when(event.getNode()).thenReturn(node);
+    when(event.getPlayer()).thenReturn(mock(Player.class));
+    AtomicReference<Set<RailFootprintCell>> received = new AtomicReference<>();
+    TccTrackEditListener listener =
+        listener(
+            serving(world),
+            (w, cells) -> {
+              received.set(cells);
+              return TrackEditOutcome.IGNORED;
+            },
+            mock(LocaleManager.class),
+            message -> {});
+
+    dispatch(listener, event);
+
+    assertTrue(
+        received.get() != null && received.get().contains(new RailFootprintCell(5, 63, 0)),
+        "拖动开始之前必须记录并封锁旧曲线，不能等拖动结束");
+  }
+
+  @Test
+  void changingCurveBlocksTheRailTwoConnectionsAway() {
+    World world = world();
+    TrackNode outer = trackNode(new Vector(30.5, 64, 0.5), new IntVector3(30, 63, 0));
+    TrackNode neighbour = trackNode(new Vector(20.5, 64, 0.5), new IntVector3(20, 63, 0), outer);
+    TrackNode changed = trackNode(new Vector(10.5, 64, 0.5), new IntVector3(10, 63, 0), neighbour);
+    CoasterAfterChangeNodeEvent event = mock(CoasterAfterChangeNodeEvent.class);
+    when(event.getWorld()).thenReturn(world);
+    when(event.getNode()).thenReturn(changed);
+    AtomicReference<Set<RailFootprintCell>> received = new AtomicReference<>();
+    TccTrackEditListener listener =
+        listener(
+            serving(world),
+            (w, cells) -> {
+              received.set(cells);
+              return TrackEditOutcome.IGNORED;
+            },
+            mock(LocaleManager.class),
+            message -> {});
+
+    listener.onNodeChanged(event);
+
+    assertTrue(
+        received.get().contains(new RailFootprintCell(30, 63, 0)), "移动控制点会改变邻居切线，必须包含两条连接之外的轨道段");
+  }
+
+  @Test
+  void disconnectingAlsoBlocksTheCurveBeyondTheConnectionEndpoints() {
+    World world = world();
+    TrackNode outer = trackNode(new Vector(30.5, 64, 0.5), new IntVector3(30, 63, 0));
+    TrackNode neighbour = trackNode(new Vector(20.5, 64, 0.5), new IntVector3(20, 63, 0), outer);
+    TrackNode a = trackNode(new Vector(10.5, 64, 0.5), new IntVector3(10, 63, 0), neighbour);
+    TrackNode b = trackNode(new Vector(0.5, 64, 0.5), new IntVector3(0, 63, 0));
+    TrackConnection connection = mock(TrackConnection.class);
+    when(connection.getNodeA()).thenReturn(a);
+    when(connection.getNodeB()).thenReturn(b);
+    CoasterDeleteConnectionEvent event = mock(CoasterDeleteConnectionEvent.class);
+    when(event.getWorld()).thenReturn(world);
+    when(event.getConnection()).thenReturn(connection);
+    AtomicReference<Set<RailFootprintCell>> received = new AtomicReference<>();
+    TccTrackEditListener listener =
+        listener(
+            serving(world),
+            (w, cells) -> {
+              received.set(cells);
+              return TrackEditOutcome.IGNORED;
+            },
+            mock(LocaleManager.class),
+            message -> {});
+
+    listener.onConnectionDeleted(event);
+
+    assertTrue(received.get().contains(new RailFootprintCell(30, 63, 0)), "断开连接同样会改变端点切线和两层邻居的轨道段");
+  }
+
+  @Test
+  void changingCustomRailBlockKeepsItsPreviousBlockInTheInvalidation() {
+    World world = world();
+    CoasterAfterChangeNodeEvent event = nodeChanged(world, mock(Player.class));
+    when(event.getPreviousRailBlock()).thenReturn(new IntVector3(80, 40, 10));
+    AtomicReference<Set<RailFootprintCell>> received = new AtomicReference<>();
+    TccTrackEditListener listener =
+        listener(
+            serving(world),
+            (w, cells) -> {
+              received.set(cells);
+              return TrackEditOutcome.IGNORED;
+            },
+            mock(LocaleManager.class),
+            message -> {});
+
+    listener.onNodeChanged(event);
+
+    assertTrue(
+        received.get().contains(new RailFootprintCell(80, 40, 10)), "旧自定义轨道方块不一定与旧控制点在同一位置，不能遗漏");
+  }
+
+  @Test
+  void occupiedEditIsCancelledBeforeAnythingIsInvalidated() throws ReflectiveOperationException {
+    World world = world();
+    CoasterBeforeChangeNodeEvent event =
+        new CoasterBeforeChangeNodeEvent(
+            mock(Player.class), trackNode(new Vector(5.5, 64, 0.5), new IntVector3(5, 63, 0)));
+    // CoasterEvent 从节点取得世界，外部 TCC 节点由测试提供。
+    when(event.getNode().getBukkitWorld()).thenReturn(world);
+    AtomicReference<Boolean> invalidated = new AtomicReference<>(false);
+    LocaleManager locale = mock(LocaleManager.class);
+    when(locale.component("graph.tcc-edit-denied-occupied")).thenReturn(Component.text("occupied"));
+    Player player = event.getPlayer();
+    when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+    TccTrackEditListener guarded =
+        new TccTrackEditListener(
+            serving(world),
+            (w, cells) -> {
+              invalidated.set(true);
+              return TrackEditOutcome.IGNORED;
+            },
+            (w, cells) -> false,
+            locale,
+            message -> {});
+
+    dispatch(guarded, event);
+
+    assertTrue(event.isCancelled(), "占用策略拒绝时，必须在 TCC 实际修改前取消编辑");
+    assertFalse(invalidated.get(), "拒绝的编辑没有改变几何，不应写入待重建位置");
   }
 
   @Test
@@ -129,7 +269,7 @@ class TccTrackEditListenerTest {
     when(locale.component("graph.tcc-edit-notice")).thenReturn(Component.text("notice"));
     AtomicReference<Set<RailFootprintCell>> received = new AtomicReference<>();
     TccTrackEditListener blocking =
-        new TccTrackEditListener(
+        listener(
             service,
             (w, cells) -> {
               received.set(cells);
@@ -151,7 +291,7 @@ class TccTrackEditListenerTest {
     World world = world();
     Player player = mock(Player.class);
     TccTrackEditListener ignoring =
-        new TccTrackEditListener(
+        listener(
             serving(world),
             (w, cells) -> TrackEditOutcome.IGNORED,
             mock(LocaleManager.class),
@@ -168,7 +308,7 @@ class TccTrackEditListenerTest {
     World world = world();
     AtomicReference<Boolean> called = new AtomicReference<>(false);
     TccTrackEditListener withoutGraph =
-        new TccTrackEditListener(
+        listener(
             new RailGraphService(),
             (w, cells) -> {
               called.set(true);
@@ -183,6 +323,146 @@ class TccTrackEditListenerTest {
     assertFalse(called.get());
   }
 
+  @Test
+  void editingWithoutAnExistingGraphStillInvalidatesAnInFlightBuild() {
+    World world = world();
+    RailGraphService graphs = new RailGraphService();
+    var source = graphs.captureTrackSource(world.getUID());
+    TccTrackEditListener listener =
+        listener(
+            graphs,
+            (w, cells) -> TrackEditOutcome.IGNORED,
+            mock(LocaleManager.class),
+            message -> {});
+
+    listener.onNodeChanged(nodeChanged(world, mock(Player.class)));
+
+    assertThrows(
+        RailGraphService.TrackSourceChangedException.class,
+        () -> graphs.validateTrackSource(world.getUID(), source));
+  }
+
+  @Test
+  void draggingKeepsBuildsClosedUntilAfterEvenWhenAfterIsCancelled()
+      throws ReflectiveOperationException {
+    World world = world();
+    RailGraphService graphs = new RailGraphService();
+    TrackNode node = trackNode(new Vector(5.5, 64, 0.5), new IntVector3(5, 64, 0));
+    when(node.getBukkitWorld()).thenReturn(world);
+    Player player = mock(Player.class);
+    when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+    CoasterBeforeChangeNodeEvent before = new CoasterBeforeChangeNodeEvent(player, node);
+    TccTrackEditListener listener =
+        listener(
+            graphs,
+            (w, cells) -> TrackEditOutcome.IGNORED,
+            mock(LocaleManager.class),
+            message -> {});
+
+    dispatch(listener, before);
+
+    assertThrows(
+        RailGraphService.TrackSourceChangedException.class,
+        () -> graphs.captureTrackSource(world.getUID()),
+        "拖动中不能取得可发布的建图凭据");
+    CoasterAfterChangeNodeEvent after = mock(CoasterAfterChangeNodeEvent.class);
+    when(after.getWorld()).thenReturn(world);
+    when(after.getNode()).thenReturn(node);
+    when(after.getPlayer()).thenReturn(player);
+    when(after.isCancelled()).thenReturn(true);
+    dispatch(listener, after);
+    assertDoesNotThrow(
+        () -> graphs.captureTrackSource(world.getUID()), "取消 After 会回滚拖动，仍必须结束活动编辑保护");
+  }
+
+  @Test
+  void deselectingWithoutAfterDoesNotLeaveTheBuildGuardPermanentlyClosed()
+      throws ReflectiveOperationException {
+    World world = world();
+    RailGraphService graphs = new RailGraphService();
+    TrackNode node = trackNode(new Vector(5.5, 64, 0.5), new IntVector3(5, 64, 0));
+    when(node.getBukkitWorld()).thenReturn(world);
+    Player player = mock(Player.class);
+    when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+    TccTrackEditListener listener =
+        listener(
+            graphs,
+            (w, cells) -> TrackEditOutcome.IGNORED,
+            mock(LocaleManager.class),
+            message -> {});
+    dispatch(listener, new CoasterBeforeChangeNodeEvent(player, node));
+
+    listener.reconcileEdits((id, selected) -> true);
+    assertThrows(
+        RailGraphService.TrackSourceChangedException.class,
+        () -> graphs.captureTrackSource(world.getUID()));
+    listener.reconcileEdits((id, selected) -> false);
+
+    assertDoesNotThrow(
+        () -> graphs.captureTrackSource(world.getUID()), "TCC 清空选择可能不发 After，必须按编辑器现状结束 token");
+  }
+
+  /** 同一控制点可以由两名玩家同时拖动；一个人的结束、退出或取消选择不得解除另一个人的发布保护。 */
+  @ParameterizedTest
+  @ValueSource(strings = {"after", "quit", "deselect"})
+  void onePlayersCleanupCannotFinishAnotherPlayersDragOfTheSameNode(String cleanup)
+      throws ReflectiveOperationException {
+    World world = world();
+    RailGraphService graphs = new RailGraphService();
+    TrackNode node = trackNode(new Vector(5.5, 64, 0.5), new IntVector3(5, 64, 0));
+    when(node.getBukkitWorld()).thenReturn(world);
+    Player first = mock(Player.class);
+    Player second = mock(Player.class);
+    when(first.getUniqueId()).thenReturn(UUID.randomUUID());
+    when(second.getUniqueId()).thenReturn(UUID.randomUUID());
+    TccTrackEditListener listener =
+        listener(
+            graphs,
+            (w, cells) -> TrackEditOutcome.IGNORED,
+            mock(LocaleManager.class),
+            message -> {});
+    dispatch(listener, new CoasterBeforeChangeNodeEvent(first, node));
+    dispatch(listener, new CoasterBeforeChangeNodeEvent(second, node));
+    CoasterAfterChangeNodeEvent after = mock(CoasterAfterChangeNodeEvent.class);
+    when(after.getWorld()).thenReturn(world);
+    when(after.getNode()).thenReturn(node);
+    when(after.getPlayer()).thenReturn(first);
+    when(after.isCancelled()).thenReturn(true);
+
+    switch (cleanup) {
+      case "after" -> dispatch(listener, after);
+      case "quit" -> listener.onPlayerQuit(new PlayerQuitEvent(first, Component.empty(), null));
+      case "deselect" -> listener.reconcileEdits(
+          (playerId, selected) -> playerId.equals(second.getUniqueId()));
+      default -> throw new AssertionError(cleanup);
+    }
+
+    assertThrows(
+        RailGraphService.TrackSourceChangedException.class,
+        () -> graphs.captureTrackSource(world.getUID()),
+        "第一名玩家结束后，第二名玩家仍在拖动");
+    when(after.getPlayer()).thenReturn(second);
+    dispatch(listener, after);
+    assertDoesNotThrow(() -> graphs.captureTrackSource(world.getUID()));
+  }
+
+  private static TccTrackEditListener listener(
+      RailGraphService graphs,
+      TccTrackEditListener.TrackEditSink sink,
+      LocaleManager locale,
+      java.util.function.Consumer<String> logger) {
+    return listener(graphs, sink, locale, logger, Instant::now);
+  }
+
+  private static TccTrackEditListener listener(
+      RailGraphService graphs,
+      TccTrackEditListener.TrackEditSink sink,
+      LocaleManager locale,
+      java.util.function.Consumer<String> logger,
+      java.util.function.Supplier<Instant> clock) {
+    return new TccTrackEditListener(graphs, sink, (world, cells) -> true, locale, logger, clock);
+  }
+
   private static CoasterAfterChangeNodeEvent nodeChanged(World world, Player player) {
     TrackNode node = trackNode(new Vector(5.5, 64, 0.5), new IntVector3(5, 64, 0));
     CoasterAfterChangeNodeEvent event = mock(CoasterAfterChangeNodeEvent.class);
@@ -191,6 +471,26 @@ class TccTrackEditListenerTest {
     when(event.getNode()).thenReturn(node);
     when(event.getPreviousPosition()).thenReturn(new Vector(1.5, 64, 0.5));
     return event;
+  }
+
+  /** 按 Bukkit 的事件签名与取消规则分发，不依赖监听方法的名称。 */
+  private static void dispatch(TccTrackEditListener listener, CoasterEvent event)
+      throws ReflectiveOperationException {
+    for (java.lang.reflect.Method method :
+        java.util.Arrays.stream(listener.getClass().getMethods())
+            .filter(method -> method.isAnnotationPresent(EventHandler.class))
+            .sorted(
+                java.util.Comparator.comparingInt(
+                    method -> method.getAnnotation(EventHandler.class).priority().ordinal()))
+            .toList()) {
+      EventHandler handler = method.getAnnotation(EventHandler.class);
+      if (handler != null
+          && method.getParameterCount() == 1
+          && method.getParameterTypes()[0].isInstance(event)
+          && !(handler.ignoreCancelled() && event.isCancelled())) {
+        method.invoke(listener, event);
+      }
+    }
   }
 
   private static RailGraphService serving(World world) {

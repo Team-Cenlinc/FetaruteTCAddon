@@ -231,6 +231,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private org.bukkit.scheduler.BukkitTask runtimeMonitorTask;
   private org.bukkit.scheduler.BukkitTask runtimeRecoveryTask;
   private org.bukkit.scheduler.BukkitTask autoBlockCrossingTask;
+  private org.bukkit.scheduler.BukkitTask tccTrackEditTask;
 
   /** 连续恢复请求达到该次数时打一条警告（20 tick 退避后约 2 秒一次，这一串已持续 10 秒以上）。 */
   private static final int RECOVERY_STORM_WARNING_THRESHOLD = 10;
@@ -410,6 +411,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
     if (autoBlockCrossingTask != null) {
       autoBlockCrossingTask.cancel();
       autoBlockCrossingTask = null;
+    }
+    if (tccTrackEditTask != null) {
+      tccTrackEditTask.cancel();
+      tccTrackEditTask = null;
     }
     if (displayService != null) {
       displayService.stop();
@@ -1609,17 +1614,68 @@ public final class FetaruteTCAddon extends JavaPlugin {
     if (autoBlockCrossingTask != null) {
       autoBlockCrossingTask.cancel();
     }
+    if (tccTrackEditTask != null) {
+      tccTrackEditTask.cancel();
+      tccTrackEditTask = null;
+    }
     org.bukkit.plugin.Plugin coasters = getServer().getPluginManager().getPlugin("TCCoasters");
     if (coasters != null && coasters.isEnabled() && railNodeSync != null) {
       // 监听器直接引用 TCC 的事件类，只在 TCC 已启用时加载。
+      var trackEdits =
+          new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditListener(
+              railGraphService,
+              railNodeSync::markTrackEdited,
+              new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditGuard(
+                  railGraphService, occupancyManager::snapshotClaims),
+              localeManager,
+              loggerManager::debug);
+      getServer().getPluginManager().registerEvents(trackEdits, this);
+      tccTrackEditTask =
+          getServer()
+              .getScheduler()
+              .runTaskTimer(
+                  this,
+                  () ->
+                      trackEdits.reconcileEdits(
+                          (playerId, node) -> {
+                            var player = getServer().getPlayer(playerId);
+                            if (player == null || !coasters.isEnabled()) {
+                              return false;
+                            }
+                            var edit =
+                                ((com.bergerkiller.bukkit.coasters.TCCoasters) coasters)
+                                    .getEditState(player);
+                            return edit.isEditing(node)
+                                && (edit.isHoldingRightClick() || edit.getHeldDownTicks() > 0);
+                          }),
+                  1L,
+                  1L);
       getServer()
           .getPluginManager()
           .registerEvents(
-              new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditListener(
-                  railGraphService,
-                  railNodeSync::markTrackEdited,
-                  localeManager,
-                  loggerManager::debug),
+              new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackCommandGuard(
+                  root ->
+                      getServer().getCommandMap().getCommand(root)
+                              instanceof org.bukkit.command.PluginIdentifiableCommand command
+                          && command.getPlugin() == coasters,
+                  sender ->
+                      ((com.bergerkiller.bukkit.coasters.TCCoasters) coasters)
+                          .hasUsePermission(sender),
+                  () -> !occupancyManager.snapshotClaims().isEmpty(),
+                  () -> {
+                    boolean persisted = true;
+                    for (org.bukkit.World world : getServer().getWorlds()) {
+                      // 不短路：一个世界写入失败时，其余世界仍须撤图并使进行中的构建过期。
+                      persisted &= railNodeSync.invalidateTrackSource(world);
+                    }
+                    return persisted;
+                  },
+                  sender ->
+                      sender.sendMessage(
+                          localeManager.component("graph.tcc-command-denied-occupied")),
+                  sender ->
+                      sender.sendMessage(
+                          localeManager.component("graph.tcc-command-denied-persistence"))),
               this);
     }
     // 自动闭塞点没有牌子，车头越过要逐 tick 判；图里没有闭塞点时每 tick 只比较一下各世界的图。

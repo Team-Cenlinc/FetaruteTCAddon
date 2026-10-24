@@ -158,6 +158,9 @@ graph:
     join-blocked: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>有</yellow> <white><count></white> <yellow>个区间待重建封锁（TCC 轨道改动或有交路在用的节点牌子变化），重建前列车不会进入；其余线路照常运行。</yellow>"
   tcc-edit-notice-evicted: "<prefix> <red>这段 TCC 轨道可能在调度图里，但当前调度图无法定位受影响的区间，已停止使用调度图。改完请在附近执行</red> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
   tcc-edit-notice: "<prefix> <yellow>这段 TCC 轨道在调度图里：改动处的区间已封锁，列车在重建前不会进入。改完请在附近执行</yellow> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
+  tcc-edit-denied-occupied: "<prefix> <red>受影响的 TCC 区间仍有列车占用或行车授权，已拒绝编辑。请先让列车退出并清空该区间的占用，再修改轨道。</red>"
+  tcc-command-denied-occupied: "<prefix> <red>此 TCC 操作无法提供完整的改轨范围，当前仍有列车占用或行车授权，已拒绝操作。请先停止运营并确认列车退出；操作完成后需重建受影响世界的调度图。</red>"
+  tcc-command-denied-persistence: "<prefix> <red>调度图失效标记未能写入存储，此 TCC 操作已取消。请恢复存储后重试，并重新构建调度图。</red>"
 
 command:
   common:
@@ -794,12 +797,24 @@ command:
       name: "<dark_aqua>FTA Debug 棍</dark_aqua>"
       lore-1: "<gray>左键牌子/牌子对应轨道：两次选点，输出 edge/path</gray>"
       lore-2: "<gray>潜行左键：查看该节点信息</gray>"
-      lore-3: "<gray>提示：若点击轨道但无牌子，会提示“无牌子”</gray>"
+      lore-3: "<gray>潜行右键方块：标出附近自动闭塞点；潜行左键其附近方块：查看最近候选</gray>"
       no-sign: "<prefix> <gray>无牌子</gray> <gray>(x=<white><x></white>, y=<white><y></white>, z=<white><z></white>)</gray>"
       select:
         first: "<prefix> <dark_aqua>已选择节点 A：</dark_aqua><white><node></white> <gray>（请再点一次选择 B）</gray>"
       node:
         header: "<prefix> <dark_aqua>节点信息</dark_aqua> <gray>(id=<white><node></white>, type=<white><type></white>, at=<white><x></white> <white><y></white> <white><z></white>, edges=<white><edges></white>, component=<white><component></white>)</gray>"
+      auto-block:
+        preview: "<prefix> <dark_aqua>附近自动闭塞点</dark_aqua> <gray>(半径=<white><radius></white>，显示=<white><shown></white>/<white><total></white>，建图=<white><built_at></white>) 青色=未封锁，红色=有封锁，橙色=无法归属区间；不表示运动授权。下列为最近空间候选。</gray>"
+        point: "<prefix> <dark_aqua>自动点空间候选</dark_aqua> <white><node></white> <gray>锚点方块=(<x>, <y>, <z>)，不是曲线控制点或精确触发面</gray>"
+        span: "<gray>所属有名区间：</gray><white><from></white> <gray>↔</gray> <white><to></white>"
+        unresolved: "<yellow>无法归属有名区间，请检查节点度数与图完整性</yellow>"
+        segment: "<gray>邻接：</gray><white><neighbour></white> <gray>长度=<white><length></white> 格，状态=<white><status></white></gray>"
+        status:
+          open: "未封锁"
+          pending_rebuild: "待重建封锁"
+          snapshot_blocked: "快照封锁"
+          manual_blocked: "手动封锁"
+          temporary_blocked: "临时封锁"
     status:
       idle: "<prefix> <gray>当前世界没有进行中的图构建任务</gray>"
       running: "<prefix> <dark_aqua>图构建进行中</dark_aqua> <gray>(phase=<white><phase></white>, nodes=<white><nodes></white>, visited=<white><visited></white>, queue=<white><queue></white>, processed=<white><processed></white>)</gray>"

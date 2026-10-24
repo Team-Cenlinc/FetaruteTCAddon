@@ -20,6 +20,7 @@ import java.util.stream.Collectors;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphBuildResult;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphSignature;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -32,14 +33,14 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
 /**
  * 未激活调度图的本地缓存，与生效中的 SQL 快照隔离。
  *
- * <p>格式 v2 起写盘；v3 加逐边足迹与开头的节点、区间计数（{@link #summary} 只读这几项）。v2 仍可读取，没有足迹与计数。
- * 节点的开门方向是可选栏，不改版本号：没有这一栏的缓存读回为空。
+ * <p>格式 v2 起写盘；v3 加逐边足迹与开头的计数；v4 加原始来源会话与 epoch。旧格式仍可显示，但没有来源凭据，必须重建后才能激活。
+ * 节点的开门方向是可选栏；缺失时读回为空。
  *
  * <p>线程：{@link #save} 可在后台线程调用；落盘那一步与 {@link #delete} 互斥，{@code stillWanted} 在同一把锁里判定，
  * 被取代的保存不会在清理之后再写出文件。
  */
 public final class PendingRailGraphStore {
-  private static final int FORMAT_VERSION = 3;
+  private static final int FORMAT_VERSION = 4;
   private static final int OLDEST_READABLE_VERSION = 2;
   private static final Gson GSON = new Gson();
 
@@ -55,11 +56,21 @@ public final class PendingRailGraphStore {
 
   /** 候选及其合并基线；基线变化后必须重新构建，不能覆盖后来更新的图。 */
   public record Candidate(
-      RailGraphBuildResult result, Optional<Instant> baseBuiltAt, String baseNodeSignature) {
+      RailGraphBuildResult result,
+      Optional<Instant> baseBuiltAt,
+      String baseNodeSignature,
+      Optional<TrackSourceStamp> sourceStamp) {
+    /** 旧格式没有来源凭据，只能用于显示摘要，激活时必须要求重建。 */
+    public Candidate(
+        RailGraphBuildResult result, Optional<Instant> baseBuiltAt, String baseNodeSignature) {
+      this(result, baseBuiltAt, baseNodeSignature, Optional.empty());
+    }
+
     public Candidate {
       Objects.requireNonNull(result, "result");
       Objects.requireNonNull(baseBuiltAt, "baseBuiltAt");
       Objects.requireNonNull(baseNodeSignature, "baseNodeSignature");
+      Objects.requireNonNull(sourceStamp, "sourceStamp");
     }
 
     /** 按 SQL 的毫秒精度校验生效图版本，并确认等待期间节点注册表未变化。 */
@@ -141,6 +152,8 @@ public final class PendingRailGraphStore {
             result.nodeSignature(),
             candidate.baseBuiltAt().map(Instant::toString).orElse(null),
             candidate.baseNodeSignature(),
+            candidate.sourceStamp().map(stamp -> stamp.sessionId().toString()).orElse(null),
+            candidate.sourceStamp().map(TrackSourceStamp::epoch).orElse(null),
             nodes,
             edges,
             RailInterlockingSnapshotCodec.encode(snapshot));
@@ -271,10 +284,23 @@ public final class PendingRailGraphStore {
           new Candidate(
               result,
               Optional.ofNullable(data.baseBuiltAt()).map(Instant::parse),
-              data.baseNodeSignature()));
+              data.baseNodeSignature(),
+              sourceStamp(data)));
     } catch (RuntimeException ex) {
       throw new IOException("候选图缓存损坏: " + file, ex);
     }
+  }
+
+  /** 旧格式不推断来源；v4 的不完整凭据视为损坏，不能拿当前会话替代。 */
+  private static Optional<TrackSourceStamp> sourceStamp(Data data) {
+    if (data.version() < 4 || (data.sourceSession() == null && data.sourceEpoch() == null)) {
+      return Optional.empty();
+    }
+    if (data.sourceSession() == null || data.sourceEpoch() == null) {
+      throw new IllegalArgumentException("候选图来源凭据不完整");
+    }
+    return Optional.of(
+        new TrackSourceStamp(UUID.fromString(data.sourceSession()), data.sourceEpoch()));
   }
 
   /** 激活或明确删除生效图后清除候选，避免将旧结果重新发布。 */
@@ -299,6 +325,8 @@ public final class PendingRailGraphStore {
       String signature,
       String baseBuiltAt,
       String baseNodeSignature,
+      String sourceSession,
+      Long sourceEpoch,
       List<NodeData> nodes,
       List<EdgeData> edges,
       String interlocking) {}

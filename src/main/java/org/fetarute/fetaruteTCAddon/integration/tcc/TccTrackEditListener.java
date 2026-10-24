@@ -1,8 +1,10 @@
 package org.fetarute.fetaruteTCAddon.integration.tcc;
 
 import com.bergerkiller.bukkit.coasters.events.CoasterAfterChangeNodeEvent;
+import com.bergerkiller.bukkit.coasters.events.CoasterBeforeChangeNodeEvent;
 import com.bergerkiller.bukkit.coasters.events.CoasterConnectionEvent;
 import com.bergerkiller.bukkit.coasters.events.CoasterCreateConnectionEvent;
+import com.bergerkiller.bukkit.coasters.events.CoasterCreateNodeEvent;
 import com.bergerkiller.bukkit.coasters.events.CoasterDeleteConnectionEvent;
 import com.bergerkiller.bukkit.coasters.events.CoasterDeleteNodeEvent;
 import com.bergerkiller.bukkit.coasters.events.CoasterEvent;
@@ -12,12 +14,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.bukkit.World;
@@ -25,6 +29,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -54,72 +60,181 @@ public final class TccTrackEditListener implements Listener {
 
   private final RailGraphService railGraphService;
   private final TrackEditSink sink;
+  private final BiPredicate<World, Set<RailFootprintCell>> editAllowed;
   private final LocaleManager locale;
   private final Consumer<String> debugLogger;
   private final Supplier<Instant> clock;
   private final Map<UUID, Instant> lastNotice = new HashMap<>();
 
+  /** 同一控制点可被多名玩家同时拖动；每对玩家与节点持有独立的来源 token。 */
+  private final Map<TrackNode, Map<UUID, EditingNode>> editingNodes = new IdentityHashMap<>();
+
+  /** 对象身份是来源 token；不能以同值的新 record 结束另一个节点或玩家的编辑。 */
+  private record EditingNode(UUID worldId, UUID playerId) {}
+
   public TccTrackEditListener(
       RailGraphService railGraphService,
       TrackEditSink sink,
+      BiPredicate<World, Set<RailFootprintCell>> editAllowed,
       LocaleManager locale,
       Consumer<String> debugLogger) {
-    this(railGraphService, sink, locale, debugLogger, Instant::now);
+    this(railGraphService, sink, editAllowed, locale, debugLogger, Instant::now);
   }
 
   TccTrackEditListener(
       RailGraphService railGraphService,
       TrackEditSink sink,
+      BiPredicate<World, Set<RailFootprintCell>> editAllowed,
       LocaleManager locale,
       Consumer<String> debugLogger,
       Supplier<Instant> clock) {
     this.railGraphService = Objects.requireNonNull(railGraphService, "railGraphService");
     this.sink = Objects.requireNonNull(sink, "sink");
+    this.editAllowed = Objects.requireNonNull(editAllowed, "editAllowed");
     this.locale = Objects.requireNonNull(locale, "locale");
     this.debugLogger = debugLogger != null ? debugLogger : message -> {};
     this.clock = Objects.requireNonNull(clock, "clock");
   }
 
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+  public void onNodeChanging(CoasterBeforeChangeNodeEvent event) {
+    check(event, trackPositions(event.getNode()));
+  }
+
+  /** 只在最终未取消的 Before 后登记；拖动跨多个 tick，期间不能发布任何探索结果。 */
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+  public void onDragStarted(CoasterBeforeChangeNodeEvent event) {
+    if (event.isCancelled()) {
+      return;
+    }
+    UUID worldId = event.getWorld().getUID();
+    UUID playerId = event.getPlayer().getUniqueId();
+    EditingNode editing =
+        editingNodes
+            .computeIfAbsent(event.getNode(), ignored -> new HashMap<>())
+            .computeIfAbsent(playerId, ignored -> new EditingNode(worldId, playerId));
+    railGraphService.beginTrackSourceEdit(worldId, editing);
+  }
+
+  /** After 取消时 TCC 会回滚状态，仍需结束编辑，不能遗留永久的构建闸。 */
+  @EventHandler(priority = EventPriority.MONITOR)
+  public void onDragFinished(CoasterAfterChangeNodeEvent event) {
+    finishEditing(event.getNode(), event.getPlayer().getUniqueId());
+  }
+
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+  public void onNodeCreated(CoasterCreateNodeEvent event) {
+    check(event, trackPositions(event.getNode()));
+  }
+
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
   public void onNodeChanged(CoasterAfterChangeNodeEvent event) {
-    List<Vector> positions = trackPositions(event.getNode(), true);
+    List<Vector> positions = trackPositions(event.getNode());
     positions.add(event.getPreviousPosition());
+    IntVector3 previousRail = event.getPreviousRailBlock();
+    if (previousRail != null) {
+      positions.add(new Vector(previousRail.x, previousRail.y, previousRail.z));
+    }
     check(event, positions);
   }
 
-  @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
   public void onNodeDeleted(CoasterDeleteNodeEvent event) {
-    check(event, trackPositions(event.getNode(), true));
+    check(event, trackPositions(event.getNode()));
   }
 
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+  public void onDeletedNodeFinished(CoasterDeleteNodeEvent event) {
+    if (!event.isCancelled()) {
+      finishEditing(event.getNode());
+    }
+  }
+
+  /** 玩家退出或世界卸载可能中断编辑器的 After 通知，清理对应 token；待重建封锁继续保留。 */
+  @EventHandler(priority = EventPriority.MONITOR)
+  public void onPlayerQuit(PlayerQuitEvent event) {
+    UUID playerId = event.getPlayer().getUniqueId();
+    List.copyOf(editingNodes.keySet()).forEach(node -> finishEditing(node, playerId));
+    lastNotice.remove(playerId);
+  }
+
+  @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+  public void onWorldUnload(WorldUnloadEvent event) {
+    UUID worldId = event.getWorld().getUID();
+    List.copyOf(editingNodes.keySet()).stream()
+        .filter(
+            node ->
+                editingNodes.get(node).values().stream()
+                    .anyMatch(editing -> editing.worldId().equals(worldId)))
+        .forEach(this::finishEditing);
+  }
+
+  /** 只解除指定玩家的编辑，其他玩家仍可持有同一控制点的发布保护。 */
+  private void finishEditing(TrackNode node, UUID playerId) {
+    Map<UUID, EditingNode> editors = editingNodes.get(node);
+    if (editors == null) {
+      return;
+    }
+    EditingNode editing = editors.remove(playerId);
+    if (editing != null) {
+      railGraphService.endTrackSourceEdit(editing.worldId(), editing);
+    }
+    if (editors.isEmpty()) {
+      editingNodes.remove(node);
+    }
+  }
+
+  /** 节点删除或世界卸载时，该节点的所有编辑会话都已无法继续。 */
+  private void finishEditing(TrackNode node) {
+    Map<UUID, EditingNode> editors = editingNodes.remove(node);
+    if (editors != null) {
+      editors
+          .values()
+          .forEach(editing -> railGraphService.endTrackSourceEdit(editing.worldId(), editing));
+    }
+  }
+
+  /**
+   * 每 tick 核对编辑器仍在拖动的节点，处理取消选择、切换模式和多节点回滚漏发 After 的情况。
+   *
+   * @param stillEditing 根据玩家身份与节点检查 TCC 当前选择和输入；释放输入后仍待收尾时必须返回 true
+   */
+  public void reconcileEdits(BiPredicate<UUID, TrackNode> stillEditing) {
+    Objects.requireNonNull(stillEditing, "stillEditing");
+    for (TrackNode node : List.copyOf(editingNodes.keySet())) {
+      for (EditingNode editing : List.copyOf(editingNodes.get(node).values())) {
+        if (!stillEditing.test(editing.playerId(), node)) {
+          finishEditing(node, editing.playerId());
+        }
+      }
+    }
+  }
+
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
   public void onConnectionCreated(CoasterCreateConnectionEvent event) {
     checkConnection(event);
   }
 
-  @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
   public void onConnectionDeleted(CoasterDeleteConnectionEvent event) {
     checkConnection(event);
   }
 
   private void checkConnection(CoasterConnectionEvent event) {
-    List<Vector> positions = trackPositions(event.getConnection().getNodeA(), false);
-    positions.addAll(trackPositions(event.getConnection().getNodeB(), false));
+    List<Vector> positions = trackPositions(event.getConnection().getNodeA());
+    positions.addAll(trackPositions(event.getConnection().getNodeB()));
     check(event, positions);
   }
 
   /**
    * 改动牵涉的位置：节点本身的位置与轨道方块（足迹按轨道方块记；设了自定义轨道方块时两者不同）。
    *
-   * <p>移动或删除节点会改变它两侧连接的形状，相邻节点的轨道段各占这条连接的一半，所以连同相邻节点一起算（{@code withNeighbours}）； 新建或删除连接只改两端节点的轨道段。
+   * <p>节点变化会改变相邻节点的切线，继而改变再下一段轨道；与 TCC 的轨道刷新范围一致，包含两层邻居。 节点按对象身份去重，既覆盖环路与分岔，也避免沿连通分量无限扩散。
    */
-  static List<Vector> trackPositions(TrackNode node, boolean withNeighbours) {
+  static List<Vector> trackPositions(TrackNode node) {
     List<Vector> positions = new ArrayList<>();
-    addTrackPositions(positions, node);
-    if (withNeighbours) {
-      for (TrackNode neighbour : node.getNeighbours()) {
-        addTrackPositions(positions, neighbour);
-      }
+    for (TrackNode affected : TccTrackDependencies.affectedNodes(List.of(node))) {
+      addTrackPositions(positions, affected);
     }
     return positions;
   }
@@ -132,13 +247,26 @@ public final class TccTrackEditListener implements Listener {
 
   private void check(CoasterEvent event, List<Vector> positions) {
     World world = event.getWorld();
-    // 图已移出（失效）时也交给 sink：它要把失效写进库，见 RailNodeIncrementalSync#markTrackEdited。
-    if (world == null
-        || (railGraphService.getSnapshot(world).isEmpty()
-            && railGraphService.getStaleState(world).isEmpty())) {
+    if (world == null || event.isCancelled()) {
       return;
     }
-    TrackEditOutcome outcome = sink.trackEdited(world, cellsOf(positions));
+    Set<RailFootprintCell> cells = cellsOf(positions);
+    if (!editAllowed.test(world, cells)) {
+      event.setCancelled(true);
+      Player player = event.getPlayer();
+      if (shouldNotify(player.getUniqueId())) {
+        player.sendMessage(locale.component("graph.tcc-edit-denied-occupied"));
+      }
+      return;
+    }
+    // 即使首次建图还没有快照，或本次改动在旧图之外，也会使正在进行的探索过期。
+    railGraphService.recordTrackSourceChange(world.getUID());
+    // 图已移出（失效）时也交给 sink：它要把失效写进库，见 RailNodeIncrementalSync#markTrackEdited。
+    if ((railGraphService.getSnapshot(world).isEmpty()
+        && railGraphService.getStaleState(world).isEmpty())) {
+      return;
+    }
+    TrackEditOutcome outcome = sink.trackEdited(world, cells);
     if (outcome == TrackEditOutcome.IGNORED) {
       return;
     }

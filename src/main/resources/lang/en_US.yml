@@ -2368,6 +2368,9 @@ graph:
     track-edited-hint: "<gray>When done, run</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <gray>at the edited track; sections walked again by that build are unblocked automatically.</gray>"
   tcc-edit-notice: "<prefix> <yellow>This TCC track is in the rail graph: the edited sections are blocked and trains will not enter them until a rebuild. When done, run</yellow> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <yellow>nearby</yellow>"
   tcc-edit-notice-evicted: "<prefix> <red>This TCC track may be in the rail graph, but the current graph cannot locate the affected sections, so it is no longer used. When done, run</red> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <red>nearby</red>"
+  tcc-edit-denied-occupied: "<prefix> <red>A train still occupies or holds authority on the affected TCC sections, so the edit was refused. Let the trains leave and clear the occupancy of these sections before changing the track.</red>"
+  tcc-command-denied-occupied: "<prefix> <red>This TCC operation cannot report the full extent of its track changes, and trains still hold occupancy or authority, so it was refused. Stop operation and make sure all trains have left first; rebuild the rail graph of the affected worlds afterwards.</red>"
+  tcc-command-denied-persistence: "<prefix> <red>The rail graph invalidation mark could not be written to storage, so this TCC operation was cancelled. Restore storage and retry, then rebuild the rail graph.</red>"
 
 command:
   train:

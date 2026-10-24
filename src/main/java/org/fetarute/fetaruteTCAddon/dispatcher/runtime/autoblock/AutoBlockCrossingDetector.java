@@ -3,19 +3,24 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime.autoblock;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroupStore;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
+import com.bergerkiller.bukkit.tc.controller.components.RailPath;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.controller.components.RailState;
 import com.bergerkiller.bukkit.tc.signactions.SignActionType;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
-import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
@@ -29,43 +34,36 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.drive.session.ManagedTrains;
 
 /**
- * 每 tick 检查受管列车的车头是否越过自动闭塞点，越过时发一次车头 {@code MEMBER_ENTER} 牌子事件。
+ * 逐 tick 依据真实轨道路径证明车头越过自动闭塞点，再发送与真牌子相同的进入事件。
  *
- * <p>TCC 的一段轨道在 TrainCarts 眼里是一个轨道方块，车头在段内走动不会有方块变化事件，只能逐 tick 比较车头位置。闭塞点索引按生效图建，
- * 图换了就重建；没有闭塞点的世界直接跳过。车头位置取贴在轨道路径上的 {@code RailTracker} 状态，与建图量距离的口径一致。
+ * <p>车头由 RailTracker 采样并唯一投影到 RailPath；跨段通过状态副本重走 TrainCarts
+ * 轨道证明连续性。锚点所属轨道必须唯一，且实际经过的路径必须越过锚点方块的全部可能里程。 急弯、回头、自交与邻近股道不能用直线位移或最近轨道列表替代这些证据。
  *
- * <p>只认锚点所属的那段轨道：锚点方块按位置反查得到唯一轨道段，车头最近经过的几个轨道方块里必须有它，平行股道上的列车不会误触发。
- * 触发面在锚点前方，车头触发时可能已经进了下一段，所以看的是最近几段而不只是本 tick 所在的一段。
+ * <p>采样绑定世界索引对象与车头身份。生效图或构建时间改变、图撤回、世界卸载、采样异常均打断历史，不能把新图首个位置与旧图位置拼接。
  *
- * <p>越过时先对车头发 {@code MEMBER_ENTER}、再对编组发 {@code GROUP_ENTER}，与真牌子一致：调度层在 {@code GROUP_ENTER}
- * 里先按标签补建进度记录再记最后经过的节点，重启后第一次经过闭塞点也不会丢。
+ * <p>事件按本 tick 的实际行进顺序发送，先 MEMBER_ENTER 再 GROUP_ENTER；证据不足时不推进，尾部占用保守保留至后续可证明的节点。
  */
 public final class AutoBlockCrossingDetector implements Runnable {
 
-  /** 车头最近经过的轨道方块记几个：触发面越过锚点后最多再跨过这么多段短轨道仍能认出所属段。 */
-  static final int RECENT_RAILS = 4;
+  /** 包含弯道可能偏离 tick 端点直线的距离，以及锚点方块的宽度。 */
+  static final double SEARCH_MARGIN_BLOCKS = AutoBlockCrossing.MAX_STEP_BLOCKS + 1.0;
 
-  /** 按区块找闭塞点时在本 tick 位移两端外扩的距离（格）：覆盖触发面前移与横向容差，闭塞点在区块边上时不漏。 */
-  static final double SEARCH_MARGIN_BLOCKS =
-      AutoBlockCrossing.TRIGGER_MARGIN_BLOCKS + AutoBlockCrossing.MAX_LATERAL_BLOCKS + 1.0;
+  /** 同类异常限频，避免逐 tick 刷屏。 */
+  static final long FAILURE_LOG_INTERVAL_MILLIS = 60_000L;
 
   private final RailGraphService railGraphService;
   private final Map<UUID, WorldIndex> indexes = new HashMap<>();
+  private final Consumer<String> warnLogger;
 
-  /** 上一 tick 各列车的车头；编组按对象身份区分（编组本身是车厢列表，equals 随车厢变化），每 tick 换一份。 */
+  /** 编组按对象身份区分；其 equals 随车厢列表变化，不能用于历史键。 */
   private Map<MinecartGroup, HeadSample> previousHeads = new IdentityHashMap<>();
 
-  /** 同一类异常的告警间隔：每 tick 都会跑，出错时不刷屏。 */
-  static final long FAILURE_LOG_INTERVAL_MILLIS = 60_000L;
-
-  private final Consumer<String> warnLogger;
   private long lastFailureLogMillis = Long.MIN_VALUE;
-
-  /** 与当前 TrainCarts 版本不兼容（链接错误）后停用：每 tick 都会再错一次，没有重试的意义。 */
   private boolean disabled;
 
   /**
-   * @param warnLogger 出错时的告警出口（按 {@link #FAILURE_LOG_INTERVAL_MILLIS} 限频）
+   * @param railGraphService 生效图来源
+   * @param warnLogger 按 {@link #FAILURE_LOG_INTERVAL_MILLIS} 限频的告警出口
    */
   public AutoBlockCrossingDetector(RailGraphService railGraphService, Consumer<String> warnLogger) {
     this.railGraphService = Objects.requireNonNull(railGraphService, "railGraphService");
@@ -73,10 +71,9 @@ public final class AutoBlockCrossingDetector implements Runnable {
   }
 
   /**
-   * 每 tick 的检查；单列车出错只跳过这一列，整体出错跳过这一 tick，与 TrainCarts 版本不兼容时停用。
+   * 检查受管列车；单车异常丢弃该车样本，整 tick 异常丢弃全部历史。
    *
-   * <p>漏判一次只会让"最后经过的节点"晚一点更新（偏保守），不能让异常每 tick 抛进调度器刷屏或打断别的列车。停用后列车越过闭塞点不再推进进度、
-   * 占用要到下一个有名节点才释放，同样偏保守。
+   * <p>与 TC ABI 不兼容时停用。漏判只会让节点推进与占用释放延后，不允许拿跨异常窗口的样本补判。
    */
   @Override
   public void run() {
@@ -93,11 +90,13 @@ public final class AutoBlockCrossingDetector implements Runnable {
         try {
           observe(group, heads);
         } catch (RuntimeException ex) {
+          heads.remove(group);
           reportFailure("train", ex);
         }
       }
       previousHeads = heads;
     } catch (RuntimeException ex) {
+      previousHeads = new IdentityHashMap<>();
       reportFailure("tick", ex);
     } catch (LinkageError error) {
       disabled = true;
@@ -106,7 +105,7 @@ public final class AutoBlockCrossingDetector implements Runnable {
     }
   }
 
-  /** 是否已因与 TrainCarts 版本不兼容而停用。 */
+  /** 是否已因 TC ABI 不兼容而停用。 */
   boolean isDisabled() {
     return disabled;
   }
@@ -121,30 +120,27 @@ public final class AutoBlockCrossingDetector implements Runnable {
     warnLogger.accept("自动闭塞点越过检测出错（" + scope + "，已跳过）: " + ex);
   }
 
-  /**
-   * 按当前生效图更新各世界的闭塞点索引。
-   *
-   * @return 是否有任何世界存在闭塞点
-   */
+  /** 新图创建独立索引代次，撤图或卸载世界则删除旧代次。 */
   private boolean refreshIndexes() {
     boolean any = false;
+    Set<UUID> loaded = new HashSet<>();
     for (World world : org.bukkit.Bukkit.getWorlds()) {
-      RailGraph graph =
-          railGraphService
-              .getSnapshot(world)
-              .map(RailGraphService.RailGraphSnapshot::graph)
-              .orElse(null);
-      WorldIndex index = indexes.get(world.getUID());
-      if (graph == null) {
-        indexes.remove(world.getUID());
+      UUID worldId = world.getUID();
+      loaded.add(worldId);
+      RailGraphService.RailGraphSnapshot snapshot =
+          railGraphService.getSnapshot(world).orElse(null);
+      WorldIndex index = indexes.get(worldId);
+      if (snapshot == null) {
+        indexes.remove(worldId);
         continue;
       }
-      if (index == null || index.graph != graph) {
-        index = WorldIndex.of(world, graph);
-        indexes.put(world.getUID(), index);
+      if (index == null || !index.matches(snapshot)) {
+        index = WorldIndex.of(world, snapshot);
+        indexes.put(worldId, index);
       }
       any |= !index.anchorsByChunk.isEmpty();
     }
+    indexes.keySet().retainAll(loaded);
     return any;
   }
 
@@ -160,75 +156,85 @@ public final class AutoBlockCrossingDetector implements Runnable {
     if (index == null || index.anchorsByChunk.isEmpty() || railBlock == null) {
       return;
     }
-    Location location = state.positionLocation();
+    Vector position = state.positionLocation().toVector();
+    RailPath path = state.loadRailLogic().getPath();
     RailBlockPos rail = new RailBlockPos(railBlock.getX(), railBlock.getY(), railBlock.getZ());
-    HeadSample previous = previousHeads.get(group);
-    boolean sameWorld = previous != null && previous.worldId.equals(world.getUID());
-    HeadSample current =
-        new HeadSample(
-            world.getUID(),
-            location.toVector(),
-            sameWorld ? withRecentRail(previous.recentRails, rail) : List.of(rail));
-    heads.put(group, current);
-    if (!sameWorld) {
+    OptionalDouble distance = AutoBlockCrossing.locate(path, rail, position);
+    if (distance.isEmpty()) {
       return;
     }
-    for (Anchor anchor : index.near(previous.position, current.position)) {
-      if (!AutoBlockCrossing.crossed(previous.position, current.position, anchor.center)) {
-        continue;
-      }
+    HeadSample current =
+        new HeadSample(
+            index,
+            head,
+            position,
+            new AutoBlockTraversal.Sample(path, rail, distance.getAsDouble(), state.clone()));
+    heads.put(group, current);
+    HeadSample previous = previousHeads.get(group);
+    if (previous == null || previous.index != index || previous.head != head) {
+      return;
+    }
+    // 先按区块查附近有没有锚点，再做路径证明：证明要沿轨道往两个方向各走一遍，普通轨道上车头几乎每 tick 都换方块。
+    // 证明只接受沿轨道不超过 MAX_STEP_BLOCKS 的连续路径，路径上的点都落在端点包围盒外扩 SEARCH_MARGIN_BLOCKS 的范围里，
+    // 所以附近没有锚点时不可能漏判。
+    List<Anchor> nearby = index.near(previous.position, current.position);
+    if (nearby.isEmpty()) {
+      return;
+    }
+    Optional<List<AutoBlockTraversal.Passage>> passages =
+        AutoBlockTraversal.between(previous.sample, current.sample);
+    if (passages.isEmpty()) {
+      return;
+    }
+    List<CrossedAnchor> crossed = new ArrayList<>();
+    for (Anchor anchor : nearby) {
       Optional<RailBlockPos> piece = index.pieceOf(anchor);
-      if (piece.isEmpty() || !current.recentRails.contains(piece.get())) {
+      if (piece.isEmpty()) {
         continue;
       }
-      Block pieceBlock = world.getBlockAt(piece.get().x(), piece.get().y(), piece.get().z());
-      AutoBlockSign sign = new AutoBlockSign(RailPiece.create(pieceBlock), anchor.nodeId);
+      for (AutoBlockTraversal.Passage passage : passages.orElseThrow()) {
+        if (!piece.orElseThrow().equals(passage.rail())) {
+          continue;
+        }
+        Optional<AutoBlockCrossing.AnchorRange> range =
+            index.ranges.rangeOf(anchor.nodeId, anchor.anchorBlock, passage.path(), passage.rail());
+        OptionalDouble crossing =
+            range.isPresent()
+                ? AutoBlockCrossing.crossingDistance(
+                    range.orElseThrow(), passage.from(), passage.to())
+                : OptionalDouble.empty();
+        if (crossing.isPresent()) {
+          crossed.add(
+              new CrossedAnchor(
+                  anchor, piece.orElseThrow(), passage.before() + crossing.getAsDouble()));
+          break;
+        }
+      }
+    }
+    crossed.sort(Comparator.comparingDouble(CrossedAnchor::distance));
+    for (CrossedAnchor crossing : crossed) {
+      if (!index.matches(railGraphService.getSnapshot(world).orElse(null))) {
+        heads.remove(group);
+        return;
+      }
+      RailBlockPos piece = crossing.piece;
+      Block block = world.getBlockAt(piece.x(), piece.y(), piece.z());
+      AutoBlockSign sign = new AutoBlockSign(RailPiece.create(block), crossing.anchor.nodeId);
       sign.executeEventForMember(SignActionType.MEMBER_ENTER, head);
       sign.executeEventForGroup(SignActionType.GROUP_ENTER, group);
     }
   }
 
-  /**
-   * 车头上一 tick 的位置，与最近经过的轨道方块（最新的在前，最多 {@link #RECENT_RAILS} 个）。
-   *
-   * @param recentRails 最近经过的、互不相同的轨道方块
-   */
-  private record HeadSample(UUID worldId, Vector position, List<RailBlockPos> recentRails) {
-    HeadSample {
-      recentRails = List.copyOf(recentRails);
-    }
-  }
+  /** 只允许同代次、同车头的连续样本组成越点证据。 */
+  private record HeadSample(
+      WorldIndex index,
+      MinecartMember<?> head,
+      Vector position,
+      AutoBlockTraversal.Sample sample) {}
 
-  /**
-   * 把本 tick 所在的轨道方块加进最近经过的列表：最新的在前、互不相同、最多 {@link #RECENT_RAILS} 个。
-   *
-   * @param recentRails 上一 tick 的列表
-   * @param rail 本 tick 所在的轨道方块
-   */
-  static List<RailBlockPos> withRecentRail(List<RailBlockPos> recentRails, RailBlockPos rail) {
-    if (!recentRails.isEmpty() && recentRails.get(0).equals(rail)) {
-      return recentRails;
-    }
-    List<RailBlockPos> next = new ArrayList<>(RECENT_RAILS);
-    next.add(rail);
-    for (RailBlockPos earlier : recentRails) {
-      if (next.size() >= RECENT_RAILS) {
-        break;
-      }
-      if (!earlier.equals(rail)) {
-        next.add(earlier);
-      }
-    }
-    return List.copyOf(next);
-  }
+  private record CrossedAnchor(Anchor anchor, RailBlockPos piece, double distance) {}
 
-  /**
-   * 本 tick 位移附近要查的区块：位移两端的包围盒外扩 {@link #SEARCH_MARGIN_BLOCKS} 后覆盖的全部区块。
-   *
-   * <p>触发面在锚点方块中心前方，锚点在区块最边上一排时，越过那一 tick 的车头可能前后都已在下一个区块。
-   *
-   * @return 区块坐标 {@code {chunkX, chunkZ}} 列表
-   */
+  /** tick 端点包围盒外扩轨道距离上限，涵盖急弯上可能经过的锚点。 */
   static List<int[]> chunksNear(Vector previous, Vector current) {
     int minChunkX = floorChunk(Math.min(previous.getX(), current.getX()) - SEARCH_MARGIN_BLOCKS);
     int maxChunkX = floorChunk(Math.max(previous.getX(), current.getX()) + SEARCH_MARGIN_BLOCKS);
@@ -247,26 +253,34 @@ public final class AutoBlockCrossingDetector implements Runnable {
     return ((int) Math.floor(coordinate)) >> 4;
   }
 
-  /** 一个闭塞点。 */
-  private record Anchor(NodeId nodeId, RailBlockPos anchorBlock, Vector center) {}
+  private record Anchor(NodeId nodeId, RailBlockPos anchorBlock) {}
 
-  /** 一个世界的闭塞点索引：按区块分桶；所属轨道段在列车靠近时才反查，查到才缓存。 */
+  /** 一个世界的图代次：缓存不得越过图激活边界。 */
   private static final class WorldIndex {
     final RailGraph graph;
+    final Instant builtAt;
     final TrainCartsRailBlockAccess access;
     final Map<Long, List<Anchor>> anchorsByChunk;
     final Map<NodeId, RailBlockPos> pieces = new HashMap<>();
+    final AnchorRangeCache ranges = new AnchorRangeCache();
 
     private WorldIndex(
-        RailGraph graph, TrainCartsRailBlockAccess access, Map<Long, List<Anchor>> anchorsByChunk) {
-      this.graph = graph;
+        RailGraphService.RailGraphSnapshot snapshot,
+        TrainCartsRailBlockAccess access,
+        Map<Long, List<Anchor>> anchorsByChunk) {
+      this.graph = snapshot.graph();
+      this.builtAt = snapshot.builtAt();
       this.access = access;
       this.anchorsByChunk = anchorsByChunk;
     }
 
-    static WorldIndex of(World world, RailGraph graph) {
+    boolean matches(RailGraphService.RailGraphSnapshot snapshot) {
+      return snapshot != null && graph == snapshot.graph() && builtAt.equals(snapshot.builtAt());
+    }
+
+    static WorldIndex of(World world, RailGraphService.RailGraphSnapshot snapshot) {
       Map<Long, List<Anchor>> byChunk = new HashMap<>();
-      for (RailNode node : graph.nodes()) {
+      for (RailNode node : snapshot.graph().nodes()) {
         if (node.type() != NodeType.AUTO_BLOCK) {
           continue;
         }
@@ -275,14 +289,11 @@ public final class AutoBlockCrossingDetector implements Runnable {
             new RailBlockPos(position.getBlockX(), position.getBlockY(), position.getBlockZ());
         byChunk
             .computeIfAbsent(chunkKey(block.x() >> 4, block.z() >> 4), ignored -> new ArrayList<>())
-            .add(
-                new Anchor(
-                    node.id(), block, AutoBlockCrossing.center(block.x(), block.y(), block.z())));
+            .add(new Anchor(node.id(), block));
       }
-      return new WorldIndex(graph, new TrainCartsRailBlockAccess(world), byChunk);
+      return new WorldIndex(snapshot, new TrainCartsRailBlockAccess(world), byChunk);
     }
 
-    /** 本 tick 位移附近区块里的闭塞点（见 {@link #chunksNear}）。 */
     List<Anchor> near(Vector previous, Vector current) {
       List<Anchor> anchors = new ArrayList<>();
       for (int[] chunk : chunksNear(previous, current)) {
@@ -291,7 +302,7 @@ public final class AutoBlockCrossingDetector implements Runnable {
       return anchors;
     }
 
-    /** 锚点所属轨道段；反查不唯一或区块未加载时为空，下次靠近再查（只缓存查到的结果）。 */
+    /** 所属轨道反查不唯一或区块未加载时不缓存失败，下次再查。 */
     Optional<RailBlockPos> pieceOf(Anchor anchor) {
       RailBlockPos cached = pieces.get(anchor.nodeId);
       if (cached != null) {

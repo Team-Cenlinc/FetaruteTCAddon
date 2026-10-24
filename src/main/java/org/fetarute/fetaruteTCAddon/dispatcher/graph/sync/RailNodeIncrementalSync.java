@@ -296,6 +296,34 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
   }
 
   /**
+   * 无法取得逐节点变化范围的 TCC 历史回放或磁盘重载：持久化未同步标记并移出该世界的生效图。
+   *
+   * <p>普通编辑仍通过 {@link #markTrackEdited} 只封锁受影响区间。历史可跨世界，调用方必须对所有可能受影响的世界调用，
+   * 并在允许命令执行前完成占用检查；不能把当前选区误当作历史操作的完整范围。
+   *
+   * @param world 可能被无逐节点事件操作修改的世界
+   * @return 失效标记已持久化或该世界没有图时为 true；存储不可用或写入失败时为 false，调用方必须取消命令
+   */
+  public boolean invalidateTrackSource(World world) {
+    Objects.requireNonNull(world, "world");
+    railGraphService.recordTrackSourceChange(world.getUID());
+    Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
+    Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
+    if (snapshot.isEmpty() && existing.isEmpty()) {
+      return true;
+    }
+    GraphStaleListener.Level before = level(world);
+    boolean persisted = persistUnsyncedOnce(world, existing);
+    railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, false));
+    GraphStaleListener.Level after = level(world);
+    notifyListener(() -> staleListener.onTrackEdited(world, 0, before, after));
+    if (!persisted) {
+      LOGGER.warning("[FTA] 轨道失效标记未能持久化，拒绝执行 TCC 改轨命令: world=" + world.getName());
+    }
+    return persisted;
+  }
+
+  /**
    * 换上新图之后的待重建状态。
    *
    * @param blockedEdges 仍因待重建而封锁的区间数（运维视角）
@@ -519,21 +547,28 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
    * <p>TCC 拖动节点会连续触发很多次：失效标记写进库一次就够。重建会撤掉失效状态，之后再标要重新写。写不进去时记下，下次签名比对时补写。
    *
    * @param existing 标记前的失效状态
+   * @return 失效标记已经持久化时为 true；缺少存储同样视为失败，留待后续重试
    */
-  private void persistUnsyncedOnce(World world, Optional<RailGraphStaleState> existing) {
+  private boolean persistUnsyncedOnce(World world, Optional<RailGraphStaleState> existing) {
     UUID worldId = world.getUID();
     boolean alreadyPersisted =
         existing.isPresent()
             && unsyncedWorlds.contains(worldId)
             && !unpersistedWorlds.contains(worldId);
-    if (!alreadyPersisted) {
-      provider().ifPresent(provider -> persistUnsyncedOrRemember(provider, worldId));
+    boolean persisted =
+        alreadyPersisted
+            || provider()
+                .map(provider -> persistUnsyncedOrRemember(provider, worldId))
+                .orElse(false);
+    if (!persisted) {
+      unpersistedWorlds.add(worldId);
     }
     unsyncedWorlds.add(worldId);
+    return persisted;
   }
 
   /** 把库里的快照标为未同步；写不进去时记下，下次签名比对时补写。 */
-  private void persistUnsyncedOrRemember(StorageProvider provider, UUID worldId) {
+  private boolean persistUnsyncedOrRemember(StorageProvider provider, UUID worldId) {
     try {
       provider
           .transactionManager()
@@ -542,8 +577,11 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
                 persistUnsynced(provider, worldId);
                 return null;
               });
+      unpersistedWorlds.remove(worldId);
+      return true;
     } catch (RuntimeException persistFailure) {
       unpersistedWorlds.add(worldId);
+      return false;
     }
   }
 

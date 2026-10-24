@@ -3,7 +3,9 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -47,6 +49,16 @@ import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 public final class RailGraphService {
 
   private final Consumer<String> debugLogger;
+  private final UUID trackSourceSessionId = UUID.randomUUID();
+  private final Object trackSourceLock = new Object();
+  private final Map<UUID, TrackSourceState> trackSources = new HashMap<>();
+
+  /** 来源状态独立于快照生命周期；移除或重载快照不能使旧构建凭据重新有效。 */
+  private static final class TrackSourceState {
+    private long epoch;
+    private final Set<Object> activeEdits = Collections.newSetFromMap(new IdentityHashMap<>());
+  }
+
   private final ConcurrentMap<UUID, RailGraphSnapshot> snapshots = new ConcurrentHashMap<>();
   private final ConcurrentMap<UUID, RailInterlockingState> lastActivatedInterlockingStates =
       new ConcurrentHashMap<>();
@@ -156,6 +168,87 @@ public final class RailGraphService {
       } catch (RuntimeException ex) {
         debugLogger.accept("运行时图变化回调失败: " + ex);
       }
+    }
+  }
+
+  /** 记录指定世界的轨道来源变化，即使该世界还没有图快照也必须计数。 */
+  public long recordTrackSourceChange(UUID worldId) {
+    Objects.requireNonNull(worldId, "worldId");
+    synchronized (trackSourceLock) {
+      return ++trackSources.computeIfAbsent(worldId, ignored -> new TrackSourceState()).epoch;
+    }
+  }
+
+  /** 返回指定世界的来源版本，与图快照的全局版本相互独立。 */
+  public long trackSourceEpoch(UUID worldId) {
+    Objects.requireNonNull(worldId, "worldId");
+    synchronized (trackSourceLock) {
+      TrackSourceState state = trackSources.get(worldId);
+      return state == null ? 0L : state.epoch;
+    }
+  }
+
+  /** 以对象身份登记尚未结束的编辑；同一 token 重复 Before 不叠加引用计数。 */
+  public void beginTrackSourceEdit(UUID worldId, Object token) {
+    Objects.requireNonNull(worldId, "worldId");
+    Objects.requireNonNull(token, "token");
+    synchronized (trackSourceLock) {
+      TrackSourceState state =
+          trackSources.computeIfAbsent(worldId, ignored -> new TrackSourceState());
+      if (state.activeEdits.add(token)) {
+        state.epoch++;
+      }
+    }
+  }
+
+  /**
+   * 仅结束相同身份 token 的编辑；其他节点或等值对象不能解除编辑保护。
+   *
+   * <p>即使没有匹配的 Before，也推进版本：After 或退出编辑清理可能已经改变来源，不能让之前捕获的构建继续提交。
+   */
+  public void endTrackSourceEdit(UUID worldId, Object token) {
+    Objects.requireNonNull(worldId, "worldId");
+    Objects.requireNonNull(token, "token");
+    synchronized (trackSourceLock) {
+      TrackSourceState state =
+          trackSources.computeIfAbsent(worldId, ignored -> new TrackSourceState());
+      state.activeEdits.remove(token);
+      state.epoch++;
+    }
+  }
+
+  /** 在探索开始前取得来源凭据；尚有活动编辑时应拒绝捕获。 */
+  public TrackSourceStamp captureTrackSource(UUID worldId) {
+    Objects.requireNonNull(worldId, "worldId");
+    synchronized (trackSourceLock) {
+      TrackSourceState state = trackSources.get(worldId);
+      if (state != null && !state.activeEdits.isEmpty()) {
+        throw new TrackSourceChangedException("轨道仍在编辑，请结束编辑后重新构建");
+      }
+      return new TrackSourceStamp(trackSourceSessionId, state == null ? 0L : state.epoch);
+    }
+  }
+
+  /** 在续跑、候选激活和写库前核验来源会话、版本与活动编辑状态。 */
+  public void validateTrackSource(UUID worldId, TrackSourceStamp source) {
+    Objects.requireNonNull(worldId, "worldId");
+    Objects.requireNonNull(source, "source");
+    synchronized (trackSourceLock) {
+      TrackSourceState state = trackSources.get(worldId);
+      if (!trackSourceSessionId.equals(source.sessionId())
+          || source.epoch() != (state == null ? 0L : state.epoch)
+          || (state != null && !state.activeEdits.isEmpty())) {
+        throw new TrackSourceChangedException("轨道来源已变化或仍在编辑，请从头重新构建");
+      }
+    }
+  }
+
+  /** 来源已变化或仍在编辑，当前构建必须丢弃并从头重新探索。 */
+  public static final class TrackSourceChangedException extends IllegalStateException {
+    private static final long serialVersionUID = 1L;
+
+    public TrackSourceChangedException(String message) {
+      super(message);
     }
   }
 
@@ -1062,9 +1155,24 @@ public final class RailGraphService {
    */
   public Set<EdgeId> pendingRebuildBlockedEdges(UUID worldId) {
     Objects.requireNonNull(worldId, "worldId");
-    Set<PendingRebuildCell> cells = pendingRebuild.get(worldId);
+    return edgesAffectedByCells(
+        worldId, pendingRebuildCells(worldId).stream().map(PendingRebuildCell::cell).toList());
+  }
+
+  /**
+   * 查询位置涉及的全部区间，自动闭塞子区间扩展为整个有名区间。
+   *
+   * <p>与待重建封锁共用同一映射，编辑许可检查不需要先修改封锁状态。足迹不完整的位置仍须通过 {@link #placementOf} 识别，不能把这里的空集合当作无影响证明。
+   *
+   * @param worldId 生效图所属世界
+   * @param cells 待查询的轨道位置
+   * @return 子区间与运维合成区间标识
+   */
+  public Set<EdgeId> edgesAffectedByCells(UUID worldId, Collection<RailFootprintCell> cells) {
+    Objects.requireNonNull(worldId, "worldId");
+    Objects.requireNonNull(cells, "cells");
     RailGraphSnapshot snapshot = snapshots.get(worldId);
-    if (cells == null || cells.isEmpty() || snapshot == null) {
+    if (cells.isEmpty() || snapshot == null) {
       return Set.of();
     }
     Optional<RailInterlockingState> index = cellIndexOf(snapshot.graph());
@@ -1076,8 +1184,8 @@ public final class RailGraphService {
     Map<EdgeId, EdgeId> namedBySub = new HashMap<>();
     spans.forEach((named, subs) -> subs.forEach(sub -> namedBySub.put(sub, named)));
     Set<EdgeId> blocked = new java.util.HashSet<>();
-    for (PendingRebuildCell cell : List.copyOf(cells)) {
-      for (EdgeId edgeId : state.edgesForCell(cell.cell())) {
+    for (RailFootprintCell cell : cells) {
+      for (EdgeId edgeId : state.edgesForCell(cell)) {
         EdgeId named = namedBySub.get(edgeId);
         if (named == null) {
           blocked.add(edgeId);

@@ -4,12 +4,13 @@ import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.rails.type.RailType;
 import java.util.Objects;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockTrackProbe;
+import org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackAnimationSafety;
 
 /**
  * 用 TrainCarts 的轨道接口判断能否放自动闭塞点。
  *
- * <p>只认 TCC 轨道：按轨道类型的类名判断，不引用 TCC 的类，没装 TCC 时自然一个点都不放。道岔与牌子用 TrainCarts 的通用接口判断， TCC 的虚拟牌子同样会出现在
- * {@link RailPiece#signs()} 里。
+ * <p>只认 TCC 轨道：按轨道类型的类名判断，没装 TCC 时自然一个点都不放。道岔与牌子用 TrainCarts 的通用接口判断，TCC 的虚拟牌子同样会出现在 {@link
+ * RailPiece#signs()} 里。动画检查隔离在可选集成中，避免为几何会变化的轨道生成固定闭塞边界。
  */
 public final class TrainCartsAutoBlockTrackProbe implements AutoBlockTrackProbe {
 
@@ -35,7 +36,15 @@ public final class TrainCartsAutoBlockTrackProbe implements AutoBlockTrackProbe 
     if (piece.getJunctions().size() > 2) {
       return false;
     }
-    return piece.signs().length == 0;
+    if (piece.signs().length != 0) {
+      return false;
+    }
+    try {
+      return TccTrackAnimationSafety.isStable(piece);
+    } catch (LinkageError | RuntimeException ex) {
+      // 可选集成版本不匹配或现场状态不可读时，不能证明闭塞边界稳定。
+      return false;
+    }
   }
 
   @Override

@@ -1,12 +1,16 @@
 package org.fetarute.fetaruteTCAddon.api.internal;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.util.Vector;
@@ -15,7 +19,9 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPath;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -31,6 +37,19 @@ public final class GraphApiImpl implements GraphApi {
   private final RailGraphService railGraphService;
   private final RailGraphPathFinder pathFinder = new RailGraphPathFinder();
 
+  /** 只缓存不可变图的有名区间拓扑。值不引用图，弱键允许旧快照回收；封锁与 TTL 每次查询现取，不能被拓扑缓存冻结。 */
+  private final Map<RailGraph, SpanIndex> spanIndexes =
+      Collections.synchronizedMap(new WeakHashMap<>());
+
+  private record SpanIndex(Map<EdgeId, AutoBlockSpans.Span> spans, Map<EdgeId, EdgeId> namedBySub) {
+    private static SpanIndex from(RailGraph graph) {
+      Map<EdgeId, AutoBlockSpans.Span> spans = AutoBlockSpans.byNamedEdge(graph);
+      Map<EdgeId, EdgeId> namedBySub = new HashMap<>();
+      spans.forEach((named, span) -> span.subEdges().forEach(sub -> namedBySub.put(sub, named)));
+      return new SpanIndex(spans, Map.copyOf(namedBySub));
+    }
+  }
+
   public GraphApiImpl(RailGraphService railGraphService) {
     this.railGraphService = Objects.requireNonNull(railGraphService, "railGraphService");
   }
@@ -40,14 +59,17 @@ public final class GraphApiImpl implements GraphApi {
     if (worldId == null) {
       return Optional.empty();
     }
-    return railGraphService.getSnapshot(worldId).map(this::convertSnapshot);
+    return railGraphService
+        .getSnapshot(worldId)
+        .map(snapshot -> convertSnapshot(worldId, snapshot));
   }
 
   @Override
   public Collection<WorldGraphEntry> listAllSnapshots() {
     List<WorldGraphEntry> result = new ArrayList<>();
     for (var entry : railGraphService.snapshotAll().entrySet()) {
-      result.add(new WorldGraphEntry(entry.getKey(), convertSnapshot(entry.getValue())));
+      result.add(
+          new WorldGraphEntry(entry.getKey(), convertSnapshot(entry.getKey(), entry.getValue())));
     }
     return List.copyOf(result);
   }
@@ -66,9 +88,16 @@ public final class GraphApiImpl implements GraphApi {
     RailGraph graph = snapOpt.get().graph();
     NodeId from = NodeId.of(fromNodeId);
     NodeId to = NodeId.of(toNodeId);
+    if (AutoBlockIds.isAutoBlock(from) || AutoBlockIds.isAutoBlock(to)) {
+      return Optional.empty();
+    }
+    SpanIndex index = spanIndexes.computeIfAbsent(graph, SpanIndex::from);
+    RailGraph effective =
+        new EdgeOverrideRailGraph(graph, railGraphService.edgeOverrides(worldId), Instant.now());
 
     Optional<RailGraphPath> pathOpt =
-        pathFinder.shortestPath(graph, from, to, RailGraphPathFinder.Options.shortestDistance());
+        pathFinder.shortestPath(
+            effective, from, to, RailGraphPathFinder.Options.shortestDistance());
 
     return pathOpt.map(
         path -> {
@@ -78,7 +107,7 @@ public final class GraphApiImpl implements GraphApi {
                   .filter(nodeId -> !AutoBlockSpans.isAutoBlock(graph, nodeId))
                   .map(NodeId::value)
                   .toList();
-          Map<EdgeId, EdgeId> namedBySub = AutoBlockSpans.namedEdgeBySubEdge(graph);
+          Map<EdgeId, EdgeId> namedBySub = index.namedBySub();
           List<String> edgeIds = new ArrayList<>();
           EdgeId previousNamed = null;
           for (RailEdge edge : path.edges()) {
@@ -128,8 +157,10 @@ public final class GraphApiImpl implements GraphApi {
             Optional.of(state.builtAt())));
   }
 
-  private GraphSnapshot convertSnapshot(RailGraphService.RailGraphSnapshot internal) {
+  private GraphSnapshot convertSnapshot(UUID worldId, RailGraphService.RailGraphSnapshot internal) {
     RailGraph graph = internal.graph();
+    RailGraph effective =
+        new EdgeOverrideRailGraph(graph, railGraphService.edgeOverrides(worldId), Instant.now());
 
     // 自动闭塞点不对外：节点里去掉，它们串起来的子区间合成两端有名节点之间的一条区间。
     List<ApiNode> nodes = new ArrayList<>();
@@ -139,19 +170,20 @@ public final class GraphApiImpl implements GraphApi {
       }
     }
 
-    Map<EdgeId, AutoBlockSpans.Span> spans = AutoBlockSpans.byNamedEdge(graph);
-    Map<EdgeId, EdgeId> namedBySub = AutoBlockSpans.namedEdgeBySubEdge(graph);
+    SpanIndex index = spanIndexes.computeIfAbsent(graph, SpanIndex::from);
+    Map<EdgeId, AutoBlockSpans.Span> spans = index.spans();
+    Map<EdgeId, EdgeId> namedBySub = index.namedBySub();
     List<ApiEdge> edges = new ArrayList<>();
     for (RailEdge edge : graph.edges()) {
       if (!namedBySub.containsKey(edge.id())) {
-        edges.add(convertEdge(edge, graph.isBlocked(edge.id())));
+        edges.add(convertEdge(edge, effective.isBlocked(edge.id())));
       }
     }
     for (AutoBlockSpans.Span span : spans.values()) {
       edges.add(
           convertEdge(
               AutoBlockSpans.foldedEdge(graph, span),
-              span.subEdges().stream().anyMatch(graph::isBlocked)));
+              span.subEdges().stream().anyMatch(effective::isBlocked)));
     }
 
     int componentCount = railGraphService.componentCount(graph);

@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 
 import static org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchTestFixtures.testConfigView;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
@@ -40,6 +41,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchTestFixtur
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspectPolicy;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
@@ -59,6 +61,7 @@ class StartupFreezeArrivalTest {
   private static final NodeId Z = NodeId.of("SURC:SPB:JBS:1:001");
   private static final NodeId SPB = NodeId.of("SURC:S:SPB:1");
   private static final NodeId MID = NodeId.of("SURC:PTK:SPB:1:001");
+  private static final NodeId AUTO = NodeId.of("AUTO:world:0:64:20");
   private static final NodeId PTK = NodeId.of("SURC:S:PTK:1");
   private static final NodeId RVS = NodeId.of("SURC:S:RVS:1");
   private static final RailFootprintCell AT_SPB = new RailFootprintCell(0, 64, 10);
@@ -117,6 +120,86 @@ class StartupFreezeArrivalTest {
     assertEquals(Optional.of(MID), progress.lastPassedGraphNode());
   }
 
+  /** 自动点在交路之外：先停期间补记经过事实，重建仍保护现场车体，不能把它当成下一站到达。 */
+  @Test
+  void anAutoBlockDuringFreezeKeepsRouteIndexAndHydratesTheOccupiedSubEdge() {
+    Scenario scenario = new Scenario(true);
+    FakeTrain train = scenario.hydratedAtSpb();
+    scenario.service.beginStartupOccupancyReconstruction("unexpected-split");
+    train.liveRailFootprintCells = Optional.of(Set.of(AT_PTK));
+    scenario.service.handleProgressTrigger(
+        train,
+        mock(SignActionEvent.class),
+        new SignNodeDefinition(AUTO, NodeType.AUTO_BLOCK, Optional.empty(), Optional.empty()));
+
+    scenario.rebuild(train);
+
+    RouteProgressRegistry.RouteProgressEntry progress = scenario.registry.get(TRAIN).orElseThrow();
+    assertEquals(0, progress.currentIndex());
+    assertEquals(Optional.of(AUTO), progress.lastPassedGraphNode());
+    assertTrue(
+        scenario
+            .roleOf(OccupancyResource.forEdge(EdgeId.undirected(AUTO, PTK)))
+            .filter(role -> role != ClaimRole.PROTECTIVE_RETAIN)
+            .isPresent(),
+        scenario.messages::toString);
+  }
+
+  /** 冷启动没有自动点经过事件：按现场足迹恢复车体，不能凭最近锚点伪造经过记录。 */
+  @Test
+  void coldStartupProtectsAnAutoSubEdgeWithoutInventingAPassedPoint() {
+    Scenario scenario = new Scenario(true);
+    FakeTrain train = new FakeTrain(scenario.worldId, scenario.tags.properties(), false);
+    train.liveRailFootprintCells = Optional.of(Set.of(AT_PTK));
+
+    scenario.rebuild(train);
+
+    var progress = scenario.registry.get(TRAIN).orElseThrow();
+    assertEquals(0, progress.currentIndex());
+    assertTrue(progress.lastPassedGraphNode().filter(AUTO::equals).isEmpty());
+    OccupancyResource occupied = OccupancyResource.forEdge(EdgeId.undirected(AUTO, PTK));
+    var decision =
+        scenario.manager.canEnter(
+            new OccupancyRequest(
+                "following-train", Optional.empty(), Instant.now(), List.of(occupied), Map.of()));
+    assertFalse(decision.allowed(), () -> "现场子区间不得向后车开放：" + scenario.manager.snapshotClaims());
+    assertTrue(
+        decision.blockers().stream()
+            .anyMatch(
+                claim -> claim.trainName().equals(TRAIN) && claim.resource().equals(occupied)),
+        decision::toString);
+  }
+
+  /** 稀疏 Zone 的空命中不能替代完整车体定位；自动点图上找不到车体区间时保持先停。 */
+  @Test
+  void coldStartupWithoutLocatableBodyCannotOpenTheAuthorizationGate() {
+    Scenario scenario = new Scenario(true);
+    FakeTrain train = new FakeTrain(scenario.worldId, scenario.tags.properties(), false);
+    train.liveRailFootprintCells = Optional.of(Set.of(new RailFootprintCell(999, 64, 999)));
+
+    assertFalse(scenario.service.prepareStartupOccupancySnapshot(List.of(train)));
+    assertTrue(scenario.service.captureReadyStartupRecoveryEpoch().isEmpty());
+    assertTrue(train.hardStopCalls > 0);
+  }
+
+  @Test
+  void startupBodyGuardRetainsUnknownObservationsAndReleasesOnlyAfterClearEvidence() {
+    Scenario scenario = new Scenario(true);
+    FakeTrain train = new FakeTrain(scenario.worldId, scenario.tags.properties(), false);
+    train.liveRailFootprintCells = Optional.of(Set.of(AT_PTK));
+    scenario.rebuild(train);
+    OccupancyResource occupied = OccupancyResource.forEdge(EdgeId.undirected(AUTO, PTK));
+
+    train.liveRailFootprintCells = Optional.empty();
+    scenario.service.handleSignalTick(train, false);
+    assertTrue(scenario.roleOf(occupied).isPresent());
+
+    train.liveRailFootprintCells = Optional.of(Set.of(AT_SPB));
+    scenario.service.handleSignalTick(train, false);
+    assertTrue(
+        scenario.roleOf(occupied).isEmpty(), () -> scenario.manager.snapshotClaims().toString());
+  }
+
   /** 同名的另一个物理实体（重复身份、残编）在先停期间到站：不是已确认的主人，不补记。 */
   @Test
   void anArrivalFromAnotherPhysicalInstanceIsNotCommitted() {
@@ -156,6 +239,13 @@ class StartupFreezeArrivalTest {
     private final RuntimeDispatchService service;
 
     private Scenario() {
+      this(false);
+    }
+
+    private final NodeId midpoint;
+
+    private Scenario(boolean automaticMidpoint) {
+      midpoint = automaticMidpoint ? AUTO : MID;
       RouteDefinition route =
           new RouteDefinition(RouteId.of("MT-1N_Short"), List.of(SPB, PTK, RVS), Optional.empty());
       ConfigManager configManager = mock(ConfigManager.class);
@@ -208,14 +298,19 @@ class StartupFreezeArrivalTest {
       Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
       nodes.put(Z, interval(Z, "JBS", "SPB", "001"));
       nodes.put(SPB, stationNode(SPB, "SPB"));
-      nodes.put(MID, interval(MID, "SPB", "PTK", "001"));
+      nodes.put(
+          midpoint,
+          midpoint.equals(AUTO)
+              ? new SignRailNode(
+                  AUTO, NodeType.AUTO_BLOCK, new Vector(), Optional.empty(), Optional.empty())
+              : interval(MID, "SPB", "PTK", "001"));
       nodes.put(PTK, stationNode(PTK, "PTK"));
       nodes.put(RVS, stationNode(RVS, "RVS"));
       Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
       Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
       edge(edges, footprints, Z, SPB, AT_SPB);
-      edge(edges, footprints, SPB, MID, new RailFootprintCell(0, 64, 20));
-      edge(edges, footprints, MID, PTK, AT_PTK);
+      edge(edges, footprints, SPB, midpoint, new RailFootprintCell(0, 64, 20));
+      edge(edges, footprints, midpoint, PTK, AT_PTK);
       edge(edges, footprints, PTK, RVS, new RailFootprintCell(0, 64, 40));
       return new SimpleRailGraph(
           nodes, edges, Set.of(), RailInterlockingState.from(worldId, edges.keySet(), footprints));

@@ -8530,6 +8530,15 @@ public final class RuntimeDispatchService {
       stopForStartupOccupancyReconstruction(train, "startup-live-rail-footprint-unresolved");
       return StartupOccupancyEvidence.incomplete();
     }
+    LiveBodyReleaseFloor.Coverage bodyCoverage =
+        LiveBodyReleaseFloor.coverage(graph, liveObservation.cells().orElseThrow());
+    if (!bodyCoverage.complete()
+        && graph.nodes().stream().anyMatch(node -> node.type() == NodeType.AUTO_BLOCK)) {
+      stopForStartupOccupancyReconstruction(train, "startup-auto-block-body-coverage-missing");
+      return StartupOccupancyEvidence.incomplete();
+    }
+    // 自动点经过记录不写入交路标签；冷启动可能仍停在旧站点索引。按完整足迹保住车体，不能用最近点伪造经过事实。
+    Set<OccupancyResource> bodyGuard = bodyCoverage.releaseFloor();
     NodeId currentNode =
         resolveEffectiveCurrentNodeForSignal(trainName, route, currentIndex, graph);
     Optional<StopOccupancyPlan> plan =
@@ -8557,8 +8566,8 @@ public final class RuntimeDispatchService {
         "startup-occupancy-hydrating",
         "startup-field-snapshot-complete");
     FieldOccupancySnapshot fieldSnapshot =
-        mergeStartupPhysicalEvidence(plan.get().request(), liveFootprint.resources());
-    return StartupOccupancyEvidence.complete(fieldSnapshot);
+        mergeStartupPhysicalEvidence(plan.get().request(), liveFootprint.resources(), bodyGuard);
+    return StartupOccupancyEvidence.complete(fieldSnapshot, bodyGuard);
   }
 
   /** 单列车启动现场证据；未受管列车不进入快照，但不阻断整体提交。 */
@@ -8572,9 +8581,11 @@ public final class RuntimeDispatchService {
       guardedResources = guardedResources == null ? Set.of() : Set.copyOf(guardedResources);
     }
 
-    private static StartupOccupancyEvidence complete(FieldOccupancySnapshot snapshot) {
-      return new StartupOccupancyEvidence(
-          true, Optional.of(snapshot), Set.copyOf(snapshot.physicalResources()));
+    private static StartupOccupancyEvidence complete(
+        FieldOccupancySnapshot snapshot, Set<OccupancyResource> bodyGuard) {
+      Set<OccupancyResource> guarded = new LinkedHashSet<>(snapshot.physicalResources());
+      guarded.addAll(bodyGuard);
+      return new StartupOccupancyEvidence(true, Optional.of(snapshot), guarded);
     }
 
     private static StartupOccupancyEvidence unmanaged() {
@@ -8586,10 +8597,17 @@ public final class RuntimeDispatchService {
     }
   }
 
-  /** 将逻辑停站窗口与实时车体 footprint 合并为纯现场事实，不携带任何运动授权。 */
+  /**
+   * 合并逻辑停站窗口、车体下的区间保护和稀疏物理 footprint，不携带运动授权。
+   *
+   * <p>区间保护来自完整方块足迹索引，只以 HOLD_ONLY 记账，不冒充精确的稀疏 Zone 物理事实。
+   */
   private static FieldOccupancySnapshot mergeStartupPhysicalEvidence(
-      OccupancyRequest logicalRequest, Set<OccupancyResource> liveResources) {
+      OccupancyRequest logicalRequest,
+      Set<OccupancyResource> liveResources,
+      Set<OccupancyResource> bodyGuard) {
     Set<OccupancyResource> resources = new LinkedHashSet<>(logicalRequest.resourceList());
+    resources.addAll(bodyGuard);
     if (liveResources != null) {
       resources.addAll(liveResources);
     }
@@ -22317,7 +22335,7 @@ public final class RuntimeDispatchService {
   /**
    * 使用后续实时 rail footprint 收缩启动物理保护。
    *
-   * <p>只允许移除已经不再与车体实时相交的启动 sparse Zone claim；现场轨道状态或 catalog 缺失时保持原保护不变。真正释放仍由统一 release 流程执行。
+   * <p>只移除已不与车体实时相交的启动 Zone 和区间保护；涉及区间时还须完整足迹索引，未知则保持原保护。真正释放仍由统一 release 流程执行。
    */
   private void refreshStartupPhysicalFootprintGuard(
       String trainName, RuntimeTrainHandle train, RailGraph graph) {
@@ -22337,8 +22355,17 @@ public final class RuntimeDispatchService {
     if (!resolution.complete()) {
       return;
     }
+    Set<OccupancyResource> liveResources = new LinkedHashSet<>(resolution.resources());
+    if (guarded.stream().anyMatch(resource -> resource.kind() != ResourceKind.CONFLICT)) {
+      LiveBodyReleaseFloor.Coverage bodyCoverage =
+          LiveBodyReleaseFloor.coverage(graph, liveObservation.cells().orElseThrow());
+      if (!bodyCoverage.complete()) {
+        return;
+      }
+      liveResources.addAll(bodyCoverage.releaseFloor());
+    }
     Set<OccupancyResource> stillOccupied = new LinkedHashSet<>(guarded);
-    stillOccupied.retainAll(resolution.resources());
+    stillOccupied.retainAll(liveResources);
     if (stillOccupied.isEmpty()) {
       startupPhysicalFootprintGuards.remove(trainKey, guarded);
     } else {

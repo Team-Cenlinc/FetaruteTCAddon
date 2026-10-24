@@ -1,58 +1,137 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.runtime.autoblock;
 
+import com.bergerkiller.bukkit.tc.controller.components.RailPath;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalDouble;
 import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailPathFootprintRasterizer;
 
 /**
- * 判定车头这一 tick 是否越过了自动闭塞点（纯计算）。
+ * 根据同一条真实 RailPath 上的里程判定自动闭塞点越过。
  *
- * <p>节点表只存锚点所在方块，真实锚点在方块内、离方块中心不超过 √3/2 格。以方块中心为准、沿本 tick 位移方向再往前 {@link #TRIGGER_MARGIN_BLOCKS}
- * 格作为触发面，车头触发时一定已经过了真实锚点：图里的距离从锚点量起，早触发会让尾部保护少算车身， 晚一两格只会偏保守。用本 tick 的实际位移判方向，倒车、往返都按真实走向判断。
+ * <p>数据库只保留锚点方块，无法知道方块内的精确锚点。这里求出整条路径与该方块相交的全部里程范围：正向必须通过最后一个出口，反向必须通过第一个出口。
+ * 即使急弯、回头或同一路径多次穿过同一方块，也不会把较早的一次接近当作已经越点。误差只会延迟推进，不会提前释放尾部保护。
+ *
+ * <p>调用方必须先证明两个样本属于同一轨道方块与同一条路径。不能唯一投影、路径改变或单 tick 沿轨道距离超过上限时均不触发，不能回退为直线位移或最近轨道列表。
  */
 public final class AutoBlockCrossing {
 
-  /** 触发面在方块中心前方的距离（格）：大于方块中心到方块内任一点的最远距离。 */
-  public static final double TRIGGER_MARGIN_BLOCKS = 1.0;
-
-  /** 单 tick 位移超过它视为传送或重新放置，不判越过。 */
+  /** 单 tick 沿实际轨道的距离上限；不能用急弯两端的直线距离替代。 */
   public static final double MAX_STEP_BLOCKS = 8.0;
-
-  /** 锚点离本 tick 行进线的最大横向距离（格）：远于它说明不在这条行进线上。 */
-  public static final double MAX_LATERAL_BLOCKS = 2.0;
 
   private AutoBlockCrossing() {}
 
   /**
-   * 判定越过。
+   * 判定两个世界坐标样本是否越过锚点的全部可能位置。
    *
-   * @param previous 上一 tick 车头位置
-   * @param current 本 tick 车头位置
-   * @param anchorCenter 锚点方块中心
-   * @return 本 tick 越过触发面为 true
+   * @param path 两个样本共用的实际路径
+   * @param railBlock 路径相对坐标的世界原点
+   * @param previous 上一 tick 车头世界坐标
+   * @param current 本 tick 车头世界坐标
+   * @param anchorBlock 持久化的锚点方块
+   * @return 有唯一的路径定位且已通过保守边界时为 true
    */
-  public static boolean crossed(Vector previous, Vector current, Vector anchorCenter) {
-    Objects.requireNonNull(previous, "previous");
-    Objects.requireNonNull(current, "current");
-    Objects.requireNonNull(anchorCenter, "anchorCenter");
-    Vector step = current.clone().subtract(previous);
-    double length = step.length();
-    if (!(length > 1.0e-6) || length > MAX_STEP_BLOCKS) {
-      return false;
-    }
-    Vector direction = step.multiply(1.0 / length);
-    Vector fromPrevious = anchorCenter.clone().subtract(previous);
-    double along = fromPrevious.dot(direction);
-    double before = -along;
-    double after = length - along;
-    if (!(before < TRIGGER_MARGIN_BLOCKS && after >= TRIGGER_MARGIN_BLOCKS)) {
-      return false;
-    }
-    double lateralSquared = fromPrevious.lengthSquared() - along * along;
-    return lateralSquared <= MAX_LATERAL_BLOCKS * MAX_LATERAL_BLOCKS;
+  public static boolean crossed(
+      RailPath path,
+      RailBlockPos railBlock,
+      Vector previous,
+      Vector current,
+      RailBlockPos anchorBlock) {
+    OptionalDouble from = locate(path, railBlock, previous);
+    OptionalDouble to = locate(path, railBlock, current);
+    Optional<AnchorRange> range = range(path, railBlock, anchorBlock);
+    return from.isPresent()
+        && to.isPresent()
+        && range.isPresent()
+        && crossingDistance(range.orElseThrow(), from.getAsDouble(), to.getAsDouble()).isPresent();
   }
 
-  /** 锚点方块的中心。 */
-  public static Vector center(int x, int y, int z) {
-    return new Vector(x + 0.5, y + 0.5, z + 0.5);
+  /** 复用图层的唯一投影规则；坐标不是该路径上的唯一位置时不猜测里程。 */
+  static OptionalDouble locate(RailPath path, RailBlockPos railBlock, Vector position) {
+    Objects.requireNonNull(path, "path");
+    Objects.requireNonNull(railBlock, "railBlock");
+    Objects.requireNonNull(position, "position");
+    if (!Double.isFinite(path.getTotalDistance()) || path.getTotalDistance() <= 0.0) {
+      return OptionalDouble.empty();
+    }
+    Vector relative =
+        position.clone().subtract(new Vector(railBlock.x(), railBlock.y(), railBlock.z()));
+    return RailPathFootprintRasterizer.locate(path, relative)
+        .map(location -> OptionalDouble.of(location.distanceFromStart()))
+        .orElseGet(OptionalDouble::empty);
+  }
+
+  /** 锚点方块在路径上的所有可能里程的保守包络，允许中间存在不在该方块内的弯道。 */
+  record AnchorRange(double first, double last) {}
+
+  /**
+   * 求整条路径与锚点方块相交的最早、最晚里程。
+   *
+   * <p>逐线段使用三轴区间裁剪，保留闭区间边界，并向外舍入浮点端点；贴面或多次进入同一方块只会扩大包络。没有交点或路径包含非有限坐标时返回空。
+   */
+  static Optional<AnchorRange> range(
+      RailPath path, RailBlockPos railBlock, RailBlockPos anchorBlock) {
+    Objects.requireNonNull(path, "path");
+    Objects.requireNonNull(railBlock, "railBlock");
+    Objects.requireNonNull(anchorBlock, "anchorBlock");
+    double first = Double.POSITIVE_INFINITY;
+    double last = Double.NEGATIVE_INFINITY;
+    double distance = 0.0;
+    for (RailPath.Segment segment : path.getSegments()) {
+      if (!Double.isFinite(segment.l) || !finite(segment.p0) || !finite(segment.p1)) {
+        return Optional.empty();
+      }
+      double[] interval = {0.0, 1.0};
+      if (clip(interval, segment.p0.x, segment.p1.x, (double) anchorBlock.x() - railBlock.x())
+          && clip(interval, segment.p0.y, segment.p1.y, (double) anchorBlock.y() - railBlock.y())
+          && clip(interval, segment.p0.z, segment.p1.z, (double) anchorBlock.z() - railBlock.z())) {
+        first = Math.min(first, Math.max(0.0, Math.nextDown(distance + segment.l * interval[0])));
+        last = Math.max(last, Math.nextUp(distance + segment.l * interval[1]));
+      }
+      distance += segment.l;
+      if (!Double.isFinite(distance)) {
+        return Optional.empty();
+      }
+    }
+    if (first > last || distance <= 0.0) {
+      return Optional.empty();
+    }
+    return Optional.of(new AnchorRange(first, Math.min(distance, last)));
+  }
+
+  /** 沿一个坐标轴把线段参数裁进闭合的单位方块区间，平行贴面时保留整段。 */
+  private static boolean clip(double[] interval, double start, double end, double minimum) {
+    double lower = Math.nextDown(minimum);
+    double upper = Math.nextUp(minimum + 1.0);
+    double delta = end - start;
+    if (delta == 0.0) {
+      return start >= lower && start <= upper;
+    }
+    double from = (lower - start) / delta;
+    double to = (upper - start) / delta;
+    interval[0] = Math.max(interval[0], Math.nextDown(Math.min(from, to)));
+    interval[1] = Math.min(interval[1], Math.nextUp(Math.max(from, to)));
+    return interval[0] <= interval[1];
+  }
+
+  private static boolean finite(RailPath.Point point) {
+    return Double.isFinite(point.x) && Double.isFinite(point.y) && Double.isFinite(point.z);
+  }
+
+  /** 返回从上一样本到保守越点边界的行进距离，供同 tick 多个事件按实际走向排序。 */
+  static OptionalDouble crossingDistance(AnchorRange range, double previous, double current) {
+    double step = current - previous;
+    if (!Double.isFinite(step) || step == 0.0 || Math.abs(step) > MAX_STEP_BLOCKS) {
+      return OptionalDouble.empty();
+    }
+    if (step > 0.0 && previous < range.last && current >= range.last) {
+      return OptionalDouble.of(range.last - previous);
+    }
+    if (step < 0.0 && previous > range.first && current <= range.first) {
+      return OptionalDouble.of(previous - range.first);
+    }
+    return OptionalDouble.empty();
   }
 }

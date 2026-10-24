@@ -1,7 +1,9 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.sync;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -19,6 +21,8 @@ import java.util.UUID;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
@@ -38,6 +42,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.RailNodeIncrementalSyn
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
+import org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackCommandGuard;
 import org.fetarute.fetaruteTCAddon.storage.StorageManager;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
@@ -1274,6 +1279,75 @@ final class RailNodeIncrementalSyncTest {
 
     verify(listener, never()).onTrackEdited(any(), anyInt(), any(), any());
     verify(snapshotRepo, never()).save(any());
+  }
+
+  @Test
+  void unknownTrackSourceChangeEvictsAndPersistsEvenAcrossRepeatedCommands() {
+    World world = trackEditWorld();
+    RailGraphService service = servedService(world);
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    RailNodeIncrementalSync sync =
+        trackEditSync(world, service, snapshotRepo, mock(GraphStaleListener.class));
+    var source = service.captureTrackSource(world.getUID());
+
+    sync.invalidateTrackSource(world);
+    sync.invalidateTrackSource(world);
+
+    assertTrue(service.getSnapshot(world).isEmpty());
+    assertThrows(
+        RailGraphService.TrackSourceChangedException.class,
+        () -> service.validateTrackSource(world.getUID(), source));
+    verify(snapshotRepo, times(1))
+        .save(
+            argThat(
+                record ->
+                    RailNodeIncrementalSync.UNSYNCED_SIGNATURE.equals(record.nodeSignature())));
+  }
+
+  /** 失效标记没有落库时拒绝命令；存储恢复后的重试必须补写，不能把内存失效当成持久化成功。 */
+  @Test
+  void trackCommandWaitsForDurableInvalidationBeforeItMayRun() {
+    World world = trackEditWorld();
+    RailGraphService service = servedService(world);
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    RailNodeIncrementalSync sync =
+        trackEditSync(world, service, snapshotRepo, mock(GraphStaleListener.class));
+    when(snapshotRepo.save(any()))
+        .thenThrow(new StorageException("写入失败"))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    var guard =
+        new TccTrackCommandGuard(
+            root -> root.equals("tcc"),
+            sender -> true,
+            () -> false,
+            () -> sync.invalidateTrackSource(world),
+            sender -> {},
+            sender -> {});
+    var player = mock(Player.class);
+    var first = new PlayerCommandPreprocessEvent(player, "/tcc reload", Set.of());
+
+    guard.onPlayerCommand(first);
+
+    assertTrue(first.isCancelled(), "失效标记写入失败时，不能让命令修改轨道");
+    assertTrue(service.getSnapshot(world).isEmpty(), "内存仍应保持失效，不能继续使用旧图");
+    var retry = new PlayerCommandPreprocessEvent(player, "/tcc reload", Set.of());
+    guard.onPlayerCommand(retry);
+    assertFalse(retry.isCancelled(), "补写成功后允许重试");
+    verify(snapshotRepo, times(2)).save(any());
+  }
+
+  /** 存储不可用时连续重试，不能把第一次记录的内存失效状态误认为已经落库。 */
+  @Test
+  void unavailableStorageNeverCountsAsDurableTrackInvalidation() {
+    World world = trackEditWorld();
+    RailGraphService service = servedService(world);
+    StorageManager storage = mock(StorageManager.class);
+    when(storage.isReady()).thenReturn(false);
+    var sync = new RailNodeIncrementalSync(storage, service, null);
+
+    assertFalse(sync.invalidateTrackSource(world));
+    assertFalse(sync.invalidateTrackSource(world));
+    assertTrue(service.getSnapshot(world).isEmpty());
   }
 
   @Test

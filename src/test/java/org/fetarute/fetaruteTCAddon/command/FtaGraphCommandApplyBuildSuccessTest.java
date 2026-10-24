@@ -133,7 +133,14 @@ final class FtaGraphCommandApplyBuildSuccessTest {
             List.of());
     assertThrows(
         IllegalStateException.class,
-        () -> command.activatePersistedGraph(sender, world, result, Optional.empty(), locale));
+        () ->
+            command.activatePersistedGraph(
+                sender,
+                world,
+                result,
+                Optional.empty(),
+                locale,
+                service.captureTrackSource(worldId)));
     assertSame(old, service.getSnapshot(world).orElseThrow().graph());
     org.mockito.Mockito.verify(nodeRepo, org.mockito.Mockito.never()).replaceWorld(any(), any());
     var store =
@@ -373,7 +380,8 @@ final class FtaGraphCommandApplyBuildSuccessTest {
         world,
         update,
         RailGraphBuildCompletion.COMPLETE,
-        mock(LocaleManager.class));
+        mock(LocaleManager.class),
+        railGraphService.captureTrackSource(worldId));
 
     RailGraph merged = railGraphService.getSnapshot(world).orElseThrow().graph();
     assertEquals(4, merged.nodes().size());
@@ -483,7 +491,8 @@ final class FtaGraphCommandApplyBuildSuccessTest {
                 world,
                 update,
                 RailGraphBuildCompletion.COMPLETE,
-                mock(LocaleManager.class)));
+                mock(LocaleManager.class),
+                railGraphService.captureTrackSource(worldId)));
 
     assertSame(oldGraph, railGraphService.getSnapshot(world).orElseThrow().graph());
   }

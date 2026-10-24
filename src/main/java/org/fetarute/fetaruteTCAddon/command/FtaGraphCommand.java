@@ -55,7 +55,9 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphConflictSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphMerger;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.TrackSourceChangedException;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.ChunkLoadOptions;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.DuplicateNodeId;
@@ -288,11 +290,17 @@ public final class FtaGraphCommand {
                   }
                   BuildMode mode = all ? BuildMode.ALL : BuildMode.HERE;
 
+                  TrackSourceStamp source;
+                  try {
+                    source = plugin.getRailGraphService().captureTrackSource(worldId);
+                  } catch (TrackSourceChangedException changed) {
+                    reportTrackSourceChanged(sender, locale, changed);
+                    return;
+                  }
                   ConfigManager.GraphSettings graphSettings =
                       plugin.getConfigManager().current().graphSettings();
                   int signAnchorRadius = graphSettings.signAnchorSearchRadius();
                   int switcherAnchorRadius = graphSettings.switcherAnchorSearchRadius();
-
                   Set<RailBlockPos> seedRails = Set.of();
                   if (sender instanceof Player player && mode == BuildMode.HERE) {
                     seedRails = resolveSeedRails(player, useTcc, signAnchorRadius, locale);
@@ -318,7 +326,7 @@ public final class FtaGraphCommand {
                           signAnchorRadius,
                           switcherAnchorRadius,
                           plugin.getConfigManager().current().graphSettings().autoBlock(),
-                          buildFinished(sender, world, cacheKey, startNanos, locale),
+                          buildFinished(sender, world, cacheKey, startNanos, locale, source),
                           buildFailed(sender, worldId, locale),
                           plugin.getLoggerManager()::debug);
                   if (jobs.putIfAbsent(worldId, job) != null) {
@@ -417,6 +425,14 @@ public final class FtaGraphCommand {
                     sender.sendMessage(locale.component("command.graph.continue.none"));
                     return;
                   }
+                  TrackSourceStamp source;
+                  try {
+                    source = validateContinuation(world, continuation);
+                  } catch (TrackSourceChangedException changed) {
+                    replaceContinuation(cacheKey, Optional.empty());
+                    reportTrackSourceChanged(sender, locale, changed);
+                    return;
+                  }
                   int tickBudgetMs = flagValue(ctx.flags().getValue(tickBudgetMsFlag, null), 10);
                   int maxChunks = flagValue(ctx.flags().getValue(maxChunksFlag, null), 256);
                   if (tickBudgetMs <= 0 || maxChunks <= 0) {
@@ -437,7 +453,7 @@ public final class FtaGraphCommand {
                           graphSettings.signAnchorSearchRadius(),
                           graphSettings.switcherAnchorSearchRadius(),
                           graphSettings.autoBlock(),
-                          buildFinished(sender, world, cacheKey, startNanos, locale),
+                          buildFinished(sender, world, cacheKey, startNanos, locale, source),
                           buildFailed(sender, worldId, locale),
                           plugin.getLoggerManager()::debug);
                   if (jobs.putIfAbsent(worldId, job) != null) {
@@ -5771,6 +5787,7 @@ public final class FtaGraphCommand {
    * <p>合并与切换都在调用线程（主线程）上同步做。build 收尾平时把合并交给后台（{@link #buildFinished}），只在交不出后台、或几次回到主线程
    * 都发现调度图已被换过时走这里。
    *
+   * @param source 首次探索开始前捕获的来源凭据，不能在收尾或续跑时重新捕获
    * @return 最终写入的图结果，以及可选的 merge 统计（用于命令回显）
    */
   AppliedGraphBuild applyBuildSuccess(
@@ -5778,12 +5795,13 @@ public final class FtaGraphCommand {
       World world,
       RailGraphBuildResult result,
       RailGraphBuildCompletion completion,
-      LocaleManager locale) {
+      LocaleManager locale, TrackSourceStamp source) {
+    plugin.getRailGraphService().validateTrackSource(world.getUID(), source);
     return applyBuildPlan(
         sender,
         world,
         BuildPlan.compute(world.getUID(), resolveMergeBase(world), result, completion, null),
-        locale);
+        locale, source);
   }
 
   /** 合并用的旧图：内存快照；快照已失效移出时从库里读上一版（见 {@link #loadGraphFromStorage}）。 */
@@ -5841,8 +5859,8 @@ public final class FtaGraphCommand {
 
   /** build 收尾的主线程部分：写库、切换，同步节点牌子登记。 */
   private AppliedGraphBuild applyBuildPlan(
-      CommandSender sender, World world, BuildPlan plan, LocaleManager locale) {
-    activatePersistedGraph(sender, world, plan.result(), Optional.of(plan.explored()), locale, plan.prepared());
+      CommandSender sender, World world, BuildPlan plan, LocaleManager locale, TrackSourceStamp source) {
+    activatePersistedGraph(sender, world, plan.result(), Optional.of(plan.explored()), locale, source, plan.prepared());
     syncSignNodeRegistry(world, plan.result().nodes());
     scheduleStationAutoSync(world, plan.result().nodes());
     return new AppliedGraphBuild(plan.result(), plan.merge());
@@ -6104,6 +6122,7 @@ public final class FtaGraphCommand {
       return;
     }
     RailGraphService service = plugin.getRailGraphService();
+    TrackSourceStamp source = service.captureTrackSource(worldId);
     new GraphSwitch<RailGraph, DeleteHerePlan>(world, task, player, locale, "局部删除调度图") {
       @Override
       RailGraph capture() {
@@ -6118,18 +6137,18 @@ public final class FtaGraphCommand {
 
       @Override
       void apply(DeleteHerePlan plan) {
-        completeDeleteHere(player, world, plan, locale);
+        completeDeleteHere(player, world, plan, locale, source);
       }
 
       @Override
       void syncFallback() {
-        recomputeDeleteHere(player, world, seed, locale);
+        recomputeDeleteHere(player, world, seed, locale, source);
       }
     }.start();
   }
 
   /** 局部删除的同步兜底：按当前图在主线程算；图已不在或种子已不在图里时照常提示。 */
-  private void recomputeDeleteHere(Player player, World world, NodeId seed, LocaleManager locale) {
+  private void recomputeDeleteHere(Player player, World world, NodeId seed, LocaleManager locale, TrackSourceStamp source) {
     RailGraphService service = plugin.getRailGraphService();
     RailGraph graph = currentGraph(service, world);
     if (graph == null) {
@@ -6145,12 +6164,12 @@ public final class FtaGraphCommand {
       return;
     }
     completeDeleteHere(
-        player, world, DeleteHerePlan.compute(world.getUID(), graph, seed, null), locale);
+        player, world, DeleteHerePlan.compute(world.getUID(), graph, seed, null), locale, source);
   }
 
   /** 局部删除的主线程部分：写库、切换（或整世界删图）并回显。 */
   private void completeDeleteHere(
-      Player player, World world, DeleteHerePlan plan, LocaleManager locale) {
+      Player player, World world, DeleteHerePlan plan, LocaleManager locale, TrackSourceStamp source) {
     UUID worldId = world.getUID();
     RailGraphMerger.RemoveResult removed = plan.removed();
     if (plan.result() == null) {
@@ -6160,7 +6179,7 @@ public final class FtaGraphCommand {
     } else {
       // 先写库再换内存图：写库失败或仍有列车占用时旧图保持不变。
       try {
-        activatePersistedGraph(player, world, plan.result(), Optional.empty(), locale, plan.prepared());
+        activatePersistedGraph(player, world, plan.result(), Optional.empty(), locale, source, plan.prepared());
       } catch (GraphPersistException exception) {
         plugin.getLogger().warning("局部删除调度图写库失败: " + exception.getMessage());
         player.sendMessage(locale.component("command.graph.build.persist-failed"));
@@ -6551,6 +6570,13 @@ public final class FtaGraphCommand {
   private void handleRefreshBuild(
       CommandSender sender, World world, int tickBudgetMs, LocaleManager locale) {
     UUID worldId = world.getUID();
+    TrackSourceStamp source;
+    try {
+      source = plugin.getRailGraphService().captureTrackSource(worldId);
+    } catch (TrackSourceChangedException changed) {
+      reportTrackSourceChanged(sender, locale, changed);
+      return;
+    }
     if (plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()) {
       sender.sendMessage(locale.component("command.graph.build.storage-not-ready"));
       return;
@@ -6575,7 +6601,8 @@ public final class FtaGraphCommand {
         "refresh",
         loaded,
         audit ->
-            startRefreshExploration(sender, world, tickBudgetMs, locale, loaded, audit.stale()));
+            startRefreshExploration(
+                sender, world, tickBudgetMs, locale, loaded, audit.stale(), source));
   }
 
   /**
@@ -6589,8 +6616,10 @@ public final class FtaGraphCommand {
       int tickBudgetMs,
       LocaleManager locale,
       List<RailNodeRecord> loaded,
-      List<RailNodeRecord> stale) {
+      List<RailNodeRecord> stale,
+      TrackSourceStamp source) {
     UUID worldId = world.getUID();
+    plugin.getRailGraphService().validateTrackSource(worldId, source);
     // 自动闭塞点由本轮探索重新生成，旧的不参与探索；合并时按有名区间整段替换或保留。
     List<RailNodeRecord> nodes = signNodes(withoutNodes(loaded, stale));
     if (nodes.isEmpty()) {
@@ -6664,7 +6693,7 @@ public final class FtaGraphCommand {
                     finalMissingAnchors,
                     startNanos,
                     locale,
-                    jobs.get(worldId)),
+                    jobs.get(worldId), source),
             exploreFailed(sender, worldId, locale));
     sender.sendMessage(
         Component.text("快速刷新模式: 从存储加载 " + nodes.size() + " 个节点，开始边探索...", NamedTextColor.YELLOW));
@@ -6689,7 +6718,7 @@ public final class FtaGraphCommand {
       int missingAnchors,
       long startNanos,
       LocaleManager locale,
-      RailGraphBuildTask task) {
+      RailGraphBuildTask task, TrackSourceStamp source) {
     UUID worldId = world.getUID();
     List<RailNodeRecord> nodes = signNodes(withoutNodes(loaded, stale));
     Map<EdgeId, ExploredRailEdge> explored = explorer.getExploredEdges();
@@ -6710,13 +6739,13 @@ public final class FtaGraphCommand {
       @Override
       void apply(RefreshPlan plan) {
         completeRefresh(
-            sender, world, loaded, stale, plan, explorer, missingAnchors, startNanos, locale);
+            sender, world, loaded, stale, plan, explorer, missingAnchors, startNanos, locale, source);
       }
 
       @Override
       void syncFallback() {
         refreshOnMainThread(
-            sender, world, loaded, stale, fresh, explorer, missingAnchors, startNanos, locale);
+            sender, world, loaded, stale, fresh, explorer, missingAnchors, startNanos, locale, source);
       }
 
       /** 按探索到的区间组装的新图：与旧图无关，重新合并时沿用。 */
@@ -6738,6 +6767,7 @@ public final class FtaGraphCommand {
    *
    * @param loaded 刷新开始时从库里读到的全部节点（含作废道岔）
    * @param stale 核对出的作废道岔节点
+   * @param source 读取节点、核对道岔和探索轨道之前捕获的同一份来源凭据
    */
   void finishRefresh(
       CommandSender sender,
@@ -6747,9 +6777,9 @@ public final class FtaGraphCommand {
       NodeToNodeEdgeExplorer explorer,
       int missingAnchors,
       long startNanos,
-      LocaleManager locale) {
+      LocaleManager locale, TrackSourceStamp source) {
     refreshOnMainThread(
-        sender, world, loaded, stale, null, explorer, missingAnchors, startNanos, locale);
+        sender, world, loaded, stale, null, explorer, missingAnchors, startNanos, locale, source);
   }
 
   /**
@@ -6766,8 +6796,14 @@ public final class FtaGraphCommand {
       NodeToNodeEdgeExplorer explorer,
       int missingAnchors,
       long startNanos,
-      LocaleManager locale) {
+      LocaleManager locale, TrackSourceStamp source) {
     UUID worldId = world.getUID();
+    try {
+      plugin.getRailGraphService().validateTrackSource(worldId, source);
+    } catch (TrackSourceChangedException changed) {
+      reportTrackSourceChanged(sender, locale, changed);
+      return;
+    }
     // 写库会按世界覆盖 rail_nodes：刷新期间放下或拆掉的牌子会被这份开始时读的节点表抹掉。
     if (storedNodesDiffer(worldId, loaded)) {
       sender.sendMessage(locale.component("command.graph.refresh.nodes-changed"));
@@ -6786,7 +6822,7 @@ public final class FtaGraphCommand {
         explorer,
         missingAnchors,
         startNanos,
-        locale);
+        locale, source);
   }
 
   /**
@@ -6849,13 +6885,13 @@ public final class FtaGraphCommand {
       NodeToNodeEdgeExplorer explorer,
       int missingAnchors,
       long startNanos,
-      LocaleManager locale) {
+      LocaleManager locale, TrackSourceStamp source) {
     // 写库会按世界覆盖 rail_nodes：刷新期间（含后台合并期间）放下或拆掉的牌子会被这份开始时读的节点表抹掉，所以在写库前这一刻核对。
     if (storedNodesDiffer(world.getUID(), loaded)) {
       sender.sendMessage(locale.component("command.graph.refresh.nodes-changed"));
       return;
     }
-    applyRefresh(sender, world, stale, plan, explorer, missingAnchors, startNanos, locale);
+    applyRefresh(sender, world, stale, plan, explorer, missingAnchors, startNanos, locale, source);
   }
 
   /** 快速刷新的落地：写库、切换，同步节点牌子登记并回显。 */
@@ -6867,14 +6903,17 @@ public final class FtaGraphCommand {
       NodeToNodeEdgeExplorer explorer,
       int missingAnchors,
       long startNanos,
-      LocaleManager locale) {
+      LocaleManager locale, TrackSourceStamp source) {
     long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
     RailGraphBuildResult result = plan.result();
     RailGraph finalGraph = result.graph();
     List<RailNodeRecord> finalNodes = result.nodes();
     int preservedEdges = plan.preservedEdges();
     try {
-      activatePersistedGraph(sender, world, result, Optional.of(plan.explored()), locale, plan.prepared());
+      activatePersistedGraph(sender, world, result, Optional.of(plan.explored()), locale, source, plan.prepared());
+    } catch (TrackSourceChangedException changed) {
+      reportTrackSourceChanged(sender, locale, changed);
+      return;
     } catch (GraphPersistException exception) {
       plugin.getLogger().warning("调度图快速刷新写库失败: " + exception.getMessage());
       sender.sendMessage(locale.component("command.graph.build.persist-failed"));
@@ -7011,6 +7050,13 @@ public final class FtaGraphCommand {
       CommandSender sender, World world, int tickBudgetMs, LocaleManager locale) {
     UUID worldId = world.getUID();
     RailGraphService service = plugin.getRailGraphService();
+    TrackSourceStamp source;
+    try {
+      source = service.captureTrackSource(worldId);
+    } catch (TrackSourceChangedException changed) {
+      reportTrackSourceChanged(sender, locale, changed);
+      return;
+    }
     Optional<RailGraph> served =
         service.getSnapshot(world).map(RailGraphService.RailGraphSnapshot::graph);
     if (served.isEmpty()) {
@@ -7045,7 +7091,7 @@ public final class FtaGraphCommand {
                     Map.of("count", String.valueOf(audit.stale().size()))));
             return Optional.empty();
           }
-          return startExtendExploration(sender, world, tickBudgetMs, locale, loaded);
+          return startExtendExploration(sender, world, tickBudgetMs, locale, loaded, source);
         });
   }
 
@@ -7059,8 +7105,10 @@ public final class FtaGraphCommand {
       World world,
       int tickBudgetMs,
       LocaleManager locale,
-      List<RailNodeRecord> stored) {
+      List<RailNodeRecord> stored,
+      TrackSourceStamp source) {
     UUID worldId = world.getUID();
+    plugin.getRailGraphService().validateTrackSource(worldId, source);
     Optional<RailGraph> served =
         plugin
             .getRailGraphService()
@@ -7163,7 +7211,7 @@ public final class FtaGraphCommand {
                         access,
                         startNanos,
                         locale,
-                        self);
+                        self, source);
               } finally {
                 if (!handedOff) {
                   jobs.remove(worldId);
@@ -7195,9 +7243,15 @@ public final class FtaGraphCommand {
       TrainCartsRailBlockAccess access,
       long startNanos,
       LocaleManager locale,
-      RailGraphBuildTask task) {
+      RailGraphBuildTask task, TrackSourceStamp source) {
     UUID worldId = world.getUID();
     RailGraphService service = plugin.getRailGraphService();
+    try {
+      service.validateTrackSource(worldId, source);
+    } catch (TrackSourceChangedException changed) {
+      reportTrackSourceChanged(sender, locale, changed);
+      return false;
+    }
     if (service.getSnapshot(world).map(RailGraphService.RailGraphSnapshot::graph).orElse(null)
         != base) {
       sendExtendRefusal(sender, locale, "增补期间调度图被更新过；请重试");
@@ -7243,7 +7297,7 @@ public final class FtaGraphCommand {
 
       @Override
       void apply(ExtendPlan plan) {
-        completeExtend(sender, world, base, plan, explorer, startNanos, locale);
+        completeExtend(sender, world, base, plan, explorer, startNanos, locale, source);
       }
 
       @Override
@@ -7314,9 +7368,16 @@ public final class FtaGraphCommand {
       ExtendPlan plan,
       NodeToNodeEdgeExplorer explorer,
       long startNanos,
-      LocaleManager locale) {
+      LocaleManager locale,
+      TrackSourceStamp source) {
     UUID worldId = world.getUID();
     RailGraphService service = plugin.getRailGraphService();
+    try {
+      service.validateTrackSource(worldId, source);
+    } catch (TrackSourceChangedException changed) {
+      reportTrackSourceChanged(sender, locale, changed);
+      return;
+    }
     if (service.getSnapshot(world).map(RailGraphService.RailGraphSnapshot::graph).orElse(null)
         != base) {
       sendExtendRefusal(sender, locale, "增补期间调度图被更新过；请重试");
@@ -7352,7 +7413,7 @@ public final class FtaGraphCommand {
             finalNodes,
             List.of(),
             List.of());
-    if (!persistGraph(world, result)) {
+    if (!persistGraph(world, result, source)) {
       sender.sendMessage(locale.component("command.graph.build.persist-failed"));
       return;
     }
@@ -7621,31 +7682,35 @@ public final class FtaGraphCommand {
    * <p>激活后仍有 TCC 改轨封锁（本次没有重新走到改动处）时告诉 {@code sender}。
    *
    * @param explored 本次重新走过的部分（合并前的探索结果），用来解除改轨封锁；没有重新走任何轨道时为空
+   * @param source 原始构建的来源凭据，候选等待占用释放期间也保持不变
    * @throws ActivationBlockedException 仍有占用，旧图保持生效
    * @throws GraphPersistException 写库失败，或取不到候选基线
    */
   void activatePersistedGraph(
-      CommandSender sender, World world, RailGraphBuildResult result, LocaleManager locale) {
-    activatePersistedGraph(sender, world, result, Optional.empty(), locale, null);
+      CommandSender sender,
+      World world,
+      RailGraphBuildResult result,
+      Optional<RailGraph> explored,
+      LocaleManager locale,
+      TrackSourceStamp source) {
+    activatePersistedGraph(sender, world, result, explored, locale, source, null);
   }
 
-  /** 同步兜底与测试入口；只认本轮实际探索的区间，不用合并保留的旧区间解除改轨封锁。 */
-  void activatePersistedGraph(CommandSender sender, World world, RailGraphBuildResult result,
-      Optional<RailGraph> explored, LocaleManager locale) {
-    activatePersistedGraph(sender, world, result, explored, locale, null);
-  }
-
-  /** 先使用后台准备的图切换，再按本轮探索范围整理改轨封锁。 */
+  /** 激活后台准备的图，并核对首次探索的来源凭据。 */
   private void activatePersistedGraph(CommandSender sender, World world, RailGraphBuildResult result,
-      Optional<RailGraph> explored, LocaleManager locale, RailGraphService.PreparedSnapshot prepared) {
+      Optional<RailGraph> explored, LocaleManager locale, TrackSourceStamp source,
+      RailGraphService.PreparedSnapshot prepared) {
     try {
-      reportPendingRebuild(sender, locale, commitGraph(world, result, explored, prepared));
+      reportPendingRebuild(sender, locale, commitGraph(world, result, explored, source, prepared));
     } catch (ActivationBlockedException blocked) {
       PendingRailGraphStore.Candidate candidate;
       try {
         candidate =
             new PendingRailGraphStore.Candidate(
-                result, currentGraphBuiltAt(world), currentNodeSignature(world));
+                result,
+                currentGraphBuiltAt(world),
+                currentNodeSignature(world),
+                Optional.of(source));
       } catch (RuntimeException failure) {
         throw new GraphPersistException("候选图基线读取失败: " + failure.getMessage());
       }
@@ -7663,15 +7728,19 @@ public final class FtaGraphCommand {
    * @throws GraphPersistException 写库失败，旧内存快照保持不变
    */
   private RailNodeIncrementalSync.PendingRebuildStatus commitGraph(
-      World world, RailGraphBuildResult result, Optional<RailGraph> explored,
-      RailGraphService.PreparedSnapshot prepared) {
+      World world,
+      RailGraphBuildResult result,
+      Optional<RailGraph> explored,
+      TrackSourceStamp source, RailGraphService.PreparedSnapshot prepared) {
     RailGraphService service = plugin.getRailGraphService();
+    // 来源校验必须在占用闸之外：改轨结果不可转换为等待占用释放的候选。
+    service.validateTrackSource(world.getUID(), source);
     try {
       service.validateSnapshotActivation(world, result.graph());
     } catch (IllegalStateException blocked) {
       throw new ActivationBlockedException(blocked.getMessage());
     }
-    if (!persistGraph(world, result)) {
+    if (!persistGraph(world, result, source)) {
       throw new GraphPersistException("调度图持久化失败，保留旧内存快照");
     }
     boolean wasStale = service.getStaleState(world).isPresent();
@@ -7819,16 +7888,23 @@ public final class FtaGraphCommand {
         return;
       }
       var candidate = pending.orElseThrow();
+      TrackSourceStamp source =
+          candidate
+              .sourceStamp()
+              .orElseThrow(() -> new TrackSourceChangedException("候选缺少轨道来源凭据，请重新构建"));
+      plugin.getRailGraphService().validateTrackSource(world.getUID(), source);
       if (!candidate.matchesBase(currentGraphBuiltAt(world), currentNodeSignature(world))) {
         sender.sendMessage(locale.component("command.graph.pending.outdated"));
         return;
       }
       RailNodeIncrementalSync.PendingRebuildStatus pendingRebuild =
-          commitGraph(world, candidate.result(), Optional.empty(), null);
+          commitGraph(world, candidate.result(), Optional.empty(), source, null);
       syncSignNodeRegistry(world, candidate.result().nodes());
       scheduleStationAutoSync(world, candidate.result().nodes());
       sender.sendMessage(locale.component("command.graph.pending.activated"));
       reportPendingRebuild(sender, locale, pendingRebuild);
+    } catch (TrackSourceChangedException ex) {
+      sender.sendMessage(locale.component("command.graph.pending.outdated"));
     } catch (ActivationBlockedException ex) {
       sender.sendMessage(locale.component("command.graph.pending.still-blocked"));
     } catch (GraphPersistException | java.io.IOException ex) {
@@ -7848,7 +7924,8 @@ public final class FtaGraphCommand {
    *
    * <p>当存储未就绪（例如启动失败回退为占位存储）时，该方法会直接 no-op。
    */
-  private boolean persistGraph(World world, RailGraphBuildResult result) {
+  private boolean persistGraph(World world, RailGraphBuildResult result, TrackSourceStamp source) {
+    plugin.getRailGraphService().validateTrackSource(world.getUID(), source);
     if (plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()) {
       return false;
     }
@@ -8023,7 +8100,8 @@ public final class FtaGraphCommand {
       World world,
       GraphBuildCacheKey cacheKey,
       long startNanos,
-      LocaleManager locale) {
+      LocaleManager locale,
+      TrackSourceStamp source) {
     UUID worldId = world.getUID();
     return outcome -> {
       RailGraphService service = plugin.getRailGraphService();
@@ -8046,9 +8124,9 @@ public final class FtaGraphCommand {
               world,
               cacheKey,
               outcome,
-              () -> applyBuildPlan(sender, world, plan, locale),
+              () -> applyBuildPlan(sender, world, plan, locale, source),
               startNanos,
-              locale);
+              locale, source);
         }
 
         @Override
@@ -8059,9 +8137,9 @@ public final class FtaGraphCommand {
               cacheKey,
               outcome,
               () ->
-                  applyBuildSuccess(sender, world, outcome.result(), outcome.completion(), locale),
+                  applyBuildSuccess(sender, world, outcome.result(), outcome.completion(), locale, source),
               startNanos,
-              locale);
+              locale, source);
         }
 
         @Override
@@ -8078,6 +8156,23 @@ public final class FtaGraphCommand {
     };
   }
 
+  /** 续跑必须使用首次探索的凭据；缺失、改轨或尚在编辑时丢弃旧探索状态。 */
+  TrackSourceStamp validateContinuation(World world, RailGraphBuildContinuation continuation) {
+    TrackSourceStamp source =
+        continuation
+            .sourceStamp()
+            .orElseThrow(() -> new TrackSourceChangedException("续跑缺少轨道来源凭据，请从头重新构建"));
+    plugin.getRailGraphService().validateTrackSource(world.getUID(), source);
+    return source;
+  }
+
+  /** 来源失效与占用拦截分别回显，要求重新探索，不能引导激活旧候选。 */
+  private void reportTrackSourceChanged(
+      CommandSender sender, LocaleManager locale, TrackSourceChangedException changed) {
+    sender.sendMessage(
+        locale.component("command.graph.build.failed", Map.of("error", changed.getMessage())));
+  }
+
   /**
    * build 收尾的主线程部分：写库、激活、更新续跑状态并回显。
    *
@@ -8090,10 +8185,14 @@ public final class FtaGraphCommand {
       RailGraphBuildOutcome outcome,
       java.util.function.Supplier<AppliedGraphBuild> apply,
       long startNanos,
-      LocaleManager locale) {
+      LocaleManager locale, TrackSourceStamp source) {
     AppliedGraphBuild applied;
     try {
       applied = apply.get();
+    } catch (TrackSourceChangedException changed) {
+      discardContinuation(cacheKey, outcome);
+      reportTrackSourceChanged(sender, locale, changed);
+      return;
     } catch (GraphPersistException exception) {
       plugin.getLogger().warning("调度图写库失败: " + exception.getMessage());
       discardContinuation(cacheKey, outcome);
@@ -8101,11 +8200,11 @@ public final class FtaGraphCommand {
       return;
     } catch (IllegalStateException exception) {
       plugin.getLogger().warning("调度图构建未激活: " + exception.getMessage());
-      replaceContinuation(cacheKey, outcome.continuation());
+      replaceContinuation(cacheKey, outcome.continuation().map(cont -> cont.withSourceStamp(source)));
       sender.sendMessage(locale.component("command.graph.build.activation-blocked"));
       return;
     }
-    replaceContinuation(cacheKey, outcome.continuation());
+    replaceContinuation(cacheKey, outcome.continuation().map(cont -> cont.withSourceStamp(source)));
     long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
     plugin
         .getServer()

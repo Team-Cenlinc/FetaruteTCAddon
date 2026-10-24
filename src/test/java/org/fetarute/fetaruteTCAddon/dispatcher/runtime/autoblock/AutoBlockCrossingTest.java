@@ -5,99 +5,158 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.bergerkiller.bukkit.tc.controller.components.RailPath;
 import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.junit.jupiter.api.Test;
 
-/** 越过自动闭塞点：触发面在锚点方块中心沿本 tick 位移方向前方 1 格，只在越过的那一 tick 触发。 */
+/** 真正通过路径上锚点方块的全部可能位置后才越点，正反向规则对称。 */
 class AutoBlockCrossingTest {
 
-  /** 锚点方块 (10, 64, 0) 的中心 (10.5, 64.5, 0.5)。 */
-  private static final Vector CENTER = AutoBlockCrossing.center(10, 64, 0);
-
-  @Test
-  void centerIsTheMiddleOfTheBlock() {
-    assertEquals(new Vector(10.5, 64.5, 0.5), CENTER);
-  }
+  private static final RailBlockPos RAIL = new RailBlockPos(0, 64, 0);
+  private static final RailBlockPos ANCHOR = new RailBlockPos(10, 64, 0);
+  private static final RailPath STRAIGHT =
+      RailPath.create(new Vector(-20.0, 0.5, 0.5), new Vector(30.0, 0.5, 0.5));
 
   @Test
   void reachingTheCenterIsNotEnough() {
-    assertFalse(AutoBlockCrossing.crossed(at(10.0), at(10.5), CENTER));
-    assertFalse(AutoBlockCrossing.crossed(at(10.0), at(11.4), CENTER));
+    assertFalse(crossed(at(10.0), at(10.5)));
+    assertFalse(crossed(at(10.5), at(10.9)));
   }
 
   @Test
-  void forwardCrossingTriggersOncePastTheMargin() {
-    assertTrue(AutoBlockCrossing.crossed(at(11.0), at(11.5), CENTER), "恰好到触发面");
-    assertTrue(AutoBlockCrossing.crossed(at(11.0), at(11.6), CENTER));
-    assertTrue(AutoBlockCrossing.crossed(at(9.0), at(12.0), CENTER), "一 tick 跨过中心与触发面");
-  }
-
-  @Test
-  void alreadyBeyondTheTriggerDoesNotRetrigger() {
-    assertFalse(AutoBlockCrossing.crossed(at(11.5), at(12.0), CENTER));
-    assertFalse(AutoBlockCrossing.crossed(at(11.6), at(12.4), CENTER));
+  void forwardCrossingTriggersOncePastTheWholeAnchorCell() {
+    assertTrue(crossed(at(10.8), at(11.2)));
+    assertTrue(crossed(at(9.0), at(12.0)), "一 tick 跨过整个锚点方块");
+    assertFalse(crossed(at(11.2), at(12.0)));
   }
 
   @Test
   void reverseDirectionTriggersSymmetrically() {
-    assertFalse(AutoBlockCrossing.crossed(at(11.0), at(10.5), CENTER));
-    assertFalse(AutoBlockCrossing.crossed(at(10.0), at(9.6), CENTER));
-    assertTrue(AutoBlockCrossing.crossed(at(10.0), at(9.5), CENTER));
-    assertTrue(AutoBlockCrossing.crossed(at(10.0), at(9.4), CENTER));
-    assertFalse(AutoBlockCrossing.crossed(at(9.5), at(9.0), CENTER));
+    assertFalse(crossed(at(11.0), at(10.5)));
+    assertTrue(crossed(at(10.2), at(9.8)));
+    assertFalse(crossed(at(9.8), at(9.0)));
   }
 
   @Test
   void movingAwayFromTheAnchorNeverTriggers() {
-    assertFalse(AutoBlockCrossing.crossed(at(9.0), at(8.0), CENTER));
-    assertFalse(AutoBlockCrossing.crossed(at(13.0), at(14.0), CENTER));
+    assertFalse(crossed(at(9.0), at(8.0)));
+    assertFalse(crossed(at(13.0), at(14.0)));
   }
 
   @Test
-  void lateralOffsetBeyondTwoBlocksDoesNotTrigger() {
-    assertFalse(
-        AutoBlockCrossing.crossed(
-            new Vector(10.0, 64.5, 3.0), new Vector(12.0, 64.5, 3.0), CENTER));
-    assertTrue(
-        AutoBlockCrossing.crossed(
-            new Vector(10.0, 64.5, 2.0), new Vector(12.0, 64.5, 2.0), CENTER));
-    assertFalse(
-        AutoBlockCrossing.crossed(new Vector(10.0, 67.0, 0.5), new Vector(12.0, 67.0, 0.5), CENTER),
-        "高架上方的另一股道");
+  void offPathOrNonFiniteSamplesDoNotTrigger() {
+    assertFalse(crossed(new Vector(10.0, 64.5, 2.0), new Vector(12.0, 64.5, 2.0)));
+    assertFalse(crossed(at(Double.NaN), at(12.0)));
+    assertFalse(crossed(at(10.0), at(Double.POSITIVE_INFINITY)));
   }
 
   @Test
-  void stepLongerThanEightBlocksIsTreatedAsTeleport() {
-    assertFalse(AutoBlockCrossing.crossed(at(5.0), at(14.0), CENTER));
-    assertTrue(AutoBlockCrossing.crossed(at(4.0), at(12.0), CENTER), "恰好 8 格仍算正常行驶");
+  void stepLongerThanEightRailBlocksIsTreatedAsTeleport() {
+    assertFalse(crossed(at(5.0), at(14.0)));
+    assertTrue(crossed(at(4.0), at(12.0)));
   }
 
   @Test
   void zeroStepDoesNotTrigger() {
-    assertFalse(AutoBlockCrossing.crossed(at(11.5), at(11.5), CENTER));
+    assertFalse(crossed(at(11.5), at(11.5)));
+  }
+
+  @Test
+  void aRightAngleCurveCrossesInBothDirections() {
+    RailPath curve =
+        RailPath.create(
+            new Vector(8, 0.5, 0.5), new Vector(10.5, 0.5, 0.5), new Vector(10.5, 0.5, 4));
+    assertTrue(
+        AutoBlockCrossing.crossed(curve, RAIL, at(10.2), new Vector(10.5, 64.5, 1.3), ANCHOR));
+    assertTrue(
+        AutoBlockCrossing.crossed(curve, RAIL, new Vector(10.5, 64.5, 1.3), at(9.8), ANCHOR));
+  }
+
+  @Test
+  void everyVisitToTheSameCellMustBeBehindTheHead() {
+    RailPath folded =
+        RailPath.create(
+            new Vector(9, 0.5, 0.2), new Vector(12, 0.5, 0.2),
+            new Vector(12, 0.5, 0.8), new Vector(8, 0.5, 0.8));
+    assertFalse(
+        AutoBlockCrossing.crossed(
+            folded, RAIL, new Vector(10.8, 64.5, 0.2), new Vector(11.2, 64.5, 0.2), ANCHOR));
+    assertTrue(
+        AutoBlockCrossing.crossed(
+            folded, RAIL, new Vector(10.2, 64.5, 0.8), new Vector(9.8, 64.5, 0.8), ANCHOR));
+    assertTrue(
+        AutoBlockCrossing.crossed(
+            folded, RAIL, new Vector(10.2, 64.5, 0.2), new Vector(9.8, 64.5, 0.2), ANCHOR));
+  }
+
+  @Test
+  void aShortChordDoesNotHideAnExcessiveRailDistance() {
+    RailPath folded =
+        RailPath.create(
+            new Vector(9, 0.5, 0.2), new Vector(30, 0.5, 0.2),
+            new Vector(30, 0.5, 0.8), new Vector(8, 0.5, 0.8));
+    assertFalse(
+        AutoBlockCrossing.crossed(
+            folded, RAIL, new Vector(10.8, 64.5, 0.2), new Vector(9.8, 64.5, 0.8), ANCHOR));
+  }
+
+  @Test
+  void selfIntersectionCannotSupplyAUniqueHeadPosition() {
+    RailPath crossing =
+        RailPath.create(
+            new Vector(9, 0.5, -1), new Vector(12, 0.5, 2),
+            new Vector(9, 0.5, 2), new Vector(12, 0.5, -1));
+    assertFalse(
+        AutoBlockCrossing.crossed(crossing, RAIL, at(10.5), new Vector(11.5, 64.5, -0.5), ANCHOR));
+  }
+
+  @Test
+  void verticalAndBoundaryAlignedPathsStillCross() {
+    RailPath vertical = RailPath.create(new Vector(10, -3, 0), new Vector(10, 4, 0));
+    assertTrue(
+        AutoBlockCrossing.crossed(
+            vertical, RAIL, new Vector(10, 64.5, 0), new Vector(10, 65.2, 0), ANCHOR));
+    assertTrue(
+        AutoBlockCrossing.crossed(
+            vertical, RAIL, new Vector(10, 64.5, 0), new Vector(10, 63.8, 0), ANCHOR));
+  }
+
+  @Test
+  void missingAnchorAndEmptyPathsNeverTrigger() {
+    assertFalse(
+        AutoBlockCrossing.crossed(STRAIGHT, RAIL, at(10), at(12), new RailBlockPos(10, 70, 0)));
+    assertFalse(AutoBlockCrossing.crossed(RailPath.EMPTY, RAIL, at(10), at(12), ANCHOR));
   }
 
   @Test
   void inputsAreNotMutated() {
-    Vector previous = at(11.0);
-    Vector current = at(11.6);
-    Vector center = CENTER.clone();
-
-    AutoBlockCrossing.crossed(previous, current, center);
-
-    assertEquals(at(11.0), previous);
-    assertEquals(at(11.6), current);
-    assertEquals(CENTER, center);
+    Vector previous = at(10.8);
+    Vector current = at(11.2);
+    crossed(previous, current);
+    assertEquals(at(10.8), previous);
+    assertEquals(at(11.2), current);
   }
 
   @Test
   void nullArgumentsAreRejected() {
-    assertThrows(NullPointerException.class, () -> AutoBlockCrossing.crossed(null, at(1), CENTER));
-    assertThrows(NullPointerException.class, () -> AutoBlockCrossing.crossed(at(1), null, CENTER));
-    assertThrows(NullPointerException.class, () -> AutoBlockCrossing.crossed(at(1), at(2), null));
+    assertThrows(
+        NullPointerException.class,
+        () -> AutoBlockCrossing.crossed(null, RAIL, at(1), at(2), ANCHOR));
+    assertThrows(
+        NullPointerException.class,
+        () -> AutoBlockCrossing.crossed(STRAIGHT, null, at(1), at(2), ANCHOR));
+    assertThrows(NullPointerException.class, () -> crossed(null, at(1)));
+    assertThrows(NullPointerException.class, () -> crossed(at(1), null));
+    assertThrows(
+        NullPointerException.class,
+        () -> AutoBlockCrossing.crossed(STRAIGHT, RAIL, at(1), at(2), null));
   }
 
-  /** 沿锚点所在行进线（y=64.5, z=0.5）上的位置。 */
+  private static boolean crossed(Vector previous, Vector current) {
+    return AutoBlockCrossing.crossed(STRAIGHT, RAIL, previous, current, ANCHOR);
+  }
+
   private static Vector at(double x) {
     return new Vector(x, 64.5, 0.5);
   }
