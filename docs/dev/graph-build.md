@@ -246,14 +246,14 @@ refresh 与 extend 在读库后先核对各道岔节点关联的牌子（`Switch
 - `rail_nodes`：节点牌子的当前状态（含 nodeType/坐标/元数据），建牌/拆牌增量同步
 - `rail_snapshot_nodes`：最近一次建图时的节点（与 `rail_nodes` 同构，升级时两表都会补齐可空的 `door_direction` 列）。载入调度图用它建图，与 `rail_nodes` 比对得出建图后改过的牌子；旧库没有这张表的数据时，签名一致就补写一份
 - `rail_pending_rebuild_cells`：待重建的位置（足迹方块）、关联节点与可空的 `first_seen`，来自 TCC 改轨与有交路在用的节点牌子变化，重启后照样只封锁这些地方（见下文"快照失效判断"）
-- `rail_edges`：Node-to-Node 区间、距离与运营属性；新增可空 `geometry_json` 保存独立的版本化几何核验凭据（含采样位置和摘要），与稀疏联锁快照分开，不把它扩展为全线联锁目录
+- `rail_edges`：Node-to-Node 区间、距离与运营属性；`footprint_json` 保存逐边足迹（区间压过的轨道方块），启动时据此重建方块到区间的反向索引，车身实测覆盖、改轨定位与普通轨道旧区间采用都靠它，为空的区间没有足迹；新增可空 `geometry_json` 保存独立的版本化几何核验凭据（含采样位置和摘要），与稀疏联锁快照分开，不把它扩展为全线联锁目录
 - `rail_interlocking_snapshots`：每世界一条已校验稀疏联锁快照，包含 coverage、Edge 签名、Zone 参与边与 Zone 局部检测方块
 - `rail_edge_overrides`：区间运维覆盖（限速/临时限速/封锁等），不会被 build 覆盖
 - `rail_graph_snapshots`：快照元信息（built_at/node_count/edge_count/node_signature）
 
 插件启动时若存储就绪，会从快照预热到内存，`/fta graph info` 可直接查看。
 
-旧数据库若仍有 `rail_edges.footprint_json` 列，新版本会安全忽略该列，不再读取或写入，也不会执行破坏性 DROP。缺少 sparse snapshot、快照损坏、格式不支持或 Edge 签名不匹配时，Node/Edge 图仍可预热用于诊断，但物理联锁目录按不完整加载并保持 fail-closed。当前构建、Paper API、BKCommonLib、TrainCarts 与 TCCoasters 统一使用 `1.21.10` / `1.21.10-v1`，并以 Java 21 编译；它们必须与生产服实际版本族一致。若现场 TrainCarts ABI 不匹配，现场恢复会捕获 `LinkageError`、回退 `STOP_FIRST` 并保持列车硬停，不会把半水合状态开放为运行授权。
+旧数据库缺 `rail_edges.footprint_json` 列时启动自动补上（附加式，不 DROP 任何列），旧行读出为空，按没有足迹处理，重新建图后写入。缺少 sparse snapshot、快照损坏、格式不支持或 Edge 签名不匹配时，Node/Edge 图仍可预热用于诊断，但物理联锁目录按不完整加载并保持 fail-closed。当前构建、Paper API、BKCommonLib、TrainCarts 与 TCCoasters 统一使用 `1.21.10` / `1.21.10-v1`，并以 Java 21 编译；它们必须与生产服实际版本族一致。若现场 TrainCarts ABI 不匹配，现场恢复会捕获 `LinkageError`、回退 `STOP_FIRST` 并保持列车硬停，不会把半水合状态开放为运行授权。
 
 联锁目录按世界的完整 Edge universe 校验 coverage。只要任一区间未被本次受支持的发现流程覆盖，所有预期区间都会额外申请同一个 `interlocking:incomplete:<worldId>` 保守资源；这会暂时串行化该世界的进路，但不会把未知覆盖误当成“没有平交冲突”。完成一次覆盖完整的 graph build 后，该 sentinel 会由精确的 pair-zone 资源取代。
 
