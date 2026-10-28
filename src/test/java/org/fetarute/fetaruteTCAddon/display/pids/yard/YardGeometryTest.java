@@ -328,6 +328,44 @@ class YardGeometryTest {
     assertEquals((abc + def) / 2.0, waypoint, 2.0, "区间点在两站的正中");
   }
 
+  /** 自动闭塞点串画成两站之间的一条线：自动点不画；按子区间切成首尾相接的几段，各段长短随子区间。 */
+  @Test
+  void autoBlockChainsAreDrawnAsOneLine() {
+    YardGeometry geometry =
+        zone(
+            YardFixtures.autoCorridor(),
+            YardArea.Member.station("ABC"),
+            YardArea.Member.station("DEF"));
+    List<EdgeId> parts =
+        List.of(
+            EdgeId.undirected(P1, YardFixtures.AUTO1),
+            EdgeId.undirected(YardFixtures.AUTO1, YardFixtures.AUTO2),
+            EdgeId.undirected(YardFixtures.AUTO2, YardFixtures.Q1));
+
+    assertTrue(geometry.nodeAt(YardFixtures.AUTO1).isEmpty(), "自动点不画");
+    assertTrue(geometry.nodeAt(YardFixtures.AUTO2).isEmpty(), "自动点不画");
+    int abc = geometry.nodeAt(P1).orElseThrow().x();
+    int def = geometry.nodeAt(YardFixtures.Q1).orElseThrow().x();
+    List<int[]> spans = new ArrayList<>();
+    for (EdgeId edge : parts) {
+      YardGeometry.Path part = path(geometry, edge);
+      int left =
+          part.segments().stream().mapToInt(s -> Math.min(s.x0(), s.x1())).min().orElseThrow();
+      int right =
+          part.segments().stream().mapToInt(s -> Math.max(s.x0(), s.x1())).max().orElseThrow();
+      assertEquals(Math.abs(def - abc) / 3.0, right - left, 2.0, () -> "三段等长: " + edge);
+      spans.add(new int[] {left, right});
+    }
+    spans.sort(Comparator.comparingInt(span -> span[0]));
+    assertEquals(Math.min(abc, def), spans.get(0)[0]);
+    assertEquals(Math.max(abc, def), spans.get(2)[1]);
+    for (int i = 0; i + 1 < spans.size(); i++) {
+      assertEquals(spans.get(i)[1], spans.get(i + 1)[0], "各段首尾相接");
+    }
+    YardGeometry.Point middle = geometry.pointOf(cell(150, 0, false)).orElseThrow();
+    assertEquals(abc + (def - abc) / 2.0, middle.x(), 2.0, "子区间上的车落在线上对应的位置");
+  }
+
   /** 照画库线的车库：和正线几乎垂直的库线也排在分岔道岔后面；记下库名与各条库线的尽头、车挡。 */
   @Test
   void depotTracksFanOutPastTheirSwitchAndAreLabelled() {

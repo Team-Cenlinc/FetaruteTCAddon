@@ -19,6 +19,7 @@ import java.util.function.Function;
 import org.bukkit.block.BlockFace;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -477,22 +478,44 @@ public final class YardGeometry {
   /** 节点或出口末端。 */
   private record Spot(String key, double x, double z) {}
 
-  /** 两个 {@link Spot} 之间的一条区间（出口只含站场一侧的那段方块）。按对象身份比较，不拿方块算哈希。 */
+  /**
+   * 一条连线里的一段子区间。
+   *
+   * @param edge 子区间
+   * @param length 长度（格），按它在线上分段
+   */
+  private record Part(EdgeId edge, int length) {}
+
+  /**
+   * 两个 {@link Spot} 之间的一条区间（出口只含站场一侧的那段方块）。按对象身份比较，不拿方块算哈希。
+   *
+   * <p>自动闭塞点串合成的一条线由几段子区间组成（{@link #parts()}，从 {@code a} 排到 {@code b}），{@link #edge()} 取第一段。
+   */
   private static final class Link {
     private final EdgeId edge;
     private final String a;
     private final String b;
     private final Set<RailFootprintCell> cells;
+    private final List<Part> parts;
 
     Link(EdgeId edge, String a, String b, Set<RailFootprintCell> cells) {
+      this(edge, a, b, cells, List.of(new Part(edge, 1)));
+    }
+
+    Link(EdgeId edge, String a, String b, Set<RailFootprintCell> cells, List<Part> parts) {
       this.edge = edge;
       this.a = a;
       this.b = b;
       this.cells = cells;
+      this.parts = List.copyOf(parts);
     }
 
     EdgeId edge() {
       return edge;
+    }
+
+    List<Part> parts() {
+      return parts;
     }
 
     String a() {
@@ -548,9 +571,19 @@ public final class YardGeometry {
     Objects.requireNonNull(footprints, "footprints");
     Objects.requireNonNull(rect, "rect");
     Objects.requireNonNull(stationName, "stationName");
+    // 自动闭塞点串画成两端之间的一条线：自动点不画，子区间不各自成线
+    Set<NodeId> autoBlocks = new HashSet<>();
+    Set<EdgeId> chained = new HashSet<>();
+    for (YardArea.AutoChain chain : area.chains()) {
+      autoBlocks.addAll(chain.autoBlocks());
+      chained.addAll(chain.edges());
+    }
     // 节点坐标是方块角，轨道方块按中心算；节点也取方块中心，否则判道岔走向时会带进半格的偏差
     Map<String, Spot> spots = new LinkedHashMap<>();
     for (NodeId id : area.nodes().stream().sorted().toList()) {
+      if (autoBlocks.contains(id)) {
+        continue;
+      }
       graph
           .findNode(id)
           .map(RailNode::worldPosition)
@@ -564,11 +597,37 @@ public final class YardGeometry {
     List<Link> links = new ArrayList<>();
     boolean partial = false;
     for (EdgeId edge : area.edges().stream().sorted().toList()) {
+      if (chained.contains(edge)) {
+        continue;
+      }
       Set<RailFootprintCell> cells = sortedCells(footprints.getOrDefault(edge, Set.of()));
       partial |= cells.isEmpty();
       if (spots.containsKey(edge.a().value()) && spots.containsKey(edge.b().value())) {
         links.add(new Link(edge, edge.a().value(), edge.b().value(), cells));
       }
+    }
+    for (YardArea.AutoChain chain : area.chains()) {
+      if (!spots.containsKey(chain.from().value()) || !spots.containsKey(chain.to().value())) {
+        partial = true;
+        continue;
+      }
+      Set<RailFootprintCell> cells = new LinkedHashSet<>();
+      List<Part> parts = new ArrayList<>();
+      for (EdgeId edge : chain.edges()) {
+        Set<RailFootprintCell> own = footprints.getOrDefault(edge, Set.of());
+        partial |= own.isEmpty();
+        cells.addAll(own);
+        parts.add(
+            new Part(
+                edge, Math.max(1, graph.findEdge(edge).map(RailEdge::lengthBlocks).orElse(1))));
+      }
+      links.add(
+          new Link(
+              chain.edges().get(0),
+              chain.from().value(),
+              chain.to().value(),
+              sortedCells(cells),
+              parts));
     }
     Map<String, YardArea.Exit> exitOf = new LinkedHashMap<>();
     for (YardArea.Exit exit : area.exits()) {
@@ -643,7 +702,7 @@ public final class YardGeometry {
     Map<String, IntervalMark> intervals = new LinkedHashMap<>();
     for (String key : spots.keySet()) {
       YardArea.Exit exit = exitOf.get(key);
-      NodeId id = exit == null ? NodeId.of(key) : exit.outer();
+      NodeId id = exit == null ? NodeId.of(key) : exit.beyond();
       graph
           .findNode(id)
           .filter(node -> node.type() != NodeType.SWITCHER)
@@ -919,7 +978,12 @@ public final class YardGeometry {
         links.removeIf(link -> inside.contains(link.a()) || inside.contains(link.b()));
         for (Link link : boundary) {
           String outside = inside.contains(link.a()) ? link.b() : link.a();
-          links.add(new Link(link.edge(), outside, door, link.cells()));
+          // 子区间从 a 排到 b：换了端点朝向时跟着倒过来
+          List<Part> parts = new ArrayList<>(link.parts());
+          if (!outside.equals(link.a())) {
+            Collections.reverse(parts);
+          }
+          links.add(new Link(link.edge(), outside, door, link.cells(), parts));
         }
         inside.forEach(spots::remove);
         spots.put(door, new Spot(door, x, z));
@@ -1759,7 +1823,7 @@ public final class YardGeometry {
       Map<Link, List<Point>> routes = routes(points).routes();
       for (Link link : links) {
         List<Point> route = routes.get(link);
-        paths.add(new Path(link.edge(), segments(route)));
+        paths.addAll(split(link, route));
         placeCells(link, route, drawn.size(), cells, along);
         drawn.add(route);
         for (int i = 0; i + 1 < route.size(); i++) {
@@ -1826,6 +1890,28 @@ public final class YardGeometry {
           paths, platforms, List.copyOf(exits), depots, cells, partial, stubs, nodes, drawn, along);
     }
 
+    /** 一条连线的像素路径：一段子区间时就是整条；自动闭塞点串合成的线按各子区间的长度沿线切开，每段子区间一条，占用与进路照子区间落在线上。 */
+    private static List<Path> split(Link link, List<Point> route) {
+      if (link.parts().size() == 1) {
+        return List.of(new Path(link.edge(), segments(route)));
+      }
+      double total = link.parts().stream().mapToInt(Part::length).sum();
+      double drawnLength = polylineLength(route);
+      List<Path> out = new ArrayList<>();
+      double walked = 0.0;
+      for (Part part : link.parts()) {
+        double from = drawnLength * walked / total;
+        walked += part.length();
+        double to = drawnLength * walked / total;
+        List<Point> piece = new ArrayList<>();
+        piece.add(pointAlong(route, from));
+        piece.addAll(corners(route, from, to));
+        piece.add(pointAlong(route, to));
+        out.add(new Path(part.edge(), segments(piece)));
+      }
+      return out;
+    }
+
     private static boolean near(Point a, Point b) {
       return Math.abs(a.x() - b.x()) <= EXIT_LABEL_REACH
           && Math.abs(a.y() - b.y()) <= EXIT_LABEL_REACH;
@@ -1851,14 +1937,14 @@ public final class YardGeometry {
       }
       exitOf.forEach(
           (key, exit) -> {
-            String outer = "outer:" + exit.outer().value();
+            String outer = "outer:" + exit.beyond().value();
             parent.putIfAbsent(outer, outer);
             if (parent.containsKey(exit.inner().value())) {
               union(parent, exit.inner().value(), outer);
             }
           });
       Map<String, String> out = new HashMap<>();
-      exitOf.forEach((key, exit) -> out.put(key, root(parent, "outer:" + exit.outer().value())));
+      exitOf.forEach((key, exit) -> out.put(key, root(parent, "outer:" + exit.beyond().value())));
       return out;
     }
 
@@ -3081,7 +3167,9 @@ public final class YardGeometry {
       }
       Set<EdgeId> own = new HashSet<>();
       for (String key : List.of(upper, lower)) {
-        around.getOrDefault(key, List.of()).forEach(link -> own.add(link.edge()));
+        around
+            .getOrDefault(key, List.of())
+            .forEach(link -> link.parts().forEach(part -> own.add(part.edge())));
       }
       int dx = to.get().x() - from.get().x();
       int dz = to.get().z() - from.get().z();

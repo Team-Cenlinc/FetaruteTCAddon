@@ -265,6 +265,30 @@ public final class YardFixtures {
         nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
   }
 
+  public static final NodeId AUTO1 = NodeId.of("AUTO:world:100:64:0");
+  public static final NodeId AUTO2 = NodeId.of("AUTO:world:200:64:0");
+  public static final NodeId AUTO3 = NodeId.of("AUTO:world:400:64:0");
+
+  /** 长区间上建图自动加了闭塞点：ABC 1 道 ─ 自动点 AUTO1 ─ AUTO2 ─ DEF 1 道（x=300）─ AUTO3 ─ 区间点 IC（DEF→GHI，x=500）。 */
+  public static SimpleRailGraph autoCorridor() {
+    Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
+    node(nodes, P1, NodeType.STATION, 0, 0, false);
+    autoNode(nodes, AUTO1, 100, 0);
+    autoNode(nodes, AUTO2, 200, 0);
+    node(nodes, Q1, NodeType.STATION, 300, 0, false);
+    autoNode(nodes, AUTO3, 400, 0);
+    node(nodes, IC, NodeType.WAYPOINT, 500, 0, false);
+    Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
+    Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
+    edge(edges, footprints, Set.of(), P1, AUTO1, straight(0, 100, 0), false);
+    edge(edges, footprints, Set.of(), AUTO1, AUTO2, straight(100, 200, 0), false);
+    edge(edges, footprints, Set.of(), AUTO2, Q1, straight(200, 300, 0), false);
+    edge(edges, footprints, Set.of(), Q1, AUTO3, straight(300, 400, 0), false);
+    edge(edges, footprints, Set.of(), AUTO3, IC, straight(400, 500, 0), false);
+    return new SimpleRailGraph(
+        nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
+  }
+
   public static final NodeId TO_XYZ = NodeId.of("SURC:ABC:XYZ:1:01");
   public static final NodeId TO_XYZ_FAR = NodeId.of("SURC:ABC:XYZ:1:02");
   public static final NodeId DEF_TO_XYZ = NodeId.of("SURC:DEF:XYZ:1:01");
@@ -1321,6 +1345,18 @@ public final class YardFixtures {
             Optional.empty(),
             parsed.flatMap(SignNodeDefinition::waypointMetadata),
             door));
+  }
+
+  private static void autoNode(Map<NodeId, RailNode> nodes, NodeId id, int x, int z) {
+    nodes.put(
+        id,
+        new SignRailNode(
+            id,
+            NodeType.AUTO_BLOCK,
+            new Vector(x, 64, z),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty()));
   }
 
   private static void edge(

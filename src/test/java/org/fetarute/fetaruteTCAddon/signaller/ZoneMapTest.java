@@ -57,13 +57,16 @@ class ZoneMapTest {
       many.add(NodeId.of("SURC:ABC:XYZ:9:" + i));
     }
     ZoneMap truncated =
-        ZoneMap.of(graph, new YardArea(many, java.util.Set.of(), List.of(), List.of(), List.of()));
+        ZoneMap.of(
+            graph,
+            new YardArea(many, java.util.Set.of(), List.of(), List.of(), List.of(), List.of()));
     ZoneMap small =
         ZoneMap.of(
             graph,
             new YardArea(
                 java.util.Set.of(YardFixtures.P1),
                 java.util.Set.of(),
+                List.of(),
                 List.of(),
                 List.of(),
                 List.of()));
@@ -83,6 +86,7 @@ class ZoneMapTest {
                 new YardArea(
                     java.util.Set.of(NodeId.of("SURC:S:QQQ:1")),
                     java.util.Set.of(),
+                    List.of(),
                     List.of(),
                     List.of(),
                     List.of())),
