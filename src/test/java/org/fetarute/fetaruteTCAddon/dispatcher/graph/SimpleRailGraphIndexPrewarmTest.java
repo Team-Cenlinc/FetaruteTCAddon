@@ -235,6 +235,23 @@ class SimpleRailGraphIndexPrewarmTest {
   }
 
   @Test
+  void preparedNetworkCannotBypassGeometryGatesAddedDuringActivation() {
+    CrossWorld fixture = crossWorld();
+    fixture.service().requireTrackGeometryVerification();
+    SimpleRailGraph next = fixture.overworldWithBranch();
+    RailGraphService.PreparedSnapshot prepared =
+        fixture.service().prepareSnapshot(fixture.over(), next);
+
+    fixture.service().putSnapshot(fixture.overWorld(), prepared, Instant.now());
+
+    RailGraph runtime = fixture.service().networkGraph(fixture.over());
+    for (RailEdge edge : next.edges()) {
+      assertTrue(runtime.isBlocked(edge.id()), "切换时新增的几何封锁必须立即投影到跨世界路网");
+    }
+    assertNotSame(prepared.network().view(fixture.over()), runtime);
+  }
+
+  @Test
   void preparedNetworkIsDroppedWhenOverridesChangedBeforeSwitch() {
     CrossWorld fixture = crossWorld();
     SimpleRailGraph next = fixture.overworldWithBranch();

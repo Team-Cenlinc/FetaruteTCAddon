@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph;
 
+import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -13,12 +14,33 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
  *
  * @param cell 足迹方块
  * @param cause 引起它的节点牌子；TCC 改轨时为空
+ * @param firstSeen 同一位置和原因首次被记录的时间；旧库迁移时为空
  */
-public record PendingRebuildCell(RailFootprintCell cell, Optional<NodeId> cause) {
+public record PendingRebuildCell(
+    RailFootprintCell cell, Optional<NodeId> cause, Optional<Instant> firstSeen) {
+
+  /** 新编辑记录当前时间；旧库没有时间时必须显式传空，不能伪造为启动时间。 */
+  public PendingRebuildCell(RailFootprintCell cell, Optional<NodeId> cause) {
+    this(cell, cause, Optional.of(Instant.now()));
+  }
 
   public PendingRebuildCell {
     Objects.requireNonNull(cell, "cell");
     cause = cause == null ? Optional.empty() : cause;
+    Objects.requireNonNull(firstSeen, "firstSeen");
+  }
+
+  /** 同一位置与原因是同一条待重建记录，连续编辑不会覆盖第一次记录的时间。 */
+  @Override
+  public boolean equals(Object other) {
+    return other instanceof PendingRebuildCell pending
+        && cell.equals(pending.cell)
+        && cause.equals(pending.cause);
+  }
+
+  @Override
+  public int hashCode() {
+    return Objects.hash(cell, cause);
   }
 
   /** TCC 改轨记下的方块。 */

@@ -27,7 +27,9 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplitter
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlockAccess;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometries;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -298,7 +300,12 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       }
       Map<EdgeId, ExploredRailEdge> publishedEdges =
           applyBuildCompletion(exploredEdges, completion, allNodeAnchorsResolved);
-      RailGraph graph = buildGraph(world.getUID(), currentFinalNodes, publishedEdges);
+      RailGraph graph =
+          buildGraph(
+              world.getUID(),
+              currentFinalNodes,
+              publishedEdges,
+              currentNodeExplorer.trackGeometry());
       List<RailNodeRecord> resultNodes =
           withAutoBlockNodes(world.getUID(), currentFinalNodes, graph);
       Instant builtAt = Instant.now();
@@ -636,6 +643,15 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       java.util.UUID worldId,
       List<RailNodeRecord> nodeRecords,
       Map<EdgeId, ExploredRailEdge> exploredEdges) {
+    return buildGraph(worldId, nodeRecords, exploredEdges, Map.of());
+  }
+
+  /** 组图并保留探索时采集的几何凭据，切分后的每条边只引用自身足迹的摘要。 */
+  public static RailGraph buildGraph(
+      java.util.UUID worldId,
+      List<RailNodeRecord> nodeRecords,
+      Map<EdgeId, ExploredRailEdge> exploredEdges,
+      Map<RailFootprintCell, String> geometry) {
     Objects.requireNonNull(worldId, "worldId");
     Objects.requireNonNull(nodeRecords, "nodeRecords");
     Objects.requireNonNull(exploredEdges, "exploredEdges");
@@ -698,7 +714,8 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
         .forEach(edgeId -> footprintsByEdge.put(edgeId, filteredEdges.get(edgeId).footprint()));
     RailInterlockingState interlockingState =
         RailInterlockingState.from(worldId, edgesById.keySet(), footprintsByEdge);
-    return new SimpleRailGraph(nodesById, edgesById, Set.of(), interlockingState);
+    RailGraph graph = new SimpleRailGraph(nodesById, edgesById, Set.of(), interlockingState);
+    return RailTrackGeometries.captured(graph, geometry, edgesById.keySet());
   }
 
   /**

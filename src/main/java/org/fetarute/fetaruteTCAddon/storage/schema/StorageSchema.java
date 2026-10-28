@@ -981,6 +981,7 @@ public final class StorageSchema {
                     y %s NOT NULL,
                     z %s NOT NULL,
                     node_id %s NOT NULL,
+                    first_seen %s,
                     PRIMARY KEY (world_id, x, y, z, node_id)
                 );
                 """,
@@ -989,7 +990,8 @@ public final class StorageSchema {
         dialect.intType(),
         dialect.intType(),
         dialect.intType(),
-        dialect.stringType());
+        dialect.stringType(),
+        dialect.timestampType());
   }
 
   private String railEdges(SqlDialect dialect) {
@@ -1003,6 +1005,7 @@ public final class StorageSchema {
                     base_speed_limit %s NOT NULL,
                     bidirectional %s NOT NULL,
                     footprint_json %s NOT NULL DEFAULT '',
+                    geometry_json %s,
                     PRIMARY KEY (world_id, node_a, node_b)
                 );
                 """,
@@ -1013,7 +1016,8 @@ public final class StorageSchema {
         dialect.intType(),
         dialect.doubleType(),
         dialect.intType(),
-        dialect.stringType());
+        dialect.stringType(),
+        dialect.jsonType());
   }
 
   private String railEdgeOverrides(SqlDialect dialect) {

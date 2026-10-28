@@ -8532,8 +8532,8 @@ public final class RuntimeDispatchService {
     }
     LiveBodyReleaseFloor.Coverage bodyCoverage =
         LiveBodyReleaseFloor.coverage(graph, liveObservation.cells().orElseThrow());
-    if (!bodyCoverage.complete()
-        && graph.nodes().stream().anyMatch(node -> node.type() == NodeType.AUTO_BLOCK)) {
+    // 判据放在协作者里：本类贴着 SpotBugs 单类方法数上限，lambda 也算一个方法。
+    if (!bodyCoverage.complete() && LiveBodyReleaseFloor.hasAutoBlocks(graph)) {
       stopForStartupOccupancyReconstruction(train, "startup-auto-block-body-coverage-missing");
       return StartupOccupancyEvidence.incomplete();
     }
@@ -22356,7 +22356,7 @@ public final class RuntimeDispatchService {
       return;
     }
     Set<OccupancyResource> liveResources = new LinkedHashSet<>(resolution.resources());
-    if (guarded.stream().anyMatch(resource -> resource.kind() != ResourceKind.CONFLICT)) {
+    if (LiveBodyReleaseFloor.includesSectionResources(guarded)) {
       LiveBodyReleaseFloor.Coverage bodyCoverage =
           LiveBodyReleaseFloor.coverage(graph, liveObservation.cells().orElseThrow());
       if (!bodyCoverage.complete()) {

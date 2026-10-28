@@ -29,6 +29,8 @@ import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
@@ -43,6 +45,22 @@ import org.mockito.MockedStatic;
 
 /** 用真实 RailPath 和 detector tick 验证曲线越点；世界与 TrainCarts 事件出口使用替身。 */
 class AutoBlockCrossingPathTest {
+
+  @Test
+  void unverifiedGeometryCannotEmitAnAutomaticPointEvent() {
+    RailPath path = RailPath.create(new Vector(-4, 0.5, 0.5), new Vector(4, 0.5, 0.5));
+    try (Scene scene = new Scene(path)) {
+      var id = EdgeId.undirected(NodeId.of("A"), NodeId.of("auto:test"));
+      var edge = new RailEdge(id, id.a(), id.b(), 100, 0, true, Optional.empty());
+      when(scene.graph.edgesFrom(NodeId.of("auto:test"))).thenReturn(Set.of(edge));
+      when(scene.service.trackGeometryBlockedEdges(scene.world.getUID())).thenReturn(Set.of(id));
+      scene.tick(0.1, 0.5);
+      scene.tick(1.6, 0.5);
+      assertEquals(0, scene.signs.constructed().size());
+      assertEquals(0, scene.detector.diagnostics().crossings());
+      assertEquals(List.of(), scene.warnings);
+    }
+  }
 
   @Test
   void activatingNewGraphDoesNotCompareWithThePreviousGraphSample() {

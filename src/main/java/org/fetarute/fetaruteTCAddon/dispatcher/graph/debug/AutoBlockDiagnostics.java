@@ -35,6 +35,7 @@ public final class AutoBlockDiagnostics {
   public enum Status {
     OPEN,
     PENDING_REBUILD,
+    GEOMETRY_UNVERIFIED,
     SNAPSHOT_BLOCKED,
     MANUAL_BLOCKED,
     TEMPORARY_BLOCKED
@@ -97,6 +98,7 @@ public final class AutoBlockDiagnostics {
                       .toList();
               Map<EdgeId, EdgeId> namedBySub = AutoBlockSpans.namedEdgeBySubEdge(graph);
               Set<EdgeId> pending = service.pendingRebuildBlockedEdges(worldId);
+              Set<EdgeId> unverified = service.trackGeometryBlockedEdges(worldId);
               Map<EdgeId, RailEdgeOverrideRecord> overrides = service.edgeOverrides(worldId);
               List<Point> points =
                   nearby.stream()
@@ -113,7 +115,13 @@ public final class AutoBlockDiagnostics {
                                                     ? edge.id().b()
                                                     : edge.id().a(),
                                                 edge.lengthBlocks(),
-                                                status(graph, edge.id(), pending, overrides, now)))
+                                                status(
+                                                    graph,
+                                                    edge.id(),
+                                                    pending,
+                                                    unverified,
+                                                    overrides,
+                                                    now)))
                                     .sorted(
                                         Comparator.comparing(
                                             segment -> segment.neighbour().value()))
@@ -142,10 +150,14 @@ public final class AutoBlockDiagnostics {
       RailGraph graph,
       EdgeId edge,
       Set<EdgeId> pending,
+      Set<EdgeId> unverified,
       Map<EdgeId, RailEdgeOverrideRecord> overrides,
       Instant now) {
     if (pending.contains(edge)) {
       return Status.PENDING_REBUILD;
+    }
+    if (unverified.contains(edge)) {
+      return Status.GEOMETRY_UNVERIFIED;
     }
     if (graph.isBlocked(edge)) {
       return Status.SNAPSHOT_BLOCKED;

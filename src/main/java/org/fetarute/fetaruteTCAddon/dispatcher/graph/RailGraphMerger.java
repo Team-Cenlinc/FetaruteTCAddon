@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometries;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -84,7 +85,8 @@ public final class RailGraphMerger {
             nodesById,
             edgesById,
             blockedEdges,
-            mergeInterlockingState(base, update, edgesById, false));
+            mergeInterlockingState(base, update, edgesById, false),
+            RailTrackGeometries.merged(base, update, edgesById));
     return new MergeResult(
         merged, MergeAction.UPSERT, 0, merged.nodes().size(), merged.edges().size());
   }
@@ -278,7 +280,7 @@ public final class RailGraphMerger {
         blockedEdges.add(edgeId);
       }
     }
-    return new SimpleRailGraph(nodesById, edgesById, blockedEdges, state);
+    return new SimpleRailGraph(nodesById, edgesById, blockedEdges, state, source.trackGeometry());
   }
 
   private static Map<NodeId, RailNode> nodeMap(java.util.Collection<RailNode> nodes) {
@@ -407,7 +409,8 @@ public final class RailGraphMerger {
             nodesById,
             edgesById,
             blockedEdges,
-            mergeInterlockingState(base, update, edgesById, true));
+            mergeInterlockingState(base, update, edgesById, true),
+            RailTrackGeometries.merged(base, update, edgesById));
     return new MergeResult(
         merged, action, removedEdges, merged.nodes().size(), merged.edges().size());
   }
@@ -513,7 +516,11 @@ public final class RailGraphMerger {
 
     RailGraph next =
         new SimpleRailGraph(
-            nodesById, edgesById, blockedEdges, retainInterlockingState(base, edgesById));
+            nodesById,
+            edgesById,
+            blockedEdges,
+            retainInterlockingState(base, edgesById),
+            base.trackGeometry());
     return new RemoveResult(
         next,
         components.componentCount(),

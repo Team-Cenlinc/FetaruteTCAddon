@@ -2373,6 +2373,16 @@ graph:
   tcc-command-denied-persistence: "<prefix> <red>The rail graph invalidation mark could not be written to storage, so this TCC operation was cancelled. Restore storage and retry, then rebuild the rail graph.</red>"
 
 command:
+  health:
+    auto-block:
+      status: "<prefix> <dark_aqua>Automatic block detection</dark_aqua> <white><status></white> <gray>(worlds=<worlds>, anchors=<anchors>, ticks=<ticks>, crossings=<crossings>)</gray>"
+      running: "Running"
+      idle: "No automatic block points"
+      disabled: "Disabled: incompatible version"
+      unavailable: "<prefix> <gray>Automatic block detection has not initialized</gray>"
+      counters: "<gray>Unproven traversals=<white><unproven></white>, ambiguous positions=<white><unlocated></white>, errors=<white><failures></white>. Counts start at initialization; skipped samples are not a count of missed block points.</gray>"
+      failure: "<yellow>Latest error</yellow> <gray><time> / <scope>: </gray><white><error></white>"
+      geometry: "<gray>Track geometry: awaiting verification=<white><waiting></white>, failed=<yellow><failed></yellow>. Click to fill in the rebuild report command.</gray>"
   train:
     attachment:
       player-only: "<prefix> <red>Only a player can mark a driver's seat: sit in the seat and run it</red>"
@@ -2395,6 +2405,29 @@ command:
       save-hint: "<gray>Only this train was changed; save it back to its saved train so trains spawned later carry the mark too</gray> <aqua>[/train save]</aqua>"
       save-hover: "<gray>Click to fill in /train save, then add the saved train name</gray>"
   graph:
+    debugstick:
+      auto-block:
+        status:
+          geometry_unverified: "Track geometry not verified"
+    help:
+      entry-rebuild: "<gray>/fta graph rebuild list</gray> <white>-</white> <dark_aqua>Rebuild and geometry verification details</dark_aqua>"
+      hover-rebuild: "<gray>Show sections, positions, causes and first recorded times</gray>"
+    rebuild:
+      empty: "<prefix> <gray>No sections are awaiting a rebuild or verification</gray>"
+      header: "<prefix> <dark_aqua>Rebuild and verification report</dark_aqua> <gray>(<count> entries, page <page>/<pages>)</gray>"
+      entry: "<gray>[<world>]</gray> <white><from> ↔ <to></white> <yellow><reason></yellow>\n<gray>Positions: </gray><white><positions></white> <gray>(<positions_count> total, showing up to 3); node=<cause>; first recorded=<since></gray>"
+      hint: "<gray>Run <white>/fta graph build</white> near the changed track. Full exploration is required to lift the block. Click to fill in the command.</gray>"
+      next: "<dark_aqua>[Next page]</dark_aqua>"
+      unknown-time: "Unknown (legacy record)"
+      geometry-summary: "<yellow><count> sub-sections are awaiting or have failed geometry verification and remain blocked. Click for details.</yellow>"
+      geometry-hint: "<yellow>Track geometry is not verified; the section remains blocked. Click to fill in /fta graph rebuild list.</yellow>"
+      reason:
+        track: "Track edit: rebuild required"
+        sign: "Node sign changed: rebuild required"
+        geometry-waiting: "Awaiting track geometry verification"
+        geometry-missing: "Incomplete geometry evidence: rebuild required"
+        geometry-changed: "Track geometry differs from snapshot: rebuild required"
+        geometry-unreadable: "Cannot read track geometry: check dependencies and rebuild"
     portal:
       disabled: "<prefix> <red>Cross-world is disabled (graph.cross-world in config.yml)</red>"
       no-graph: "<prefix> <red>The rail graph service is not ready</red>"

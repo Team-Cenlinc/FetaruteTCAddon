@@ -24,6 +24,7 @@ import java.util.function.Consumer;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
@@ -60,6 +61,41 @@ public final class AutoBlockCrossingDetector implements Runnable {
 
   private long lastFailureLogMillis = Long.MIN_VALUE;
   private boolean disabled;
+  private long ticks;
+  private long crossings;
+  private long unprovenTraversals;
+  private long unlocatedSamples;
+  private long failures;
+  private Failure lastFailure;
+
+  /** 最近异常信息；独立于日志限频，避免两次故障只记为一次。 */
+  public record Failure(Instant at, String scope, String message) {}
+
+  /** 累计值自本次检测器初始化开始；无法证明越点次数不等于漏过的虚拟点数。 */
+  public record Diagnostics(
+      boolean disabled,
+      int worlds,
+      int anchors,
+      long ticks,
+      long crossings,
+      long unprovenTraversals,
+      long unlocatedSamples,
+      long failures,
+      Optional<Failure> lastFailure) {}
+
+  /** 只读取已维护的计数，不扫描列车或重新执行轨道证明。 */
+  public Diagnostics diagnostics() {
+    return new Diagnostics(
+        disabled,
+        indexes.size(),
+        indexes.values().stream().mapToInt(index -> index.anchorCount()).sum(),
+        ticks,
+        crossings,
+        unprovenTraversals,
+        unlocatedSamples,
+        failures,
+        Optional.ofNullable(lastFailure));
+  }
 
   /**
    * @param railGraphService 生效图来源
@@ -80,6 +116,7 @@ public final class AutoBlockCrossingDetector implements Runnable {
     if (disabled) {
       return;
     }
+    ticks++;
     try {
       if (!refreshIndexes()) {
         previousHeads = new IdentityHashMap<>();
@@ -99,6 +136,8 @@ public final class AutoBlockCrossingDetector implements Runnable {
       previousHeads = new IdentityHashMap<>();
       reportFailure("tick", ex);
     } catch (LinkageError error) {
+      failures++;
+      lastFailure = new Failure(Instant.now(), "compatibility", error.toString());
       disabled = true;
       previousHeads = new IdentityHashMap<>();
       warnLogger.accept("自动闭塞点越过检测与当前 TrainCarts 版本不兼容，已停用（列车越过闭塞点不再推进进度，占用到下一个有名节点才释放）: " + error);
@@ -111,6 +150,8 @@ public final class AutoBlockCrossingDetector implements Runnable {
   }
 
   private void reportFailure(String scope, RuntimeException ex) {
+    failures++;
+    lastFailure = new Failure(Instant.now(), scope, ex.toString());
     long now = System.currentTimeMillis();
     if (lastFailureLogMillis != Long.MIN_VALUE
         && now - lastFailureLogMillis < FAILURE_LOG_INTERVAL_MILLIS) {
@@ -161,6 +202,7 @@ public final class AutoBlockCrossingDetector implements Runnable {
     RailBlockPos rail = new RailBlockPos(railBlock.getX(), railBlock.getY(), railBlock.getZ());
     OptionalDouble distance = AutoBlockCrossing.locate(path, rail, position);
     if (distance.isEmpty()) {
+      unlocatedSamples++;
       return;
     }
     HeadSample current =
@@ -184,6 +226,7 @@ public final class AutoBlockCrossingDetector implements Runnable {
     Optional<List<AutoBlockTraversal.Passage>> passages =
         AutoBlockTraversal.between(previous.sample, current.sample);
     if (passages.isEmpty()) {
+      unprovenTraversals++;
       return;
     }
     List<CrossedAnchor> crossed = new ArrayList<>();
@@ -212,7 +255,13 @@ public final class AutoBlockCrossingDetector implements Runnable {
       }
     }
     crossed.sort(Comparator.comparingDouble(CrossedAnchor::distance));
+    Set<EdgeId> unchecked =
+        crossed.isEmpty() ? Set.of() : railGraphService.trackGeometryBlockedEdges(world.getUID());
     for (CrossedAnchor crossing : crossed) {
+      if (index.graph.edgesFrom(crossing.anchor.nodeId).stream()
+          .anyMatch(edge -> unchecked.contains(edge.id()))) {
+        continue;
+      }
       if (!index.matches(railGraphService.getSnapshot(world).orElse(null))) {
         heads.remove(group);
         return;
@@ -222,6 +271,7 @@ public final class AutoBlockCrossingDetector implements Runnable {
       AutoBlockSign sign = new AutoBlockSign(RailPiece.create(block), crossing.anchor.nodeId);
       sign.executeEventForMember(SignActionType.MEMBER_ENTER, head);
       sign.executeEventForGroup(SignActionType.GROUP_ENTER, group);
+      crossings++;
     }
   }
 
@@ -257,6 +307,10 @@ public final class AutoBlockCrossingDetector implements Runnable {
 
   /** 一个世界的图代次：缓存不得越过图激活边界。 */
   private static final class WorldIndex {
+    private int anchorCount() {
+      return anchorsByChunk.values().stream().mapToInt(List::size).sum();
+    }
+
     final RailGraph graph;
     final Instant builtAt;
     final TrainCartsRailBlockAccess access;

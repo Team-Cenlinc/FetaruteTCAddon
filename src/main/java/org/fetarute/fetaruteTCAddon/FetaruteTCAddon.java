@@ -66,6 +66,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.GraphWorker;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.SpeedSettingStickListener;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.debug.GraphDebugStickListener;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometrySources;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometryVerifier;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.portal.PortalLinkRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.GraphStaleNotifier;
@@ -231,6 +233,8 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private org.bukkit.scheduler.BukkitTask runtimeMonitorTask;
   private org.bukkit.scheduler.BukkitTask runtimeRecoveryTask;
   private org.bukkit.scheduler.BukkitTask autoBlockCrossingTask;
+  private AutoBlockCrossingDetector autoBlockCrossingDetector;
+  private org.bukkit.scheduler.BukkitTask trackGeometryTask;
   private org.bukkit.scheduler.BukkitTask tccTrackEditTask;
 
   /** 连续恢复请求达到该次数时打一条警告（20 tick 退避后约 2 秒一次，这一串已持续 10 秒以上）。 */
@@ -411,6 +415,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     if (autoBlockCrossingTask != null) {
       autoBlockCrossingTask.cancel();
       autoBlockCrossingTask = null;
+      autoBlockCrossingDetector = null;
     }
     if (tccTrackEditTask != null) {
       tccTrackEditTask.cancel();
@@ -994,6 +999,12 @@ public final class FetaruteTCAddon extends JavaPlugin {
     return railGraphService;
   }
 
+  /** 自动闭塞点检测器的只读健康快照；调度运行时未初始化时为空。 */
+  public Optional<AutoBlockCrossingDetector.Diagnostics> getAutoBlockDiagnostics() {
+    return Optional.ofNullable(autoBlockCrossingDetector)
+        .map(AutoBlockCrossingDetector::diagnostics);
+  }
+
   /** 节点牌子与 rail_nodes 的增量同步：删改库里的节点经它走，图失效的判定与提示照常。 */
   public SignNodeStorageSynchronizer getSignNodeStorageSync() {
     return signNodeStorageSync;
@@ -1210,12 +1221,25 @@ public final class FetaruteTCAddon extends JavaPlugin {
   }
 
   private void registerSignActions() {
+    if (trackGeometryTask != null) {
+      trackGeometryTask.cancel();
+    }
     this.signNodeRegistry = new SignNodeRegistry(loggerManager::debug);
     ConfigManager.GraphSettings graphSettings =
         configManager != null
             ? configManager.current().graphSettings()
             : ConfigManager.GraphSettings.defaults();
     this.railGraphService = new RailGraphService(loggerManager::debug);
+    railGraphService.requireTrackGeometryVerification();
+    var geometryVerifier =
+        new RailTrackGeometryVerifier(
+            railGraphService,
+            (worldId, cell) -> {
+              org.bukkit.World world = getServer().getWorld(worldId);
+              return world == null ? Optional.empty() : RailTrackGeometrySources.read(world, cell);
+            },
+            loggerManager::warn);
+    trackGeometryTask = getServer().getScheduler().runTaskTimer(this, geometryVerifier, 1L, 1L);
     railGraphService.configureCrossWorld(graphSettings.crossWorld(), portalLinks);
     // 跨世界路网重建、调度图索引预热与交路路径预热放到后台线程；没设执行器时同步，行为同前
     this.graphWorker = GraphWorker.start("FTA-graph-worker", loggerManager::warn);
@@ -1679,11 +1703,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
               this);
     }
     // 自动闭塞点没有牌子，车头越过要逐 tick 判；图里没有闭塞点时每 tick 只比较一下各世界的图。
+    autoBlockCrossingDetector =
+        new AutoBlockCrossingDetector(railGraphService, loggerManager::warn);
     autoBlockCrossingTask =
-        getServer()
-            .getScheduler()
-            .runTaskTimer(
-                this, new AutoBlockCrossingDetector(railGraphService, loggerManager::warn), 1L, 1L);
+        getServer().getScheduler().runTaskTimer(this, autoBlockCrossingDetector, 1L, 1L);
     initCouplerService();
     initEtaService();
     if (etaService != null) {
@@ -3168,6 +3191,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
   }
 
   private void unregisterSignActions() {
+    if (trackGeometryTask != null) {
+      trackGeometryTask.cancel();
+      trackGeometryTask = null;
+    }
     if (waypointSignAction != null) {
       SignAction.unregister(waypointSignAction);
     }

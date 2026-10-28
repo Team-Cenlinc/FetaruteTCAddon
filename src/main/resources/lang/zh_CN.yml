@@ -163,6 +163,16 @@ graph:
   tcc-command-denied-persistence: "<prefix> <red>调度图失效标记未能写入存储，此 TCC 操作已取消。请恢复存储后重试，并重新构建调度图。</red>"
 
 command:
+  health:
+    auto-block:
+      status: "<prefix> <dark_aqua>自动闭塞点检测</dark_aqua> <white><status></white> <gray>(世界=<worlds>，锚点=<anchors>，检查=<ticks>，越点=<crossings>)</gray>"
+      running: "运行中"
+      idle: "暂无自动闭塞点"
+      disabled: "版本不兼容，已停用"
+      unavailable: "<prefix> <gray>自动闭塞点检测尚未初始化</gray>"
+      counters: "<gray>路径连续性无法证明=<white><unproven></white>，位置无法唯一投影=<white><unlocated></white>，异常=<white><failures></white>；计数自本次初始化开始，跳过次数不代表漏过的闭塞点数。</gray>"
+      failure: "<yellow>最近异常</yellow> <gray><time> / <scope>：</gray><white><error></white>"
+      geometry: "<gray>轨道几何核验：待核验=<white><waiting></white>，未通过=<yellow><failed></yellow>。点击填入待重建清单命令。</gray>"
   common:
     confirm-required: "<prefix> <red>危险操作需要确认：</red><gray>追加参数</gray> <white>--confirm</white>"
     invalid-boolean: "<prefix> <red>无效布尔值：</red><white><value></white> <gray>（仅支持 true/false）</gray>"
@@ -528,6 +538,22 @@ command:
       compute: "<gray>-</gray> <gray>重算</gray> <white><computes></white> <gray>次，平均</gray> <white><avg_ms></white> <gray>毫秒，最长</gray> <white><max_ms></white> <gray>毫秒</gray>"
       reset: "<prefix> <gray>站牌查询统计已清零</gray>"
   graph:
+    rebuild:
+      empty: "<prefix> <gray>当前没有待重建或待核验的区间</gray>"
+      header: "<prefix> <dark_aqua>待重建与待核验清单</dark_aqua> <gray>(共 <count> 项，第 <page>/<pages> 页)</gray>"
+      entry: "<gray>[<world>]</gray> <white><from> ↔ <to></white> <yellow><reason></yellow>\n<gray>位置：</gray><white><positions></white> <gray>(共 <positions_count> 处，最多显示 3 处)；节点=<cause>；首次记录=<since></gray>"
+      hint: "<gray>请到改动处附近执行 <white>/fta graph build</white>，完整重新探索后才能解封。点击填入命令。</gray>"
+      next: "<dark_aqua>[下一页]</dark_aqua>"
+      unknown-time: "未知（旧记录）"
+      geometry-summary: "<yellow>有 <count> 个子区间正在核验轨道几何或核验未通过，当前保持封锁。点击查看明细。</yellow>"
+      geometry-hint: "<yellow>轨道几何尚未认证，当前保持封锁；点击填入 /fta graph rebuild list 查看原因。</yellow>"
+      reason:
+        track: "TCC 轨道编辑后待重建"
+        sign: "节点牌子变化后待重建"
+        geometry-waiting: "轨道几何待核验"
+        geometry-missing: "缺少完整几何凭据，须重建"
+        geometry-changed: "现场轨道几何与快照不符，须重建"
+        geometry-unreadable: "无法读取轨道几何，须检查依赖并重建"
     portal:
       disabled: "<prefix> <red>跨世界未开启（config.yml 的 graph.cross-world）</red>"
       no-graph: "<prefix> <red>调度图服务尚未就绪</red>"
@@ -572,6 +598,8 @@ command:
       hover-edge-block: "<gray>点击填入：</gray> <white>/fta graph edge block </white>\n<dark_aqua>子命令：</dark_aqua> <white>set/clear/temp/temp-clear/path/path temp/list</white>\n<dark_aqua>TTL:</dark_aqua> <white>90s</white>/<white>1m</white>/<white>1h30m</white>"
       entry-edge-overrides: "<gray>/fta graph edge overrides</gray> <white>-</white> <dark_aqua>overrides 管理（孤儿清理）</dark_aqua>"
       hover-edge-overrides: "<gray>点击填入：</gray> <white>/fta graph edge overrides orphan </white>\n<dark_aqua>子命令：</dark_aqua> <white>list/cleanup</white>\n<dark_aqua>说明：</dark_aqua> <gray>用于清理“库里有 override 但当前图不存在该边”的历史记录</gray>"
+      entry-rebuild: "<gray>/fta graph rebuild list</gray> <white>-</white> <dark_aqua>待重建区间及几何核验明细</dark_aqua>"
+      hover-rebuild: "<gray>点击查看区间、位置、原因及首次记录时间</gray>"
       entry-query: "<gray>/fta graph query</gray> <white>-</white> <dark_aqua>两点可达性/距离/ETA</dark_aqua>"
       hover-query: "<gray>点击填入：</gray> <white>/fta graph query </white>\n<dark_aqua>输出 hops + distance + ETA（估算）</dark_aqua>\n<gray>玩家端：</gray> <white>nodeId 需用引号包裹</white> <gray>（例如 \\\"SURN:A:B:1:00\\\"）</gray>\n<gray>ETA:</gray> <white>按边限速(override/base)</white> <gray>缺失时回退</gray> <white>graph.default-speed-blocks-per-second</white>\n<gray>限速命令：</gray> <white>/fta graph edge speed ...</white>"
       entry-path: "<gray>/fta graph path</gray> <white>-</white> <dark_aqua>最短路径（分页）</dark_aqua>"
@@ -812,6 +840,7 @@ command:
         status:
           open: "未封锁"
           pending_rebuild: "待重建封锁"
+          geometry_unverified: "轨道几何尚未认证"
           snapshot_blocked: "快照封锁"
           manual_blocked: "手动封锁"
           temporary_blocked: "临时封锁"

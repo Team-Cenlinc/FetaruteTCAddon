@@ -185,6 +185,8 @@ public final class StorageManager {
     ensureRailGraphSnapshotSignatureColumn(connection);
     ensureRailEdgeFootprintColumn(connection);
     ensureRailNodeDoorDirectionColumn(connection);
+    ensureRailEdgeGeometryColumn(connection);
+    ensurePendingRebuildFirstSeenColumn(connection);
     ensureRouteOperationTypeColumn(connection);
     migrateRoutePatternTypeEnums(connection);
     ensureTimetableDutyConsistColumn(connection);
@@ -430,25 +432,70 @@ public final class StorageManager {
   }
 
   /**
-   * 兼容性迁移：为旧版 rail_nodes 表补齐 door_direction 列（AutoStation 牌子第 4 行的开门方向）。
+   * 兼容性迁移：为当前节点表与建图节点表补齐 door_direction 列（AutoStation 牌子第 4 行的开门方向）。
+   *
+   * <p>两张表由同一个仓库实现读取，必须同时升级；已有 TCC 快照表也可能早于开门方向字段。
    *
    * <p>可空、无默认值：旧行读出为空，下一次建图或改牌时按牌子写入。附加式、幂等，与 {@code footprint_json} 迁移同形：加列失败且原因是"已存在"时静默返回。
    */
   private void ensureRailNodeDoorDirectionColumn(java.sql.Connection connection) {
-    String nodesTable = storageSchema.tablePrefix() + "rail_nodes";
+    for (String baseTable : List.of("rail_nodes", "rail_snapshot_nodes")) {
+      ensureRailNodeDoorDirectionColumn(connection, baseTable);
+    }
+  }
+
+  /** 对单张节点表做可重复执行的附加迁移，保留已有行与已有门侧值。 */
+  private void ensureRailNodeDoorDirectionColumn(java.sql.Connection connection, String baseTable) {
+    String nodesTable = storageSchema.tablePrefix() + baseTable;
     String sql = "ALTER TABLE " + nodesTable + " ADD COLUMN door_direction " + dialect.stringType();
     try (var statement = connection.createStatement()) {
       statement.executeUpdate(sql);
-      logger.debug("已应用兼容性迁移: rail_nodes.door_direction (added)");
+      logger.debug("已应用兼容性迁移: " + baseTable + ".door_direction (added)");
     } catch (java.sql.SQLException ex) {
       String message =
           ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(java.util.Locale.ROOT);
       if (message.contains("duplicate") || message.contains("already exists")) {
         return;
       }
-      logger.warn("应用兼容性迁移失败: 添加 rail_nodes.door_direction: " + ex.getMessage());
+      logger.warn("应用兼容性迁移失败: 添加 " + baseTable + ".door_direction: " + ex.getMessage());
     } catch (Exception ex) {
-      logger.warn("应用兼容性迁移失败: 添加 rail_nodes.door_direction: " + ex.getMessage());
+      logger.warn("应用兼容性迁移失败: 添加 " + baseTable + ".door_direction: " + ex.getMessage());
+    }
+  }
+
+  /** 几何凭据列允许 NULL：旧记录在首次重建前没有可信的轨道几何基线。 */
+  private void ensureRailEdgeGeometryColumn(java.sql.Connection connection) {
+    String sql =
+        "ALTER TABLE "
+            + storageSchema.tablePrefix()
+            + "rail_edges ADD COLUMN geometry_json "
+            + dialect.jsonType();
+    try (var statement = connection.createStatement()) {
+      statement.executeUpdate(sql);
+    } catch (java.sql.SQLException ex) {
+      String message =
+          ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(java.util.Locale.ROOT);
+      if (!message.contains("duplicate") && !message.contains("already exists")) {
+        throw new org.fetarute.fetaruteTCAddon.storage.api.StorageException("添加轨道几何凭据列失败", ex);
+      }
+    }
+  }
+
+  /** 旧待重建记录保持未知时间，新记录用统一 Instant 读写器持久化。 */
+  private void ensurePendingRebuildFirstSeenColumn(java.sql.Connection connection) {
+    String sql =
+        "ALTER TABLE "
+            + storageSchema.tablePrefix()
+            + "rail_pending_rebuild_cells ADD COLUMN first_seen "
+            + dialect.timestampType();
+    try (var statement = connection.createStatement()) {
+      statement.executeUpdate(sql);
+    } catch (java.sql.SQLException ex) {
+      String message =
+          ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(java.util.Locale.ROOT);
+      if (!message.contains("duplicate") && !message.contains("already exists")) {
+        throw new org.fetarute.fetaruteTCAddon.storage.api.StorageException("添加待重建记录时间列失败", ex);
+      }
     }
   }
 

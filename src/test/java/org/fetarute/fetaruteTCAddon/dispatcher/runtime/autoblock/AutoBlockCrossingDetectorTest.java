@@ -58,6 +58,8 @@ class AutoBlockCrossingDetectorTest {
     }
 
     assertFalse(detector.isDisabled());
+    assertEquals(2, detector.diagnostics().failures());
+    assertEquals("tick", detector.diagnostics().lastFailure().orElseThrow().scope());
     assertEquals(1, warnings.size(), "同类出错限频告警：" + warnings);
     verify(service, times(2)).getSnapshot(world);
   }
@@ -78,6 +80,15 @@ class AutoBlockCrossingDetectorTest {
 
     // 与 TrainCarts 版本不兼容时每 tick 都会再错一次：停用，不再调用。
     assertTrue(detector.isDisabled());
+    assertTrue(detector.diagnostics().disabled());
+    assertEquals(1, detector.diagnostics().failures());
+    assertTrue(
+        detector
+            .diagnostics()
+            .lastFailure()
+            .orElseThrow()
+            .message()
+            .contains("RailState.railBlock"));
     assertEquals(1, warnings.size(), warnings.toString());
     verify(service, times(1)).getSnapshot(world);
   }

@@ -32,6 +32,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSettings
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplit;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometrySources;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailPathFootprintRasterizer;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -93,6 +94,15 @@ public final class NodeToNodeEdgeExplorer {
   private EdgeExplorationTask currentTask;
   private boolean done = false;
   private boolean footprintEvidenceComplete = true;
+  private final Map<RailFootprintCell, Optional<String>> trackGeometry = new HashMap<>();
+
+  /** 本次探索时取得的几何摘要；缺证据的方块不返回，不能在完成时重读现场补齐。 */
+  public Map<RailFootprintCell, String> trackGeometry() {
+    Map<RailFootprintCell, String> captured = new HashMap<>();
+    trackGeometry.forEach(
+        (cell, signature) -> signature.ifPresent(value -> captured.put(cell, value)));
+    return Map.copyOf(captured);
+  }
 
   /** 超距方向：按尽头线处理，构建结束后汇总提示。 */
   private final Set<UnterminatedDirection> unterminatedDirections = new TreeSet<>();
@@ -541,6 +551,10 @@ public final class NodeToNodeEdgeExplorer {
       return Set.of();
     }
     walkerState.footprintCells.addAll(cells);
+    cells.forEach(
+        cell ->
+            trackGeometry.computeIfAbsent(
+                cell, position -> RailTrackGeometrySources.read(world, position)));
     return cells;
   }
 

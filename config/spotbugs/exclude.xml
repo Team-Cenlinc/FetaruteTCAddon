@@ -29,6 +29,11 @@
         <Method name="getPortalLinks"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
+    <!-- 待重建查询命令共享 Bukkit 托管的插件实例，句柄不能复制。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.command.FtaGraphRebuildCommand"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
     <Match>
         <Class name="org.fetarute.fetaruteTCAddon.command.FtaGraphPortalCommand"/>
         <Bug pattern="EI_EXPOSE_REP2"/>

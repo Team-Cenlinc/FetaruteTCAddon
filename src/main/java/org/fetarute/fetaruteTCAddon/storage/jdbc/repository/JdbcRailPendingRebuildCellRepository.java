@@ -36,7 +36,7 @@ public final class JdbcRailPendingRebuildCellRepository extends JdbcRepositorySu
   @Override
   public List<PendingRebuildCell> listByWorld(UUID worldId) {
     Objects.requireNonNull(worldId, "worldId");
-    String sql = "SELECT x, y, z, node_id FROM " + table(TABLE) + " WHERE world_id = ?";
+    String sql = "SELECT x, y, z, node_id, first_seen FROM " + table(TABLE) + " WHERE world_id = ?";
     List<PendingRebuildCell> results = new ArrayList<>();
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
@@ -47,9 +47,8 @@ public final class JdbcRailPendingRebuildCellRepository extends JdbcRepositorySu
           results.add(
               new PendingRebuildCell(
                   new RailFootprintCell(rs.getInt("x"), rs.getInt("y"), rs.getInt("z")),
-                  node == null || node.isEmpty()
-                      ? Optional.empty()
-                      : Optional.of(NodeId.of(node))));
+                  node == null || node.isEmpty() ? Optional.empty() : Optional.of(NodeId.of(node)),
+                  Optional.ofNullable(readNullableInstant(rs, "first_seen"))));
         }
       }
       return results;
@@ -78,13 +77,14 @@ public final class JdbcRailPendingRebuildCellRepository extends JdbcRepositorySu
                 connection.prepareStatement(
                     "INSERT INTO "
                         + table(TABLE)
-                        + " (world_id, x, y, z, node_id) VALUES (?, ?, ?, ?, ?)")) {
+                        + " (world_id, x, y, z, node_id, first_seen) VALUES (?, ?, ?, ?, ?, ?)")) {
               for (PendingRebuildCell cell : cells) {
                 setUuid(insert, 1, worldId);
                 insert.setInt(2, cell.cell().x());
                 insert.setInt(3, cell.cell().y());
                 insert.setInt(4, cell.cell().z());
                 insert.setString(5, cell.cause().map(NodeId::value).orElse(""));
+                setInstant(insert, 6, cell.firstSeen().orElse(null));
                 insert.addBatch();
               }
               insert.executeBatch();

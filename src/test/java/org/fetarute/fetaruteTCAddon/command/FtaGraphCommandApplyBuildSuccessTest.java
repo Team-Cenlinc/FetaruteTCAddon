@@ -39,6 +39,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSuppor
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.ConnectedRailNodeDiscoverySession;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.NodeToNodeEdgeExplorer;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphBuildCompletion;
@@ -521,6 +522,22 @@ final class FtaGraphCommandApplyBuildSuccessTest {
   }
 
   @Test
+  void trackEditDuringBackgroundBuildRejectsTheOldExploration() throws Exception {
+    Harness harness = harness();
+    harness.registerJob();
+    harness.finish(harness.updateAddingX(Optional.empty()));
+    harness.asyncTasks().get(0).run();
+    harness.service().recordTrackSourceChange(harness.worldId());
+
+    harness.mainTasks().get(0).run();
+
+    assertSame(harness.base(), harness.current());
+    verify(harness.edgeRepo(), never()).replaceWorld(any(), any());
+    verify(harness.locale()).component(eq("command.graph.build.failed"), anyMap());
+    assertFalse(harness.jobs().containsKey(harness.worldId()));
+  }
+
+  @Test
   void buildFinishedRemergesInTheBackgroundWhenTheGraphChangedMeanwhile() throws Exception {
     Harness harness = harness();
     harness.registerJob();
@@ -896,11 +913,19 @@ final class FtaGraphCommandApplyBuildSuccessTest {
               World.class,
               key.getClass(),
               long.class,
-              LocaleManager.class);
+              LocaleManager.class,
+              TrackSourceStamp.class);
       assertTrue(buildFinished.trySetAccessible());
       java.util.function.Consumer<RailGraphBuildOutcome> consumer =
           (java.util.function.Consumer<RailGraphBuildOutcome>)
-              buildFinished.invoke(command, sender, world, key, System.nanoTime(), locale);
+              buildFinished.invoke(
+                  command,
+                  sender,
+                  world,
+                  key,
+                  System.nanoTime(),
+                  locale,
+                  service.captureTrackSource(worldId));
       consumer.accept(outcome);
     }
 
@@ -920,10 +945,21 @@ final class FtaGraphCommandApplyBuildSuccessTest {
               int.class,
               long.class,
               LocaleManager.class,
-              RailGraphBuildTask.class);
+              RailGraphBuildTask.class,
+              TrackSourceStamp.class);
       assertTrue(startRefreshSwitch.trySetAccessible());
       startRefreshSwitch.invoke(
-          command, sender, world, nodes, List.of(), explorer, 0, System.nanoTime(), locale, task);
+          command,
+          sender,
+          world,
+          nodes,
+          List.of(),
+          explorer,
+          0,
+          System.nanoTime(),
+          locale,
+          task,
+          service.captureTrackSource(worldId));
     }
 
     void deleteHere(NodeId seed) throws Exception {
@@ -957,6 +993,9 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     RailNodeRepository nodeRepo = mock(RailNodeRepository.class);
     RailEdgeRepository edgeRepo = mock(RailEdgeRepository.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railSnapshotNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railPendingRebuildCells())
+        .thenReturn(mock(RailPendingRebuildCellRepository.class));
     when(provider.railEdges()).thenReturn(edgeRepo);
     when(provider.railGraphSnapshots()).thenReturn(mock(RailGraphSnapshotRepository.class));
     when(provider.railInterlockingSnapshots())

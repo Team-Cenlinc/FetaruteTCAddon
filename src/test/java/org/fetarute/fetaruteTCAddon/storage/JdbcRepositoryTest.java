@@ -42,6 +42,7 @@ import org.fetarute.fetaruteTCAddon.company.repository.StationRepository;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometry;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.InterlockingZoneInfo;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingCoverage;
@@ -736,6 +737,33 @@ final class JdbcRepositoryTest {
     assertEquals(14, loaded.lengthBlocks());
     assertEquals(0.0, loaded.baseSpeedLimit(), 1e-9);
     assertTrue(loaded.bidirectional());
+    assertTrue(loaded.trackGeometry().isEmpty(), "旧快照不能从当前轨道伪造几何基线");
+  }
+
+  @Test
+  void shouldPersistGeometryEvidenceAndTheFirstPendingEditTime() {
+    StorageProvider provider = setupProvider(TEST_DB);
+    UUID world = UUID.randomUUID();
+    var cell = new RailFootprintCell(12, 64, -5);
+    var geometry = new RailTrackGeometry(Map.of(cell, "a".repeat(64)));
+    var edge =
+        new RailEdgeRecord(
+            world,
+            EdgeId.undirected(NodeId.of("A"), NodeId.of("B")),
+            50,
+            0,
+            true,
+            Set.of(cell),
+            Optional.of(geometry));
+    provider.railEdges().replaceWorld(world, List.of(edge));
+    assertEquals(
+        Optional.of(geometry), provider.railEdges().listByWorld(world).get(0).trackGeometry());
+    Instant first = Instant.parse("2026-10-26T10:00:00Z");
+    var pending = new PendingRebuildCell(cell, Optional.empty(), Optional.of(first));
+    provider.railPendingRebuildCells().replaceWorld(world, List.of(pending));
+    assertEquals(
+        Optional.of(first),
+        provider.railPendingRebuildCells().listByWorld(world).get(0).firstSeen());
   }
 
   /**

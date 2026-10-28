@@ -23,6 +23,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphBuildResult;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphSignature;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometryCodec;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingEdgeSignature;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -33,14 +34,13 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
 /**
  * 未激活调度图的本地缓存，与生效中的 SQL 快照隔离。
  *
- * <p>格式 v2 起写盘；v3 加逐边足迹与开头的计数；v4 加原始来源会话与 epoch。旧格式仍可显示，但没有来源凭据，必须重建后才能激活。
- * 节点的开门方向是可选栏；缺失时读回为空。
+ * <p>格式 v2 起写盘；v3 加逐边足迹与开头的计数；v4 加原始来源会话与 epoch。旧格式仍可显示，但没有来源凭据，必须重建后才能激活。 节点的开门方向是可选栏；缺失时读回为空。
  *
  * <p>线程：{@link #save} 可在后台线程调用；落盘那一步与 {@link #delete} 互斥，{@code stillWanted} 在同一把锁里判定，
  * 被取代的保存不会在清理之后再写出文件。
  */
 public final class PendingRailGraphStore {
-  private static final int FORMAT_VERSION = 4;
+  private static final int FORMAT_VERSION = 5;
   private static final int OLDEST_READABLE_VERSION = 2;
   private static final Gson GSON = new Gson();
 
@@ -140,7 +140,9 @@ public final class PendingRailGraphStore {
                         edge.baseSpeedLimit(),
                         edge.bidirectional(),
                         RailEdgeFootprintCodec.encode(
-                            footprints.getOrDefault(edge.id(), java.util.Set.of()))))
+                            footprints.getOrDefault(edge.id(), java.util.Set.of())),
+                        RailTrackGeometryCodec.encode(
+                            Optional.ofNullable(result.graph().trackGeometry().get(edge.id())))))
             .toList();
     var data =
         new Data(
@@ -398,10 +400,17 @@ public final class PendingRailGraphStore {
   }
 
   /**
+   * @param geometry v5 起保存的版本化几何凭据；旧缓存没有凭据，仍可诊断但不能跳过几何认证
    * @param footprint 逐边足迹（{@link RailEdgeFootprintCodec} 写法）；v2 缓存没有这一栏，读回为空
    */
   private record EdgeData(
-      String a, String b, int length, double speed, boolean bidirectional, String footprint) {
+      String a,
+      String b,
+      int length,
+      double speed,
+      boolean bidirectional,
+      String footprint,
+      String geometry) {
     RailEdgeRecord record(UUID world) {
       return new RailEdgeRecord(
           world,
@@ -409,7 +418,8 @@ public final class PendingRailGraphStore {
           length,
           speed,
           bidirectional,
-          RailEdgeFootprintCodec.decode(footprint));
+          RailEdgeFootprintCodec.decode(footprint),
+          RailTrackGeometryCodec.decode(geometry));
     }
   }
 }

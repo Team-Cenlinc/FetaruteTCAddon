@@ -4,11 +4,17 @@ import java.util.Collection;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometry;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 
 /** 提供对调度图的只读视图，用于路线规划、ETA 计算以及运行时诊断。 */
 public interface RailGraph {
+
+  /** 建图时逐区间取得的几何凭据；旧图缺失时为空，不能由读取时的现场状态替代。 */
+  default java.util.Map<EdgeId, RailTrackGeometry> trackGeometry() {
+    return java.util.Map.of();
+  }
 
   /**
    * @return 图中全部节点的快照。
