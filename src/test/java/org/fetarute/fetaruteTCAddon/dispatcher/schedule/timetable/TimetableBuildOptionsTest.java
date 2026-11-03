@@ -142,4 +142,37 @@ class TimetableBuildOptionsTest {
     assertEquals(7, byShare.withMaxCancelTrips(7).maxCancelTripsFor(2112));
     assertEquals(0, byShare.withMaxCancelTrips(0).maxCancelTripsFor(2112));
   }
+
+  /** 闲置下限按最长的发车间隔再加半个折算：只在没给 {@code --max-idle}（按间隔放宽）时生效。 */
+  @Test
+  void intervalIdleFollowsTheLongestInterval() {
+    VehicleDutyPlanner.Limits explicit = new VehicleDutyPlanner.Limits(4, 7200, 0, 300);
+    TimetableBuildOptions capped = withIntervals(explicit);
+    assertEquals(1080, capped.dutyLimits().intervalIdleSeconds());
+    assertEquals(300, capped.dutyLimits().firstSlotIdleSeconds(), "显式上限不放宽");
+
+    TimetableBuildOptions covered = withIntervals(explicit.coveringInterval());
+    assertEquals(1080, covered.dutyLimits().firstSlotIdleSeconds());
+    assertEquals(
+        900,
+        covered
+            .withIntervals(Duration.ofSeconds(600), java.util.Map.of())
+            .dutyLimits()
+            .firstSlotIdleSeconds(),
+        "间隔变了下限跟着变，不沿用上一次放宽的值");
+  }
+
+  private static TimetableBuildOptions withIntervals(VehicleDutyPlanner.Limits limits) {
+    return new TimetableBuildOptions(
+        TimetableBuildOptions.DEFAULT_SERVICE_START,
+        TimetableBuildOptions.DEFAULT_SERVICE_END,
+        Duration.ofSeconds(300),
+        Duration.ofSeconds(20),
+        limits,
+        "",
+        ZoneId.of("UTC"),
+        Duration.ofSeconds(15),
+        false,
+        java.util.Map.of("A", 360, "B", 720));
+  }
 }

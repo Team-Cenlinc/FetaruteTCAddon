@@ -4,12 +4,14 @@ import java.time.Duration;
 import java.time.ZoneId;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.plan.Band;
 
 /**
  * 构建时刻表的参数。
@@ -275,11 +277,31 @@ public record TimetableBuildOptions(
           });
     }
     groupIntervals = Collections.unmodifiableMap(intervals);
+    dutyLimits = dutyLimits.withIntervalIdle(intervalIdleSeconds(headway, intervals, schedule));
     repair = repair == null ? Repair.defaults() : repair;
     following = following == null ? Following.NONE : following;
     recoveryMinDwellSeconds = Math.max(0, recoveryMinDwellSeconds);
     maxCancelTrips = maxCancelTrips < 0 ? DEFAULT_MAX_CANCEL_TRIPS : maxCancelTrips;
     holdMaxSeconds = holdMaxSeconds < 0 ? DEFAULT_HOLD_MAX_SECONDS : holdMaxSeconds;
+  }
+
+  /**
+   * 按发车间隔折出的等第一班上限：最长的间隔再加半个（{@link VehicleDutyPlanner.Limits#firstSlotIdleSeconds}）。
+   *
+   * <p>车接本方向下一班最多等一个间隔；让车与均摊会把班次挪后一截，多留半个间隔，免得挪过的那几班又被拆成回库再出库。 间隔取兜底、按组与计划书各时段里最长的一个。
+   */
+  static int intervalIdleSeconds(
+      Duration headway, Map<String, Integer> intervals, ServiceSchedule schedule) {
+    long longest = Math.max(1L, headway.toSeconds());
+    for (int seconds : intervals.values()) {
+      longest = Math.max(longest, seconds);
+    }
+    for (List<Band> bands : schedule.bandsByGroup().values()) {
+      for (Band band : bands) {
+        longest = Math.max(longest, band.intervalSeconds());
+      }
+    }
+    return (int) Math.min(Integer.MAX_VALUE, longest + longest / 2);
   }
 
   /**

@@ -147,6 +147,83 @@ class PeriodicSolverTest {
     assertTrue(refused.getMessage().contains("最小公倍数"), refused.getMessage());
   }
 
+  /**
+   * 两端都有车库的往返：相位挑得让两端都在闲置上限内接上车，不把车拆成回库再出库。
+   *
+   * <p>X→Y、Y→X 各 100 秒一班，跑 40 秒、不折返。两端等车之和恒为 20 秒（模 100）；闲置上限 30 秒时，B 的相位落在 [40, 60] 两端都接得上。
+   * 多停、碰撞都一样时，不记这项代价的求解器按偏离取相位 0，两端各等 60 秒、每班都回库再出库。
+   */
+  @Test
+  void phasesKeepBothDepotEndsWithinTheIdleLimit() {
+    UUID a = route("a");
+    UUID b = route("b");
+    PeriodicSolver.Solution solution =
+        PeriodicSolver.solve(
+            new PeriodicSolver.Input(
+                List.of(flow("A", 100, a), flow("B", 100, b)),
+                Map.of(
+                    a, depotEnds(a, "X", "Y", cell("e1", 0, 40)),
+                    b, depotEnds(b, "Y", "X", cell("e2", 0, 40))),
+                FOOTPRINTS,
+                0,
+                30,
+                0,
+                Map.of()));
+    assertEquals(0, solution.conflicts());
+    int phase = Math.floorMod(solution.phases().get("B") - solution.phases().get("A"), 100);
+    assertTrue(phase >= 40 && phase <= 60, "两端都要在 30 秒内接上车: " + phase);
+  }
+
+  /** 同一往返，到站后的第一班放宽到 100 秒：哪个相位两端都接得上，不再为躲拆车挪相位，按偏离取 0。 */
+  @Test
+  void theFirstSlotAfterArrivalMayWaitBeyondTheIdleLimit() {
+    UUID a = route("a");
+    UUID b = route("b");
+    PeriodicSolver.Solution solution =
+        PeriodicSolver.solve(
+            new PeriodicSolver.Input(
+                List.of(flow("A", 100, a), flow("B", 100, b)),
+                Map.of(
+                    a, depotEnds(a, "X", "Y", cell("e1", 0, 40)),
+                    b, depotEnds(b, "Y", "X", cell("e2", 0, 40))),
+                FOOTPRINTS,
+                0,
+                30,
+                0,
+                Map.of(),
+                Integer.MAX_VALUE,
+                List.of(),
+                0,
+                java.util.Set.of(),
+                100));
+    assertEquals(0, solution.conflicts());
+    assertEquals(0, Math.floorMod(solution.phases().get("B") - solution.phases().get("A"), 100));
+  }
+
+  /** 起终点都不是站台、两端都有出入库走行：配对按节点，不占站台。 */
+  private static PeriodicSolver.Shape depotEnds(
+      UUID route, String origin, String terminal, TimetableConflictChecker.Slot cell) {
+    return new PeriodicSolver.Shape(
+        route,
+        "",
+        List.of(cell),
+        new int[0],
+        new int[0],
+        cell.to(),
+        Optional.empty(),
+        Optional.empty(),
+        0,
+        true,
+        true,
+        false,
+        List.of(),
+        Optional.of(new PeriodicSolver.Leg(List.of(), 10, 0)),
+        Optional.of(new PeriodicSolver.Leg(List.of(), 10, 0)),
+        false,
+        origin,
+        terminal);
+  }
+
   private static PeriodicSolver.Input input(
       List<PeriodicSolver.Flow> flows, Map<UUID, PeriodicSolver.Shape> shapes, int holdLimit) {
     return new PeriodicSolver.Input(flows, shapes, FOOTPRINTS, 0, 600, holdLimit, Map.of());

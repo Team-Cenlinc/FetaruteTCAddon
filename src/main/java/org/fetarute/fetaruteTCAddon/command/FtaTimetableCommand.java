@@ -564,7 +564,10 @@ public final class FtaTimetableCommand {
                     ? TurnaroundTable.none()
                     : TurnaroundTable.fixed(flags.turnaroundSeconds()),
                 resolveMaxIdleSeconds(flags.maxIdleSeconds()),
-                maxTripsByRoute),
+                maxTripsByRoute,
+                // 没给 --max-idle 时按发车间隔放宽：等下一班的车运行时不会被回收。
+                flags.maxIdleSeconds() == null,
+                0),
             flags.tripCodePrefix() == null ? "" : flags.tripCodePrefix(),
             zone,
             Duration.ofSeconds(flags.separationSeconds()),
@@ -2036,7 +2039,9 @@ public final class FtaTimetableCommand {
     sender.sendMessage(
         configRow(
             "端点闲置上限",
-            idle.seconds() >= NO_IDLE_LIMIT_SECONDS ? "不限" : idle.seconds() + "s",
+            idle.seconds() >= NO_IDLE_LIMIT_SECONDS
+                ? "不限"
+                : idle.seconds() + "s（到站后的第一班放宽到一个半发车间隔）",
             idle.description(),
             CommandUx.suggestAction("[本次覆盖]", buildPrefix + " --max-idle ", "只对这一次构建生效")));
 
@@ -2117,31 +2122,6 @@ public final class FtaTimetableCommand {
     maxTripsOverrideWarning(null, groups)
         .ifPresent(
             text -> sender.sendMessage(Component.text("  ! " + text, NamedTextColor.YELLOW)));
-    for (SpawnGroup group : groups) {
-      int interval =
-          intervals
-              .getOrDefault(
-                  group.name(),
-                  new TimetableHeadwayDefaults.Choice(
-                      TimetableBuildOptions.DEFAULT_HEADWAY_SECONDS,
-                      TimetableHeadwayDefaults.Source.DEFAULT,
-                      "默认值"))
-              .seconds();
-      if (interval > idle.seconds()) {
-        sender.sendMessage(
-            Component.text(
-                "  ! 交路组 "
-                    + group.name()
-                    + " 的间隔 "
-                    + interval
-                    + "s 超过端点闲置上限 "
-                    + idle.seconds()
-                    + "s：车等不到下一班就会回库，这个组的交路会整体断掉"
-                    + "（症状是班次被大量取消、报 NO_CREATE_ACCESS）。",
-                NamedTextColor.YELLOW));
-      }
-    }
-
     sender.sendMessage(
         Component.text("  ")
             .append(CommandUx.suggestAction("[按这些参数构建]", buildPrefix, "不带任何覆盖 flag")));
@@ -3248,9 +3228,10 @@ public final class FtaTimetableCommand {
   }
 
   /**
-   * 端点闲置上限：不传时取 {@code reclaim.max-idle-seconds}。
+   * 端点闲置上限：不传时取 {@code reclaim.max-idle-seconds}，编表再按发车间隔放宽（{@link
+   * VehicleDutyPlanner.Limits#coveringInterval}）。
    *
-   * <p>编表侧必须和运行时用同一个数——运行时待命超过它就派回库票，编表却让车在端点干等到下一个时隙的话， 表上那段待命占用是假的，还会把站台判成冲突。
+   * <p>运行时回收不收交路还有班次的车（回库闸），这个键只管不按表待命的车；车在端点等本方向下一班， 编表最多让它等到一个半间隔，不因为键配得比间隔短就拆成回库再出库。
    */
   private int resolveMaxIdleSeconds(Integer requested) {
     return resolveMaxIdle(requested).seconds();

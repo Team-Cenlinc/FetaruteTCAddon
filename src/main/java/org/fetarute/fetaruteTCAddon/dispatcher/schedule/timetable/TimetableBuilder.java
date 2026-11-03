@@ -1309,7 +1309,7 @@ public final class TimetableBuilder {
     }
 
     // 各起点上的名义发车时刻：派车器用它回答"这辆车在终点还要等多久才有下一班"，
-    // 等过头的按 IDLE_LIMIT 回库，与运行时的闲置回收同一条规则。区分车型时另按车型记一份：车等的是自己车型能跑的下一班
+    // 等过头的按 IDLE_LIMIT 回库（到站后的第一班按发车间隔放宽）。区分车型时另按车型记一份：车等的是自己车型能跑的下一班
     // ——列了车型的班次记进这些车型，不分车型的班次谁都能跑，记进每个车型。
     Map<String, NavigableSet<Integer>> nextSlotByOrigin = new HashMap<>();
     List<String> fleetKeys = input.fleet().keys();
@@ -2433,7 +2433,8 @@ public final class TimetableBuilder {
         neighborCells(input, footprints, options, PeriodicSolver.hyperperiodOf(flows)),
         // 沿用参考相位的制式不整体旋转：转了交界处就接不上上一段。
         preferred.isEmpty() ? options.horizonSeconds() : 0,
-        keepPreferred);
+        keepPreferred,
+        options.dutyLimits().firstSlotIdleSeconds());
   }
 
   /**

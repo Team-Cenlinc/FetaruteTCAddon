@@ -458,8 +458,8 @@ final class TimetableBuildReportSender {
     if (limits.turnaround().fixed()) {
       command.append(" --turnaround ").append(limits.turnaround().fallbackSeconds());
     }
-    if (limits.maxIdleSeconds() != VehicleDutyPlanner.Limits.DEFAULT_MAX_IDLE_SECONDS) {
-      // 重建命令带上它：缺省值来自 reclaim.max-idle-seconds，与默认常数不同的一律显式写出，免得重建换了个数。
+    if (!limits.idleCoversInterval()) {
+      // 只有显式 --max-idle 才写出（含与默认值相同的）：缺省时第一班随发车间隔放宽，写成定值重建就不放宽了。
       command.append(" --max-idle ").append(limits.maxIdleSeconds());
     }
     if (options.separation().toSeconds() != TimetableBuildOptions.DEFAULT_SEPARATION_SECONDS) {
