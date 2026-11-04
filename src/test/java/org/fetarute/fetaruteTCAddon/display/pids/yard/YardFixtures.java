@@ -289,6 +289,49 @@ public final class YardFixtures {
         nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
   }
 
+  public static final NodeId CHAIN_WEST = NodeId.of("SWITCHER:world:40:64:0");
+  public static final NodeId CHAIN_EAST = NodeId.of("SWITCHER:world:360:64:0");
+  public static final NodeId BYPASS_SWITCH = NodeId.of("SWITCHER:world:200:64:30");
+  public static final NodeId CHAIN_FIRST_AUTO = NodeId.of("AUTO:world:104:64:0");
+
+  /**
+   * 两组道岔之间两条路：一条长 320 格、被四个自动点切成五段的长 TCC 区间，一条只过一组道岔、略长几格的旁线。按整串算一条区间时长区间更近，按段算时旁线更近。
+   *
+   * <pre>
+   *                       BYPASS_SWITCH
+   *                     ╱               ╲
+   *  P1 ── IB ── CHAIN_WEST ─ 自动点×4 ─ CHAIN_EAST ── FORK_STEM ── Q1
+   * </pre>
+   */
+  public static SimpleRailGraph autoChainWithBypass() {
+    Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
+    node(nodes, P1, NodeType.STATION, 0, 0, false);
+    node(nodes, IB, NodeType.WAYPOINT, 20, 0, false);
+    node(nodes, CHAIN_WEST, NodeType.SWITCHER, 40, 0, false);
+    node(nodes, CHAIN_EAST, NodeType.SWITCHER, 360, 0, false);
+    node(nodes, BYPASS_SWITCH, NodeType.SWITCHER, 200, 30, false);
+    node(nodes, FORK_STEM, NodeType.WAYPOINT, 380, 0, false);
+    node(nodes, Q1, NodeType.STATION, 400, 0, false);
+    Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
+    Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
+    edge(edges, footprints, Set.of(), P1, IB, straight(0, 20, 0), false);
+    edge(edges, footprints, Set.of(), IB, CHAIN_WEST, straight(20, 40, 0), false);
+    NodeId previous = CHAIN_WEST;
+    for (int x = 104; x <= 296; x += 64) {
+      NodeId auto = NodeId.of("AUTO:world:" + x + ":64:0");
+      autoNode(nodes, auto, x, 0);
+      edge(edges, footprints, Set.of(), previous, auto, straight(x - 64, x, 0), false);
+      previous = auto;
+    }
+    edge(edges, footprints, Set.of(), previous, CHAIN_EAST, straight(296, 360, 0), false);
+    edge(edges, footprints, Set.of(), CHAIN_WEST, BYPASS_SWITCH, line(40, 0, 200, 30), false);
+    edge(edges, footprints, Set.of(), BYPASS_SWITCH, CHAIN_EAST, line(200, 30, 360, 0), false);
+    edge(edges, footprints, Set.of(), CHAIN_EAST, FORK_STEM, straight(360, 380, 0), false);
+    edge(edges, footprints, Set.of(), FORK_STEM, Q1, straight(380, 400, 0), false);
+    return new SimpleRailGraph(
+        nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
+  }
+
   public static final NodeId TO_XYZ = NodeId.of("SURC:ABC:XYZ:1:01");
   public static final NodeId TO_XYZ_FAR = NodeId.of("SURC:ABC:XYZ:1:02");
   public static final NodeId DEF_TO_XYZ = NodeId.of("SURC:DEF:XYZ:1:01");
@@ -525,23 +568,9 @@ public final class YardFixtures {
     Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
     Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
     node(nodes, P1, NodeType.STATION, 0, 0, false);
-    NodeId previous = P1;
-    int previousX = 0;
-    for (int k = 1; k < tracks; k++) {
-      int x = 60 + 6 * k;
-      NodeId fork = depotSwitch(k);
-      node(nodes, fork, NodeType.SWITCHER, x, 0, false);
-      edge(edges, footprints, Set.of(), previous, fork, straight(previousX, x, 0), false);
-      NodeId end = depotTrack(k);
-      node(nodes, end, NodeType.DEPOT, x + 3, 40, false);
-      List<int[]> cells = new ArrayList<>(line(x, 0, x + 3, 3));
-      for (int z = 4; z <= 40; z++) {
-        cells.add(new int[] {x + 3, z});
-      }
-      edge(edges, footprints, Set.of(), fork, end, cells, false);
-      previous = fork;
-      previousX = x;
-    }
+    depotForks(nodes, edges, footprints, P1, 0, tracks - 1);
+    NodeId previous = depotSwitch(tracks - 1);
+    int previousX = 60 + 6 * (tracks - 1);
     NodeId last = depotTrack(tracks);
     node(nodes, last, NodeType.DEPOT, previousX + 40, 0, false);
     edge(
@@ -1175,9 +1204,215 @@ public final class YardFixtures {
     Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
     Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
     node(nodes, P1, NodeType.STATION, 0, 0, false);
-    NodeId previous = P1;
-    int previousX = 0;
-    for (int k = 1; k <= tracks; k++) {
+    depotForks(nodes, edges, footprints, P1, 0, tracks);
+    return new SimpleRailGraph(
+        nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
+  }
+
+  public static final NodeId APPROACH_FORK = NodeId.of("SWITCHER:world:20:64:0");
+  public static final NodeId APPROACH_POINT = NodeId.of("SWITCHER:world:40:64:0");
+  public static final NodeId ROAD_WAYPOINT = NodeId.of("SURC:ABC:XYZ:1:01");
+  public static final NodeId ROAD_FORK = NodeId.of("SWITCHER:world:90:64:60");
+
+  /**
+   * 同 {@link #ladderDepot(int)}，但有出入库线：ABC 1 道先过正线道岔 APPROACH_FORK（另一股朝南是无名尽头），再过只连两条区间的无名节点
+   * APPROACH_POINT，才到梯形道岔； 最后一条库线也接着往外，经区间点 ROAD_WAYPOINT 通到 XYZ 1 道；倒数第二条接着往外到无名道岔
+   * ROAD_FORK，再分成两股无名尽头。
+   *
+   * @param tracks 库线条数（至少 2）
+   */
+  public static SimpleRailGraph ladderDepotWithApproach(int tracks) {
+    NodeId branch = NodeId.of("END-APPROACH");
+    Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
+    Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
+    Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
+    node(nodes, P1, NodeType.STATION, 0, 0, false);
+    node(nodes, APPROACH_FORK, NodeType.SWITCHER, 20, 0, false);
+    node(nodes, branch, NodeType.DESTINATION, 20, 30, false);
+    node(nodes, APPROACH_POINT, NodeType.SWITCHER, 40, 0, false);
+    edge(edges, footprints, Set.of(), P1, APPROACH_FORK, straight(0, 20, 0), false);
+    edge(edges, footprints, Set.of(), APPROACH_FORK, branch, line(20, 0, 20, 30), false);
+    edge(edges, footprints, Set.of(), APPROACH_FORK, APPROACH_POINT, straight(20, 40, 0), false);
+    depotForks(nodes, edges, footprints, APPROACH_POINT, 40, tracks);
+    int roadX = 60 + 6 * tracks + 3;
+    node(nodes, ROAD_WAYPOINT, NodeType.WAYPOINT, roadX, 80, false);
+    node(nodes, X1, NodeType.STATION, roadX, 160, false);
+    edge(
+        edges,
+        footprints,
+        Set.of(),
+        depotTrack(tracks),
+        ROAD_WAYPOINT,
+        line(roadX, 40, roadX, 80),
+        false);
+    edge(edges, footprints, Set.of(), ROAD_WAYPOINT, X1, line(roadX, 80, roadX, 160), false);
+    int forkX = roadX - 6;
+    NodeId roadEndOne = NodeId.of("END-ROAD-1");
+    NodeId roadEndTwo = NodeId.of("END-ROAD-2");
+    node(nodes, ROAD_FORK, NodeType.SWITCHER, forkX, 60, false);
+    node(nodes, roadEndOne, NodeType.DESTINATION, forkX, 100, false);
+    node(nodes, roadEndTwo, NodeType.DESTINATION, forkX - 20, 100, false);
+    edge(
+        edges,
+        footprints,
+        Set.of(),
+        depotTrack(tracks - 1),
+        ROAD_FORK,
+        line(forkX, 40, forkX, 60),
+        false);
+    edge(edges, footprints, Set.of(), ROAD_FORK, roadEndOne, line(forkX, 60, forkX, 100), false);
+    edge(
+        edges,
+        footprints,
+        Set.of(),
+        ROAD_FORK,
+        roadEndTwo,
+        line(forkX, 60, forkX - 20, 100),
+        false);
+    return new SimpleRailGraph(
+        nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
+  }
+
+  public static final NodeId ENTRANCE_MERGE = NodeId.of("SWITCHER:world:30:64:0");
+  public static final NodeId ENTRANCE_THROAT = NodeId.of("SURC:D:DEP:1:002");
+
+  /**
+   * 车库 DEP 有两个入口：ABC 1 道到 ENTRANCE_MERGE 分成两股，一股经本库咽喉点 ENTRANCE_THROAT 到道岔 A（岔库线 1、2），另一股直接到道岔
+   * B（岔库线 3，再接道岔 C 岔库线 4、5）。
+   */
+  public static SimpleRailGraph depotWithTwoEntrances() {
+    NodeId forkA = NodeId.of("SWITCHER:world:70:64:0");
+    NodeId forkB = NodeId.of("SWITCHER:world:70:64:12");
+    NodeId forkC = NodeId.of("SWITCHER:world:80:64:12");
+    Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
+    Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
+    Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
+    node(nodes, P1, NodeType.STATION, 0, 0, false);
+    node(nodes, ENTRANCE_MERGE, NodeType.SWITCHER, 30, 0, false);
+    node(nodes, ENTRANCE_THROAT, NodeType.WAYPOINT, 50, 0, false);
+    node(nodes, forkA, NodeType.SWITCHER, 70, 0, false);
+    node(nodes, forkB, NodeType.SWITCHER, 70, 12, false);
+    node(nodes, forkC, NodeType.SWITCHER, 80, 12, false);
+    edge(edges, footprints, Set.of(), P1, ENTRANCE_MERGE, straight(0, 30, 0), false);
+    edge(edges, footprints, Set.of(), ENTRANCE_MERGE, ENTRANCE_THROAT, straight(30, 50, 0), false);
+    edge(edges, footprints, Set.of(), ENTRANCE_THROAT, forkA, straight(50, 70, 0), false);
+    edge(edges, footprints, Set.of(), ENTRANCE_MERGE, forkB, line(30, 0, 70, 12), false);
+    edge(edges, footprints, Set.of(), forkB, forkC, straight(70, 80, 12), false);
+    depotRoad(nodes, edges, footprints, forkA, 1, 70, 0, 100, -6);
+    depotRoad(nodes, edges, footprints, forkA, 2, 70, 0, 100, 0);
+    depotRoad(nodes, edges, footprints, forkB, 3, 70, 12, 100, 6);
+    depotRoad(nodes, edges, footprints, forkC, 4, 80, 12, 110, 12);
+    depotRoad(nodes, edges, footprints, forkC, 5, 80, 12, 110, 18);
+    return new SimpleRailGraph(
+        nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
+  }
+
+  public static final NodeId DIAMOND = NodeId.of("SWITCHER:world:110:64:1");
+
+  /**
+   * ABC 与 DEF 之间的复线上一组剪式渡线，中间的菱形交叉 DIAMOND 紧贴 1 道的上道岔（只隔 1 格，这条区间认不出从哪一面接出去）。1 道上道岔经交叉点拐到 1
+   * 道下道岔只要二十来格，1 道自己往北绕一点反而长 10 格上下，长度差在重建图的误差范围内。1 道两头各有一个区间点（ABC→DEF 1 道 01、02）。
+   *
+   * <pre>
+   *                     ┌─ 1 道绕北 ─┐
+   *  P1 ─ 01 ───────── 上道岔1 ───── 下道岔1 ─ 02 ─ Q1
+   *               ┌──── DIAMOND ─────┘
+   *               │        └─────────┐
+   *  P2 ─────── 上道岔2 ──────────── 下道岔2 ─────── Q2
+   * </pre>
+   */
+  public static SimpleRailGraph diamondDetour() {
+    NodeId before = NodeId.of("SURC:ABC:DEF:1:01");
+    NodeId after = NodeId.of("SURC:ABC:DEF:1:02");
+    NodeId upperOne = NodeId.of("SWITCHER:world:110:64:0");
+    NodeId lowerOne = NodeId.of("SWITCHER:world:130:64:0");
+    NodeId upperTwo = NodeId.of("SWITCHER:world:90:64:16");
+    NodeId lowerTwo = NodeId.of("SWITCHER:world:130:64:16");
+    Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
+    node(nodes, P1, NodeType.STATION, 0, 0, false);
+    node(nodes, P2, NodeType.STATION, 0, 16, false);
+    node(nodes, before, NodeType.WAYPOINT, 60, 0, false);
+    node(nodes, upperOne, NodeType.SWITCHER, 110, 0, false);
+    node(nodes, lowerOne, NodeType.SWITCHER, 130, 0, false);
+    node(nodes, after, NodeType.WAYPOINT, 170, 0, false);
+    node(nodes, upperTwo, NodeType.SWITCHER, 90, 16, false);
+    node(nodes, lowerTwo, NodeType.SWITCHER, 130, 16, false);
+    node(nodes, DIAMOND, NodeType.SWITCHER, 110, 1, false);
+    node(nodes, Q1, NodeType.STATION, 230, 0, false);
+    node(nodes, Q2, NodeType.STATION, 230, 16, false);
+    Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
+    Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
+    edge(edges, footprints, Set.of(), P1, before, straight(0, 60, 0), false);
+    edge(edges, footprints, Set.of(), before, upperOne, straight(60, 110, 0), false);
+    List<int[]> north = new ArrayList<>(line(110, 0, 110, -6));
+    north.addAll(straight(111, 129, -6));
+    north.addAll(line(130, -6, 130, 0));
+    edge(edges, footprints, Set.of(), upperOne, lowerOne, north, false);
+    edge(edges, footprints, Set.of(), lowerOne, after, straight(130, 170, 0), false);
+    edge(edges, footprints, Set.of(), after, Q1, straight(170, 230, 0), false);
+    edge(edges, footprints, Set.of(), P2, upperTwo, straight(0, 90, 16), false);
+    edge(edges, footprints, Set.of(), upperTwo, lowerTwo, straight(90, 130, 16), false);
+    edge(edges, footprints, Set.of(), lowerTwo, Q2, straight(130, 230, 16), false);
+    // 交叉点的四条：上道岔1 从北面进、下道岔2 从南面出，上道岔2 从西面进、下道岔1 从东面出
+    edge(edges, footprints, Set.of(), upperOne, DIAMOND, line(110, 0, 110, 1), false);
+    List<int[]> toSouth = new ArrayList<>(line(110, 1, 110, 8));
+    toSouth.addAll(straight(111, 129, 8));
+    toSouth.addAll(line(130, 8, 130, 16));
+    edge(edges, footprints, Set.of(), DIAMOND, lowerTwo, toSouth, false);
+    List<int[]> fromWest = new ArrayList<>(line(90, 16, 90, 1));
+    fromWest.addAll(straight(91, 110, 1));
+    edge(edges, footprints, Set.of(), upperTwo, DIAMOND, fromWest, false);
+    List<int[]> toEast = new ArrayList<>(straight(110, 130, 1));
+    toEast.add(new int[] {130, 0});
+    edge(edges, footprints, Set.of(), DIAMOND, lowerOne, toEast, false);
+    return new SimpleRailGraph(
+        nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
+  }
+
+  public static final NodeId FOUR_WAY = NodeId.of("SWITCHER:world:100:64:0");
+
+  /**
+   * ABC 与 DEF 之间的复线在四向道岔 FOUR_WAY 处拐弯：1 道从北面进、东面出，2
+   * 道从西面进、南面出。从相对两面接出的两条都朝两边离开，几何上和菱形交叉一样，但实地是能拐弯的道岔。 1 道两头各有一个区间点（ABC→DEF 1 道 01、02），1 道只有拐过去这一条路。
+   */
+  public static SimpleRailGraph fourWaySwitch() {
+    NodeId before = NodeId.of("SURC:ABC:DEF:1:01");
+    NodeId after = NodeId.of("SURC:ABC:DEF:1:02");
+    Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
+    node(nodes, P1, NodeType.STATION, 100, -100, false);
+    node(nodes, P2, NodeType.STATION, 84, -100, false);
+    node(nodes, before, NodeType.WAYPOINT, 100, -50, false);
+    node(nodes, FOUR_WAY, NodeType.SWITCHER, 100, 0, false);
+    node(nodes, after, NodeType.WAYPOINT, 150, 0, false);
+    node(nodes, Q1, NodeType.STATION, 200, 0, false);
+    node(nodes, Q2, NodeType.STATION, 200, 16, false);
+    Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
+    Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
+    edge(edges, footprints, Set.of(), P1, before, line(100, -100, 100, -50), false);
+    edge(edges, footprints, Set.of(), before, FOUR_WAY, line(100, -50, 100, 0), false);
+    edge(edges, footprints, Set.of(), FOUR_WAY, after, straight(100, 150, 0), false);
+    edge(edges, footprints, Set.of(), after, Q1, straight(150, 200, 0), false);
+    List<int[]> fromWest = new ArrayList<>(line(84, -100, 84, 0));
+    fromWest.addAll(straight(85, 100, 0));
+    edge(edges, footprints, Set.of(), P2, FOUR_WAY, fromWest, false);
+    List<int[]> toSouth = new ArrayList<>(line(100, 0, 100, 16));
+    toSouth.addAll(straight(101, 200, 16));
+    edge(edges, footprints, Set.of(), FOUR_WAY, Q2, toSouth, false);
+    return new SimpleRailGraph(
+        nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
+  }
+
+  /** 从 {@code start}（x = {@code startX}）往东接 {@code forks} 组梯形道岔，第 k 组（x = 60 + 6k）各岔出第 k 条朝南的库线。 */
+  private static void depotForks(
+      Map<NodeId, RailNode> nodes,
+      Map<EdgeId, RailEdge> edges,
+      Map<EdgeId, RailEdgeFootprint> footprints,
+      NodeId start,
+      int startX,
+      int forks) {
+    NodeId previous = start;
+    int previousX = startX;
+    for (int k = 1; k <= forks; k++) {
       int x = 60 + 6 * k;
       NodeId fork = depotSwitch(k);
       node(nodes, fork, NodeType.SWITCHER, x, 0, false);
@@ -1192,73 +1427,22 @@ public final class YardFixtures {
       previous = fork;
       previousX = x;
     }
-    return new SimpleRailGraph(
-        nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
   }
 
-  public static final NodeId DIAMOND = NodeId.of("SWITCHER:world:110:64:8");
-
-  /**
-   * ABC 与 DEF 之间的复线上一组剪式渡线，中间是菱形平交 DIAMOND：两条渡线从轨道方块的四个面进出，1 道上道岔经平交拐到 1 道下道岔只要 36 格， 1
-   * 道自己却往北绕了一大圈。1 道两头各有一个区间点（ABC→DEF 1 道 01、02）。
-   *
-   * <pre>
-   *            ┌──────── 1 道绕北 ────────┐
-   *  P1 ─ 01 ─ 上道岔1                 下道岔1 ─ 02 ─ Q1
-   *                 ╲               ╱
-   *                    DIAMOND
-   *                 ╱               ╲
-   *  P2 ──────── 上道岔2 ───────── 下道岔2 ──────── Q2
-   * </pre>
-   */
-  public static SimpleRailGraph diamondDetour() {
-    NodeId before = NodeId.of("SURC:ABC:DEF:1:01");
-    NodeId after = NodeId.of("SURC:ABC:DEF:1:02");
-    NodeId upperOne = NodeId.of("SWITCHER:world:100:64:0");
-    NodeId lowerOne = NodeId.of("SWITCHER:world:120:64:0");
-    NodeId upperTwo = NodeId.of("SWITCHER:world:100:64:16");
-    NodeId lowerTwo = NodeId.of("SWITCHER:world:120:64:16");
-    Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
-    node(nodes, P1, NodeType.STATION, 0, 0, false);
-    node(nodes, P2, NodeType.STATION, 0, 16, false);
-    node(nodes, before, NodeType.WAYPOINT, 60, 0, false);
-    node(nodes, upperOne, NodeType.SWITCHER, 100, 0, false);
-    node(nodes, lowerOne, NodeType.SWITCHER, 120, 0, false);
-    node(nodes, after, NodeType.WAYPOINT, 160, 0, false);
-    node(nodes, upperTwo, NodeType.SWITCHER, 100, 16, false);
-    node(nodes, lowerTwo, NodeType.SWITCHER, 120, 16, false);
-    node(nodes, DIAMOND, NodeType.SWITCHER, 110, 8, false);
-    node(nodes, Q1, NodeType.STATION, 220, 0, false);
-    node(nodes, Q2, NodeType.STATION, 220, 16, false);
-    Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
-    Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
-    edge(edges, footprints, Set.of(), P1, before, straight(0, 60, 0), false);
-    edge(edges, footprints, Set.of(), before, upperOne, straight(60, 100, 0), false);
-    List<int[]> north = new ArrayList<>(line(100, 0, 100, -30));
-    north.addAll(straight(101, 119, -30));
-    north.addAll(line(120, -30, 120, 0));
-    edge(edges, footprints, Set.of(), upperOne, lowerOne, north, false);
-    edge(edges, footprints, Set.of(), lowerOne, after, straight(120, 160, 0), false);
-    edge(edges, footprints, Set.of(), after, Q1, straight(160, 220, 0), false);
-    edge(edges, footprints, Set.of(), P2, upperTwo, straight(0, 100, 16), false);
-    edge(edges, footprints, Set.of(), upperTwo, lowerTwo, straight(100, 120, 16), false);
-    edge(edges, footprints, Set.of(), lowerTwo, Q2, straight(120, 220, 16), false);
-    // 进出平交的四条：上道岔1 从北面进、下道岔2 从南面出，上道岔2 从西面进、下道岔1 从东面出
-    List<int[]> fromNorth = new ArrayList<>(straight(100, 110, 0));
-    fromNorth.addAll(line(110, 1, 110, 8));
-    edge(edges, footprints, Set.of(), upperOne, DIAMOND, fromNorth, false);
-    List<int[]> toSouth = new ArrayList<>(line(110, 8, 110, 16));
-    toSouth.addAll(straight(111, 120, 16));
-    edge(edges, footprints, Set.of(), DIAMOND, lowerTwo, toSouth, false);
-    List<int[]> fromWest = new ArrayList<>(line(100, 16, 105, 16));
-    fromWest.addAll(line(105, 15, 105, 8));
-    fromWest.addAll(straight(106, 110, 8));
-    edge(edges, footprints, Set.of(), upperTwo, DIAMOND, fromWest, false);
-    List<int[]> toEast = new ArrayList<>(straight(110, 120, 8));
-    toEast.addAll(line(120, 7, 120, 0));
-    edge(edges, footprints, Set.of(), DIAMOND, lowerOne, toEast, false);
-    return new SimpleRailGraph(
-        nodes, edges, Set.of(), RailInterlockingState.from(WORLD, edges.keySet(), footprints));
+  /** 从道岔 {@code fork}（{@code x}, {@code z}）接到第 {@code k} 条库线的尽头（{@code endX}, {@code endZ}）。 */
+  private static void depotRoad(
+      Map<NodeId, RailNode> nodes,
+      Map<EdgeId, RailEdge> edges,
+      Map<EdgeId, RailEdgeFootprint> footprints,
+      NodeId fork,
+      int k,
+      int x,
+      int z,
+      int endX,
+      int endZ) {
+    NodeId end = depotTrack(k);
+    node(nodes, end, NodeType.DEPOT, endX, endZ, false);
+    edge(edges, footprints, Set.of(), fork, end, line(x, z, endX, endZ), false);
   }
 
   /** 车库 DEP 的第 {@code k} 条库线。 */
