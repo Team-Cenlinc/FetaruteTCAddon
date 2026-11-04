@@ -1178,6 +1178,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     new FtaOccupancyCommand(this).register(commandManager);
     new FtaSpawnCommand(this).register(commandManager);
     new FtaSpeedCommand(this).register(commandManager);
+    new org.fetarute.fetaruteTCAddon.command.FtaNodeCommand(this).register(commandManager);
     new FtaTrainCommand(this).register(commandManager);
     new FtaDriveCommand(this).register(commandManager);
     new FtaGuardCommand(this).register(commandManager);
@@ -1654,6 +1655,16 @@ public final class FetaruteTCAddon extends JavaPlugin {
               localeManager,
               loggerManager::debug);
       getServer().getPluginManager().registerEvents(trackEdits, this);
+      getServer()
+          .getPluginManager()
+          .registerEvents(
+              new org.fetarute.fetaruteTCAddon.integration.tcc.TccNodeSignListener(
+                  signNodeRegistry,
+                  railNodeSync,
+                  org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignRailLookup::signOnRail,
+                  task -> getServer().getScheduler().runTask(this, task),
+                  loggerManager::debug),
+              this);
       tccTrackEditTask =
           getServer()
               .getScheduler()

@@ -112,6 +112,7 @@ display:
       close: "关闭"
 
 sign:
+  rail-occupied: "<prefix> <red>这个轨道方块上已有节点</red> <white><node></white><red>，一个轨道方块只能挂一个节点牌子</red>"
   created: "<prefix> <dark_aqua>已注册</dark_aqua> <white><type></white> <dark_aqua>节点</dark_aqua> <white><node></white>"
   # AutoStation 牌子第 4 行为空或无法识别：停站不会开门
   autostation-door-missing: "<prefix> <yellow>第 4 行未填写有效的开门方向，列车在此停站时不会开门。</yellow>\n<gray>请填写开门的世界方向（N/E/S/W/NE/NW/SE/SW）或 BOTH；该站台不开门请填写 NONE。</gray>"
@@ -163,6 +164,23 @@ graph:
   tcc-command-denied-persistence: "<prefix> <red>调度图失效标记未能写入存储，此 TCC 操作已取消。请恢复存储后重试，并重新构建调度图。</red>"
 
 command:
+  node:
+    no-tcc: "<prefix> <red>未安装 TCCoasters，此命令不可用</red>"
+    no-selection: "<prefix> <red>请先在 TCC 编辑器中选中节点</red>"
+    one-node-only: "<prefix> <red>节点 ID 不可重复，一次只能设置一个节点</red> <gray>(当前选中 <white><count></white> 个)</gray>"
+    animated: "<prefix> <red>所选节点带有 TCC 动画，暂不支持设置节点牌子</red>"
+    ambiguous: "<prefix> <red>所选节点已有多块同类牌子，请先执行 /fta node clear</red>"
+    unchanged: "<prefix> <gray>牌子内容未变化</gray>"
+    failed: "<prefix> <red>未能写入牌子，原因见上方提示</red>"
+    invalid-door: "<prefix> <red>无效的开门方向：</red><white><door></white> <gray>可用 N/E/S/W/NE/NW/SE/SW/BOTH/NONE</gray>"
+    invalid-stopmark: "<prefix> <red>无效的停车位置标：</red><gray>须写 car:，可选 door:，例如 car:4 door:1</gray>"
+    done: "<prefix> <dark_aqua>已写入 <white><count></white> 个节点</dark_aqua>"
+    rebuild-hint: "<prefix> <yellow>改动处在重建调度图前保持封锁，新节点也须重建后才生效：</yellow><white>/fta graph build</white>"
+    cleared: "<prefix> <dark_aqua>已移除 <white><count></white> 个节点上的 FTA 牌子</dark_aqua>"
+    nothing-to-clear: "<prefix> <gray>所选节点上没有 FTA 牌子</gray>"
+    info-node: "<prefix> <dark_aqua>节点</dark_aqua> <white><x> <y> <z></white> <gray>共 <count> 块牌子</gray>"
+    info-sign: "<gray>- <white><lines></white></gray>"
+    info-sign-registered: "<gray>- <white><lines></white></gray> <dark_aqua>(已注册)</dark_aqua>"
   health:
     auto-block:
       status: "<prefix> <dark_aqua>自动闭塞点检测</dark_aqua> <white><status></white> <gray>(世界=<worlds>，锚点=<anchors>，检查=<ticks>，越点=<crossings>)</gray>"

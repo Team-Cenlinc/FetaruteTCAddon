@@ -37,39 +37,7 @@ public final class NodeSignDefinitionParser {
       return Optional.empty();
     }
     String header = safeLine(sign, side, 1).trim().toLowerCase(java.util.Locale.ROOT);
-    NodeType nodeType;
-    EnumSet<WaypointKind> expectedKinds;
-    switch (header) {
-      case "waypoint" -> {
-        nodeType = NodeType.WAYPOINT;
-        expectedKinds =
-            EnumSet.of(
-                WaypointKind.INTERVAL, WaypointKind.STATION_THROAT, WaypointKind.DEPOT_THROAT);
-      }
-      case "autostation" -> {
-        nodeType = NodeType.STATION;
-        expectedKinds = EnumSet.of(WaypointKind.STATION);
-      }
-      case "depot" -> {
-        nodeType = NodeType.DEPOT;
-        expectedKinds = EnumSet.of(WaypointKind.DEPOT);
-      }
-      default -> {
-        return Optional.empty();
-      }
-    }
-
-    String line2 = safeLine(sign, side, 2);
-    String line3 = safeLine(sign, side, 3);
-    Optional<String> doorDirection =
-        "autostation".equals(header) ? doorDirectionOf(line3) : Optional.empty();
-    return parseNodeIdFromLines(line2, line3, nodeType)
-        .filter(
-            def ->
-                def.waypointMetadata()
-                    .map(metadata -> expectedKinds.contains(metadata.kind()))
-                    .orElse(false))
-        .map(def -> def.withDoorDirection(doorDirection));
+    return parseBody(header, safeLine(sign, side, 2), safeLine(sign, side, 3));
   }
 
   /**
@@ -88,6 +56,28 @@ public final class NodeSignDefinitionParser {
     }
 
     String action = safeLine(trackedSign, 1).trim().toLowerCase(java.util.Locale.ROOT);
+    return parseBody(action, safeLine(trackedSign, 2), safeLine(trackedSign, 3));
+  }
+
+  /**
+   * 解析一组牌子文本：TCC 节点上已摘下、还没挂上的牌子没有 {@link TrackedSign} 可读。
+   *
+   * @param lines 牌子各行，不足四行的按空行算
+   */
+  public static Optional<SignNodeDefinition> parseLines(String[] lines) {
+    if (lines == null || lines.length < 2) {
+      return Optional.empty();
+    }
+    SignActionHeader header = SignActionHeader.parse(lines[0] == null ? "" : lines[0].trim());
+    if (header == null || (!header.isTrain() && !header.isCart())) {
+      return Optional.empty();
+    }
+    String action = lines[1] == null ? "" : lines[1].trim().toLowerCase(java.util.Locale.ROOT);
+    return parseBody(action, lines.length > 2 ? lines[2] : "", lines.length > 3 ? lines[3] : "");
+  }
+
+  /** 第 2 行之后的正文：真实牌子、虚拟牌子与牌子文本都走这里。 */
+  private static Optional<SignNodeDefinition> parseBody(String action, String line2, String line3) {
     NodeType nodeType;
     EnumSet<WaypointKind> expectedKinds;
     switch (action) {
@@ -109,9 +99,6 @@ public final class NodeSignDefinitionParser {
         return Optional.empty();
       }
     }
-
-    String line2 = safeLine(trackedSign, 2);
-    String line3 = safeLine(trackedSign, 3);
     Optional<String> doorDirection =
         "autostation".equals(action) ? doorDirectionOf(line3) : Optional.empty();
     return parseNodeIdFromLines(line2, line3, nodeType)

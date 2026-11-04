@@ -3,9 +3,12 @@ package org.fetarute.fetaruteTCAddon.dispatcher.sign.action;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -203,7 +206,9 @@ class SignActionTest {
   void buildAutoRepairsStaleConflictWhenConflictingBlockMissing() {
     SignNodeRegistry registry = new SignNodeRegistry();
     SignNodeStorageSynchronizer storageSync = mock(SignNodeStorageSynchronizer.class);
-    WaypointSignAction action = new WaypointSignAction(registry, message -> {}, null, storageSync);
+    WaypointSignAction action =
+        spy(new WaypointSignAction(registry, message -> {}, null, storageSync));
+    doReturn(false).when(action).virtualSignOnRail(any(), any());
 
     World world = mock(World.class);
     when(world.getUID()).thenReturn(UUID.randomUUID());

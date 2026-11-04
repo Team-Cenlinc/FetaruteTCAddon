@@ -36,6 +36,33 @@
 
 另外：TrainCarts 在拆牌时会先读一次 `getRailDestinationName()` 再调用 `destroy()` 清缓存，因此 `getRailDestinationName()` 必须在注册表缺失时也能从牌子文本回退解析。
 
+## TCC 节点牌子
+
+TCC 节点上的牌子是虚拟牌子，没有牌子方块，注册表与 `rail_nodes` 按节点所在的轨道方块记。由此多了几条规则：
+
+- **一格一个节点**：注册表一格只存一条。同一轨道方块上已有别的节点时，新牌子被拒绝并提示；节点牌子换了 ID，旧记录在新 ID 的冲突检查通过后才清掉，同一 ID 只改内容（例如开门方向）直接覆盖。
+- **冲突自愈认虚拟牌子**：别处建同 ID 的牌子时，旧位置不是牌子方块不等于已拆。先经 TrainCarts 查这个轨道方块上有没有这个节点的虚拟牌子，有就是真冲突；查询失败时也按还在算，不删记录。
+- **拆牌清理**：TCC 摘牌、删节点不触发 `SignAction#destroy()`。`TccNodeSignListener` 在节点变化后的下一 tick 按现状核对：节点所在轨道方块的注册记录，轨道上已没有这个节点的牌子（真实或虚拟）就清掉注册表与 `rail_nodes`。
+- **未覆盖**：节点搬到别的轨道方块时，注册记录留在旧位置，重建调度图时按实地牌子重写。
+
+### /fta node
+
+给 TCC 编辑器里选中的节点写牌子，权限 `fetarute.graph.sign`，未安装 TCC 时只提示。真实牌子仍用 `/fta graph sign set`。
+
+- `/fta node set autostation <nodeId> <开门方向>`：开门方向必填，写错直接拒绝（手写牌子写错只是不开门）。
+- `/fta node set waypoint <nodeId>`
+- `/fta node set depot <nodeId> [spawnPattern]`
+- `/fta node set stopmark <car:…> [door:…]`：可一次写多个选中节点。
+- `/fta node info`：列出选中节点上的牌子，标出已注册的那块。
+- `/fta node clear`：摘掉选中节点上的 FTA 牌子，其余牌子不动。
+
+规则：
+
+- 节点牌子只能选中一个节点，节点 ID 不可重复。
+- 校验用手写牌子的同一套解析。节点上已有同类牌子时替换（红石通道保留），其余牌子不动；已有多块同类牌子时分不清换哪块，拒绝并提示先 `clear`。
+- 写入走 TCC 的改牌流程：TCC 权限、改轨占用检查、粒子和撤销记录都和手动加牌一样。所以有车占用时会被拒绝；写入后改动处按改轨封锁，重建调度图后解封，新节点也在重建后才进图。
+- 带 TCC 动画的节点拒绝：动画状态里另存着牌子，只改当前的会被动画切回去。
+
 ## 非正常移除（WorldEdit / setblock 等）
 
 WorldEdit、命令替换方块等场景可能不会触发 `destroy/BlockBreakEvent`，造成 **注册表/DB 残留**，进而出现“牌子已不在，但重放仍提示 conflict”。

@@ -4,6 +4,7 @@ import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
 import com.bergerkiller.bukkit.tc.events.SignActionEvent;
 import com.bergerkiller.bukkit.tc.events.SignChangeActionEvent;
+import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import com.bergerkiller.bukkit.tc.signactions.SignAction;
 import com.bergerkiller.bukkit.tc.signactions.SignActionType;
 import java.util.Objects;
@@ -23,6 +24,7 @@ import org.bukkit.block.Sign;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignDefinitionParser;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignRailLookup;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeStorageSynchronizer;
@@ -93,7 +95,9 @@ abstract class AbstractNodeSignAction extends SignAction {
       return false;
     }
     // 防止重复注册：如果方块已在注册表中，跳过（可能是 TC loadSign 触发）
-    if (registry.get(event.getBlock()).isPresent()) {
+    Optional<SignNodeDefinition> registered = registry.get(event.getBlock());
+    if (registered.isPresent()
+        && !mayReplaceVirtualRegistration(event, registered.get(), parseDefinition(event))) {
       return true;
     }
     // 仅在建牌阶段写入注册表，后续执行阶段直接复用解析结果。
@@ -146,6 +150,10 @@ abstract class AbstractNodeSignAction extends SignAction {
         event.setCancelled(true);
         return true;
       }
+      // 走到这里还有旧记录，只能是虚拟牌子换了内容；同一节点直接覆盖，不算拆了又建
+      registered
+          .filter(old -> !old.nodeId().equals(definition.get().nodeId()))
+          .ifPresent(old -> cleanupStaleConflict(event.getBlock(), old, "轨道方块上的节点牌子已更换"));
       registry.put(event.getBlock(), definition.get());
       storageSync.upsert(event.getBlock(), definition.get());
       String playerName = event.getPlayer() == null ? "unknown" : event.getPlayer().getName();
@@ -191,6 +199,51 @@ abstract class AbstractNodeSignAction extends SignAction {
   }
 
   /**
+   * 虚拟牌子（TCC 节点牌子）按轨道方块注册，同一格的旧记录不一定是这块牌子：节点牌子改了内容，或这一格挂着别的节点。
+   *
+   * @return 可以按新牌子注册（旧记录等新 ID 的冲突检查过了才清，建牌被拒时牌子还会退回原样）；否则这次建牌到此为止
+   */
+  private boolean mayReplaceVirtualRegistration(
+      SignChangeActionEvent event,
+      SignNodeDefinition registered,
+      Optional<SignNodeDefinition> parsed) {
+    TrackedSign tracked = event.getTrackedSign();
+    if (tracked == null
+        || tracked.isRealSign()
+        || parsed.isEmpty()
+        || parsed.get().equals(registered)) {
+      return false;
+    }
+    // 同一节点只改了内容（例如开门方向）：直接覆盖，不算拆了又建
+    if (parsed.get().nodeId().equals(registered.nodeId())) {
+      return true;
+    }
+    Block block = event.getBlock();
+    if (signOnRail(block, registered.nodeId())) {
+      if (event.getPlayer() != null && locale != null) {
+        event
+            .getPlayer()
+            .sendMessage(
+                locale.component(
+                    "sign.rail-occupied", java.util.Map.of("node", registered.nodeId().value())));
+      }
+      event.setCancelled(true);
+      return false;
+    }
+    return true;
+  }
+
+  /** 这个轨道方块上还挂着这个节点的牌子（真实或虚拟）。 */
+  boolean signOnRail(Block rail, NodeId nodeId) {
+    return NodeSignRailLookup.signOnRail(rail, nodeId);
+  }
+
+  /** 这个轨道方块上还挂着这个节点的虚拟牌子。 */
+  boolean virtualSignOnRail(Block rail, NodeId nodeId) {
+    return NodeSignRailLookup.virtualSignOnRail(rail, nodeId);
+  }
+
+  /**
    * 尝试在“节点 ID 冲突”时自愈：若注册表中记录的旧位置已不存在节点牌子，则清理陈旧记录并同步到存储。
    *
    * <p>常见触发场景：WorldEdit/setblock 移除牌子、插件异常导致 destroy/break 未执行等。
@@ -217,6 +270,10 @@ abstract class AbstractNodeSignAction extends SignAction {
     Block conflictBlock = currentWorld.getBlockAt(conflict.x(), conflict.y(), conflict.z());
     BlockState state = conflictBlock.getState();
     if (!(state instanceof Sign sign)) {
+      // TCC 节点牌子记在轨道方块上，这里本来就没有牌子方块，不能当成已拆
+      if (virtualSignOnRail(conflictBlock, conflict.definition().nodeId())) {
+        return false;
+      }
       // 兼容“图构建/快照”写入的节点坐标并非牌子方块坐标的历史数据：尝试在邻域内找到真实的节点牌子并修复坐标。
       java.util.Optional<Block> repaired =
           findNearbyNodeSignByNodeId(

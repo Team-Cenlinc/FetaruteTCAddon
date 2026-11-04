@@ -2331,6 +2331,7 @@ stationmaster:
       info: "<gray>Signals <white><signals></white> · auto <white><auto></white> · watch failed <white><missed></white></gray>"
       "off": "<gray>Click twice: go off duty</gray>"
 sign:
+  rail-occupied: "<prefix> <red>This rail block already holds node </red><white><node></white><red>. A rail block can only carry one node sign</red>"
   # AutoStation sign line 4 is blank or unrecognised: the doors will not open at this stop
   autostation-door-missing: "<prefix> <yellow>Line 4 has no valid door direction; trains stopping here will not open their doors.</yellow>\n<gray>Write the world direction of the doors (N/E/S/W/NE/NW/SE/SW) or BOTH; write NONE if this platform has no doors to open.</gray>"
   stopmark:
@@ -2373,6 +2374,23 @@ graph:
   tcc-command-denied-persistence: "<prefix> <red>The rail graph invalidation mark could not be written to storage, so this TCC operation was cancelled. Restore storage and retry, then rebuild the rail graph.</red>"
 
 command:
+  node:
+    no-tcc: "<prefix> <red>TCCoasters is not installed, so this command is unavailable</red>"
+    no-selection: "<prefix> <red>Select a node in the TCC editor first</red>"
+    one-node-only: "<prefix> <red>Node IDs must be unique, so only one node can be set at a time</red> <gray>(<white><count></white> selected)</gray>"
+    animated: "<prefix> <red>The selected node has TCC animations; node signs are not supported on it yet</red>"
+    ambiguous: "<prefix> <red>The selected node already has several signs of this kind. Run /fta node clear first</red>"
+    unchanged: "<prefix> <gray>The sign is already up to date</gray>"
+    failed: "<prefix> <red>Could not write the sign. See the message above for the reason</red>"
+    invalid-door: "<prefix> <red>Invalid door direction: </red><white><door></white> <gray>Use N/E/S/W/NE/NW/SE/SW/BOTH/NONE</gray>"
+    invalid-stopmark: "<prefix> <red>Invalid stop mark: </red><gray>car: is required, door: is optional, e.g. car:4 door:1</gray>"
+    done: "<prefix> <dark_aqua>Updated <white><count></white> node(s)</dark_aqua>"
+    rebuild-hint: "<prefix> <yellow>The edited section stays blocked until the graph is rebuilt, and new nodes take effect only after that: </yellow><white>/fta graph build</white>"
+    cleared: "<prefix> <dark_aqua>Removed FTA signs from <white><count></white> node(s)</dark_aqua>"
+    nothing-to-clear: "<prefix> <gray>The selected nodes have no FTA signs</gray>"
+    info-node: "<prefix> <dark_aqua>Node</dark_aqua> <white><x> <y> <z></white> <gray><count> sign(s)</gray>"
+    info-sign: "<gray>- <white><lines></white></gray>"
+    info-sign-registered: "<gray>- <white><lines></white></gray> <dark_aqua>(registered)</dark_aqua>"
   health:
     auto-block:
       status: "<prefix> <dark_aqua>Automatic block detection</dark_aqua> <white><status></white> <gray>(worlds=<worlds>, anchors=<anchors>, ticks=<ticks>, crossings=<crossings>)</gray>"
