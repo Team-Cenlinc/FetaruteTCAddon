@@ -1,5 +1,5 @@
 # 配置版本，由插件维护，请勿修改
-config-version: 53
+config-version: 54
 
 # 界面语言，对应 lang/ 目录下的文件名（如 zh_CN、en_US）
 locale: zh_CN
