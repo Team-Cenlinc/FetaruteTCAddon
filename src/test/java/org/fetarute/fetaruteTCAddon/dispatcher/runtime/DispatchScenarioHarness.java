@@ -203,6 +203,10 @@ final class DispatchScenarioHarness {
 
   private int tick;
 
+  private LayoverRegistry layovers;
+  private Map<String, UUID> turnbackRouteIds = Map.of();
+  private Map<String, RouteDefinition> routesByCode = Map.of();
+
   private DispatchScenarioHarness(
       SimpleOccupancyManager occupancy,
       RouteProgressRegistry registry,
@@ -462,6 +466,18 @@ final class DispatchScenarioHarness {
         smartDispatcherMode =
             org.fetarute.fetaruteTCAddon.dispatcher.runtime.supervisor.SmartDispatcherMode.ENFORCE;
     private int lookaheadEdges = 3;
+    private final Map<String, List<NodeId>> turnbackRoutes = new LinkedHashMap<>();
+
+    /**
+     * 登记一条折返后跑的交路，并换用真实的待命登记表；不调用时待命登记表仍是空壳，既有场景不受影响。
+     *
+     * @param code 交路代码
+     * @param waypoints 交路节点序列，首节点是折返所在的站
+     */
+    Builder turnbackRoute(String code, List<NodeId> waypoints) {
+      turnbackRoutes.put(code, List.copyOf(waypoints));
+      return this;
+    }
 
     Builder nodes(List<NodeId> value) {
       nodes.clear();
@@ -662,7 +678,27 @@ final class DispatchScenarioHarness {
             spec.routeCode(),
             code -> new RouteDefinition(RouteId.of(code), spec.routeWaypoints(), Optional.empty()));
       }
+      Map<UUID, RouteDefinition> turnbackRoutesById = new LinkedHashMap<>();
+      Map<String, UUID> turnbackRouteIds = new LinkedHashMap<>();
+      turnbackRoutes.forEach(
+          (code, waypoints) -> {
+            RouteDefinition route =
+                new RouteDefinition(
+                    RouteId.of(code),
+                    waypoints,
+                    Optional.of(
+                        org.fetarute.fetaruteTCAddon.dispatcher.route.RouteMetadata.of(
+                            "op", "l1", code, code)));
+            routesByCode.put(code, route);
+            UUID id =
+                UUID.nameUUIDFromBytes(code.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            turnbackRouteIds.put(code, id);
+            turnbackRoutesById.put(id, route);
+          });
       RouteDefinitionCache routes = mock(RouteDefinitionCache.class);
+      lenient()
+          .when(routes.findById(any(UUID.class)))
+          .thenAnswer(inv -> Optional.ofNullable(turnbackRoutesById.get(inv.getArgument(0))));
       lenient()
           .when(routes.findByCodes(any(), any(), any()))
           .thenAnswer(
@@ -747,6 +783,8 @@ final class DispatchScenarioHarness {
       // 只留最近若干行供失败现场展示；不变量所需的"本 tick 新增"走 pendingDiagnostics，不依赖这里。
       BoundedLog debugLog = new BoundedLog(DEBUG_LOG_RETAINED_LINES);
 
+      LayoverRegistry layovers =
+          turnbackRoutes.isEmpty() ? mock(LayoverRegistry.class) : new LayoverRegistry();
       RuntimeDispatchService service =
           new RuntimeDispatchService(
               occupancy,
@@ -754,7 +792,7 @@ final class DispatchScenarioHarness {
               routes,
               registry,
               signs,
-              mock(LayoverRegistry.class),
+              layovers,
               new DwellRegistry(),
               config,
               null,
@@ -826,9 +864,12 @@ final class DispatchScenarioHarness {
         // 否则列车的 nextTarget 会指向身后的站，判定链会从一个自相矛盾的状态出发。
         int routeIndex = 0;
         NodeId arrivedStation = spec.routeWaypoints().get(0);
+        // 原路折回的交路里同一节点出现两次：只认头一次，否则从起点开始的车会被算成已到终点。
+        int reachedPosition = -1;
         for (int w = 0; w < spec.routeWaypoints().size(); w++) {
           int physicalPosition = spec.path().indexOf(spec.routeWaypoints().get(w));
-          if (physicalPosition >= 0 && physicalPosition <= spec.startIndex()) {
+          if (physicalPosition > reachedPosition && physicalPosition <= spec.startIndex()) {
+            reachedPosition = physicalPosition;
             routeIndex = w;
             arrivedStation = spec.routeWaypoints().get(w);
           }
@@ -860,6 +901,9 @@ final class DispatchScenarioHarness {
               clock,
               releaseEvents,
               healthMonitor);
+      harness.layovers = layovers;
+      harness.turnbackRouteIds = Map.copyOf(turnbackRouteIds);
+      harness.routesByCode = Map.copyOf(routesByCode);
       // drain 预算必须读场景时钟：它在一个 tick 内不前进，同一批次总能排空。若读 System.nanoTime，
       // 冷 JVM 的第一遍运行里一次完整授权就可能吃掉 5ms，把同批第二辆车推到下一 tick——同一场景
       // 两遍运行随之分叉（实测每遍推迟 0～4 次不等）。预算耗尽后的分批行为由
@@ -880,6 +924,10 @@ final class DispatchScenarioHarness {
       RuntimeDispatchRequestProvider provider =
           new RuntimeDispatchRequestProvider(occupancy, service::trainsWaitingForDynamicCapacity);
       new SignalEvaluator(eventBus, provider, scheduler::request).start();
+      if (!turnbackRoutes.isEmpty()) {
+        // 折返交接后会唤醒受影响的列车；生产在插件启动时接好，没接时请求直接抛异常。
+        service.setSignalReevaluationRequester(scheduler::request);
+      }
 
       // 现场列车在第一个 tick 之前必须已经持有自己所在位置的物理占用。否则别的列车会被允许把
       // "已经被车占着的节点"一并纳入授权窗口——那是骨架缺少初始现场事实，不是调度缺陷
@@ -1157,6 +1205,56 @@ final class DispatchScenarioHarness {
     ScenarioTrain train = train(trainName);
     service.handleTrainRemoved(train);
     destroyedTrainKeys.add(TrainNameNormalizer.normalizeKey(trainName));
+  }
+
+  /** 列车在当前节点登记待命，生产的终点 Layover 注册之后就是这个状态。 */
+  void registerLayover(String trainName) {
+    NodeId here = train(trainName).currentNode();
+    layovers.register(
+        trainName,
+        TerminalKeyResolver.toTerminalKey(here),
+        here,
+        clock.get().minusSeconds(1),
+        Map.of());
+  }
+
+  /**
+   * 待命车接一张折返票：走生产的 {@code dispatchLayover}，成功后把改名与新交路同步到骨架。
+   *
+   * @return 生产返回的派发结果，失败时候选与占用原样留着，可以再试
+   */
+  LayoverDispatchResult dispatchTurnback(String trainName, String routeCode) {
+    ScenarioTrain train = train(trainName);
+    LayoverRegistry.LayoverCandidate candidate = layovers.get(trainName).orElseThrow();
+    // 发车冷却读墙钟，骨架几秒跑完几十秒的模拟，不清掉就看运行快慢决定折返成不成。
+    org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper.removeTagKey(
+        train.properties(), "FTA_LAST_LAUNCH_AT");
+    LayoverDispatchResult result =
+        service.dispatchLayover(
+            candidate,
+            new ServiceTicket(
+                "ticket-" + routeCode + "-" + tick,
+                clock.get(),
+                turnbackRouteIds.get(routeCode),
+                candidate.terminalKey(),
+                10,
+                ServiceTicket.TicketMode.OPERATION),
+            train.properties(),
+            train);
+    if (result.dispatched()) {
+      String next = result.trainName().orElseThrow();
+      // 折返经句柄下发了第一跳；此后生产写的是 TrainProperties，骨架读不到，留着旧值车就停在第一跳。
+      train.lastDestination = null;
+      trains.remove(trainName);
+      train.rename(next);
+      trains.put(next, train);
+      routeByTrain.remove(trainName);
+      routeByTrain.put(next, routesByCode.get(routeCode));
+      if (!next.equals(trainName)) {
+        migratedAwayKeys.add(TrainNameNormalizer.normalizeKey(trainName));
+      }
+    }
+    return result;
   }
 
   /** 整场从账本消失过多少个 claim；为 0 表示 I8 整场没被检验过。 */
