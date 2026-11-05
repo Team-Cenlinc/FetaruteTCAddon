@@ -28,8 +28,7 @@ public final class TrainCartsAutoBlockTrackProbe implements AutoBlockTrackProbe 
     if (piece == null || piece.isNone()) {
       return false;
     }
-    RailType type = piece.type();
-    if (type == null || !TCC_RAIL_TYPE.equals(type.getClass().getName())) {
+    if (!isTcc(piece)) {
       return false;
     }
     // 两个以上的出入口就是道岔：道岔段的走向取决于扳向，不能当闭塞边界。
@@ -45,6 +44,15 @@ public final class TrainCartsAutoBlockTrackProbe implements AutoBlockTrackProbe 
       // 可选集成版本不匹配或现场状态不可读时，不能证明闭塞边界稳定。
       return false;
     }
+  }
+
+  /** 这段轨道是不是 TCC 轨道。 */
+  public static boolean isTcc(RailPiece piece) {
+    if (piece == null || piece.isNone()) {
+      return false;
+    }
+    RailType type = piece.type();
+    return type != null && TCC_RAIL_TYPE.equals(type.getClass().getName());
   }
 
   @Override

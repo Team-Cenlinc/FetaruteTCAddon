@@ -18,6 +18,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -32,6 +33,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSettings
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplit;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometrySources;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailPathFootprintRasterizer;
@@ -84,6 +86,9 @@ public final class NodeToNodeEdgeExplorer {
   private final Consumer<String> warnLogger;
   private final AutoBlockSettings autoBlockSettings;
   private final AutoBlockTrackProbe autoBlockProbe;
+
+  /** 哪些轨道的节点段跨着半条连接，长度要沿路径补回；只有 TCC 是这样。 */
+  private Predicate<RailPiece> spansConnections = TrainCartsAutoBlockTrackProbe::isTcc;
 
   /** 已经告警过的零长度区间（同一对节点从几个方向都会撞上，只报一次）。 */
   private final Set<EdgeId> zeroLengthEdges = new HashSet<>();
@@ -387,6 +392,7 @@ public final class NodeToNodeEdgeExplorer {
     if (!ws.startCaptured) {
       Set<RailFootprintCell> startCells = captureCurrentPath(ws);
       ws.startCaptured = true;
+      ws.startSegment = lengthToNode(walker);
       ws.previousRailPos = currentTask.startAnchor;
       if (ws.samples != null) {
         WalkSample start = new WalkSample(currentTask.startAnchor, 0.0, null, null);
@@ -427,13 +433,14 @@ public final class NodeToNodeEdgeExplorer {
       ws.railBlockSteps++;
       ws.previousRailPos = currentPos;
       if (ws.samples != null) {
-        ws.samples.add(sampleAt(walker, currentPos, targetNodeId == null));
+        ws.samples.add(sampleAt(ws, currentPos, targetNodeId == null));
       }
     }
     if (ws.samples != null && !ws.samples.isEmpty()) {
       ws.samples.get(ws.samples.size() - 1).cells.addAll(capturedCells);
     }
-    double measuredDistance = measuredDistance(walker.movedTotal, ws.railBlockSteps);
+    double measuredDistance =
+        measuredDistance(walker.movedTotal + ws.startSegment, ws.railBlockSteps);
     WalkerStep step = classifyStep(startNodeId, targetNodeId, measuredDistance, maxDistance);
     if (step == WalkerStep.UNTERMINATED) {
       recordUnterminatedDirection(new UnterminatedDirection(startNodeId, currentPos));
@@ -448,6 +455,7 @@ public final class NodeToNodeEdgeExplorer {
     }
 
     if (step == WalkerStep.ARRIVED) {
+      measuredDistance += lengthToNode(walker);
       int distance = (int) Math.round(measuredDistance);
       EdgeId edgeId = EdgeId.undirected(startNodeId, targetNodeId);
       if (distance <= 0) {
@@ -563,11 +571,39 @@ public final class NodeToNodeEdgeExplorer {
    *
    * <p>能放闭塞点的段另存进入时的状态与路径，切分时从这里沿路径前进到锚点；节点自己的轨道段不放点。
    */
-  private WalkSample sampleAt(TrackWalkingPoint walker, RailBlockPos pos, boolean notNodeAnchor) {
+  private WalkSample sampleAt(WalkerState ws, RailBlockPos pos, boolean notNodeAnchor) {
+    TrackWalkingPoint walker = ws.walker;
     boolean eligible = notNodeAnchor && autoBlockProbe.eligible(walker.state.railPiece());
+    double entry = walker.movedTotal + ws.startSegment;
     return eligible
-        ? new WalkSample(pos, walker.movedTotal, walker.state.clone(), walker.currentRailPath)
-        : new WalkSample(pos, walker.movedTotal, null, null);
+        ? new WalkSample(pos, entry, walker.state.clone(), walker.currentRailPath)
+        : new WalkSample(pos, entry, null, null);
+  }
+
+  /**
+   * walker 现在的位置沿当前轨道段到节点的长度。
+   *
+   * <p>TC 只累计走完的轨道段：walker 从起点段的出口出发，一进对端段就算到达。TCC 的节点段从前一连接的中点延伸到后一连接的中点，两头各漏半条连接，
+   * 两个节点直连时量出来是零。普通轨道一段不足一格，不补。
+   */
+  private double lengthToNode(TrackWalkingPoint walker) {
+    RailPiece piece = walker.state.railPiece();
+    Block rail = walker.state.railBlock();
+    RailPath path = walker.currentRailPath;
+    if (rail == null || path == null || !spansConnections.test(piece)) {
+      return 0.0;
+    }
+    Location position = walker.state.positionLocation();
+    return NodeSegmentDistance.toRailBlockCenter(
+        path,
+        position.getX() - rail.getX(),
+        position.getY() - rail.getY(),
+        position.getZ() - rail.getZ());
+  }
+
+  /** 测试用：不装 TCC 也能走补长度的分支。 */
+  void spansConnections(Predicate<RailPiece> predicate) {
+    spansConnections = Objects.requireNonNull(predicate, "predicate");
   }
 
   /**
@@ -717,6 +753,10 @@ public final class NodeToNodeEdgeExplorer {
 
     boolean footprintCaptured = true;
     boolean startCaptured;
+
+    /** 起点节点到 walker 出发位置的长度：TC 不计这一段。 */
+    double startSegment;
+
     RailBlockPos previousRailPos;
     int railBlockSteps;
 

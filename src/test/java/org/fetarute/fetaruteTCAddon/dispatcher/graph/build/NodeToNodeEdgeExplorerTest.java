@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
@@ -191,6 +192,69 @@ final class NodeToNodeEdgeExplorerTest {
         edge.footprint().cells());
     assertTrue(edge.footprint().complete());
     assertEquals(expectedWarnings, warnings.size(), "相邻轨道不告警；真实共享锚点两个方向只告警一次");
+  }
+
+  /** 两个 TCC 节点直连：walker 一步就从起点段出口进了对端段入口，长度全在两头那两段里。 */
+  @Test
+  void directlyConnectedTccNodesMeasureTheWholeConnection() throws Exception {
+    World world = mock(World.class);
+    Block start = mock(Block.class);
+    Block target = mock(Block.class);
+    when(target.getX()).thenReturn(47);
+    when(world.getBlockAt(0, 0, 0)).thenReturn(start);
+    RailPiece piece = mock(RailPiece.class);
+    when(piece.getJunctions()).thenReturn(List.of());
+    // 两个方向的 walker 各有各的状态。两个节点相距 47 格，分界在 24 格处：起点段走到 24，对端段从 24 走到 47。
+    RailState state = mock(RailState.class);
+    RailState reversed = mock(RailState.class);
+    when(state.clone()).thenReturn(reversed);
+    for (RailState each : List.of(state, reversed)) {
+      when(each.position()).thenReturn(new RailPath.Position());
+      when(each.railBlock()).thenReturn(start);
+      when(each.railPiece()).thenReturn(piece);
+      when(each.positionLocation()).thenReturn(new Location(world, 24.0, 0.0625, 0.5));
+    }
+    RailPath startPath =
+        RailPath.create(new Vector(0.5, 0.0625, 0.5), new Vector(24.0, 0.0625, 0.5));
+    RailPath targetPath =
+        RailPath.create(new Vector(-23.0, 0.0625, 0.5), new Vector(0.5, 0.0625, 0.5));
+    NodeToNodeEdgeExplorer explorer =
+        new NodeToNodeEdgeExplorer(
+            world,
+            Map.of(new RailBlockPos(47, 0, 0), OTHER),
+            Set.of(),
+            EdgeExploreMode.NODE_TO_NODE_MAX_DISTANCE,
+            ignored -> {},
+            ignored -> {});
+    explorer.spansConnections(ignored -> true);
+    explorer.addNode(START, Set.of(new RailBlockPos(0, 0, 0)));
+
+    try (MockedStatic<RailPiece> pieces = mockStatic(RailPiece.class);
+        MockedStatic<RailState> states = mockStatic(RailState.class);
+        MockedConstruction<TrackWalkingPoint> walkers =
+            mockConstruction(
+                TrackWalkingPoint.class,
+                (walker, context) -> {
+                  var stateField = TrackWalkingPoint.class.getField("state");
+                  assertTrue(stateField.trySetAccessible());
+                  RailState own = (RailState) context.arguments().get(0);
+                  stateField.set(walker, own);
+                  walker.currentRailPath = startPath;
+                  when(walker.moveFull())
+                      .thenAnswer(
+                          ignored -> {
+                            when(own.railBlock()).thenReturn(target);
+                            walker.currentRailPath = targetPath;
+                            return true;
+                          });
+                })) {
+      pieces.when(() -> RailPiece.create(start)).thenReturn(piece);
+      states.when(() -> RailState.getSpawnState(piece)).thenReturn(state);
+      explorer.step(Long.MAX_VALUE, 10);
+    }
+
+    assertEquals(
+        47, explorer.getExploredEdges().get(EdgeId.undirected(START, OTHER)).lengthBlocks());
   }
 
   /** 步数只在几何距离不足一格时兜底：原版斜线轨道每块只有约 0.707 格，按步数取大值会把斜线区间放大约 41%。 */
