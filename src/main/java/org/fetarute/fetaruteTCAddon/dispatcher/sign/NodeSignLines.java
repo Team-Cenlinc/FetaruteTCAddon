@@ -15,7 +15,9 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.AutoStationDoorDirect
  */
 public final class NodeSignLines {
 
-  private static final String HEADER = "[train]";
+  /** 插件写出的牌子一律用常开牌头，不依赖红石。 */
+  public static final String HEADER = "[+train]";
+
   private static final Set<String> NODE_ACTIONS = Set.of("waypoint", "autostation", "depot");
 
   /** 同一个节点上互相替换的一类牌子。 */

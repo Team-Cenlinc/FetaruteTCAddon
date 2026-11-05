@@ -19,7 +19,7 @@ class NodeSignLinesTest {
   @Test
   void writtenLinesParseBackToTheSameNode() {
     String[] station = NodeSignLines.autoStation(STATION, "ne").orElseThrow();
-    assertArrayEquals(new String[] {"[train]", "autostation", STATION, "NE"}, station);
+    assertArrayEquals(new String[] {"[+train]", "autostation", STATION, "NE"}, station);
     SignNodeDefinition parsed = NodeSignDefinitionParser.parseLines(station).orElseThrow();
     assertEquals(STATION, parsed.nodeId().value());
     assertEquals(Optional.of("NORTH_EAST"), parsed.doorDirection());
@@ -31,10 +31,10 @@ class NodeSignLinesTest {
             .nodeId()
             .value());
     assertArrayEquals(
-        new String[] {"[train]", "depot", DEPOT, "4m"},
+        new String[] {"[+train]", "depot", DEPOT, "4m"},
         NodeSignLines.depot(DEPOT, "4m").orElseThrow());
     assertArrayEquals(
-        new String[] {"[train]", "depot", DEPOT, ""},
+        new String[] {"[+train]", "depot", DEPOT, ""},
         NodeSignLines.depot(DEPOT, null).orElseThrow());
   }
 
@@ -62,10 +62,10 @@ class NodeSignLinesTest {
   @Test
   void stopMarkRequiresCar() {
     assertArrayEquals(
-        new String[] {"[train]", "stopmark", "car:4", "door:1"},
+        new String[] {"[+train]", "stopmark", "car:4", "door:1"},
         NodeSignLines.stopMark("car:4", "door:1").orElseThrow());
     assertArrayEquals(
-        new String[] {"[train]", "stopmark", "car:4", ""},
+        new String[] {"[+train]", "stopmark", "car:4", ""},
         NodeSignLines.stopMark("car:4", null).orElseThrow());
     assertTrue(NodeSignLines.stopMark("door:1", null).isEmpty());
   }
@@ -81,6 +81,29 @@ class NodeSignLinesTest {
     assertTrue(NodeSignLines.familyOf(new String[] {"[train]", "property", "", ""}).isEmpty());
     assertTrue(NodeSignLines.familyOf(new String[] {"随便写", "waypoint", "", ""}).isEmpty());
     assertTrue(NodeSignLines.familyOf(new String[] {"[train]"}).isEmpty());
+  }
+
+  /** 牌头是常开的：TC 真按常开解析，不是只有文字带加号。 */
+  @Test
+  void writtenHeaderIsAlwaysOn() {
+    com.bergerkiller.bukkit.tc.SignActionHeader header =
+        com.bergerkiller.bukkit.tc.SignActionHeader.parse(NodeSignLines.HEADER);
+    assertTrue(header.isTrain());
+    assertTrue(header.isAlwaysOn());
+  }
+
+  /** 先前写成不带加号的牌子，重跑同一条命令会换成常开牌头；已是常开的不动。 */
+  @Test
+  void planUpgradesAPlainHeaderToAlwaysOn() {
+    String[] wanted = NodeSignLines.autoStation(STATION, "N").orElseThrow();
+    String[] plain = {"[train]", "autostation", STATION, "N"};
+
+    assertEquals(
+        new NodeSignLines.Plan(NodeSignLines.Plan.Action.REPLACE, 0),
+        NodeSignLines.plan(List.<String[]>of(plain), wanted));
+    assertEquals(
+        NodeSignLines.Plan.Action.UNCHANGED,
+        NodeSignLines.plan(List.<String[]>of(wanted.clone()), wanted).action());
   }
 
   /** 只和同类牌子比：节点牌子换节点牌子，别的牌子不算。 */

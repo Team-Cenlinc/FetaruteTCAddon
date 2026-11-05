@@ -107,6 +107,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteStopResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignDefinitionParser;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignLines;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignTextParser;
@@ -5713,7 +5714,7 @@ public final class FtaGraphCommand {
   private record ComponentStats(int nodeCount, int edgeCount, int blockedEdgeCount) {}
 
   /**
-   * 写入节点牌子内容：统一填充 {@code [train]} 头 + action + nodeId。
+   * 写入节点牌子内容：统一填充 {@link NodeSignLines#HEADER} 头 + action + nodeId。
    *
    * <p>校验规则：
    *
@@ -5785,7 +5786,7 @@ public final class FtaGraphCommand {
     }
 
     var side = sign.getSide(Side.FRONT);
-    side.line(0, Component.text("[train]"));
+    side.line(0, Component.text(NodeSignLines.HEADER));
     side.line(1, Component.text(actionName));
     side.line(2, Component.text(defOpt.get().nodeId().value()));
     side.line(3, Component.empty());

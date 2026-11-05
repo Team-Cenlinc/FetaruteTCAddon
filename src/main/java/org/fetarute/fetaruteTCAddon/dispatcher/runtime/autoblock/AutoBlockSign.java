@@ -9,6 +9,7 @@ import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignLines;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 
 /**
@@ -41,7 +42,7 @@ public final class AutoBlockSign extends RailLookup.TrackedFakeSign {
   @Override
   public String getLine(int index) throws IndexOutOfBoundsException {
     return switch (index) {
-      case 0 -> "[train]";
+      case 0 -> NodeSignLines.HEADER;
       case 1 -> ACTION_LINE;
       case 2 -> nodeId.value();
       case 3 -> "";
