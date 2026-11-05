@@ -15252,6 +15252,18 @@ public final class RuntimeDispatchService {
     decision =
         maybeRecoverSelfOwnedStaleRetain(authorizationRequest, decision, "signal-canenter")
             .decision();
+    decision =
+        handOffRouteReversal(
+            train,
+            trainName,
+            builder,
+            graph,
+            preparedAuthorizationContext,
+            route,
+            effectiveNodes,
+            currentIndex,
+            runtimeSettings,
+            decision);
     ProceedDecision proceedDecision = evaluateProceedDecision(trainName, decision, now, "signal");
     boolean proceedAllowed = proceedDecision.proceedAllowed();
     if (!proceedAllowed) {
@@ -29132,6 +29144,64 @@ public final class RuntimeDispatchService {
       effectiveNodeOverrides.putIfAbsent(currentKey, current);
       return false;
     }
+  }
+
+  /**
+   * 交路原路折返：车停在折返点申请反向，被自己持着的单线方向拒绝时原子换向。
+   *
+   * <p>单线方向只能由 Authority Handoff
+   * 替换，待命折返走的也是这条路。交接预检只隐藏本车的占用，外车的占用与排队照旧判定，判不过就原样恢复、返回挡路的真实原因；旧车体由折返防护保护到列尾清空。
+   *
+   * @param decision 本拍的占用判定
+   * @return 不是这种情形时原样返回 {@code decision}，否则返回交接的判定
+   */
+  private OccupancyDecision handOffRouteReversal(
+      RuntimeTrainHandle train,
+      String trainName,
+      OccupancyRequestBuilder builder,
+      RailGraph graph,
+      OccupancyRequestContext context,
+      RouteDefinition route,
+      List<NodeId> effectiveNodes,
+      int currentIndex,
+      ConfigManager.RuntimeSettings runtimeSettings,
+      OccupancyDecision decision) {
+    if (decision.allowed()
+        || !"self-owned-single-opposite-direction".equals(decision.reason())
+        || train.isMoving()
+        || !builder.reversesAt(effectiveNodes, currentIndex)) {
+      return decision;
+    }
+    Set<OccupancyResource> footprint = snapshotTurnbackFootprintResources(trainName);
+    LaunchAuthorizationService.AuthorizationResult authorization =
+        launchAuthorizationService.authorizeHandoff(
+            new LaunchAuthorizationService.AuthorizationPlan(
+                context.request(),
+                "route-reversal",
+                false,
+                true,
+                false,
+                true,
+                LaunchAuthorizationService.LaunchActions.none()));
+    if (authorization.allowed()) {
+      registerTurnbackFootprintGuard(
+          train,
+          trainName,
+          effectiveNodes.get(currentIndex),
+          footprint,
+          resolveTurnbackForwardPath(graph, context, effectiveNodes, currentIndex),
+          runtimeSettings.rearGuardEdges(),
+          new TurnbackFootprintGuardRegistry.RouteEvidence(
+              route.id().value(), effectiveNodes, currentIndex));
+      debugLogger.accept(
+          "交路原路折返换向: train="
+              + trainName
+              + " route="
+              + route.id().value()
+              + " node="
+              + effectiveNodes.get(currentIndex).value());
+    }
+    return authorization.effectiveDecision();
   }
 
   /**

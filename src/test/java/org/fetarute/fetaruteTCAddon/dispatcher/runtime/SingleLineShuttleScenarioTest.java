@@ -117,29 +117,61 @@ class SingleLineShuttleScenarioTest {
     harness.assertNoViolationsOf("I1", "I2", "I3", "I4", "I6");
   }
 
-  /**
-   * <b>当前已知缺陷</b>：同一条交路原路折回，车停在折返点走不了。
-   *
-   * <p>车持着正向的单线方向，折回时申请反向，被 {@code self-owned-single-opposite-direction} 拒绝。方向只在待命折返的原子交接里替换，
-   * 交路内折返不走那条路；挡它的是它自己的硬授权，恢复层也不会清。
-   *
-   * <p><b>修好后本用例会失败</b>，到时改成断言车回到起点。
-   */
+  /** 同一条交路原路折回：车持着正向的单线方向，到折返点原子换向后回到起点。 */
   @Test
-  void reversingInsideOneRouteCurrentlyBlocksItself() {
+  void reversingInsideOneRouteGoesBackToTheStart() {
     List<NodeId> path = new ArrayList<>(LINE);
     path.addAll(reversed(LINE).subList(1, LINE.size()));
     DispatchScenarioHarness harness =
         DispatchScenarioHarness.builder()
             .nodes(LINE)
-            .smartRecoveryLayer(true)
             .train("reverser", "there-and-back", List.copyOf(path), List.copyOf(path), 0)
             .build();
 
     harness.runTicks(LEG_TICKS * 2);
 
-    assertEquals(ECHO, harness.positionOf("reverser"), harness.describeState());
-    assertEquals("BLOCKED_BY_OCCUPANCY", harness.stopReasonOf("reverser"));
+    assertEquals(ALFA, harness.positionOf("reverser"), harness.describeState());
+    assertEquals(8, harness.progressOf("reverser"), harness.describeState());
+    harness.assertNoViolationsOf("I1", "I2", "I3", "I4", "I6");
+  }
+
+  /** 不在折返点时方向对不上是账本出了错：不能借换向掩盖，继续拦住。 */
+  @Test
+  void aWrongDirectionAwayFromAReversalStaysBlocked() {
+    DispatchScenarioHarness harness =
+        DispatchScenarioHarness.builder()
+            .nodes(LINE)
+            .train("confused", "out", LINE, LINE, 1)
+            .build();
+    harness.holdSingleRegion(
+        "confused",
+        "single:section:bridge:OP:S:ALFA:1~OP:S:ECHO:1",
+        org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.CorridorDirection.B_TO_A);
+
+    harness.runTicks(LEG_TICKS);
+
+    assertEquals(BRAVO, harness.positionOf("confused"), harness.describeState());
+    assertEquals("BLOCKED_BY_OCCUPANCY", harness.stopReasonOf("confused"), harness.describeState());
+  }
+
+  /** 换向后前方还有车：靠区间占用停在它身后，不共占。 */
+  @Test
+  void reversalStopsBehindATrainStillOnTheLine() {
+    List<NodeId> path = new ArrayList<>(LINE);
+    path.addAll(reversed(LINE).subList(1, LINE.size()));
+    List<NodeId> toBravo = List.of(ALFA, BRAVO);
+    DispatchScenarioHarness harness =
+        DispatchScenarioHarness.builder()
+            .nodes(LINE)
+            .train("parked", "to-bravo", toBravo, toBravo, 1)
+            .train("reverser", "there-and-back", List.copyOf(path), List.copyOf(path), 2)
+            .build();
+
+    harness.runTicks(LEG_TICKS * 2);
+
+    assertEquals(BRAVO, harness.positionOf("parked"), harness.describeState());
+    assertEquals(CHARLIE, harness.positionOf("reverser"), harness.describeState());
+    assertEquals("BLOCKED_BY_OCCUPANCY", harness.stopReasonOf("reverser"), harness.describeState());
     harness.assertNoViolationsOf("I1", "I2", "I3", "I4", "I6");
   }
 }

@@ -1207,6 +1207,22 @@ final class DispatchScenarioHarness {
     destroyedTrainKeys.add(TrainNameNormalizer.normalizeKey(trainName));
   }
 
+  /** 直接让列车持有某个单线区的指定方向，用于摆出账本与交路对不上的现场。 */
+  void holdSingleRegion(
+      String trainName,
+      String conflictKey,
+      org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.CorridorDirection direction) {
+    occupancy.acquire(
+        new org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest(
+            trainName,
+            Optional.empty(),
+            clock.get(),
+            List.of(
+                org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource
+                    .forConflict(conflictKey)),
+            Map.of(conflictKey, direction)));
+  }
+
   /** 列车在当前节点登记待命，生产的终点 Layover 注册之后就是这个状态。 */
   void registerLayover(String trainName) {
     NodeId here = train(trainName).currentNode();
