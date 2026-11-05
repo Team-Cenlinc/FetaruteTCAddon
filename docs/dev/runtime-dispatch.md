@@ -122,6 +122,7 @@
 - 前方列车信号调整会按调度图展开后的 edge 扫描，而不是按 route waypoint 段计数。长单线中 `A -> D` 这种 route-defined segment 会先展开为 `A -> M1 -> M2 -> ... -> D`，再按实际 edge 数切分 hard authority 与 advisory horizon，避免把远端站点或远端列车作为当前 hard movement resource 直接打红灯。
 - 前方列车 edge-count 跟驰扫描必须使用完整 advisory / expanded path，而不是 1-edge hard authority window；hard window 只决定当前 tick 是否能进入下一段，不能替代“前方几条 edge 内是否有列车”的黄灯/慢行判断。
 - 同向单线的 `CONFLICT:single` claim 只表示走廊方向与入队/授权关系，不代表前车物理位置。跟驰距离必须来自前车真实 `NODE` / `EDGE` claim；否则 conflict entry 会被映射到单线入口距离 0，导致后车即使离前车很远也被误判为 STOP。
+- 单线区入口到出口全是普通线路（没有道岔、咽喉）时，出口落在硬授权窗口外也算证明了能出区（`SMART_ADMISSION_EXIT_PROOF source=plain-corridor`）：这样的区内到处都能停车。硬窗口不扩张，对向、方向未知和前车的检查照旧；同向已有前车时仍要等前车的出口可见。
 - 对向单线准入使用 section 级 `CONFLICT:single:section:bridge:<endA>~<endB>` token：固定命名空间与归一化边界端点使资源身份不受连通分量最小节点漂移影响。section 已被某方向占用/预留时，反向请求在入口前 STOP 并进入队列；同向请求不被 section token 串行化，仍由真实 `NODE` / `EDGE` claim、headway 与速度约束控制。section 方向缺失时按 `UNKNOWN` fail closed，不能绕过真实 hard blocker。
 - section token 与旧 per-micro `CONFLICT:single:*` 迁移期并存时，未知方向不得单独制造 phantom STOP；只有同一 single/section 资源上存在外部占用或队列预留，且不能证明同向时才 fail closed。
 - section claim 方向会从 committed movement plan 的等价 token 补齐：桥链 section 只接受完整 axis 精确相同且方向唯一的

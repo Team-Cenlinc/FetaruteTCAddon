@@ -24125,7 +24125,7 @@ public final class RuntimeDispatchService {
         lookahead,
         admission,
         leaderDrainPrediction);
-    AdmissionExitProof exitProof = admissionExitProof(lookahead, throatSection, request);
+    AdmissionExitProof exitProof = admissionExitProof(graph, lookahead, throatSection, request);
     traceAdmissionExitProof(trainName, conflict, exitProof);
     if (!exitProof.proven()) {
       traceEntryLookaheadBlocked(trainName, context, conflict, lookahead);
@@ -24326,8 +24326,11 @@ public final class RuntimeDispatchService {
    *
    * <p>通用前瞻证明整段路径可退出；咽喉原子证明入口到清出点的全部硬资源；实体道岔排空证明列车已经占有 switcher NODE 与首条出口 EDGE，且当前快照不存在外部硬
    * blocker。三者任一成立即可证明本次移动不会停在不可中停冲突区内，但都不能替代后续方向、占用与 Gate Queue 复判。
+   *
+   * <p>入口到出口全是普通线路时，区内没有不可中停的资源，见 {@link #plainCorridorToExit}。
    */
   private AdmissionExitProof admissionExitProof(
+      RailGraph graph,
       EntryLookaheadEvaluator.Result lookahead,
       ThroatSectionAtomicCheck throatSection,
       OccupancyRequest request) {
@@ -24342,7 +24345,42 @@ public final class RuntimeDispatchService {
     if (!verifiedSwitcherDrains.isEmpty()) {
       return AdmissionExitProof.proven("verified-switcher-drain:" + verifiedSwitcherDrains);
     }
+    if (plainCorridorToExit(graph, lookahead, request)) {
+      return AdmissionExitProof.proven("plain-corridor");
+    }
     return AdmissionExitProof.missing();
+  }
+
+  /**
+   * 出口已找到、只是落在硬授权窗口外，且入口到出口没有道岔与咽喉。
+   *
+   * <p>这样的单线区里到处都能停车，硬授权窗口盖不到出口也不会停在不可中停的地方；方向锁、对向与前车仍由后续复判。硬窗口不扩张到整段单线，理由同“已在区内”续行。
+   */
+  private boolean plainCorridorToExit(
+      RailGraph graph, EntryLookaheadEvaluator.Result lookahead, OccupancyRequest request) {
+    if (graph == null || request == null || !exitFoundOutsideHardAuthority(lookahead)) {
+      return false;
+    }
+    Optional<MovementPlanSnapshot> plan = request.movementPlanSnapshot();
+    if (plan.isEmpty()) {
+      return false;
+    }
+    List<NodeId> nodes = plan.get().expandedPathNodes();
+    int entry = lookahead.entryZoneStartIndex();
+    // 目标边界的下标就是区内最后一个节点；出口下标是出区那条边的终点，再往前一个才是区的尽头。
+    int zoneEnd =
+        "target-boundary-outside-hard-authority".equals(lookahead.failureReason())
+            ? lookahead.exitIndexAfterExtension()
+            : lookahead.exitIndexAfterExtension() - 1;
+    if (entry < 0 || zoneEnd <= entry || zoneEnd >= nodes.size()) {
+      return false;
+    }
+    for (int index = entry; index < zoneEnd; index++) {
+      if (isThroatAtomicNode(graph, nodes.get(index))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private void traceAdmissionExitProof(

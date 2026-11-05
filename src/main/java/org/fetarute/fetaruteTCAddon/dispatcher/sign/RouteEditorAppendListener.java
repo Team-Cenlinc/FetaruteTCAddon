@@ -140,6 +140,14 @@ public final class RouteEditorAppendListener implements Listener {
     if (!(item.getItemMeta() instanceof BookMeta meta)) {
       return;
     }
+    event.setCancelled(true);
+    List<String> pageTexts = new ArrayList<>();
+    for (Component page : meta.pages()) {
+      pageTexts.add(PLAIN_TEXT.serialize(page));
+    }
+    if (endsWithLine(pageTexts, node.trim())) {
+      return;
+    }
     appendLine(meta, node.trim());
     item.setItemMeta(meta);
 
@@ -161,6 +169,23 @@ public final class RouteEditorAppendListener implements Listener {
     PersistentDataContainer container = meta.getPersistentDataContainer();
     return container.has(bookEditorMarkerKey, PersistentDataType.BYTE)
         || container.has(bookRouteIdKey, PersistentDataType.STRING);
+  }
+
+  /**
+   * 书的最后一行是否已是这个节点。
+   *
+   * <p>TCC 轨道没有实体方块，右键落在“对空气使用”上，按住稍久客户端就会连发。交路里同一节点不会紧挨着出现两次，所以按最后一行去重。
+   */
+  static boolean endsWithLine(List<String> pageTexts, String line) {
+    for (int page = pageTexts.size() - 1; page >= 0; page--) {
+      String[] lines = pageTexts.get(page).split("\n");
+      for (int index = lines.length - 1; index >= 0; index--) {
+        if (!lines[index].isBlank()) {
+          return lines[index].trim().equals(line);
+        }
+      }
+    }
+    return false;
   }
 
   private void appendLine(BookMeta meta, String line) {
