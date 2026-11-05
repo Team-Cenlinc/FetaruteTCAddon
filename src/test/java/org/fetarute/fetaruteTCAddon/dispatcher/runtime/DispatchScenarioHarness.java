@@ -294,8 +294,8 @@ final class DispatchScenarioHarness {
    *
    * <p>为什么必须是会让环而不是一串单线站：{@code SingleLineSectionIndex} 只在 <b>bridgeDegree≠2 / 分支道岔 / 多股道会让点</b>
    * 处截断单线链。单股道中间站的 bridgeDegree 恰好是 2，因此一串单股道站会被合并成 <b>一个</b>跨越全线的单线区；而静止列车的硬授权窗口固定为 1 条边（{@code
-   * HARD_AUTHORITY_LOOKAHEAD_EDGES=1}，距离扩展在 速度 0 时为 0），永远无法证明清出多边的区——列车会被 {@code
-   * entry-lookahead-exit-not-feasible} 正确地挡死。
+   * HARD_AUTHORITY_LOOKAHEAD_EDGES=1}，距离扩展在 速度 0 时为 0），硬窗口盖不到出口，只能靠 {@code plain-corridor}
+   * 证明进入，而且同向只能跑一列（见 {@code SingleLineShuttleScenarioTest}）。
    *
    * <p>因此每个中间站建成双股道会让环 + 两端分支道岔：道岔是 section 边界，站间正线恰好 1 条边，构成一个可进入的单线区。 这也正是真实单线铁路的运行方式。
    *
@@ -1221,6 +1221,32 @@ final class DispatchScenarioHarness {
                 org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource
                     .forConflict(conflictKey)),
             Map.of(conflictKey, direction)));
+  }
+
+  /**
+   * 列车就地停稳并挂上发车门控，模拟 AutoStation 停站：门控在时信号 tick 提前返回。
+   *
+   * @return 门控会话 ID，放行时要用
+   */
+  String holdAtStation(String trainName) {
+    train(trainName).stopHard();
+    String session = "station-" + trainName;
+    service.acquireDepartureGate(trainName, session, "scenario-dwell");
+    return session;
+  }
+
+  /** 停站结束：走生产的发车门控，放行后摘掉门控。 */
+  boolean departFromStation(String trainName, String session) {
+    ScenarioTrain train = train(trainName);
+    boolean departed =
+        service.checkDeparture(
+            train,
+            new SignNodeDefinition(
+                train.currentNode(), NodeType.STATION, Optional.empty(), Optional.empty()));
+    if (departed) {
+      service.releaseDepartureGate(trainName, session);
+    }
+    return departed;
   }
 
   /** 列车在当前节点登记待命，生产的终点 Layover 注册之后就是这个状态。 */

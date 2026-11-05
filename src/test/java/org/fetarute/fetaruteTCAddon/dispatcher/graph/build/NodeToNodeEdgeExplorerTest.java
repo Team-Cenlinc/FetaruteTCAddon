@@ -15,6 +15,7 @@ import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -197,6 +198,18 @@ final class NodeToNodeEdgeExplorerTest {
   /** 两个 TCC 节点直连：walker 一步就从起点段出口进了对端段入口，长度全在两头那两段里。 */
   @Test
   void directlyConnectedTccNodesMeasureTheWholeConnection() throws Exception {
+    assertEquals(47, measureDirectConnection(ignored -> Optional.empty()));
+  }
+
+  /** 读得到节点坐标时不看方块中心：节点在 x=10，起点段只算 14 格，对端段投影到入口算 0。 */
+  @Test
+  void aReadableNodePositionIsUsedInsteadOfTheBlockCenter() throws Exception {
+    assertEquals(
+        14, measureDirectConnection(ignored -> Optional.of(new Vector(10.0, 0.0625, 0.5))));
+  }
+
+  private static int measureDirectConnection(
+      java.util.function.Function<RailPiece, Optional<Vector>> positions) throws Exception {
     World world = mock(World.class);
     Block start = mock(Block.class);
     Block target = mock(Block.class);
@@ -227,6 +240,7 @@ final class NodeToNodeEdgeExplorerTest {
             ignored -> {},
             ignored -> {});
     explorer.spansConnections(ignored -> true);
+    explorer.nodePositions(positions);
     explorer.addNode(START, Set.of(new RailBlockPos(0, 0, 0)));
 
     try (MockedStatic<RailPiece> pieces = mockStatic(RailPiece.class);
@@ -253,8 +267,7 @@ final class NodeToNodeEdgeExplorerTest {
       explorer.step(Long.MAX_VALUE, 10);
     }
 
-    assertEquals(
-        47, explorer.getExploredEdges().get(EdgeId.undirected(START, OTHER)).lengthBlocks());
+    return explorer.getExploredEdges().get(EdgeId.undirected(START, OTHER)).lengthBlocks();
   }
 
   /** 步数只在几何距离不足一格时兜底：原版斜线轨道每块只有约 0.707 格，按步数取大值会把斜线区间放大约 41%。 */

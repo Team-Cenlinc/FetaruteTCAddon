@@ -29,6 +29,15 @@ class NodeSegmentDistanceTest {
     assertEquals(20.0, NodeSegmentDistance.toRailBlockCenter(path, 10.5, Y, 10.5), 1.0e-9);
   }
 
+  /** 节点改过轨道方块：方块中心不在节点上，要按节点真实坐标量。 */
+  @Test
+  void anExplicitNodePositionWins() {
+    RailPath path = RailPath.create(new Vector(-20.0, Y, 0.5), new Vector(20.0, Y, 0.5));
+
+    assertEquals(30.0, NodeSegmentDistance.between(path, 20.0, Y, 0.5, -10.0, Y, 0.5), 1.0e-9);
+    assertEquals(19.5, NodeSegmentDistance.toRailBlockCenter(path, 20.0, Y, 0.5), 1.0e-9);
+  }
+
   @Test
   void positionAtTheNodeIsZeroAndEmptyPathIsZero() {
     RailPath path = RailPath.create(new Vector(-5.0, Y, 0.5), new Vector(5.0, Y, 0.5));

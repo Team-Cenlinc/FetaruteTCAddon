@@ -18,6 +18,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -38,6 +39,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometryS
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailPathFootprintRasterizer;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.integration.tcc.TccNodePositions;
 
 /**
  * 使用 TrainCarts 的 {@link TrackWalkingPoint} 从节点出发探索到下一个节点的边。
@@ -89,6 +91,9 @@ public final class NodeToNodeEdgeExplorer {
 
   /** 哪些轨道的节点段跨着半条连接，长度要沿路径补回；只有 TCC 是这样。 */
   private Predicate<RailPiece> spansConnections = TrainCartsAutoBlockTrackProbe::isTcc;
+
+  /** 读节点真实坐标；写成 lambda，没装 TCC 时不去加载 TCC 的类。 */
+  private Function<RailPiece, Optional<Vector>> nodePositions = piece -> TccNodePositions.of(piece);
 
   /** 已经告警过的零长度区间（同一对节点从几个方向都会撞上，只报一次）。 */
   private final Set<EdgeId> zeroLengthEdges = new HashSet<>();
@@ -594,16 +599,39 @@ public final class NodeToNodeEdgeExplorer {
       return 0.0;
     }
     Location position = walker.state.positionLocation();
-    return NodeSegmentDistance.toRailBlockCenter(
-        path,
-        position.getX() - rail.getX(),
-        position.getY() - rail.getY(),
-        position.getZ() - rail.getZ());
+    double x = position.getX() - rail.getX();
+    double y = position.getY() - rail.getY();
+    double z = position.getZ() - rail.getZ();
+    Optional<Vector> node = nodePosition(piece);
+    return node.isPresent()
+        ? NodeSegmentDistance.between(
+            path,
+            x,
+            y,
+            z,
+            node.get().getX() - rail.getX(),
+            node.get().getY() - rail.getY(),
+            node.get().getZ() - rail.getZ())
+        : NodeSegmentDistance.toRailBlockCenter(path, x, y, z);
+  }
+
+  /** 节点的世界坐标；读不到（改过轨道方块时才有差别）就退回方块中心。 */
+  private Optional<Vector> nodePosition(RailPiece piece) {
+    try {
+      return nodePositions.apply(piece);
+    } catch (RuntimeException | LinkageError ex) {
+      return Optional.empty();
+    }
   }
 
   /** 测试用：不装 TCC 也能走补长度的分支。 */
   void spansConnections(Predicate<RailPiece> predicate) {
     spansConnections = Objects.requireNonNull(predicate, "predicate");
+  }
+
+  /** 测试用：不装 TCC 也能给出节点坐标。 */
+  void nodePositions(Function<RailPiece, Optional<Vector>> positions) {
+    nodePositions = Objects.requireNonNull(positions, "positions");
   }
 
   /**

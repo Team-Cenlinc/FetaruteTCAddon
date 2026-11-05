@@ -161,23 +161,30 @@ class AlreadyInsideContinueTest {
   /** 全线没有道岔、出口是终点车库：窗口只盖三条边也放行，否则车永远出不了库。 */
   @Test
   void plainCorridorAdmitsEntryWhenExitIsOutsideTheWindow() {
-    assertTrue(entryAllowed(Set.of(), false));
+    assertTrue(entryAllowed(Set.of(), false, null));
   }
 
   /** 区内深处有道岔就不能证明处处可停。紧挨入口的道岔归咽喉原子检查，这里放在第二个节点之后。 */
   @Test
   void corridorWithSwitcherInsideStaysClosed() {
-    assertFalse(entryAllowed(Set.of(NodeId.of("OP:W:CHARLIE:1")), false));
+    assertFalse(entryAllowed(Set.of(NodeId.of("OP:W:CHARLIE:1")), false, null));
   }
 
   /** 证明只管能否出区，对向列车照样挡住。 */
   @Test
   void plainCorridorStillRejectsOppositeTrain() {
-    assertFalse(entryAllowed(Set.of(), true));
+    assertFalse(entryAllowed(Set.of(), true, null));
+  }
+
+  /** 硬窗口盖不到的路段上停着只占节点的车：对向检查看不见，开上去只会僵持。 */
+  @Test
+  void plainCorridorStaysClosedWhileATrainSitsBeyondTheWindow() {
+    assertFalse(entryAllowed(Set.of(), false, NodeId.of("OP:D:ECHO:1")));
   }
 
   /** 四条边同属一个单线区，从车库进入，硬授权窗口只盖前三条。 */
-  private static boolean entryAllowed(Set<NodeId> switchers, boolean oppositeTrainInside) {
+  private static boolean entryAllowed(
+      Set<NodeId> switchers, boolean oppositeTrainInside, NodeId parkedAt) {
     NodeId depot = NodeId.of("OP:D:ALFA:1");
     NodeId b = NodeId.of("OP:W:BRAVO:1");
     NodeId c = NodeId.of("OP:W:CHARLIE:1");
@@ -206,6 +213,19 @@ class AlreadyInsideContinueTest {
               Map.of(zoneKey, 0),
               0);
       assertTrue(manager.acquire(opposite).allowed(), "前置：对向车应当先进入单线区");
+    }
+    if (parkedAt != null) {
+      assertTrue(
+          manager
+              .acquire(
+                  new OccupancyRequest(
+                      "parked",
+                      Optional.empty(),
+                      Instant.parse("2026-01-01T00:00:00Z"),
+                      List.of(OccupancyResource.forNode(parkedAt)),
+                      Map.of()))
+              .allowed(),
+          "前置：车停在窗口外的节点上");
     }
     RuntimeDispatchService service =
         TestServices.minimal(

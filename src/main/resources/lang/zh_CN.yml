@@ -1173,6 +1173,7 @@ command:
     editor:
       append:
         success: "<prefix> <dark_aqua>已添加节点到编辑书末尾：</dark_aqua><white><node></white> <gray>(<type>)</gray>"
+        already-last: "<prefix> <gray>该节点已在编辑书末尾，未重复添加：</gray><white><node></white>"
         no-sign: "<prefix> <gray>该位置附近未找到可解析的节点牌子</gray> <gray>(<x> <y> <z>)</gray>"
       give:
         success: "<prefix> <dark_aqua>已发放运行图编辑书</dark_aqua> <gray>(<line>/<route>)</gray>"

@@ -122,7 +122,7 @@
 - 前方列车信号调整会按调度图展开后的 edge 扫描，而不是按 route waypoint 段计数。长单线中 `A -> D` 这种 route-defined segment 会先展开为 `A -> M1 -> M2 -> ... -> D`，再按实际 edge 数切分 hard authority 与 advisory horizon，避免把远端站点或远端列车作为当前 hard movement resource 直接打红灯。
 - 前方列车 edge-count 跟驰扫描必须使用完整 advisory / expanded path，而不是 1-edge hard authority window；hard window 只决定当前 tick 是否能进入下一段，不能替代“前方几条 edge 内是否有列车”的黄灯/慢行判断。
 - 同向单线的 `CONFLICT:single` claim 只表示走廊方向与入队/授权关系，不代表前车物理位置。跟驰距离必须来自前车真实 `NODE` / `EDGE` claim；否则 conflict entry 会被映射到单线入口距离 0，导致后车即使离前车很远也被误判为 STOP。
-- 单线区入口到出口全是普通线路（没有道岔、咽喉）时，出口落在硬授权窗口外也算证明了能出区（`SMART_ADMISSION_EXIT_PROOF source=plain-corridor`）：这样的区内到处都能停车。硬窗口不扩张，对向、方向未知和前车的检查照旧；同向已有前车时仍要等前车的出口可见。
+- 单线区入口到出口全是普通线路（没有道岔、咽喉）且路段上没有外车时，出口落在硬授权窗口外也算证明了能出区（`SMART_ADMISSION_EXIT_PROOF source=plain-corridor`）：这样的区内到处都能停车。硬窗口不扩张，对向、方向未知和前车的检查照旧；同向已有前车时仍要等前车的出口可见。
 - 对向单线准入使用 section 级 `CONFLICT:single:section:bridge:<endA>~<endB>` token：固定命名空间与归一化边界端点使资源身份不受连通分量最小节点漂移影响。section 已被某方向占用/预留时，反向请求在入口前 STOP 并进入队列；同向请求不被 section token 串行化，仍由真实 `NODE` / `EDGE` claim、headway 与速度约束控制。section 方向缺失时按 `UNKNOWN` fail closed，不能绕过真实 hard blocker。
 - section token 与旧 per-micro `CONFLICT:single:*` 迁移期并存时，未知方向不得单独制造 phantom STOP；只有同一 single/section 资源上存在外部占用或队列预留，且不能证明同向时才 fail closed。
 - section claim 方向会从 committed movement plan 的等价 token 补齐：桥链 section 只接受完整 axis 精确相同且方向唯一的
@@ -209,7 +209,7 @@
   destination/token。
 - `drain-authority-without-leader` / `DRAIN_AUTHORITY_INCONSISTENT` 只对真实 `DRAIN_THROUGH` candidate 生效；对 `FORWARD_MOVEMENT` 或普通 `CONFLICT_CLEARING` 来说只能作为 trace 诊断，不得清 destination、invalid token 或升级为 `authorization_failure` hard STOP。
 - 单线走廊的冲突区放行候选仅在请求列车与 blocker 的方向都能判定且互为对向时成立；方向为 `UNKNOWN` 或队列中缺少方向信息时保持 STOP，避免把同向前后车误判为会车死锁。
-- 已有 single conflict claim 的方向不会被后续当前位置 retain/hold 覆盖，无论后续请求是无方向还是给出了相反方向；已有 `MOVEMENT_REQUIRED` 角色也不会被保护请求降级。普通请求沿用原 claim 方向，终点折返则由原子 Authority Handoff 一次性替换为反向硬授权。同一条交路原路折返（进来的最后一条区间就是出去的第一条）也走这条路：车停在折返点、申请反向被自己的方向拒绝时，信号 tick 做一次交接；外车挡着就留在原地，停因是挡路的真实原因。
+- 已有 single conflict claim 的方向不会被后续当前位置 retain/hold 覆盖，无论后续请求是无方向还是给出了相反方向；已有 `MOVEMENT_REQUIRED` 角色也不会被保护请求降级。普通请求沿用原 claim 方向，终点折返则由原子 Authority Handoff 一次性替换为反向硬授权。同一条交路原路折返（进来的最后一条区间就是出去的第一条）也走这条路：车停在折返点、申请反向被自己的方向拒绝时做一次交接：停站的车在发车门控里做，不停站的在信号 tick 里做；外车挡着就留在原地，停因是挡路的真实原因。
 - 自持 single claim 的 zone 不在本次 `MovementPlanSnapshot` 穿越路径上、且请求对该 zone 不要求 hard authority 时，该 claim 仅视为车尾/区域保护，不否决本车继续移动（trace `SMART_SELF_OWNED_CONTINUATION_ALLOWED reason=tail-protection-zone-not-on-plan`）。claim 与方向原样保留，外部对向/未知方向列车仍由 single-region barrier 拦截；对该 zone 仍要求 hard authority 的请求保持 fail-closed。这样折返后真正的 `self-owned-single-opposite-direction` 拒绝不会被车尾保护 zone 的 `direction-unknown` 拒绝掩盖，健康监控的 `clearSelfOwnedSingleDirectionMismatch` 才能识别并清理同 zone 反向残留；该恢复入口的方向解析与占用层一致（`corridorDirections` 缺失时回退 movement plan 的 `singleConflictDirections`）。
 - 发车门控和周期信号 tick 在正式 `canEnter()` 前会清理后方列车留在当前授权资源上的前瞻 queue entry。相同 Route 使用 progress index 与当前段节点顺序；不同 Route 还必须在双方完整 effective canonical path 中唯一证明“后车节点 → 前车节点”，并对当前 soft resource 给出相同的有向证据：EDGE 必须是同一有向边、NODE 必须具有相同前驱/后继、single conflict 必须方向一致、switcher conflict 必须具有 exact `SAME_MOVEMENT` signature。缺 route UUID、动态 materialization、路径、资源级证据或唯一顺序时继续作为真实冲突阻塞。
 - 该清理只涉及 `LOOKAHEAD_PREVIEW` 与纯 queue entry；`MOVEMENT_REQUIRED`、`PHYSICAL_FOOTPRINT`、对向、交叉、分歧/汇入签名、terminal throat mutex 与未知方向均保持原有 fail-closed 语义。

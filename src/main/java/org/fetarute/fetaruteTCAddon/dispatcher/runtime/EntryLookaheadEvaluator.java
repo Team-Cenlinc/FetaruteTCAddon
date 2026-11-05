@@ -18,6 +18,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignTextParser;
  * <p>评估器只读取 {@link MovementPlanSnapshot} 的 canonical expanded path。当前硬授权窗口看不到出口时，会继续在同一快照的 expanded
  * path 内定位所需清出点，但拓扑可见性本身不构成通行许可：只有当前 hard authority 已覆盖清出点才返回可行，否则返回所需授权边数并 fail-closed。规范计划明确终止在
  * single 边界 Station/Depot 时，仅当该行为节点已经位于当前 hard authority 内，才能作为安全停车例外。
+ *
+ * <p>这里只报告硬窗口盖不盖得到出口。入口到出口全是普通线路、到处能停车时，调用方另有 {@code plain-corridor} 证明放行，硬窗口不扩张到整段单线。
  */
 public final class EntryLookaheadEvaluator {
 
@@ -48,7 +50,8 @@ public final class EntryLookaheadEvaluator {
     /**
      * 返回本次入口授权至少需要覆盖的有向边数。
      *
-     * <p>出口仅在 advisory expanded path 中可见时，该值会大于当前 hard window；调用方必须据此重新构建完整硬授权，不能把拓扑可见性直接当成通行许可。
+     * <p>出口仅在 advisory expanded path 中可见时，该值会大于当前 hard
+     * window；不能把拓扑可见性直接当成通行许可：调用方要么据此重建硬授权，要么另有能出区的证明（{@code plain-corridor}）。
      */
     public int requiredHardAuthorityEdgeCount() {
       return Math.max(exitIndexBeforeExtension, exitIndexAfterExtension);

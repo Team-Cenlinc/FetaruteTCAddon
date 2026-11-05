@@ -5686,30 +5686,49 @@ public final class RuntimeDispatchService {
         trainName, route, currentIndex, definition.nodeId(), graph, authorizationRequest);
     maybeRecoverSelfOwnedStaleRetainPreview(authorizationRequest, "departure-self-owned-retain");
     String departureTrainName = trainName;
+    LaunchAuthorizationService.AuthorizationPlan departurePlan =
+        new LaunchAuthorizationService.AuthorizationPlan(
+            authorizationRequest,
+            "departure",
+            false,
+            true,
+            true,
+            true,
+            new LaunchAuthorizationService.LaunchActions() {
+              @Override
+              public void holdStop(LaunchAuthorizationService.AuthorizationResult result) {
+                retainStopOccupancy(
+                    departureTrainName,
+                    route,
+                    currentIndex,
+                    definition.nodeId(),
+                    Optional.of(authorizationRequest),
+                    graph,
+                    now,
+                    train,
+                    Set.of());
+              }
+            });
     LaunchAuthorizationService.AuthorizationResult authorization =
-        launchAuthorizationService.authorize(
-            new LaunchAuthorizationService.AuthorizationPlan(
-                authorizationRequest,
-                "departure",
-                false,
-                true,
-                true,
-                true,
-                new LaunchAuthorizationService.LaunchActions() {
-                  @Override
-                  public void holdStop(LaunchAuthorizationService.AuthorizationResult result) {
-                    retainStopOccupancy(
-                        departureTrainName,
-                        route,
-                        currentIndex,
-                        definition.nodeId(),
-                        Optional.of(authorizationRequest),
-                        graph,
-                        now,
-                        train,
-                        Set.of());
-                  }
-                }));
+        launchAuthorizationService.authorize(departurePlan);
+    // 发车门控还在时信号 tick 走不到换向，在折返站停站的车只能在这里换。
+    OccupancyDecision refused = authorization.effectiveDecision();
+    OccupancyDecision reversal =
+        handOffRouteReversal(
+            train,
+            trainName,
+            builder,
+            graph,
+            stationAdmissionContext,
+            route,
+            effectiveNodes,
+            currentIndex,
+            runtimeSettings,
+            refused);
+    // 只有真的换了向才重新授权：判定本身放行、却被硬阻塞抑制的情形不能再申请一次。
+    if (reversal != refused && reversal.allowed()) {
+      authorization = launchAuthorizationService.authorize(departurePlan);
+    }
     if (!authorization.allowed()) {
       OccupancyDecision decision = authorization.effectiveDecision();
       SignalComputationTrace.emit(
@@ -24392,6 +24411,21 @@ public final class RuntimeDispatchService {
         return false;
       }
     }
+    // 硬窗口盖不到的路段也不能有外车：只占节点、没有单线方向的车，对向检查看不见，开上去就僵持了。
+    Set<OccupancyResource> ahead = new HashSet<>();
+    List<DirectedTraversalContext.DirectedEdge> edges = plan.get().directedEdges();
+    for (int index = entry; index <= zoneEnd; index++) {
+      ahead.add(OccupancyResource.forNode(nodes.get(index)));
+      if (index < zoneEnd && index < edges.size()) {
+        ahead.add(OccupancyResource.forEdge(edges.get(index).edgeId()));
+      }
+    }
+    for (OccupancyClaim claim : occupancyManager.snapshotClaims()) {
+      if (ahead.contains(claim.resource())
+          && !TrainNameNormalizer.sameLogicalTrain(claim.trainName(), request.trainName())) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -29166,7 +29200,8 @@ public final class RuntimeDispatchService {
       int currentIndex,
       ConfigManager.RuntimeSettings runtimeSettings,
       OccupancyDecision decision) {
-    if (decision.allowed()
+    if (decision == null
+        || decision.allowed()
         || !"self-owned-single-opposite-direction".equals(decision.reason())
         || train.isMoving()
         || !builder.reversesAt(effectiveNodes, currentIndex)) {

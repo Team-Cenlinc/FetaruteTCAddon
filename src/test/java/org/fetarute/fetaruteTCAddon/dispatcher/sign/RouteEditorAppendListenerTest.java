@@ -21,6 +21,14 @@ class RouteEditorAppendListenerTest {
     assertFalse(RouteEditorAppendListener.endsWithLine(List.of(""), "A"));
   }
 
+  /** 隔了一阵再点要提示，紧跟着的连发不提示。 */
+  @Test
+  void onlyARepeatAfterAPauseIsDeliberate() {
+    assertTrue(RouteEditorAppendListener.isDeliberateRepeat(null, 1_000L));
+    assertTrue(RouteEditorAppendListener.isDeliberateRepeat(1_000L, 2_000L));
+    assertFalse(RouteEditorAppendListener.isDeliberateRepeat(1_000L, 1_200L));
+  }
+
   /** 新起一页后最后一页可能还是空的，要看到前一页的末行。 */
   @Test
   void blankTailAndEmptyLastPageAreSkipped() {

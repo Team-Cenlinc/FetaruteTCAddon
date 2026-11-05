@@ -18,6 +18,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.Plugin;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphLengthAudit;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.RailGraphStaleState;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeTypeNames;
@@ -183,6 +184,7 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
   /** 启动载入图并核对交路之后调用：控制台报告已经处于失效状态、或有待重建封锁的世界。 */
   public void logStaleWorlds() {
     for (World world : host.worlds()) {
+      warnTooShortEdges(world);
       Level level = level(world);
       if (level == Level.EVICTED) {
         logger.warn(
@@ -203,6 +205,26 @@ public final class GraphStaleNotifier implements GraphStaleListener, Listener {
                 + "，建图后改过的轨道或有交路在用的节点牌子处已封锁，其余线路照常；请到改动处执行 /fta graph build");
       }
     }
+  }
+
+  /** 旧版量出的 TCC 长度偏短，几何核验不比长度，不提示的话换包后看不出修复没生效。 */
+  private void warnTooShortEdges(World world) {
+    railGraphService
+        .getSnapshot(world.getUID())
+        .map(snapshot -> RailGraphLengthAudit.tooShort(snapshot.graph()))
+        .filter(edges -> !edges.isEmpty())
+        .ifPresent(
+            edges ->
+                logger.warn(
+                    "调度图有区间比两端直线距离还短: world="
+                        + world.getName()
+                        + " count="
+                        + edges.size()
+                        + " 例如 "
+                        + edges.get(0).id()
+                        + " 长 "
+                        + edges.get(0).lengthBlocks()
+                        + " 格；多半是旧版量出的长度，请执行 /fta graph build 并重编时刻表"));
   }
 
   @EventHandler(priority = EventPriority.MONITOR)

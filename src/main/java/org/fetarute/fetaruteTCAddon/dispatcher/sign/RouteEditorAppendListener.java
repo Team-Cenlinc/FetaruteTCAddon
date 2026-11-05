@@ -1,10 +1,13 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.sign;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -21,6 +24,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -45,6 +49,7 @@ public final class RouteEditorAppendListener implements Listener {
   private static final PlainTextComponentSerializer PLAIN_TEXT =
       PlainTextComponentSerializer.plainText();
   private static final int MAX_PAGE_CHARS = 240;
+  private static final long REPEAT_WINDOW_MILLIS = 500L;
 
   private final FetaruteTCAddon plugin;
   private final SignNodeRegistry registry;
@@ -52,6 +57,9 @@ public final class RouteEditorAppendListener implements Listener {
   private final Consumer<String> debugLogger;
   private final NamespacedKey bookEditorMarkerKey;
   private final NamespacedKey bookRouteIdKey;
+
+  /** 各玩家上次点节点的时刻，用来分辨连发与有意再点。 */
+  private final Map<UUID, Long> lastAppendAttempt = new HashMap<>();
 
   public RouteEditorAppendListener(
       FetaruteTCAddon plugin,
@@ -145,7 +153,14 @@ public final class RouteEditorAppendListener implements Listener {
     for (Component page : meta.pages()) {
       pageTexts.add(PLAIN_TEXT.serialize(page));
     }
+    long now = System.currentTimeMillis();
+    Long previous = lastAppendAttempt.put(player.getUniqueId(), now);
     if (endsWithLine(pageTexts, node.trim())) {
+      if (isDeliberateRepeat(previous, now)) {
+        player.sendMessage(
+            locale.component(
+                "command.route.editor.append.already-last", java.util.Map.of("node", node.trim())));
+      }
       return;
     }
     appendLine(meta, node.trim());
@@ -156,7 +171,16 @@ public final class RouteEditorAppendListener implements Listener {
             "command.route.editor.append.success",
             java.util.Map.of("node", node.trim(), "type", localizedType(definition))));
     debugLogger.accept("追加节点到运行图编辑书: player=" + player.getName() + " node=" + node.trim());
-    event.setCancelled(true);
+  }
+
+  @EventHandler
+  public void onQuit(PlayerQuitEvent event) {
+    lastAppendAttempt.remove(event.getPlayer().getUniqueId());
+  }
+
+  /** 隔了一阵才再点是有意的，要给提示；紧跟着的是连发，不提示免得刷屏。 */
+  static boolean isDeliberateRepeat(Long previousAttempt, long now) {
+    return previousAttempt == null || now - previousAttempt > REPEAT_WINDOW_MILLIS;
   }
 
   private boolean isWritableRouteEditorBook(ItemStack item) {

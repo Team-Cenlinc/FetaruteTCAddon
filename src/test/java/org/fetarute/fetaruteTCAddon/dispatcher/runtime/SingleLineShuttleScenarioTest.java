@@ -135,6 +135,31 @@ class SingleLineShuttleScenarioTest {
     harness.assertNoViolationsOf("I1", "I2", "I3", "I4", "I6");
   }
 
+  /** 在折返站停站：门控挡着信号 tick，换向要在发车门控里做。 */
+  @Test
+  void reversingAtAStoppingStationDepartsThroughTheGate() {
+    List<NodeId> path = new ArrayList<>(LINE);
+    path.addAll(reversed(LINE).subList(1, LINE.size()));
+    DispatchScenarioHarness harness =
+        DispatchScenarioHarness.builder()
+            .nodes(LINE)
+            .train("reverser", "there-and-back", List.copyOf(path), List.copyOf(path), 0)
+            .build();
+    for (int tick = 0; tick < LEG_TICKS && !ECHO.equals(harness.positionOf("reverser")); tick++) {
+      harness.runTicks(1);
+    }
+    assertEquals(ECHO, harness.positionOf("reverser"), harness.describeState());
+
+    String session = harness.holdAtStation("reverser");
+    harness.runTicks(50);
+    assertEquals(ECHO, harness.positionOf("reverser"), "门控在时不该发车");
+    assertTrue(harness.departFromStation("reverser", session), harness.describeState());
+
+    harness.runTicks(LEG_TICKS * 2);
+    assertEquals(ALFA, harness.positionOf("reverser"), harness.describeState());
+    harness.assertNoViolationsOf("I1", "I2", "I3", "I4", "I6");
+  }
+
   /** 不在折返点时方向对不上是账本出了错：不能借换向掩盖，继续拦住。 */
   @Test
   void aWrongDirectionAwayFromAReversalStaysBlocked() {
