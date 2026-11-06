@@ -15,6 +15,7 @@ import org.bukkit.Particle;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -111,9 +112,13 @@ public final class GraphDebugStickListener implements Listener {
     return stick;
   }
 
-  @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
+  /** 点空气的事件默认算已取消，所以不能 ignoreCancelled：悬空的 TCC 轨道只有这条事件。 */
+  @EventHandler(priority = EventPriority.NORMAL)
   public void onLeftClick(PlayerInteractEvent event) {
-    if (event.getAction() != Action.LEFT_CLICK_BLOCK) {
+    boolean air = event.getAction() == Action.LEFT_CLICK_AIR;
+    if (!air
+        && (event.getAction() != Action.LEFT_CLICK_BLOCK
+            || event.useInteractedBlock() == Event.Result.DENY)) {
       return;
     }
     if (event.getHand() != org.bukkit.inventory.EquipmentSlot.HAND) {
@@ -126,11 +131,13 @@ public final class GraphDebugStickListener implements Listener {
     }
 
     Block clicked = event.getClickedBlock();
-    if (clicked == null) {
+    Optional<SignNodeDefinition> sight = nodeClickResolver.alongSight(player);
+    if (clicked == null && sight.isEmpty()) {
       return;
     }
 
-    Optional<SignNodeDefinition> defOpt = nodeClickResolver.resolveNodeFromBlock(clicked);
+    Optional<SignNodeDefinition> defOpt =
+        sight.or(() -> nodeClickResolver.resolveNodeFromBlock(clicked));
     if (defOpt.isEmpty()) {
       if (player.isSneaking()) {
         Optional<AutoBlockDiagnostics.Report> nearby =
@@ -168,9 +175,12 @@ public final class GraphDebugStickListener implements Listener {
     }
 
     PersistentDataContainer container = player.getPersistentDataContainer();
-    String worldValue = clicked.getWorld().getUID().toString();
+    String worldValue = player.getWorld().getUID().toString();
     String selectedWorld = container.get(selectedWorldKey, PersistentDataType.STRING);
     String selectedNode = container.get(selectedNodeKey, PersistentDataType.STRING);
+    if (air && nodeId.value().equals(selectedNode)) {
+      return;
+    }
     if (selectedWorld == null || selectedNode == null || !selectedWorld.equals(worldValue)) {
       container.set(selectedWorldKey, PersistentDataType.STRING, worldValue);
       container.set(selectedNodeKey, PersistentDataType.STRING, nodeId.value());

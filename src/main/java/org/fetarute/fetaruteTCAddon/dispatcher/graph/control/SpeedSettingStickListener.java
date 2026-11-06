@@ -12,6 +12,7 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -120,14 +121,24 @@ public final class SpeedSettingStickListener implements Listener {
     return stick;
   }
 
-  @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
+  /** 点空气的事件默认算已取消，所以不能 ignoreCancelled：悬空的 TCC 轨道只有这条事件。 */
+  @EventHandler(priority = EventPriority.NORMAL)
   public void onLeftClick(PlayerInteractEvent event) {
-    if (event.getAction() != Action.LEFT_CLICK_BLOCK || event.getHand() != EquipmentSlot.HAND) {
+    boolean air = event.getAction() == Action.LEFT_CLICK_AIR;
+    if ((!air
+            && (event.getAction() != Action.LEFT_CLICK_BLOCK
+                || event.useInteractedBlock() == Event.Result.DENY))
+        || event.getHand() != EquipmentSlot.HAND) {
       return;
     }
     Player player = event.getPlayer();
     ItemStack item = player.getInventory().getItemInMainHand();
     if (!isSpeedSettingStick(item)) {
+      return;
+    }
+    Block clicked = event.getClickedBlock();
+    Optional<SignNodeDefinition> sight = nodeClickResolver.alongSight(player);
+    if (clicked == null && sight.isEmpty()) {
       return;
     }
     event.setCancelled(true);
@@ -142,11 +153,8 @@ public final class SpeedSettingStickListener implements Listener {
       return;
     }
 
-    Block clicked = event.getClickedBlock();
-    if (clicked == null) {
-      return;
-    }
-    Optional<SignNodeDefinition> defOpt = nodeClickResolver.resolveNodeFromBlock(clicked);
+    Optional<SignNodeDefinition> defOpt =
+        sight.or(() -> nodeClickResolver.resolveNodeFromBlock(clicked));
     if (defOpt.isEmpty()) {
       player.sendMessage(
           locale.component(
@@ -163,9 +171,12 @@ public final class SpeedSettingStickListener implements Listener {
 
     NodeId nodeId = defOpt.get().nodeId();
     PersistentDataContainer playerData = player.getPersistentDataContainer();
-    String worldValue = clicked.getWorld().getUID().toString();
+    String worldValue = player.getWorld().getUID().toString();
     String selectedWorld = playerData.get(selectedWorldKey, PersistentDataType.STRING);
     String selectedNode = playerData.get(selectedNodeKey, PersistentDataType.STRING);
+    if (air && nodeId.value().equals(selectedNode)) {
+      return;
+    }
     if (selectedWorld == null || selectedNode == null || !selectedWorld.equals(worldValue)) {
       playerData.set(selectedWorldKey, PersistentDataType.STRING, worldValue);
       playerData.set(selectedNodeKey, PersistentDataType.STRING, nodeId.value());
@@ -185,10 +196,11 @@ public final class SpeedSettingStickListener implements Listener {
 
     playerData.remove(selectedWorldKey);
     playerData.remove(selectedNodeKey);
-    applySection(player, clicked.getWorld(), NodeId.of(selectedNode), nodeId, configOpt.get());
+    applySection(player, player.getWorld(), NodeId.of(selectedNode), nodeId, configOpt.get());
   }
 
-  @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
+  /** 右键空气取消选点：点空气的事件默认算已取消，同样不能 ignoreCancelled。 */
+  @EventHandler(priority = EventPriority.NORMAL)
   public void onRightClick(PlayerInteractEvent event) {
     if ((event.getAction() != Action.RIGHT_CLICK_AIR
             && event.getAction() != Action.RIGHT_CLICK_BLOCK)

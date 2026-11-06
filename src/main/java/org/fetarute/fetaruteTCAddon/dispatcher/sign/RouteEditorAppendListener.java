@@ -33,6 +33,7 @@ import org.bukkit.util.RayTraceResult;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlockAccess;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.GraphNodeClickResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
@@ -97,19 +98,27 @@ public final class RouteEditorAppendListener implements Listener {
         clicked = ray.getHitBlock();
       }
     }
-    if (clicked == null) {
+    // 悬空的 TCC 节点没有实体方块，准星对着它时要沿视线找，否则点到的是后面的地面。
+    Optional<SignNodeDefinition> sight = GraphNodeClickResolver.alongSight(player, registry);
+    if (clicked == null && sight.isEmpty()) {
       return;
     }
 
-    List<Block> targets = List.of(clicked, clicked.getRelative(org.bukkit.block.BlockFace.UP));
-    boolean shouldHandle = targets.stream().anyMatch(this::isSignOrRailLike);
+    List<Block> targets =
+        clicked == null
+            ? List.of()
+            : List.of(clicked, clicked.getRelative(org.bukkit.block.BlockFace.UP));
+    boolean shouldHandle = sight.isPresent() || targets.stream().anyMatch(this::isSignOrRailLike);
     if (shouldHandle) {
       denyUse(event);
       closeBookLater(player);
     }
 
-    Optional<SignNodeDefinition> defOpt = Optional.empty();
+    Optional<SignNodeDefinition> defOpt = sight;
     for (Block target : targets) {
+      if (defOpt.isPresent()) {
+        break;
+      }
       if (target == null) {
         continue;
       }
