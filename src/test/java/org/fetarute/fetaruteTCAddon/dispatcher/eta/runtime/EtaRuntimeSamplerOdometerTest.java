@@ -80,7 +80,7 @@ class EtaRuntimeSamplerOdometerTest {
     Supplier<OptionalDouble> half = () -> OptionalDouble.of(30.0);
     Supplier<OptionalDouble> never =
         () -> {
-          throw new AssertionError("已有结果时不用再量");
+          throw new AssertionError("不在停站时不用量");
         };
 
     assertEquals(
@@ -90,10 +90,6 @@ class EtaRuntimeSamplerOdometerTest {
         1e-9);
 
     TrainRuntimeSnapshot dwelling = withHeadLead(previous(A, 0.0, 0.0), 30.0);
-    assertEquals(
-        30.0,
-        EtaRuntimeSampler.headLead(dwelling, Optional.of(A), Optional.of(5), never).getAsDouble(),
-        1e-9);
     assertEquals(
         30.0,
         EtaRuntimeSampler.headLead(dwelling, Optional.of(A), Optional.empty(), never).getAsDouble(),
@@ -106,6 +102,25 @@ class EtaRuntimeSamplerOdometerTest {
         EtaRuntimeSampler.headLead(previous(A, 8.0, 0.0), Optional.of(A), Optional.empty(), never)
             .isEmpty(),
         "不是从停站点出发的不算");
+  }
+
+  /** 停站中挂上或拆开车厢：车长变了，要跟着变。 */
+  @Test
+  void aCouplingDuringTheDwellUpdatesTheHeadLead() {
+    TrainRuntimeSnapshot dwelling = withHeadLead(previous(A, 0.0, 0.0), 30.0);
+
+    assertEquals(
+        60.0,
+        EtaRuntimeSampler.headLead(
+                dwelling, Optional.of(A), Optional.of(5), () -> OptionalDouble.of(60.0))
+            .getAsDouble(),
+        1e-9);
+    assertEquals(
+        30.0,
+        EtaRuntimeSampler.headLead(dwelling, Optional.of(A), Optional.of(5), OptionalDouble::empty)
+            .getAsDouble(),
+        1e-9,
+        "量不出时沿用");
   }
 
   @Test

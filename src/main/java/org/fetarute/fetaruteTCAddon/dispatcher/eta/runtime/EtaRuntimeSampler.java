@@ -208,9 +208,12 @@ public final class EtaRuntimeSampler {
             && lastPassedNodeId.isPresent()
             && lastPassedNodeId.equals(previous.lastPassedNodeId());
     OptionalDouble carried = samePassedNode ? previous.headLeadBlocks() : OptionalDouble.empty();
-    return dwellRemainingSec != null && dwellRemainingSec.isPresent() && carried.isEmpty()
-        ? halfBody.get()
-        : carried;
+    if (dwellRemainingSec == null || dwellRemainingSec.isEmpty()) {
+      return carried;
+    }
+    // 停站时每次量：停站中可能挂上或拆开车厢
+    OptionalDouble measured = halfBody.get();
+    return measured.isPresent() ? measured : carried;
   }
 
   /**

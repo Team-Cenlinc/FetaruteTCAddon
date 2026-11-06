@@ -60,6 +60,18 @@
 - 图里没有闭塞点时，检测器每 tick 只比较一下各世界的生效图，不遍历列车。
 - 出错兜底：单列车出 `RuntimeException` 只跳过这一列，整体出错跳过这一 tick，同类告警 60 秒最多一次；`LinkageError`（与当前 TrainCarts 版本不兼容）则停用检测器并告警一次。停用或漏判时列车越过闭塞点不推进"最后经过的节点"，占用要到下一个有名节点才释放，偏保守。
 
+## TCC 轨道上的牌子
+
+TC 在第一节车厢的前轮进入轨道段时发牌子事件，而 TCC 的一段轨道从前一连接的中点延伸到后一连接的中点，所以事件来时离节点可能还有半条连接。调度按节点算区间，`RuntimeDispatchListener` 和 AutoStation 收到事件后先排着（`NodeArrivalWait`），车头走到节点才处理，进度、时刻表实际时刻和停站都与普通轨道一致。规则：
+
+- 同一列车的事件按到达顺序处理，后到的不插队。
+- 车已经停着时来的事件当场处理（拆挂后重新触发本站牌子）。
+- 自动闭塞点和道岔当场处理：自动闭塞点按真实里程越点；道岔要赶在 TC 选路之前改好目的地。这列车前面排着的事件先处理。
+- 限速放开却停着，停够 5 秒就地处理；被限速压住（信号、全网重建）是在等放行，等够 5 分钟才就地处理。
+- 列车要卸载时排着的事件当场处理：TC 认为这些牌子已经激活过，重新加载后不再发事件。
+
+车头进入下一节点的轨道段后，`TrainPositionResolver` 沿轨道量到节点的距离，不再按坐标估算；之前的那半条连接仍按坐标估算。
+
 ## AutoStation PASS
 - AutoStation 的 STOP/TERMINATE 仍由停稳后的 `handleStationArrival` 推进，避免提前推进导致列车跳站。
 - AutoStation 持有 `DepartureGate` 的中间站只推进 routeIndex 与 DYNAMIC effective node，不在 dwell/WaitState 窗口提前写下一跳 TrainCarts destination；下一跳 destination 由门控释放后的 signal tick 在最终授权通过时提交，避免静止停站期间被 TrainCarts 按出口方向反向。

@@ -3,12 +3,15 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime.control;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
 import com.bergerkiller.bukkit.tc.controller.components.RailState;
+import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
+import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeTrainHandle;
@@ -59,6 +62,25 @@ public final class TrainPositionResolver {
       NodeId currentNode,
       NodeId nextNode,
       long edgeLengthBlocks) {
+    return resolve(
+        train, graph, currentNode, nextNode, edgeLengthBlocks, TrainPositionResolver::alongTrack);
+  }
+
+  /** 沿轨道量到下一节点。 */
+  interface AlongTrack {
+    /**
+     * @return 车头沿轨道到下一节点还有多远（格）；量不了时为空，退回按坐标估算
+     */
+    OptionalLong toNode(RailState railState, RailGraph graph, NodeId nextNode);
+  }
+
+  static PositionResult resolve(
+      RuntimeTrainHandle train,
+      RailGraph graph,
+      NodeId currentNode,
+      NodeId nextNode,
+      long edgeLengthBlocks,
+      AlongTrack alongTrack) {
     if (train == null || currentNode == null || nextNode == null) {
       return PositionResult.empty();
     }
@@ -78,6 +100,17 @@ public final class TrainPositionResolver {
 
     // 3. 计算在边上的进度
     RailState railState = railStateOpt.get();
+    OptionalLong exact = alongTrack.toNode(railState, graph, nextNode);
+    if (exact.isPresent()) {
+      long remaining = exact.getAsLong();
+      return new PositionResult(
+          exact,
+          edgeLengthBlocks > 0
+              ? OptionalDouble.of(
+                  Math.max(0.0, Math.min(1.0, 1.0 - (double) remaining / edgeLengthBlocks)))
+              : OptionalDouble.empty(),
+          OptionalDouble.of(currentSpeedBps));
+    }
     OptionalDouble progressOpt = estimateEdgeProgress(railState, graph, currentNode, nextNode);
 
     // 4. 计算到下一节点的距离
@@ -131,6 +164,40 @@ public final class TrainPositionResolver {
         edgeLengthBlocks > 0 ? OptionalLong.of(edgeLengthBlocks) : OptionalLong.empty(),
         OptionalDouble.empty(),
         OptionalDouble.of(speedBps));
+  }
+
+  /**
+   * 车头已进入下一节点所在的 TCC 轨道段时，沿轨道量到节点。
+   *
+   * <p>TCC 连接可以很长很弯，按坐标估算的误差大，而进站要靠这段距离刹车：估多了到节点时车速偏高，估少了车会停在节点前。这一段都在同一段轨道上，走一步就到，不加载区块。
+   *
+   * @return 车头不在下一节点的轨道段上（包括普通轨道）或量不出时为空；已过节点时为 0
+   */
+  private static OptionalLong alongTrack(RailState railState, RailGraph graph, NodeId nextNode) {
+    try {
+      Block rail = railState.railBlock();
+      if (rail == null
+          || !TrainCartsAutoBlockTrackProbe.isTcc(railState.railPiece())
+          || !isOnRailBlock(graph, nextNode, rail)) {
+        return OptionalLong.empty();
+      }
+      TrackWalkingPoint walk = new TrackWalkingPoint(railState.clone());
+      return OptionalLong.of(
+          StopAlignment.walkToNodeOnRail(walk, rail) ? Math.round(walk.movedTotal) : 0L);
+    } catch (RuntimeException | LinkageError ex) {
+      return OptionalLong.empty();
+    }
+  }
+
+  /** 节点坐标落在这个轨道方块上：TCC 节点记的就是轨道方块。 */
+  private static boolean isOnRailBlock(RailGraph graph, NodeId nodeId, Block rail) {
+    return getNodePosition(graph, nodeId)
+        .filter(
+            position ->
+                position.getBlockX() == rail.getX()
+                    && position.getBlockY() == rail.getY()
+                    && position.getBlockZ() == rail.getZ())
+        .isPresent();
   }
 
   /**

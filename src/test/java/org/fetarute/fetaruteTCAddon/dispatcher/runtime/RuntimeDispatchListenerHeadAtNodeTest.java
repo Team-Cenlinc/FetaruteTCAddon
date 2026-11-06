@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -10,18 +11,22 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.bergerkiller.bukkit.tc.SignActionHeader;
+import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.events.SignActionEvent;
 import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import com.bergerkiller.bukkit.tc.signactions.SignActionType;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.autoblock.AutoBlockSign;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 
 /** TCC 牌子的事件要等车头走到节点才推进调度。 */
 class RuntimeDispatchListenerHeadAtNodeTest {
@@ -99,6 +104,35 @@ class RuntimeDispatchListenerHeadAtNodeTest {
     listener.onSignAction(event);
 
     verify(dispatch, never()).whenHeadAtNode(any(), any());
-    verify(dispatch, times(1)).handleProgressTrigger(eq(event), any());
+    InOrder order = inOrder(dispatch);
+    order.verify(dispatch).flushNodeArrivals(event);
+    order.verify(dispatch).handleProgressTrigger(eq(event), any());
+  }
+
+  /** 道岔要赶在 TrainCarts 选路之前改好目的地，不能等；前面排着的节点先处理，不能落在后面。 */
+  @Test
+  void aSwitcherIsHandledRightAwayAfterWhatIsQueuedBeforeIt() {
+    TrackedSign sign = mock(TrackedSign.class);
+    SignActionHeader header = mock(SignActionHeader.class);
+    when(header.isTrain()).thenReturn(true);
+    when(sign.getHeader()).thenReturn(header);
+    when(sign.getLine(1)).thenReturn("switcher");
+    when(sign.getLine(2)).thenReturn("");
+    when(sign.getLine(3)).thenReturn("");
+    World world = mock(World.class);
+    when(world.getName()).thenReturn("world");
+    Block rail = mock(Block.class);
+    when(rail.getWorld()).thenReturn(world);
+    RailPiece piece = mock(RailPiece.class);
+    when(piece.block()).thenReturn(rail);
+    when(sign.getRail()).thenReturn(piece);
+    when(event.getTrackedSign()).thenReturn(sign);
+
+    listener.onSignAction(event);
+
+    verify(dispatch, never()).whenHeadAtNode(any(), any());
+    InOrder order = inOrder(dispatch);
+    order.verify(dispatch).flushNodeArrivals(event);
+    order.verify(dispatch).handleProgressTrigger(eq(event), any());
   }
 }

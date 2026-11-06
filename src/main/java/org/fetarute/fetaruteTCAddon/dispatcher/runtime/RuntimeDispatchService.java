@@ -257,7 +257,7 @@ public final class RuntimeDispatchService {
 
   private final DwellRegistry dwellRegistry;
 
-  private final NodeArrivalWait nodeArrivalWait;
+  private NodeArrivalWait nodeArrivalWait;
 
   private final ConfigManager configManager;
   private final StorageManager storageManager;
@@ -6264,7 +6264,23 @@ public final class RuntimeDispatchService {
    * @return true 表示已排上，调用方这次不要处理；false 表示不用等，调用方当场处理
    */
   public boolean whenHeadAtNode(SignActionEvent event, Runnable handler) {
-    return nodeArrivalWait.deferUntilArrived(event, handler);
+    return event.hasGroup()
+        && isFtaManagedTrain(event.getGroup().getProperties())
+        && nodeArrivalWait.deferUntilArrived(event, handler);
+  }
+
+  /**
+   * 把事件所属列车排着的牌子事件按顺序处理完。
+   *
+   * @param event 后面那个点的牌子事件
+   */
+  public void flushNodeArrivals(SignActionEvent event) {
+    nodeArrivalWait.flush(event);
+  }
+
+  /** 换掉等车头到节点的调度（测试用）。 */
+  void useNodeArrivalWait(NodeArrivalWait wait) {
+    this.nodeArrivalWait = Objects.requireNonNull(wait, "wait");
   }
 
   /**
@@ -7852,6 +7868,7 @@ public final class RuntimeDispatchService {
       return;
     }
     Object identity = unloadedTrain.physicalRuntimeIdentity();
+    nodeArrivalWait.flushTrain(identity);
     MaterializedSpawnRollbackQuarantine rollback =
         materializedSpawnRollbackQuarantines.get(identity);
     if (rollback == null) {

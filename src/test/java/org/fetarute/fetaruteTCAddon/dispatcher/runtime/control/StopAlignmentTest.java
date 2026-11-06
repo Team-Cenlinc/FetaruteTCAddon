@@ -16,18 +16,6 @@ import org.junit.jupiter.api.Test;
 class StopAlignmentTest {
 
   @Test
-  @DisplayName("走到节点才算：走过头或离开这段轨道都不算")
-  void walkingToTheNodeLooksAtWhereItEnded() {
-    org.bukkit.block.Block rail = mock(org.bukkit.block.Block.class);
-    org.bukkit.block.Block nextRail = mock(org.bukkit.block.Block.class);
-
-    assertTrue(StopAlignment.reachedNode(rail, rail, 0.0));
-    assertTrue(StopAlignment.reachedNode(rail, rail, StopAlignment.REACHED_NODE_BLOCKS));
-    assertFalse(StopAlignment.reachedNode(rail, rail, 50.0), "车头已过节点时越走越远");
-    assertFalse(StopAlignment.reachedNode(rail, nextRail, 0.0), "已离开这段轨道");
-  }
-
-  @Test
   @DisplayName("车头还没到车站：不算到站，放开了就开过去，等太久才放弃")
   void headShortOfTheSign() {
     assertEquals(StopAlignment.ShortOfSign.ARRIVED, StopAlignment.shortOfSign(0.0, 0, true), "到了");

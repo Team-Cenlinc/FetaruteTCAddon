@@ -252,9 +252,13 @@ public final class RuntimeDispatchListener implements Listener {
         && ignoredNode.test(event.getWorld().getUID(), definition.nodeId())) {
       return;
     }
-    // 自动闭塞点按真实里程越点，事件来时车头就在点上
-    if (definition.nodeType() != NodeType.AUTO_BLOCK
-        && dispatchService.whenHeadAtNode(event, () -> handleNodeSign(event, action, definition))) {
+    // 自动闭塞点按真实里程越点，事件来时车头就在点上；道岔要赶在 TrainCarts 选路之前改好目的地。
+    // 这两种当场处理，这列车前面排着的节点先处理，不能落在后面。
+    if (definition.nodeType() == NodeType.AUTO_BLOCK
+        || definition.nodeType() == NodeType.SWITCHER) {
+      dispatchService.flushNodeArrivals(event);
+    } else if (dispatchService.whenHeadAtNode(
+        event, () -> handleNodeSign(event, action, definition))) {
       return;
     }
     handleNodeSign(event, action, definition);

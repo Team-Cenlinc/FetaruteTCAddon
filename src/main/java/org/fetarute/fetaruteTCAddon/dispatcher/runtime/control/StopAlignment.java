@@ -44,8 +44,11 @@ public final class StopAlignment {
   /** 按车站牌子居中时认作已经对上的偏移（格）：越过更多就要往回开。 */
   public static final double CENTERED_BLOCKS = 0.01;
 
-  /** 牌子看的是车厢前端：触发时车厢中心可能还差这么几格才进这段轨道。 */
-  static final double SIGN_LOOKAHEAD_BLOCKS = 8.0;
+  /**
+   * 牌子事件在第一节车厢的前轮进入这段轨道时发，车厢中心可能还差这么多格（前轮到车厢中心的距离，车型配置里 wheelDistance 的一半，长车厢可以到二十多格）。
+   * 不能太大：车头已离开这段轨道时只往前找这么远，否则环线上会绕一整圈再“找到”它。
+   */
+  static final double SIGN_LOOKAHEAD_BLOCKS = 32.0;
 
   /** 走完后离节点不超过这个距离（格）才算走到了节点。 */
   static final double REACHED_NODE_BLOCKS = 1.0;
@@ -116,22 +119,49 @@ public final class StopAlignment {
    * @return 走到了节点；车头已过节点或已离开这段轨道时为 false
    */
   public static boolean walkToNodeOnRail(TrackWalkingPoint walk, Block rail) {
-    walk.moveFindRail(rail, SIGN_LOOKAHEAD_BLOCKS);
-    return reachedNode(
-        rail,
-        walk.state.railBlock(),
-        walk.state
-            .position()
-            .distance(walk.state.railType().getSpawnLocation(rail, walk.state.enterFace())));
+    return walkToNode(
+        new NodeWalk() {
+          @Override
+          public void findRail(Block target, double maxBlocks) {
+            walk.moveFindRail(target, maxBlocks);
+          }
+
+          @Override
+          public Block railBlock() {
+            return walk.state.railBlock();
+          }
+
+          @Override
+          public double distanceToNode(Block target) {
+            return walk.state
+                .position()
+                .distance(walk.state.railType().getSpawnLocation(target, walk.state.enterFace()));
+          }
+        },
+        rail);
   }
 
-  /**
-   * @param rail 节点所在的轨道方块
-   * @param endedOn 走完时所在的轨道方块
-   * @param distanceToNode 走完时离节点多远（格）
-   */
-  static boolean reachedNode(Block rail, Block endedOn, double distanceToNode) {
-    return rail.equals(endedOn) && distanceToNode <= REACHED_NODE_BLOCKS;
+  /** 沿轨道走的那几步：单独成接口，判定逻辑才测得了。 */
+  interface NodeWalk {
+    /** 走到这段轨道上的节点；路程超限或走过头时停在哪算哪。 */
+    void findRail(Block rail, double maxBlocks);
+
+    /**
+     * @return 现在所在的轨道方块
+     */
+    Block railBlock();
+
+    /**
+     * 只在已经走到这段轨道上时调用：别的轨道类型不认识这个方块。
+     *
+     * @return 现在离节点多远（格）
+     */
+    double distanceToNode(Block rail);
+  }
+
+  static boolean walkToNode(NodeWalk walk, Block rail) {
+    walk.findRail(rail, SIGN_LOOKAHEAD_BLOCKS);
+    return rail.equals(walk.railBlock()) && walk.distanceToNode(rail) <= REACHED_NODE_BLOCKS;
   }
 
   /**
