@@ -89,6 +89,9 @@ public final class NodeToNodeEdgeExplorer {
   private final AutoBlockSettings autoBlockSettings;
   private final AutoBlockTrackProbe autoBlockProbe;
 
+  /** 节点段里短于这个长度就只算节点所在的方块。 */
+  private static final double MIN_NODE_SEGMENT_BLOCKS = 1.0e-3;
+
   /** 哪些轨道的节点段跨着半条连接，长度要沿路径补回；只有 TCC 是这样。 */
   private Predicate<RailPiece> spansConnections = TrainCartsAutoBlockTrackProbe::isTcc;
 
@@ -395,7 +398,7 @@ public final class NodeToNodeEdgeExplorer {
 
     // 起点那段轨道只在第一步取一次；之后每步移动后取新的一段，上一步的终点就是这一步的起点，不必重复光栅化。
     if (!ws.startCaptured) {
-      Set<RailFootprintCell> startCells = captureCurrentPath(ws);
+      Set<RailFootprintCell> startCells = captureCurrentPath(ws, true);
       ws.startCaptured = true;
       ws.startSegment = lengthToNode(walker);
       ws.previousRailPos = currentTask.startAnchor;
@@ -423,8 +426,6 @@ public final class NodeToNodeEdgeExplorer {
               + walker.movedTotal);
       return true;
     }
-    Set<RailFootprintCell> capturedCells = captureCurrentPath(ws);
-
     Block currentBlock = walker.state.railBlock();
     if (currentBlock == null) {
       markFootprintEvidenceIncomplete("rail-block-missing:" + startNodeId.value());
@@ -434,6 +435,7 @@ public final class NodeToNodeEdgeExplorer {
     RailBlockPos currentPos =
         new RailBlockPos(currentBlock.getX(), currentBlock.getY(), currentBlock.getZ());
     NodeId targetNodeId = anchorIndex.get(currentPos);
+    Set<RailFootprintCell> capturedCells = captureCurrentPath(ws, targetNodeId != null);
     if (!currentPos.equals(ws.previousRailPos)) {
       ws.railBlockSteps++;
       ws.previousRailPos = currentPos;
@@ -548,7 +550,12 @@ public final class NodeToNodeEdgeExplorer {
     return movedTotal > maxDistance ? WalkerStep.UNTERMINATED : WalkerStep.CONTINUE;
   }
 
-  private Set<RailFootprintCell> captureCurrentPath(WalkerState walkerState) {
+  /**
+   * 记下 walker 当前这段轨道的足迹。
+   *
+   * @param nodeSegment 这段是区间两头的节点段：TCC 的节点段跨到节点另一侧，只算朝本区间这一半，否则相邻区间的足迹大段重合，被当成物理冲突
+   */
+  private Set<RailFootprintCell> captureCurrentPath(WalkerState walkerState, boolean nodeSegment) {
     TrackWalkingPoint walker = walkerState.walker;
     Block railBlock = walker.state.railBlock();
     RailPath path = walker.currentRailPath;
@@ -556,9 +563,11 @@ public final class NodeToNodeEdgeExplorer {
       walkerState.footprintCaptured = false;
       return Set.of();
     }
+    RailBlockPos rail = new RailBlockPos(railBlock.getX(), railBlock.getY(), railBlock.getZ());
     Set<RailFootprintCell> cells =
-        RailPathFootprintRasterizer.rasterize(
-            path, new RailBlockPos(railBlock.getX(), railBlock.getY(), railBlock.getZ()));
+        nodeSegment
+            ? cellsToNode(walker, path, rail)
+            : RailPathFootprintRasterizer.rasterize(path, rail);
     if (cells.isEmpty()) {
       walkerState.footprintCaptured = false;
       return Set.of();
@@ -592,27 +601,49 @@ public final class NodeToNodeEdgeExplorer {
    * 两个节点直连时量出来是零。普通轨道一段不足一格，不补。
    */
   private double lengthToNode(TrackWalkingPoint walker) {
+    return spanToNode(walker).map(NodeSegmentDistance.Span::length).orElse(0.0);
+  }
+
+  /** walker 现在的位置到节点这一段的里程范围；普通轨道为空。 */
+  private Optional<NodeSegmentDistance.Span> spanToNode(TrackWalkingPoint walker) {
     RailPiece piece = walker.state.railPiece();
     Block rail = walker.state.railBlock();
     RailPath path = walker.currentRailPath;
     if (rail == null || path == null || !spansConnections.test(piece)) {
-      return 0.0;
+      return Optional.empty();
     }
     Location position = walker.state.positionLocation();
     double x = position.getX() - rail.getX();
     double y = position.getY() - rail.getY();
     double z = position.getZ() - rail.getZ();
     Optional<Vector> node = nodePosition(piece);
-    return node.isPresent()
-        ? NodeSegmentDistance.between(
-            path,
-            x,
-            y,
-            z,
-            node.get().getX() - rail.getX(),
-            node.get().getY() - rail.getY(),
-            node.get().getZ() - rail.getZ())
-        : NodeSegmentDistance.toRailBlockCenter(path, x, y, z);
+    return Optional.of(
+        node.isPresent()
+            ? NodeSegmentDistance.span(
+                path,
+                x,
+                y,
+                z,
+                node.get().getX() - rail.getX(),
+                node.get().getY() - rail.getY(),
+                node.get().getZ() - rail.getZ())
+            : NodeSegmentDistance.spanToRailBlockCenter(path, x, y, z));
+  }
+
+  /** 节点段只算 walker 到节点这一段，节点所在的方块总算在内；普通轨道整段算。 */
+  private Set<RailFootprintCell> cellsToNode(
+      TrackWalkingPoint walker, RailPath path, RailBlockPos rail) {
+    Optional<NodeSegmentDistance.Span> span = spanToNode(walker);
+    if (span.isEmpty()) {
+      return RailPathFootprintRasterizer.rasterize(path, rail);
+    }
+    Set<RailFootprintCell> cells = new TreeSet<>();
+    cells.add(new RailFootprintCell(rail.x(), rail.y(), rail.z()));
+    if (span.get().length() > MIN_NODE_SEGMENT_BLOCKS) {
+      RailPathFootprintRasterizer.rasterize(path, rail, span.get().from(), span.get().to())
+          .ifPresent(cells::addAll);
+    }
+    return cells;
   }
 
   /** 节点的世界坐标；读不到（改过轨道方块时才有差别）就退回方块中心。 */

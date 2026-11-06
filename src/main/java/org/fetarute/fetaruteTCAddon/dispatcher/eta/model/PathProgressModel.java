@@ -51,6 +51,18 @@ public final class PathProgressModel {
     public int remainingEdgeCount() {
       return remainingEdges.size();
     }
+
+    /** 到目标还剩多少格：第一条区间扣掉已经走过的部分。 */
+    public double remainingBlocks() {
+      double total = 0.0;
+      for (int index = 0; index < remainingEdges.size(); index++) {
+        total +=
+            index == 0 && firstEdgeRemainingBlocks.isPresent()
+                ? firstEdgeRemainingBlocks.getAsDouble()
+                : remainingEdges.get(index).lengthBlocks();
+      }
+      return total;
+    }
   }
 
   /** 计算到目标节点的剩余路径（从 currentIndex->currentIndex+1 开始）。 */

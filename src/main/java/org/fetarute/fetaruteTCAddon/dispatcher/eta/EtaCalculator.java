@@ -290,7 +290,7 @@ final class EtaCalculator {
     int edgesForArriving =
         throatEdgesOpt.map(te -> Math.min(te, remainingEdgeCount)).orElse(remainingEdgeCount);
     ArrivingClassifier.Arriving arriving =
-        arrivingClassifier.classify(edgesForArriving, hold.blocked());
+        arrivingClassifier.classify(edgesForArriving, progress.remainingBlocks(), hold.blocked());
     if (!isApproachTarget(routed.node()) && arriving.arriving()) {
       arriving = new ArrivingClassifier.Arriving(false, EtaConfidence.LOW);
     }
@@ -1765,6 +1765,7 @@ final class EtaCalculator {
     // 区间生成的叫车票：车在生成点出现，从那里起算，不从交路首站起算。
     int startIndex = ticketStartIndex(ticket, targetSel.index());
     int remainingEdgeCount = 0;
+    double remainingBlocks = 0.0;
     int travelSec = 0;
     int dwellSec = 0;
 
@@ -1802,6 +1803,7 @@ final class EtaCalculator {
       }
       travelSec = routedOpt.get().travelSec();
       remainingEdgeCount = routedOpt.get().progress().remainingEdgeCount();
+      remainingBlocks = routedOpt.get().progress().remainingBlocks();
       targetNode = routedOpt.get().node();
       dwellSec =
           plan.stopSecondsBetween(
@@ -1844,7 +1846,8 @@ final class EtaCalculator {
             throatEdgesOpt.map(te -> Math.min(te, baseEdgeCount)).orElse(baseEdgeCount);
       }
     }
-    ArrivingClassifier.Arriving arriving = arrivingClassifier.classify(edgesForArriving, false);
+    ArrivingClassifier.Arriving arriving =
+        arrivingClassifier.classify(edgesForArriving, remainingBlocks, false);
     if (waitSec > 0 || !isApproachTarget(targetNode)) {
       arriving = new ArrivingClassifier.Arriving(false, EtaConfidence.LOW);
     }

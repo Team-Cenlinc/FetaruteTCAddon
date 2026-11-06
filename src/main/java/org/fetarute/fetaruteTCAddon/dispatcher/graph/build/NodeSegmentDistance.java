@@ -18,6 +18,11 @@ final class NodeSegmentDistance {
     return between(path, x, y, z, CENTER, CENTER, CENTER);
   }
 
+  /** 同 {@link #toRailBlockCenter}，返回里程范围。 */
+  static Span spanToRailBlockCenter(RailPath path, double x, double y, double z) {
+    return span(path, x, y, z, CENTER, CENTER, CENTER);
+  }
+
   /**
    * @param path 轨道段路径，所有坐标都相对轨道方块原点
    * @param x 位置坐标，{@code y}、{@code z} 同
@@ -26,8 +31,23 @@ final class NodeSegmentDistance {
    */
   static double between(
       RailPath path, double x, double y, double z, double nodeX, double nodeY, double nodeZ) {
+    return span(path, x, y, z, nodeX, nodeY, nodeZ).length();
+  }
+
+  /** 两点之间的路段在路径上的里程范围，从路径起点量起。 */
+  static Span span(
+      RailPath path, double x, double y, double z, double nodeX, double nodeY, double nodeZ) {
     RailPath.Segment[] segments = path.getSegments();
-    return Math.abs(mileage(segments, x, y, z) - mileage(segments, nodeX, nodeY, nodeZ));
+    double position = mileage(segments, x, y, z);
+    double node = mileage(segments, nodeX, nodeY, nodeZ);
+    return new Span(Math.min(position, node), Math.max(position, node));
+  }
+
+  /** 路径上的一段里程。 */
+  record Span(double from, double to) {
+    double length() {
+      return to - from;
+    }
   }
 
   /** 路径上离给定位置最近的点，从路径起点量起的里程。 */

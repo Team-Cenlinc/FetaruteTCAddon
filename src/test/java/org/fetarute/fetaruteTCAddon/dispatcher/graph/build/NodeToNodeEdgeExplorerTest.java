@@ -22,6 +22,7 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.ExploredRailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.NodeToNodeEdgeExplorer.WalkerStep;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -208,8 +209,36 @@ final class NodeToNodeEdgeExplorerTest {
         14, measureDirectConnection(ignored -> Optional.of(new Vector(10.0, 0.0625, 0.5))));
   }
 
+  /** 节点段跨到节点另一侧的部分不算进本区间，否则相邻区间的足迹大段重合，被当成物理冲突。 */
+  @Test
+  void aTccFootprintStopsAtTheNodes() throws Exception {
+    Set<RailFootprintCell> cells =
+        exploreDirectConnection(
+                ignored -> Optional.empty(),
+                RailPath.create(new Vector(-30.0, 0.0625, 0.5), new Vector(24.0, 0.0625, 0.5)),
+                RailPath.create(new Vector(-23.0, 0.0625, 0.5), new Vector(30.0, 0.0625, 0.5)))
+            .footprint()
+            .cells();
+
+    assertTrue(cells.contains(new RailFootprintCell(0, 0, 0)), () -> cells.toString());
+    assertTrue(cells.contains(new RailFootprintCell(47, 0, 0)), () -> cells.toString());
+    assertEquals(48, cells.size(), () -> cells.toString());
+  }
+
   private static int measureDirectConnection(
       java.util.function.Function<RailPiece, Optional<Vector>> positions) throws Exception {
+    return exploreDirectConnection(
+            positions,
+            RailPath.create(new Vector(0.5, 0.0625, 0.5), new Vector(24.0, 0.0625, 0.5)),
+            RailPath.create(new Vector(-23.0, 0.0625, 0.5), new Vector(0.5, 0.0625, 0.5)))
+        .lengthBlocks();
+  }
+
+  private static ExploredRailEdge exploreDirectConnection(
+      java.util.function.Function<RailPiece, Optional<Vector>> positions,
+      RailPath startPath,
+      RailPath targetPath)
+      throws Exception {
     World world = mock(World.class);
     Block start = mock(Block.class);
     Block target = mock(Block.class);
@@ -227,10 +256,6 @@ final class NodeToNodeEdgeExplorerTest {
       when(each.railPiece()).thenReturn(piece);
       when(each.positionLocation()).thenReturn(new Location(world, 24.0, 0.0625, 0.5));
     }
-    RailPath startPath =
-        RailPath.create(new Vector(0.5, 0.0625, 0.5), new Vector(24.0, 0.0625, 0.5));
-    RailPath targetPath =
-        RailPath.create(new Vector(-23.0, 0.0625, 0.5), new Vector(0.5, 0.0625, 0.5));
     NodeToNodeEdgeExplorer explorer =
         new NodeToNodeEdgeExplorer(
             world,
@@ -267,7 +292,7 @@ final class NodeToNodeEdgeExplorerTest {
       explorer.step(Long.MAX_VALUE, 10);
     }
 
-    return explorer.getExploredEdges().get(EdgeId.undirected(START, OTHER)).lengthBlocks();
+    return explorer.getExploredEdges().get(EdgeId.undirected(START, OTHER));
   }
 
   /** 步数只在几何距离不足一格时兜底：原版斜线轨道每块只有约 0.707 格，按步数取大值会把斜线区间放大约 41%。 */

@@ -34,6 +34,7 @@ import org.fetarute.fetaruteTCAddon.company.model.Station;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.coupler.CoupleService;
 import org.fetarute.fetaruteTCAddon.coupler.LinkedStops;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
@@ -108,6 +109,9 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
 
   /** 按车站牌子居中时，从第一节车厢中心沿轨道往前找牌子所在轨道的最远距离（格）：压上站牌时它就在车头附近，找不到说明车头已经过了它。 */
   private static final double CENTER_SEARCH_BLOCKS = 32.0;
+
+  /** TCC 牌子在进入节点段时就触发，离节点可能有半条连接那么远。 */
+  private static final double TCC_CENTER_SEARCH_BLOCKS = 1024.0;
 
   /** 驾驶员停妥后迟迟不开门，过这么久由站台代为开关门。 */
   private static final long DRIVER_DOOR_TIMEOUT_TICKS = 600L;
@@ -802,7 +806,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         new com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint(
             head.getRailTracker().getState().clone());
     org.bukkit.Location center = info.getCenterLocation();
-    if (walk.moveFindRail(info.getRails(), CENTER_SEARCH_BLOCKS)) {
+    if (walk.moveFindRail(info.getRails(), centerSearchBlocks(info))) {
       // 走到的是牌子所在轨道按进入方向的中心，停短判定看的是按牌子朝向的中心（TCC 等轨道两者可差半格）：按直线补上
       headToSign =
           center == null
@@ -827,6 +831,14 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     }
     return launchHeadBy(
         group, headToSign + StopAlignment.bodyLengthBlocks(group) / 2.0 + extraBlocks);
+  }
+
+  /** 沿轨道找车站牌子所在轨道的最远距离；找不到时退回 TrainCarts 居中，长连接上会停短。 */
+  private static double centerSearchBlocks(SignActionEvent info) {
+    return TrainCartsAutoBlockTrackProbe.isTcc(
+            com.bergerkiller.bukkit.tc.controller.components.RailPiece.create(info.getRails()))
+        ? TCC_CENTER_SEARCH_BLOCKS
+        : CENTER_SEARCH_BLOCKS;
   }
 
   /** 自动运行停车的随机误差（格，见 {@code autostation.stop-scatter-blocks}）。联挂相关的停车与停短后的修正不加：挂车要对得上，修正要照准。 */
