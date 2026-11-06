@@ -252,6 +252,16 @@ public final class RuntimeDispatchListener implements Listener {
         && ignoredNode.test(event.getWorld().getUID(), definition.nodeId())) {
       return;
     }
+    // 自动闭塞点按真实里程越点，事件来时车头就在点上
+    if (definition.nodeType() != NodeType.AUTO_BLOCK
+        && dispatchService.whenHeadAtNode(event, () -> handleNodeSign(event, action, definition))) {
+      return;
+    }
+    handleNodeSign(event, action, definition);
+  }
+
+  private void handleNodeSign(
+      SignActionEvent event, SignActionType action, SignNodeDefinition definition) {
     // 车头先于编组进入牌子时，已声明的普通经过点必须立即推进；STOP/TERM 与未声明中间点仍等待原有边界。
     // 自动闭塞点只有车头越过时的这一次事件，走同一条路径：不在交路里，只记作最后经过的图节点。
     if (action == SignActionType.MEMBER_ENTER

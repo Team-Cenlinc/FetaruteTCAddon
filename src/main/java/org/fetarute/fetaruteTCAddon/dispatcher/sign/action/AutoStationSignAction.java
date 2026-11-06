@@ -335,6 +335,24 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     if (memberEnter && !shouldHandleMemberEnter(info)) {
       return;
     }
+    // TCC 牌子提前半条连接触发：等车头走到节点，与普通牌子一样从压牌开始进站
+    if (plugin
+        .getRuntimeDispatchService()
+        .map(dispatch -> dispatch.whenHeadAtNode(info, () -> handleStation(info)))
+        .orElse(false)) {
+      return;
+    }
+    handleStation(info);
+  }
+
+  private void handleStation(SignActionEvent info) {
+    if (!info.hasGroup()) {
+      return;
+    }
+    if (couplingInProgress()) {
+      debug("AutoStation 跳过: 拆挂进行中 (train=" + safeTrainName(info) + ") @ " + locationText(info));
+      return;
+    }
     if (plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()) {
       debug("AutoStation 跳过: 存储未就绪 @ " + locationText(info));
       return;
@@ -803,7 +821,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         new com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint(
             head.getRailTracker().getState().clone());
     org.bukkit.Location center = info.getCenterLocation();
-    // TCC 牌子提前触发，车头离节点可能有半条连接
+    // 车头停在进站途中才走到这里（见 NodeArrivalWait），离节点可能还有半条连接
     boolean found =
         TrainCartsAutoBlockTrackProbe.isTcc(info.getRailPiece())
             ? StopAlignment.walkToNodeOnRail(walk, info.getRails())
@@ -835,7 +853,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         group, headToSign + StopAlignment.bodyLengthBlocks(group) / 2.0 + extraBlocks);
   }
 
-  /** 车头沿轨道到车站节点还有多远：TCC 牌子提前触发才可能大于 0，普通牌子车头就压在牌子上。 */
+  /** 车头沿轨道到车站节点还有多远：只有 TCC 牌子等不到车头到节点、就地处理时才大于 0。 */
   private static double headToStationNode(SignActionEvent info, MinecartGroup group) {
     try {
       return TrainCartsAutoBlockTrackProbe.isTcc(info.getRailPiece())
@@ -880,9 +898,6 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     MinecartGroup group = info.getGroup();
     if (index == null || center == null || group == null || group.isEmpty()) {
       return Optional.empty();
-    }
-    if (TrainCartsAutoBlockTrackProbe.isTcc(info.getRailPiece())) {
-      index.preloadForEarlyTrigger(info.getRails());
     }
     // 车头压在车站牌子上：取车头此刻在轨道上的行进方向，比车尾指向车头的连线准（列车后半截可能还在弯道上）。
     return index.select(
@@ -1277,7 +1292,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
       private boolean noDoors = false;
 
       /**
-       * 车头还没到车站时不算到站：TCC 牌子提前半条连接触发，进站途中被信号压停或开得慢，这时开门车还在区间里。
+       * 车头还没到车站时不算到站：TCC 牌子等不到车头到节点（车在进站途中被压停）时也会处理，这时开门车还在区间里。
        *
        * @return 这一拍继续等
        */

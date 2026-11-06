@@ -74,28 +74,6 @@ class EtaRuntimeSamplerOdometerTest {
     assertEquals(10.0 + 9.0 * 0.5, next.getAsDouble(), 1e-9);
   }
 
-  /** TCC 牌子提前触发：换到新节点时车头还没到节点，里程从负数起算。 */
-  @Test
-  void aNewNodeStartsFromHowFarTheHeadIsShortOfIt() {
-    OptionalDouble early =
-        EtaRuntimeSampler.accumulateTraveled(
-            previous(A, 8.0, 10.0),
-            Optional.of(B),
-            OptionalDouble.of(8.0),
-            T0.plusSeconds(1),
-            () -> -141.0);
-    assertEquals(-141.0, early.getAsDouble(), 1e-9);
-
-    OptionalDouble running =
-        EtaRuntimeSampler.accumulateTraveled(
-            previous(B, 8.0, -141.0),
-            Optional.of(B),
-            OptionalDouble.of(8.0),
-            T0.plusSeconds(1),
-            () -> -999.0);
-    assertEquals(-133.0, running.getAsDouble(), 1e-9, "同一节点上接着累计，不重新起算");
-  }
-
   /** 车头领先：停站时量半个车长，出站后沿用，过了下一个节点归零。 */
   @Test
   void theHeadLeadIsMeasuredAtTheStopAndDroppedAtTheNextNode() {

@@ -313,12 +313,6 @@ class EtaHoldAwarenessTest {
     assertEquals(1, overshoot.remainingEdgeCount());
     assertEquals(1.0, overshoot.firstEdgeRemainingBlocks().getAsDouble(), 1e-9);
 
-    // 车头还没到上一节点（TCC 牌子提前触发）：比整条边还多走这么多。
-    PathProgressModel.PathProgress headShort =
-        EtaService.trimTraveled(progress, a, OptionalDouble.of(-141.0));
-    assertEquals(List.of(a, b, c), headShort.remainingNodes());
-    assertEquals(191.0, headShort.firstEdgeRemainingBlocks().getAsDouble(), 1e-9);
-
     // 剩余路径不是从上一经过节点起算时不能扣：两个量起点不同。
     PathProgressModel.PathProgress mismatch =
         EtaService.trimTraveled(progress, c, OptionalDouble.of(70.0));

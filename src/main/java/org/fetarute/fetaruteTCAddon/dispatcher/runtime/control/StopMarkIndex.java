@@ -16,10 +16,8 @@ import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
-import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -55,9 +53,6 @@ public final class StopMarkIndex {
   /** 沿途还有区块没加载时，结果只用这么久（毫秒）：区块加载后很快就能找全。 */
   static final long INCOMPLETE_CACHE_MILLIS = 5_000L;
 
-  /** 牌子提前触发时，一次扫描最多同步加载几个区块。 */
-  static final int EARLY_TRIGGER_CHUNK_LOADS = 8;
-
   /** 每 tick 后台扫描最多用这么久（纳秒）。 */
   static final long TICK_BUDGET_NANOS = 1_000_000L;
 
@@ -86,7 +81,6 @@ public final class StopMarkIndex {
   }
 
   private final Function<Block, StopMarks.ScanJob> jobs;
-  private final Function<Block, StopMarks.ScanJob> loadingJobs;
   private final LongSupplier millis;
   private final LongSupplier nanos;
 
@@ -101,24 +95,11 @@ public final class StopMarkIndex {
   private Supplier<? extends Collection<Block>> warmSource = List::of;
 
   public StopMarkIndex() {
-    this(
-        StopMarkIndex::jobFor,
-        StopMarkIndex::loadingJobFor,
-        System::currentTimeMillis,
-        System::nanoTime);
+    this(StopMarkIndex::jobFor, System::currentTimeMillis, System::nanoTime);
   }
 
   StopMarkIndex(Function<Block, StopMarks.ScanJob> jobs, LongSupplier millis, LongSupplier nanos) {
-    this(jobs, jobs, millis, nanos);
-  }
-
-  StopMarkIndex(
-      Function<Block, StopMarks.ScanJob> jobs,
-      Function<Block, StopMarks.ScanJob> loadingJobs,
-      LongSupplier millis,
-      LongSupplier nanos) {
     this.jobs = Objects.requireNonNull(jobs, "jobs");
-    this.loadingJobs = Objects.requireNonNull(loadingJobs, "loadingJobs");
     this.millis = Objects.requireNonNull(millis, "millis");
     this.nanos = Objects.requireNonNull(nanos, "nanos");
   }
@@ -161,28 +142,6 @@ public final class StopMarkIndex {
             : new Pending(key, jobs.apply(stationRail), generation.get());
     stepSafely(current, Integer.MAX_VALUE);
     return finish(current, now).marks();
-  }
-
-  /**
-   * 牌子提前触发的车站（TCC）：车头离站台还远，站台区块可能没加载，这时扫不到标志，列车就会改按牌子居中。 这次扫描允许加载少量区块，结果进缓存；{@link #around}
-   * 接着读到它。已有完整结果时什么也不做。
-   *
-   * @param stationRail 车站牌子所在的轨道
-   */
-  public void preloadForEarlyTrigger(Block stationRail) {
-    if (stationRail == null) {
-      return;
-    }
-    Key key = keyOf(stationRail);
-    Entry entry = cache.get(key);
-    if (entry != null && entry.scan().complete()) {
-      return;
-    }
-    known.put(key, stationRail);
-    pending.remove(key);
-    Pending loading = new Pending(key, loadingJobs.apply(stationRail), generation.get());
-    stepSafely(loading, Integer.MAX_VALUE);
-    finish(loading, millis.getAsLong());
   }
 
   /**
@@ -387,44 +346,6 @@ public final class StopMarkIndex {
         StopMarks.SEARCH_BLOCKS,
         pos -> inspect(world, pos),
         pos -> world.isChunkLoaded(pos.x() >> 4, pos.z() >> 4));
-  }
-
-  /** 同 {@link #jobFor}，但沿途没加载的区块当场加载，最多 {@value #EARLY_TRIGGER_CHUNK_LOADS} 个。 */
-  private static StopMarks.ScanJob loadingJobFor(Block stationRail) {
-    World world = stationRail.getWorld();
-    world.getChunkAt(stationRail.getX() >> 4, stationRail.getZ() >> 4);
-    return new StopMarks.ScanJob(
-        new TrainCartsRailBlockAccess(world),
-        new RailBlockPos(stationRail.getX(), stationRail.getY(), stationRail.getZ()),
-        StopMarks.SEARCH_BLOCKS,
-        pos -> inspect(world, pos),
-        loadingWithin(
-            EARLY_TRIGGER_CHUNK_LOADS,
-            pos -> world.isChunkLoaded(pos.x() >> 4, pos.z() >> 4),
-            pos -> world.getChunkAt(pos.x() >> 4, pos.z() >> 4)));
-  }
-
-  /**
-   * 判断位置已加载；没加载时还有额度就加载它。
-   *
-   * @param budget 最多加载多少次
-   * @param loaded 位置所在区块已加载
-   * @param load 加载位置所在区块
-   */
-  static Predicate<RailBlockPos> loadingWithin(
-      int budget, Predicate<RailBlockPos> loaded, Consumer<RailBlockPos> load) {
-    int[] left = {budget};
-    return pos -> {
-      if (loaded.test(pos)) {
-        return true;
-      }
-      if (left[0] <= 0) {
-        return false;
-      }
-      left[0]--;
-      load.accept(pos);
-      return true;
-    };
   }
 
   /** 一段轨道上的牌子：节点牌子按牌子文字认（TCCoasters 的虚拟牌子没有实体方块，不能靠查节点注册表），停车位置标解析出适用节数。 */

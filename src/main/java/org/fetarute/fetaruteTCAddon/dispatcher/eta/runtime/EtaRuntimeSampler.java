@@ -2,7 +2,6 @@ package org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime;
 
 import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
-import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -11,15 +10,12 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.Set;
-import java.util.function.DoubleSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import org.bukkit.block.Block;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistKey;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLineChanges;
@@ -29,9 +25,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
-import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopAlignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
-import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignRailLookup;
 
 /**
  * ETA 运行时采样器：从 TrainCarts 实体与运行时缓存提取轻量快照。
@@ -153,13 +147,7 @@ public final class EtaRuntimeSampler {
 
     Instant sampledAt = now != null ? now : Instant.now();
     TrainRuntimeSnapshot previous = snapshotStore.getSnapshot(trainName).orElse(null);
-    OptionalDouble traveled =
-        accumulateTraveled(
-            previous,
-            lastPassedNodeId,
-            speedBps,
-            sampledAt,
-            () -> -headShortOfPassedNode(group, lastPassedNodeId));
+    OptionalDouble traveled = accumulateTraveled(previous, lastPassedNodeId, speedBps, sampledAt);
     TrainRuntimeSnapshot.HoldTimeline timeline =
         advanceTimeline(
             previous,
@@ -223,27 +211,6 @@ public final class EtaRuntimeSampler {
     return dwellRemainingSec != null && dwellRemainingSec.isPresent() && carried.isEmpty()
         ? halfBody.get()
         : carried;
-  }
-
-  /**
-   * 车头离刚记下的节点还有多远：TCC 牌子在进入节点段时就触发，车头可能还差半条连接，其余情况为 0。
-   *
-   * @param group 列车
-   * @param passed 刚记下的节点
-   */
-  private static double headShortOfPassedNode(MinecartGroup group, Optional<NodeId> passed) {
-    try {
-      if (passed == null || passed.isEmpty() || group.isEmpty()) {
-        return 0.0;
-      }
-      Block rail = group.head().getRailTracker().getState().railBlock();
-      return TrainCartsAutoBlockTrackProbe.isTcc(RailPiece.create(rail))
-              && NodeSignRailLookup.findVirtualSign(rail, passed.get()).isPresent()
-          ? StopAlignment.headToNodeOnRail(group, rail).orElse(0.0)
-          : 0.0;
-    } catch (RuntimeException | LinkageError ex) {
-      return 0.0;
-    }
   }
 
   /**
@@ -382,18 +349,6 @@ public final class EtaRuntimeSampler {
       Optional<NodeId> lastPassedNodeId,
       OptionalDouble speedBps,
       Instant now) {
-    return accumulateTraveled(previous, lastPassedNodeId, speedBps, now, () -> 0.0);
-  }
-
-  /**
-   * @param start 换到新节点时的起始里程；车头还没到节点时为负
-   */
-  static OptionalDouble accumulateTraveled(
-      TrainRuntimeSnapshot previous,
-      Optional<NodeId> lastPassedNodeId,
-      OptionalDouble speedBps,
-      Instant now,
-      DoubleSupplier start) {
     if (lastPassedNodeId == null || lastPassedNodeId.isEmpty()) {
       return OptionalDouble.empty();
     }
@@ -401,7 +356,7 @@ public final class EtaRuntimeSampler {
         || previous.lastPassedNodeId().isEmpty()
         || !previous.lastPassedNodeId().get().equals(lastPassedNodeId.get())
         || previous.traveledSinceLastPassedBlocks().isEmpty()) {
-      return OptionalDouble.of(start.getAsDouble());
+      return OptionalDouble.of(0.0);
     }
     double base = previous.traveledSinceLastPassedBlocks().getAsDouble();
     long gapMillis =

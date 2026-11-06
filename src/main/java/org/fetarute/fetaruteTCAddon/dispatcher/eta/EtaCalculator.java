@@ -492,8 +492,7 @@ final class EtaCalculator {
     }
     List<NodeId> nodes = progress.remainingNodes();
     List<RailEdge> edges = progress.remainingEdges();
-    // 负数表示车头还没到这个节点（TCC 牌子提前触发）：比整条边还多走这么多
-    double left = traveled.getAsDouble();
+    double left = Math.max(0.0, traveled.getAsDouble());
     int drop = 0;
     while (drop < edges.size() - 1 && left >= edges.get(drop).lengthBlocks()) {
       left -= edges.get(drop).lengthBlocks();
