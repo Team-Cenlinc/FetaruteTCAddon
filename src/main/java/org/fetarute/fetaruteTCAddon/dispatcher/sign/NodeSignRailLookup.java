@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.sign;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.rails.RailLookup;
 import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
+import java.util.Optional;
 import org.bukkit.block.Block;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 
@@ -23,6 +24,36 @@ public final class NodeSignRailLookup {
   /** 这个轨道方块上挂着这个节点的虚拟牌子。 */
   public static boolean virtualSignOnRail(Block rail, NodeId nodeId) {
     return find(rail, nodeId, true);
+  }
+
+  /**
+   * 这个轨道方块上这个节点的虚拟牌子，用来读牌子内容。
+   *
+   * @return 查不到或查询出错时为空：调用方要的是内容，这里不能按“还在”算
+   */
+  public static Optional<TrackedSign> findVirtualSign(Block rail, NodeId nodeId) {
+    try {
+      RailPiece piece = RailPiece.create(rail);
+      if (piece == null || piece.isNone()) {
+        return Optional.empty();
+      }
+      TrackedSign[] signs = RailLookup.discoverSignsAtRailPiece(piece);
+      if (signs == null) {
+        return Optional.empty();
+      }
+      for (TrackedSign sign : signs) {
+        if (sign != null
+            && !sign.isRealSign()
+            && GraphSignParsers.parse(sign)
+                .filter(definition -> definition.nodeId().equals(nodeId))
+                .isPresent()) {
+          return Optional.of(sign);
+        }
+      }
+      return Optional.empty();
+    } catch (RuntimeException | LinkageError ex) {
+      return Optional.empty();
+    }
   }
 
   private static boolean find(Block rail, NodeId nodeId, boolean virtualOnly) {

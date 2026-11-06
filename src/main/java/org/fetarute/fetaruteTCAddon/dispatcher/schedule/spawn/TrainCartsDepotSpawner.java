@@ -23,7 +23,6 @@ import java.util.function.Consumer;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
-import org.bukkit.block.Sign;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
@@ -156,8 +155,8 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
     }
     loadNearbyChunks(world, depotInfo.x(), depotInfo.z(), 4, plugin, DEPOT_CHUNK_TICKET_TICKS);
     Block signBlock = world.getBlockAt(depotInfo.x(), depotInfo.y(), depotInfo.z());
-    if (!(signBlock.getState() instanceof Sign sign)) {
-      debugLogger.accept("自动发车失败: depot 方块不是牌子 @ " + depotInfo.locationText());
+    if (!DepotSpawnPattern.signPresent(signBlock, depotId)) {
+      debugLogger.accept("自动发车失败: 车库牌子不存在 @ " + depotInfo.locationText());
       return Optional.empty();
     }
 
@@ -171,7 +170,7 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
         choice
             .pattern()
             .or(() -> DepotSpawnPattern.fromRoute(route))
-            .or(() -> DepotSpawnPattern.fromSign(sign));
+            .or(() -> DepotSpawnPattern.at(signBlock, depotId));
     if (patternOpt.isEmpty()) {
       debugLogger.accept(
           "自动发车失败: 缺少 spawn pattern route=" + route.code() + " depot=" + depotId.value());
@@ -432,9 +431,7 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
         return Optional.empty();
       }
       Block block = world.getBlockAt(depot.get().x(), depot.get().y(), depot.get().z());
-      return block.getState() instanceof Sign sign
-          ? DepotSpawnPattern.fromSign(sign)
-          : Optional.empty();
+      return DepotSpawnPattern.at(block, depot.get().nodeId());
     } catch (RuntimeException ex) {
       return Optional.empty();
     }

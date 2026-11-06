@@ -8538,6 +8538,33 @@ public final class FtaGraphCommand {
       }
     }
 
+    // TCC 节点牌子没有牌子方块，上面扫不到，按注册表里的轨道坐标找。
+    SignNodeRegistry registry = plugin.getSignNodeRegistry();
+    if (best == null && registry != null) {
+      for (SignNodeRegistry.SignNodeInfo info : registry.snapshotInfos().values()) {
+        int dx = Math.abs(info.x() - baseX);
+        int dy = Math.abs(info.y() - baseY);
+        int dz = Math.abs(info.z() - baseZ);
+        if (!worldId.equals(info.worldId()) || dx > radius || dy > 2 || dz > radius) {
+          continue;
+        }
+        if (dx + dy + dz < bestDist) {
+          bestDist = dx + dy + dz;
+          best =
+              new RailNodeRecord(
+                  worldId,
+                  info.definition().nodeId(),
+                  info.definition().nodeType(),
+                  info.x(),
+                  info.y(),
+                  info.z(),
+                  info.definition().trainCartsDestination(),
+                  info.definition().waypointMetadata(),
+                  info.definition().doorDirection());
+        }
+      }
+    }
+
     return Optional.ofNullable(best);
   }
 

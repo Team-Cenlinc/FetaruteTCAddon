@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
@@ -10,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.bergerkiller.bukkit.tc.SignActionHeader;
+import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
@@ -26,6 +28,7 @@ import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignRailLookup;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.junit.jupiter.api.Test;
@@ -62,6 +65,41 @@ class DepotSpawnPatternTest {
 
     try (MockedStatic<SignActionHeader> headers = trainHeader()) {
       assertEquals(Optional.of("dmu3"), DepotSpawnPattern.fromSign(sign));
+    }
+  }
+
+  /** TCC 车库牌子没有牌子方块：注册位置是轨道方块，第 4 行从虚拟牌子读。 */
+  @Test
+  void aVirtualDepotSignIsReadFromTheRail() {
+    Block rail = mock(Block.class);
+    TrackedSign tracked = mock(TrackedSign.class);
+    when(tracked.getLine(0)).thenReturn("[train]");
+    when(tracked.getLine(1)).thenReturn("depot");
+    when(tracked.getLine(3)).thenReturn(" SUR120_test ");
+
+    try (MockedStatic<SignActionHeader> headers = trainHeader();
+        MockedStatic<NodeSignRailLookup> lookup = mockStatic(NodeSignRailLookup.class)) {
+      lookup
+          .when(() -> NodeSignRailLookup.findVirtualSign(rail, DEPOT))
+          .thenReturn(Optional.of(tracked));
+
+      assertTrue(DepotSpawnPattern.signPresent(rail, DEPOT));
+      assertEquals(Optional.of("SUR120_test"), DepotSpawnPattern.at(rail, DEPOT));
+    }
+  }
+
+  /** 位置上既没有牌子方块也没有虚拟牌子：算没有，不能当作有牌子去出车。 */
+  @Test
+  void noSignOfEitherKindIsMissing() {
+    Block rail = mock(Block.class);
+
+    try (MockedStatic<NodeSignRailLookup> lookup = mockStatic(NodeSignRailLookup.class)) {
+      lookup
+          .when(() -> NodeSignRailLookup.findVirtualSign(rail, DEPOT))
+          .thenReturn(Optional.empty());
+
+      assertFalse(DepotSpawnPattern.signPresent(rail, DEPOT));
+      assertTrue(DepotSpawnPattern.at(rail, DEPOT).isEmpty());
     }
   }
 

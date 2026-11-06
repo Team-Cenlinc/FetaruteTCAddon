@@ -23,7 +23,6 @@ import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
-import org.bukkit.block.Sign;
 import org.bukkit.command.CommandSender;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
@@ -251,7 +250,7 @@ public final class FtaDepotCommand {
                   int z = depotInfo.z();
                   loadNearbyChunks(world, x, z, 4, plugin, DEPOT_CHUNK_TICKET_TICKS);
                   Block signBlock = world.getBlockAt(x, y, z);
-                  if (!(signBlock.getState() instanceof Sign sign)) {
+                  if (!DepotSpawnPattern.signPresent(signBlock, depotId)) {
                     sender.sendMessage(
                         locale.component(
                             "command.depot.spawn.sign-missing", Map.of("node", depotId.value())));
@@ -285,7 +284,7 @@ public final class FtaDepotCommand {
                                       .flatMap(ResolvedConsistPlan.Member::profile)
                                       .map(ConsistProfile::pattern))
                           .or(() -> DepotSpawnPattern.fromRoute(resolved.route()))
-                          .or(() -> DepotSpawnPattern.fromSign(sign));
+                          .or(() -> DepotSpawnPattern.at(signBlock, depotId));
                   if (patternOpt.isEmpty()) {
                     sender.sendMessage(locale.component("command.depot.spawn.pattern-missing"));
                     return;
