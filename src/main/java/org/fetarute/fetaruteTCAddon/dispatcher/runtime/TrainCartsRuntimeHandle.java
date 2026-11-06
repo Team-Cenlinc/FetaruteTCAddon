@@ -49,6 +49,16 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
 
   private static final double TICKS_PER_SECOND = 20.0;
   private static final int PATH_NODE_SEARCH_DISTANCE = 64;
+
+  /** 沿轨道找目的地时最多走多少段：普通轨道一格一段，TCC 一个节点一段。 */
+  static final int TRACK_WALK_MAX_SECTIONS = 256;
+
+  /** 沿轨道找目的地时最多走多远（格）。 */
+  static final double TRACK_WALK_MAX_BLOCKS = 4096.0;
+
+  /** 实体牌子与所在轨道的最大高差（格）。 */
+  private static final int NODE_SIGN_BELOW_RAIL_BLOCKS = 3;
+
   private static final int MAX_LIVE_BODY_WALK_STEPS = 256;
   private static final double MAX_LIVE_BODY_WALK_DISTANCE_BLOCKS = 512.0;
   private static final double LIVE_BODY_WALK_EPSILON = 1.0e-6;
@@ -1432,17 +1442,143 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
     return directions;
   }
 
+  /** TrainCarts 寻路给不出方向时：先沿真实轨道走到目的地，朝走得到的那头开。两点连线只是最后的猜测：轨道可能先绕开再折回去，连线指向的那头甚至是来路。 */
   private LaunchDirectionResult resolveLaunchDirectionFallback(
       RailState railState, String destination, String reason, LoggerManager logger) {
-    Optional<BlockFace> fallback = resolveDirectionByRegistry(railState, destination, logger);
+    Optional<SignNodeRegistry.SignNodeInfo> node = findDestinationNode(railState, destination);
+    if (node.isEmpty()) {
+      return LaunchDirectionResult.failure(reason);
+    }
+    RailState ahead = railState.clone();
+    ahead.initEnterDirection();
+    RailState behind = railState.cloneAndInvertMotion();
+    behind.initEnterDirection();
+    OptionalDouble aheadBlocks = walkedToNode(ahead, node.get());
+    OptionalDouble behindBlocks = walkedToNode(behind, node.get());
+    Optional<BlockFace> walked =
+        pickWalkedDirection(
+                aheadBlocks,
+                behindBlocks,
+                ahead.position().getMotionFaceWithSubCardinal(),
+                behind.position().getMotionFaceWithSubCardinal())
+            .filter(TrainCartsRuntimeHandle::isHorizontalFace);
+    if (walked.isPresent()) {
+      return LaunchDirectionResult.success(
+          walked.get(),
+          "track_walk ahead="
+              + describeWalked(aheadBlocks)
+              + " behind="
+              + describeWalked(behindBlocks)
+              + " reason="
+              + reason);
+    }
+    Optional<BlockFace> fallback =
+        resolveDirectionByRegistry(railState, destination, node.get(), logger);
     if (fallback.isPresent()) {
       return LaunchDirectionResult.success(fallback.get(), "fallback_registry reason=" + reason);
     }
     return LaunchDirectionResult.failure(reason);
   }
 
-  private Optional<BlockFace> resolveDirectionByRegistry(
-      RailState railState, String destination, LoggerManager logger) {
+  private static String describeWalked(OptionalDouble blocks) {
+    return blocks.isPresent() ? Long.toString(Math.round(blocks.getAsDouble())) : "-";
+  }
+
+  /**
+   * @return 从 {@code start} 沿它的行进方向走到节点的路程；走不到时为空
+   */
+  private static OptionalDouble walkedToNode(RailState start, SignNodeRegistry.SignNodeInfo node) {
+    TrackWalkingPoint walker = new TrackWalkingPoint(start);
+    walker.setLoopFilter(true);
+    Block rail = start.railBlock();
+    if (rail != null && railAtNode(rail.getX(), rail.getY(), rail.getZ(), node)) {
+      // 已在节点这一段轨道上（TCC 的一段从前一连接的中点起）：朝节点走才到得了，背着走只会离开这一段
+      return StopAlignment.walkToNodeOnRail(walker, rail)
+          ? OptionalDouble.of(walker.movedTotal)
+          : OptionalDouble.empty();
+    }
+    return walkUntilNode(
+        new TrackSteps() {
+          @Override
+          public boolean next() {
+            return walker.moveFull();
+          }
+
+          @Override
+          public boolean atNode() {
+            Block current = walker.state.railBlock();
+            return current != null
+                && railAtNode(current.getX(), current.getY(), current.getZ(), node);
+          }
+
+          @Override
+          public double walked() {
+            return walker.movedTotal;
+          }
+        });
+  }
+
+  /** 沿轨道走的那几步：单独成接口，判定逻辑才测得了。 */
+  interface TrackSteps {
+    /**
+     * @return 走到了下一段轨道；轨道到头或绕回走过的地方时为 false
+     */
+    boolean next();
+
+    /**
+     * @return 现在这段轨道就是节点所在的轨道
+     */
+    boolean atNode();
+
+    /**
+     * @return 已走的路程（格）
+     */
+    double walked();
+  }
+
+  /**
+   * 一段一段往前走，直到节点。按段数和路程各限一次：TCC 一段就可能上百格，只限路程的话长连接一步就超；普通轨道一格一段，只限段数才不会一路走很远。
+   *
+   * @return 走到节点时的路程；走不到时为空
+   */
+  static OptionalDouble walkUntilNode(TrackSteps steps) {
+    for (int section = 0; section < TRACK_WALK_MAX_SECTIONS; section++) {
+      if (!steps.next() || steps.walked() > TRACK_WALK_MAX_BLOCKS) {
+        return OptionalDouble.empty();
+      }
+      if (steps.atNode()) {
+        return OptionalDouble.of(steps.walked());
+      }
+    }
+    return OptionalDouble.empty();
+  }
+
+  /**
+   * 走到的轨道是不是节点所在的轨道。TCC 节点登记的就是轨道方块；实体牌子登记的是牌子，在轨道下方或旁边。
+   *
+   * @param node 目的地节点
+   */
+  static boolean railAtNode(int x, int y, int z, SignNodeRegistry.SignNodeInfo node) {
+    return Math.abs(x - node.x()) <= 1
+        && Math.abs(z - node.z()) <= 1
+        && Math.abs(y - node.y()) <= NODE_SIGN_BELOW_RAIL_BLOCKS;
+  }
+
+  /**
+   * 前后两头走到目的地的路程定起步方向：只有一头走得到就朝那头，两头都到（环线）取近的，一样近就不调头。纯计算。
+   *
+   * @return 两头都走不到时为空
+   */
+  static Optional<BlockFace> pickWalkedDirection(
+      OptionalDouble ahead, OptionalDouble behind, BlockFace aheadFace, BlockFace behindFace) {
+    if (ahead.isPresent() && (behind.isEmpty() || ahead.getAsDouble() <= behind.getAsDouble())) {
+      return Optional.ofNullable(aheadFace);
+    }
+    return behind.isPresent() ? Optional.ofNullable(behindFace) : Optional.empty();
+  }
+
+  private Optional<SignNodeRegistry.SignNodeInfo> findDestinationNode(
+      RailState railState, String destination) {
     if (railState == null || destination == null || destination.isBlank()) {
       return Optional.empty();
     }
@@ -1460,14 +1596,19 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
       return Optional.empty();
     }
     NodeId nodeId = NodeId.of(destination.trim());
-    Optional<SignNodeRegistry.SignNodeInfo> infoOpt = registry.findByNodeId(nodeId, null);
-    if (infoOpt.isEmpty()) {
-      return Optional.empty();
-    }
-    SignNodeRegistry.SignNodeInfo info = infoOpt.get();
-    if (railState.railWorld() != null && !railState.railWorld().getUID().equals(info.worldId())) {
-      return Optional.empty();
-    }
+    return registry
+        .findByNodeId(nodeId, null)
+        .filter(
+            info ->
+                railState.railWorld() == null
+                    || railState.railWorld().getUID().equals(info.worldId()));
+  }
+
+  private Optional<BlockFace> resolveDirectionByRegistry(
+      RailState railState,
+      String destination,
+      SignNodeRegistry.SignNodeInfo info,
+      LoggerManager logger) {
     Block railBlock = railState.railBlock();
     if (railBlock == null) {
       return Optional.empty();
