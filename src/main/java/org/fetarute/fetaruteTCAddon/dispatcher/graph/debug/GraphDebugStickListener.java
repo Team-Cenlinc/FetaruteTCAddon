@@ -34,6 +34,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.GraphNodeClickResolver;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.NodeClickRepeats;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPath;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -75,6 +76,7 @@ public final class GraphDebugStickListener implements Listener {
   private final NamespacedKey selectedWorldKey;
   private final AutoBlockDiagnostics autoBlockDiagnostics;
   private final Map<UUID, Long> lastPreviews = new HashMap<>();
+  private final NodeClickRepeats clickRepeats;
 
   public GraphDebugStickListener(
       FetaruteTCAddon plugin,
@@ -82,6 +84,17 @@ public final class GraphDebugStickListener implements Listener {
       RailGraphService railGraphService,
       LocaleManager locale,
       Consumer<String> debugLogger) {
+    this(plugin, registry, railGraphService, locale, new NodeClickRepeats(), debugLogger);
+  }
+
+  GraphDebugStickListener(
+      FetaruteTCAddon plugin,
+      SignNodeRegistry registry,
+      RailGraphService railGraphService,
+      LocaleManager locale,
+      NodeClickRepeats clickRepeats,
+      Consumer<String> debugLogger) {
+    this.clickRepeats = Objects.requireNonNull(clickRepeats, "clickRepeats");
     this.plugin = Objects.requireNonNull(plugin, "plugin");
     this.nodeClickResolver =
         new GraphNodeClickResolver(plugin, Objects.requireNonNull(registry, "registry"));
@@ -131,7 +144,7 @@ public final class GraphDebugStickListener implements Listener {
     }
 
     Block clicked = event.getClickedBlock();
-    Optional<SignNodeDefinition> sight = nodeClickResolver.alongSight(player);
+    Optional<SignNodeDefinition> sight = nodeClickResolver.alongSight(player, clicked);
     if (clicked == null && sight.isEmpty()) {
       return;
     }
@@ -168,6 +181,10 @@ public final class GraphDebugStickListener implements Listener {
     }
 
     NodeId nodeId = defOpt.get().nodeId();
+    if (clickRepeats.repeated(player.getUniqueId(), nodeId)) {
+      event.setCancelled(true);
+      return;
+    }
     if (player.isSneaking()) {
       sendNodeInfo(player, nodeId);
       event.setCancelled(true);

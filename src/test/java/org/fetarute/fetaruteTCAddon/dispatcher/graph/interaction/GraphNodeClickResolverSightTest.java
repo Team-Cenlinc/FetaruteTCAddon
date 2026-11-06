@@ -68,6 +68,37 @@ class GraphNodeClickResolverSightTest {
         GraphNodeClickResolver.march(EYE, EAST, REACH, line(Map.of(2, sign), Set.of(2))));
   }
 
+  /** 轨道、牌子这类方块不挡视线，但点中了就到此为止：不能穿过去选到后面的节点。 */
+  @Test
+  void theSightLineEndsAtTheClickedBlock() {
+    SignNodeDefinition behind = node("OP:S:BRAVO:1");
+    org.bukkit.block.Block clicked = org.mockito.Mockito.mock(org.bukkit.block.Block.class);
+    org.mockito.Mockito.when(clicked.getX()).thenReturn(2);
+    org.mockito.Mockito.when(clicked.getY()).thenReturn(64);
+    org.mockito.Mockito.when(clicked.getZ()).thenReturn(0);
+    GraphNodeClickResolver.SightProbe nothingSolid = line(Map.of(4, behind), Set.of());
+
+    assertTrue(
+        GraphNodeClickResolver.march(
+                EYE, EAST, REACH, GraphNodeClickResolver.stoppingAt(clicked, nothingSolid))
+            .isEmpty());
+    assertEquals(
+        Optional.of(behind),
+        GraphNodeClickResolver.march(
+            EYE, EAST, REACH, GraphNodeClickResolver.stoppingAt(null, nothingSolid)),
+        "点空气时照旧往前找");
+
+    SignNodeDefinition onClicked = node("OP:S:ALFA:1");
+    assertEquals(
+        Optional.of(onClicked),
+        GraphNodeClickResolver.march(
+            EYE,
+            EAST,
+            REACH,
+            GraphNodeClickResolver.stoppingAt(clicked, line(Map.of(2, onClicked), Set.of()))),
+        "点中的方块上的节点本身能选中");
+  }
+
   @Test
   void aNodeBeyondReachOrOffTheLineIsNotFound() {
     assertTrue(

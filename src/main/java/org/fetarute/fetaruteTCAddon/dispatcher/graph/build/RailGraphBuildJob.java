@@ -201,7 +201,11 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
             new ConnectedRailNodeDiscoverySession(
                 world, seedRails, access, debugLogger, chunkLoadOptions, plugin);
       } else {
-        this.loadedChunkDiscovery = new LoadedChunkNodeScanSession(world, debugLogger);
+        this.loadedChunkDiscovery =
+            new LoadedChunkNodeScanSession(
+                world,
+                VirtualSignRails.of(world, message -> plugin.getLogger().warning(message)),
+                debugLogger);
       }
     }
 

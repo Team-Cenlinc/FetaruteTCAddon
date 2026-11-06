@@ -76,7 +76,8 @@ public final class TccTrackGeometryReader {
     }
     Collections.sort(records);
     String input =
-        "tcc-geometry-v2|"
+        // 版本号：长度或足迹的量法变了就加一，旧图的凭据随之作废，区间封锁到重建
+        "tcc-geometry-v3|"
             + Double.toHexString(coasters.getSmoothness())
             + "|"
             + records

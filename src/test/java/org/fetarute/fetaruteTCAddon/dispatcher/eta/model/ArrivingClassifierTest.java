@@ -18,12 +18,12 @@ class ArrivingClassifierTest {
         classifier.classify(2, ArrivingClassifier.ARRIVING_MAX_BLOCKS, 0.0, false).arriving());
   }
 
-  /** 车中心对准站牌停车，车头少走半个车长：同样的剩余距离，长车的车头离站牌更近。 */
+  /** 从停站点出发时车头领先半个车长：同样的剩余距离，车头离站牌更近。 */
   @Test
-  void aLongTrainArrivesEarlierByHalfItsLength() {
+  void theHeadLeadCountsTowardTheDistance() {
     assertFalse(classifier.classify(1, 150.0, 0.0, false).arriving());
-    assertTrue(classifier.classify(1, 150.0, 60.0, false).arriving());
-    assertFalse(classifier.classify(1, 160.0, 60.0, false).arriving());
+    assertTrue(classifier.classify(1, 150.0, 30.0, false).arriving());
+    assertFalse(classifier.classify(1, 160.0, 30.0, false).arriving());
   }
 
   /** 两个条件取晚的：一般线路进站前有节点，距离早就够了也要等区间数。 */

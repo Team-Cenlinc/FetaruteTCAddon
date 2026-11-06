@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.runtime.control;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -139,6 +140,79 @@ class StopMarkIndexTest {
     assertEquals(1, index.around(rail).size());
     assertEquals(before, inspected.get(), "这一刻不阻塞重走");
     assertEquals(1, index.pendingCount());
+  }
+
+  @Test
+  @DisplayName("牌子提前触发：加载区块走的那次结果进缓存，选标时不再重走")
+  void earlyTriggerPreloadFillsTheCache() {
+    AtomicInteger plain = new AtomicInteger();
+    AtomicInteger loading = new AtomicInteger();
+    StopMarkIndex preloaded =
+        new StopMarkIndex(
+            ignored -> {
+              plain.incrementAndGet();
+              return emptyJob(true);
+            },
+            ignored -> {
+              loading.incrementAndGet();
+              return emptyJob(true);
+            },
+            millis::get,
+            nanos::get);
+
+    preloaded.preloadForEarlyTrigger(rail);
+    assertEquals(1, loading.get());
+    assertTrue(preloaded.around(rail).isEmpty());
+    assertEquals(0, plain.get(), "around 读的是预加载的结果");
+
+    preloaded.preloadForEarlyTrigger(rail);
+    assertEquals(1, loading.get(), "已有完整结果时不再加载区块");
+  }
+
+  @Test
+  @DisplayName("上次没走全：下一列车提前触发时再加载一次")
+  void anIncompleteScanIsPreloadedAgain() {
+    AtomicInteger loading = new AtomicInteger();
+    StopMarkIndex preloaded =
+        new StopMarkIndex(
+            ignored -> emptyJob(true),
+            ignored -> {
+              loading.incrementAndGet();
+              return emptyJob(false);
+            },
+            millis::get,
+            nanos::get);
+
+    preloaded.preloadForEarlyTrigger(rail);
+    preloaded.preloadForEarlyTrigger(rail);
+
+    assertEquals(2, loading.get());
+  }
+
+  @Test
+  @DisplayName("一次扫描最多加载这么多区块，用完就当没加载")
+  void loadingStopsAtTheBudget() {
+    java.util.Set<RailBlockPos> loaded = new java.util.HashSet<>();
+    java.util.function.Predicate<RailBlockPos> predicate =
+        StopMarkIndex.loadingWithin(2, loaded::contains, loaded::add);
+    RailBlockPos a = new RailBlockPos(0, 64, 0);
+    RailBlockPos b = new RailBlockPos(16, 64, 0);
+    RailBlockPos c = new RailBlockPos(32, 64, 0);
+
+    assertTrue(predicate.test(a));
+    assertTrue(predicate.test(a), "已加载的不占额度");
+    assertTrue(predicate.test(b));
+    assertFalse(predicate.test(c));
+    assertEquals(java.util.Set.of(a, b), loaded);
+  }
+
+  private StopMarks.ScanJob emptyJob(boolean allLoaded) {
+    return new StopMarks.ScanJob(
+        new Line(),
+        new RailBlockPos(0, 64, 0),
+        StopMarks.SEARCH_BLOCKS,
+        pos -> StopMarks.RailSigns.NONE,
+        pos -> allLoaded);
   }
 
   @Test

@@ -99,7 +99,8 @@ public final class RouteEditorAppendListener implements Listener {
       }
     }
     // 悬空的 TCC 节点没有实体方块，准星对着它时要沿视线找，否则点到的是后面的地面。
-    Optional<SignNodeDefinition> sight = GraphNodeClickResolver.alongSight(player, registry);
+    Optional<SignNodeDefinition> sight =
+        GraphNodeClickResolver.alongSight(player, clicked, registry);
     if (clicked == null && sight.isEmpty()) {
       return;
     }

@@ -3,7 +3,10 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph.build;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.rails.RailLookup;
 import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
+import java.util.Collection;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -27,6 +30,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.GraphSignParsers;
  * <ul>
  *   <li>本插件节点牌子：waypoint/autostation/depot
  *   <li>TrainCarts 节点牌子：switcher
+ *   <li>TCC 节点上的虚拟牌子：没有牌子方块，按调用方给的轨道方块查
  * </ul>
  *
  * <p>注意：该扫描不会主动加载区块，因此“未加载区域”的节点不会被发现。
@@ -36,6 +40,7 @@ public final class LoadedChunkNodeScanSession {
   private final World world;
   private final UUID worldId;
   private final Chunk[] chunks;
+  private final Iterator<RailBlockPos> virtualSignRails;
   private final Consumer<String> debugLogger;
   private final DuplicateNodeIdCollector duplicateCollector = new DuplicateNodeIdCollector();
 
@@ -46,10 +51,17 @@ public final class LoadedChunkNodeScanSession {
   private int scannedTileEntities;
   private int scannedSigns;
 
-  public LoadedChunkNodeScanSession(World world, Consumer<String> debugLogger) {
+  /**
+   * @param world 世界
+   * @param virtualSignRails 挂着虚拟牌子的轨道方块；所在区块没加载的不扫
+   * @param debugLogger 调试日志
+   */
+  public LoadedChunkNodeScanSession(
+      World world, Collection<RailBlockPos> virtualSignRails, Consumer<String> debugLogger) {
     this.world = Objects.requireNonNull(world, "world");
     this.worldId = world.getUID();
     this.chunks = world.getLoadedChunks();
+    this.virtualSignRails = List.copyOf(virtualSignRails).iterator();
     this.debugLogger = debugLogger != null ? debugLogger : message -> {};
   }
 
@@ -67,7 +79,12 @@ public final class LoadedChunkNodeScanSession {
     while (System.nanoTime() < deadlineNanos) {
       if (currentStates == null) {
         if (chunkIndex >= chunks.length) {
-          return scanned;
+          if (!virtualSignRails.hasNext()) {
+            return scanned;
+          }
+          scanVirtualSignRail(virtualSignRails.next(), byNodeId);
+          scanned++;
+          continue;
         }
         Chunk chunk = chunks[chunkIndex++];
         if (chunk == null) {
@@ -103,6 +120,27 @@ public final class LoadedChunkNodeScanSession {
     if (piece == null || piece.isNone()) {
       return;
     }
+    scanSignsAtRail(
+        piece,
+        new RailBlockPos(
+            sign.getLocation().getBlockX(),
+            sign.getLocation().getBlockY(),
+            sign.getLocation().getBlockZ()),
+        byNodeId);
+  }
+
+  private void scanVirtualSignRail(RailBlockPos rail, Map<String, RailNodeRecord> byNodeId) {
+    if (!world.isChunkLoaded(rail.x() >> 4, rail.z() >> 4)) {
+      return;
+    }
+    RailPiece piece = RailPiece.create(world.getBlockAt(rail.x(), rail.y(), rail.z()));
+    if (piece != null && !piece.isNone()) {
+      scanSignsAtRail(piece, rail, byNodeId);
+    }
+  }
+
+  private void scanSignsAtRail(
+      RailPiece piece, RailBlockPos fallback, Map<String, RailNodeRecord> byNodeId) {
     TrackedSign[] signs = RailLookup.discoverSignsAtRailPiece(piece);
     if (signs == null || signs.length == 0) {
       return;
@@ -119,13 +157,7 @@ public final class LoadedChunkNodeScanSession {
       GraphSignParsers.parse(tracked)
           .ifPresent(
               def -> {
-                RailBlockPos anchorPos =
-                    resolveRailPosFromTrackedSign(
-                        tracked,
-                        new RailBlockPos(
-                            sign.getLocation().getBlockX(),
-                            sign.getLocation().getBlockY(),
-                            sign.getLocation().getBlockZ()));
+                RailBlockPos anchorPos = resolveRailPosFromTrackedSign(tracked, fallback);
                 int x = anchorPos.x();
                 int y = anchorPos.y();
                 int z = anchorPos.z();
@@ -202,7 +234,7 @@ public final class LoadedChunkNodeScanSession {
   }
 
   public boolean isDone() {
-    return chunkIndex >= chunks.length && currentStates == null;
+    return chunkIndex >= chunks.length && currentStates == null && !virtualSignRails.hasNext();
   }
 
   public int scannedTileEntities() {

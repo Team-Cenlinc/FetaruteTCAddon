@@ -65,7 +65,7 @@ public record TrainRuntimeSnapshot(
     Motion motion,
     Optional<String> consist,
     Optional<Position> position,
-    OptionalDouble trainLengthBlocks) {
+    OptionalDouble headLeadBlocks) {
 
   /**
    * 车头在世界里的位置与行进方向。
@@ -164,10 +164,10 @@ public record TrainRuntimeSnapshot(
     motion = motion == null ? Motion.NONE : motion;
     consist = consist == null ? Optional.empty() : consist;
     position = position == null ? Optional.empty() : position;
-    trainLengthBlocks = trainLengthBlocks == null ? OptionalDouble.empty() : trainLengthBlocks;
+    headLeadBlocks = headLeadBlocks == null ? OptionalDouble.empty() : headLeadBlocks;
   }
 
-  /** 兼容调用：不带车长（进站判断的门槛就不加半个车长）。 */
+  /** 兼容调用：不带车头领先距离（进站判断按 0 算）。 */
   public TrainRuntimeSnapshot(
       long updatedTick,
       Instant updatedAt,

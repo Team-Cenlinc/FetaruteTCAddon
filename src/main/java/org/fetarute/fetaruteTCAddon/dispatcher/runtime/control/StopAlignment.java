@@ -3,6 +3,9 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime.control;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
 import com.bergerkiller.bukkit.tc.properties.CartProperties;
+import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
+import java.util.OptionalDouble;
+import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.util.Vector;
 
@@ -41,7 +44,95 @@ public final class StopAlignment {
   /** 按车站牌子居中时认作已经对上的偏移（格）：越过更多就要往回开。 */
   public static final double CENTERED_BLOCKS = 0.01;
 
+  /** 牌子看的是车厢前端：触发时车厢中心可能还差这么几格才进这段轨道。 */
+  static final double SIGN_LOOKAHEAD_BLOCKS = 8.0;
+
+  /** 走完后离节点不超过这个距离（格）才算走到了节点。 */
+  static final double REACHED_NODE_BLOCKS = 1.0;
+
+  /** 车头离车站节点超过这个距离（格）算还没到车站。 */
+  static final double SHORT_OF_SIGN_BLOCKS = 2.0;
+
+  /** 车头一直到不了车站时最多等多久（tick），再久就不开门、照常往下走，免得一列车永远卡在这里。 */
+  static final int SHORT_OF_SIGN_CEILING_TICKS = 6000;
+
+  /** 车头还没到车站节点时这一拍怎么办。 */
+  public enum ShortOfSign {
+    /** 已经到了，照常算停妥。 */
+    ARRIVED,
+    /** 等着：可能被信号压住，或还在往前开。 */
+    WAIT,
+    /** 可以走了却停着：再开过去。 */
+    MOVE_ON,
+    /** 等太久了：不开门，照常往下走。 */
+    GIVE_UP
+  }
+
   private StopAlignment() {}
+
+  /**
+   * 车头还没到车站节点时这一拍怎么办。
+   *
+   * @param headToSign 车头沿轨道到车站节点还有多远（格）；已到或已过为 0
+   * @param waitedTicks 从牌子触发起等了多久
+   * @param canMoveOn 限速已放开、列车停着且没有对位动作挂着，还能再开一次
+   */
+  public static ShortOfSign shortOfSign(double headToSign, int waitedTicks, boolean canMoveOn) {
+    if (!(headToSign > SHORT_OF_SIGN_BLOCKS)) {
+      return ShortOfSign.ARRIVED;
+    }
+    if (waitedTicks >= SHORT_OF_SIGN_CEILING_TICKS) {
+      return ShortOfSign.GIVE_UP;
+    }
+    return canMoveOn ? ShortOfSign.MOVE_ON : ShortOfSign.WAIT;
+  }
+
+  /**
+   * 车头（第一节车厢中心）沿轨道到所在轨道段的节点还有多远。
+   *
+   * <p>TCC 的一段轨道从前一连接的中点延伸到后一连接的中点，牌子在车头进入这一段时就触发。
+   *
+   * @param group 列车
+   * @param rail 节点所在的轨道方块
+   * @return 车头已过节点或已离开这段轨道时为空
+   */
+  public static OptionalDouble headToNodeOnRail(MinecartGroup group, Block rail) {
+    if (group == null || group.isEmpty() || rail == null) {
+      return OptionalDouble.empty();
+    }
+    TrackWalkingPoint walk =
+        new TrackWalkingPoint(group.head().getRailTracker().getState().clone());
+    return walkToNodeOnRail(walk, rail)
+        ? OptionalDouble.of(walk.movedTotal)
+        : OptionalDouble.empty();
+  }
+
+  /**
+   * 把 {@code walk} 沿轨道走到这段轨道上的节点；走过的距离在 {@code walk.movedTotal}。
+   *
+   * <p>只找眼前这一段：车头已离开这段轨道时不接着往前走，否则环线上会绕一整圈再“找到”它。{@code moveFindRail} 的返回值不能直接用：路程超过上限时它返回
+   * false，其实已经走到节点；车头已过节点时它只会越走越远，走完也可能返回 true。所以看走到的是不是节点。
+   *
+   * @return 走到了节点；车头已过节点或已离开这段轨道时为 false
+   */
+  public static boolean walkToNodeOnRail(TrackWalkingPoint walk, Block rail) {
+    walk.moveFindRail(rail, SIGN_LOOKAHEAD_BLOCKS);
+    return reachedNode(
+        rail,
+        walk.state.railBlock(),
+        walk.state
+            .position()
+            .distance(walk.state.railType().getSpawnLocation(rail, walk.state.enterFace())));
+  }
+
+  /**
+   * @param rail 节点所在的轨道方块
+   * @param endedOn 走完时所在的轨道方块
+   * @param distanceToNode 走完时离节点多远（格）
+   */
+  static boolean reachedNode(Block rail, Block endedOn, double distanceToNode) {
+    return rail.equals(endedOn) && distanceToNode <= REACHED_NODE_BLOCKS;
+  }
 
   /**
    * 停着的列车中心沿前进方向已越过车站牌子（{@link #groupOffset} 取列车中心，越过为正）：按牌子居中要往回开。量不出（{@code NaN}）时为 false。

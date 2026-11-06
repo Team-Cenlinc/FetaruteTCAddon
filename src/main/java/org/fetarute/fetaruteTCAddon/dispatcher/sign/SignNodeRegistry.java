@@ -10,6 +10,7 @@ import java.util.function.Consumer;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 
 /**
@@ -89,6 +90,32 @@ public final class SignNodeRegistry {
         .map(Map.Entry::getValue)
         .filter(definition -> definition.definition().nodeId().equals(nodeId))
         .findFirst();
+  }
+
+  /**
+   * 清掉节点留在别处的旧位置：TCC 节点搬到别的轨道方块时没有事件能清它，只有重建调度图才知道它现在在哪。
+   *
+   * @param worldId 世界
+   * @param locations 节点的实地位置；没列出的节点不动
+   */
+  public void retainLocations(UUID worldId, Map<NodeId, RailBlockPos> locations) {
+    Objects.requireNonNull(worldId, "worldId");
+    Objects.requireNonNull(locations, "locations");
+    boolean removed =
+        definitions
+            .values()
+            .removeIf(
+                info -> {
+                  RailBlockPos actual = locations.get(info.definition().nodeId());
+                  return actual != null
+                      && worldId.equals(info.worldId())
+                      && (actual.x() != info.x()
+                          || actual.y() != info.y()
+                          || actual.z() != info.z());
+                });
+    if (removed) {
+      changeListener.run();
+    }
   }
 
   public Optional<SignNodeDefinition> remove(Block block) {

@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.sign;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.rails.RailLookup;
 import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
+import java.util.Arrays;
 import java.util.Optional;
 import org.bukkit.block.Block;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -37,20 +38,8 @@ public final class NodeSignRailLookup {
       if (piece == null || piece.isNone()) {
         return Optional.empty();
       }
-      TrackedSign[] signs = RailLookup.discoverSignsAtRailPiece(piece);
-      if (signs == null) {
-        return Optional.empty();
-      }
-      for (TrackedSign sign : signs) {
-        if (sign != null
-            && !sign.isRealSign()
-            && GraphSignParsers.parse(sign)
-                .filter(definition -> definition.nodeId().equals(nodeId))
-                .isPresent()) {
-          return Optional.of(sign);
-        }
-      }
-      return Optional.empty();
+      TrackedSign[] signs = piece.signs();
+      return signs == null ? Optional.empty() : firstMatch(signs, nodeId, true);
     } catch (RuntimeException | LinkageError ex) {
       return Optional.empty();
     }
@@ -64,25 +53,25 @@ public final class NodeSignRailLookup {
       }
       // 编辑事件前后 TC 的缓存可能还没刷新，必须重新发现牌子
       TrackedSign[] signs = RailLookup.discoverSignsAtRailPiece(piece);
-      if (signs == null) {
-        return true;
-      }
-      for (TrackedSign sign : signs) {
-        if (sign == null) {
-          return true;
-        }
-        if (virtualOnly && sign.isRealSign()) {
-          continue;
-        }
-        if (GraphSignParsers.parse(sign)
-            .filter(definition -> definition.nodeId().equals(nodeId))
-            .isPresent()) {
-          return true;
-        }
-      }
-      return false;
+      return signs == null
+          || Arrays.asList(signs).contains(null)
+          || firstMatch(signs, nodeId, virtualOnly).isPresent();
     } catch (RuntimeException | LinkageError ex) {
       return true;
     }
+  }
+
+  private static Optional<TrackedSign> firstMatch(
+      TrackedSign[] signs, NodeId nodeId, boolean virtualOnly) {
+    for (TrackedSign sign : signs) {
+      if (sign != null
+          && !(virtualOnly && sign.isRealSign())
+          && GraphSignParsers.parse(sign)
+              .filter(definition -> definition.nodeId().equals(nodeId))
+              .isPresent()) {
+        return Optional.of(sign);
+      }
+    }
+    return Optional.empty();
   }
 }

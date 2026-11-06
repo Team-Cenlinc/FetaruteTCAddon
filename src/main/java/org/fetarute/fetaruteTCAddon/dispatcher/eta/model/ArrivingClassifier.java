@@ -29,14 +29,14 @@ public final class ArrivingClassifier {
 
   /**
    * @param remainingEdgeCount 到目标站还剩几条区间
-   * @param remainingBlocks 车中心到站牌还剩多少格：列车按车中心对准站牌停车
-   * @param trainLengthBlocks 车长；车头比车中心少走半个车长，不知道车长时传 0
+   * @param remainingBlocks 从里程起点到站牌还剩多少格
+   * @param headLeadBlocks 车头领先里程起点多少格：从停站点出发时是半个车长，经过节点后里程按车头算，为 0
    * @param blockedByHardStop 被停车信号挡着
    */
   public Arriving classify(
       int remainingEdgeCount,
       double remainingBlocks,
-      double trainLengthBlocks,
+      double headLeadBlocks,
       boolean blockedByHardStop) {
     if (blockedByHardStop) {
       return new Arriving(false, EtaConfidence.MED);
@@ -44,7 +44,7 @@ public final class ArrivingClassifier {
     if (remainingEdgeCount <= 0) {
       return new Arriving(true, EtaConfidence.HIGH);
     }
-    double headRemaining = remainingBlocks - Math.max(0.0, trainLengthBlocks) / 2.0;
+    double headRemaining = remainingBlocks - Math.max(0.0, headLeadBlocks);
     if (remainingEdgeCount <= 2 && headRemaining <= ARRIVING_MAX_BLOCKS) {
       return new Arriving(true, EtaConfidence.HIGH);
     }

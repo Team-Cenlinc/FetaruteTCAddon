@@ -6576,7 +6576,7 @@ public final class FtaGraphCommand {
    *
    * <p>注册表仅用于 waypoint/autostation/depot 牌子的冲突检测，因此这里只同步 WAYPOINT/STATION/DEPOT 三类节点。
    */
-  private void syncSignNodeRegistry(World world, List<RailNodeRecord> nodes) {
+  void syncSignNodeRegistry(World world, List<RailNodeRecord> nodes) {
     Objects.requireNonNull(world, "world");
     Objects.requireNonNull(nodes, "nodes");
     // 建图、刷新与增补都会重扫牌子：顺带作废停车位置标缓存，WorldEdit 等不触发建牌事件放下的标志随之生效。
@@ -6589,6 +6589,7 @@ public final class FtaGraphCommand {
     }
 
     UUID worldId = world.getUID();
+    Map<NodeId, RailBlockPos> locations = new java.util.HashMap<>();
     for (RailNodeRecord node : nodes) {
       if (node == null) {
         continue;
@@ -6610,7 +6611,9 @@ public final class FtaGraphCommand {
               node.trainCartsDestination(),
               node.waypointMetadata(),
               node.doorDirection()));
+      locations.put(node.nodeId(), new RailBlockPos(node.x(), node.y(), node.z()));
     }
+    registry.retainLocations(worldId, locations);
   }
 
   /**

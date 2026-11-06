@@ -77,8 +77,9 @@ public final class DepotSpawnPattern {
     if (world == null || !world.isChunkLoaded(info.x() >> 4, info.z() >> 4)) {
       return SignRead.unloaded();
     }
-    Block block = world.getBlockAt(info.x(), info.y(), info.z());
-    return signPresent(block, depotId) ? SignRead.loaded(at(block, depotId)) : SignRead.missing();
+    return signAt(world.getBlockAt(info.x(), info.y(), info.z()), depotId)
+        .map(sign -> SignRead.loaded(sign.pattern()))
+        .orElse(SignRead.missing());
   }
 
   /**
@@ -115,8 +116,7 @@ public final class DepotSpawnPattern {
    * @param depotId 车库节点
    */
   public static boolean signPresent(Block block, NodeId depotId) {
-    return block.getState() instanceof Sign
-        || NodeSignRailLookup.findVirtualSign(block, depotId).isPresent();
+    return signAt(block, depotId).isPresent();
   }
 
   /**
@@ -126,11 +126,20 @@ public final class DepotSpawnPattern {
    * @param depotId 车库节点
    */
   public static Optional<String> at(Block block, NodeId depotId) {
+    return signAt(block, depotId).flatMap(DepotSign::pattern);
+  }
+
+  /** 注册位置上的车库牌子；编组可以没写。 */
+  private record DepotSign(Optional<String> pattern) {}
+
+  private static Optional<DepotSign> signAt(Block block, NodeId depotId) {
     return block.getState() instanceof Sign sign
-        ? fromSign(sign)
+        ? Optional.of(new DepotSign(fromSign(sign)))
         : NodeSignRailLookup.findVirtualSign(block, depotId)
-            .flatMap(
-                tracked -> fromLines(tracked.getLine(0), tracked.getLine(1), tracked.getLine(3)));
+            .map(
+                tracked ->
+                    new DepotSign(
+                        fromLines(tracked.getLine(0), tracked.getLine(1), tracked.getLine(3))));
   }
 
   private static Optional<String> fromSide(SignSide side) {

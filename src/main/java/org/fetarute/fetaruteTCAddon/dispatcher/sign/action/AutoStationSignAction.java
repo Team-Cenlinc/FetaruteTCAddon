@@ -110,9 +110,6 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
   /** 按车站牌子居中时，从第一节车厢中心沿轨道往前找牌子所在轨道的最远距离（格）：压上站牌时它就在车头附近，找不到说明车头已经过了它。 */
   private static final double CENTER_SEARCH_BLOCKS = 32.0;
 
-  /** TCC 牌子在进入节点段时就触发，离节点可能有半条连接那么远。 */
-  private static final double TCC_CENTER_SEARCH_BLOCKS = 1024.0;
-
   /** 驾驶员停妥后迟迟不开门，过这么久由站台代为开关门。 */
   private static final long DRIVER_DOOR_TIMEOUT_TICKS = 600L;
 
@@ -806,7 +803,12 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         new com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint(
             head.getRailTracker().getState().clone());
     org.bukkit.Location center = info.getCenterLocation();
-    if (walk.moveFindRail(info.getRails(), centerSearchBlocks(info))) {
+    // TCC 牌子提前触发，车头离节点可能有半条连接
+    boolean found =
+        TrainCartsAutoBlockTrackProbe.isTcc(info.getRailPiece())
+            ? StopAlignment.walkToNodeOnRail(walk, info.getRails())
+            : walk.moveFindRail(info.getRails(), CENTER_SEARCH_BLOCKS);
+    if (found) {
       // 走到的是牌子所在轨道按进入方向的中心，停短判定看的是按牌子朝向的中心（TCC 等轨道两者可差半格）：按直线补上
       headToSign =
           center == null
@@ -833,12 +835,16 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         group, headToSign + StopAlignment.bodyLengthBlocks(group) / 2.0 + extraBlocks);
   }
 
-  /** 沿轨道找车站牌子所在轨道的最远距离；找不到时退回 TrainCarts 居中，长连接上会停短。 */
-  private static double centerSearchBlocks(SignActionEvent info) {
-    return TrainCartsAutoBlockTrackProbe.isTcc(
-            com.bergerkiller.bukkit.tc.controller.components.RailPiece.create(info.getRails()))
-        ? TCC_CENTER_SEARCH_BLOCKS
-        : CENTER_SEARCH_BLOCKS;
+  /** 车头沿轨道到车站节点还有多远：TCC 牌子提前触发才可能大于 0，普通牌子车头就压在牌子上。 */
+  private static double headToStationNode(SignActionEvent info, MinecartGroup group) {
+    try {
+      return TrainCartsAutoBlockTrackProbe.isTcc(info.getRailPiece())
+          ? StopAlignment.headToNodeOnRail(group, info.getRails()).orElse(0.0)
+          : 0.0;
+    } catch (RuntimeException | LinkageError ex) {
+      // 量不出就按到了算：这段逻辑每 tick 都跑，抛出去这一站就再也停不下来
+      return 0.0;
+    }
   }
 
   /** 自动运行停车的随机误差（格，见 {@code autostation.stop-scatter-blocks}）。联挂相关的停车与停短后的修正不加：挂车要对得上，修正要照准。 */
@@ -874,6 +880,9 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     MinecartGroup group = info.getGroup();
     if (index == null || center == null || group == null || group.isEmpty()) {
       return Optional.empty();
+    }
+    if (TrainCartsAutoBlockTrackProbe.isTcc(info.getRailPiece())) {
+      index.preloadForEarlyTrigger(info.getRails());
     }
     // 车头压在车站牌子上：取车头此刻在轨道上的行进方向，比车尾指向车头的连线准（列车后半截可能还在弯道上）。
     return index.select(
@@ -1264,6 +1273,64 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
 
       private AutoStationDoorController.DoorSession doorSession = session;
 
+      /** 车头一直到不了车站，放弃开门：这里不是站台。 */
+      private boolean noDoors = false;
+
+      /**
+       * 车头还没到车站时不算到站：TCC 牌子提前半条连接触发，进站途中被信号压停或开得慢，这时开门车还在区间里。
+       *
+       * @return 这一拍继续等
+       */
+      private boolean holdShortOfStation() {
+        double headToStation = headToStationNode(info, group);
+        boolean canMoveOn =
+            alignment != null
+                && realignAttempts < AUTO_REALIGN_ATTEMPTS
+                && !group.isMoving()
+                && !stillToMove(group)
+                && group.getProperties().getSpeedLimit() >= MIN_REALIGN_SPEED_LIMIT;
+        switch (StopAlignment.shortOfSign(headToStation, waitedTicks, canMoveOn)) {
+          case ARRIVED:
+            return false;
+          case GIVE_UP:
+            if (noDoors) {
+              return false;
+            }
+            noDoors = true;
+            doorSession =
+                AutoStationDoorController.plan(
+                    group,
+                    facingDirection,
+                    facingVector,
+                    AutoStationDoorDirection.NONE,
+                    chimeSettings,
+                    DoorCars.ALL);
+            plugin
+                .getLoggerManager()
+                .warn(
+                    "列车等了太久还没到车站，这一站不开门: train="
+                        + trainName
+                        + ", node="
+                        + definition.nodeId().value()
+                        + String.format(Locale.ROOT, ", 还差 %.1f 格", headToStation));
+            return false;
+          case MOVE_ON:
+            Optional<Alignment> again =
+                alignment.selected() != null
+                    ? realignToMark(info, alignment.selected())
+                    : realignToCenter(info);
+            realignAttempts++;
+            again.ifPresent(next -> alignment = next);
+            break;
+          case WAIT:
+            break;
+        }
+        stoppedTicks = 0;
+        pendingStillTicks = 0;
+        timeoutTicks = Math.max(timeoutTicks, waitedTicks + STOP_WAIT_TIMEOUT_TICKS);
+        return true;
+      }
+
       @Override
       public void run() {
         if (!group.isValid()) {
@@ -1319,6 +1386,10 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
                   || stop.window().classify(stop.offsetBlocks()) != StopAlignment.Outcome.SHORT;
           int stable = driverStopping ? STOP_STABLE_TICKS : AUTO_STOP_STABLE_TICKS;
           if (stoppedTicks >= stable && aligned) {
+            if (!driverStopping && holdShortOfStation()) {
+              waitedTicks++;
+              return;
+            }
             Optional<Alignment> again = Optional.empty();
             double offset = Double.NaN;
             if (!driverStopping
@@ -1369,7 +1440,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
                 routeId,
                 stopSessionId,
                 dwellSeconds,
-                doorDirection,
+                noDoors ? AutoStationDoorDirection.NONE : doorDirection,
                 facingDirection,
                 facingVector,
                 facingSource,
@@ -1385,6 +1456,9 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         }
         waitedTicks++;
         if (waitedTicks >= timeoutTicks) {
+          if (!driverStopping && holdShortOfStation()) {
+            return;
+          }
           cancel();
           if (!driverStopping) {
             debugStopOffset(info, group, trainName, alignment, waitedTicks, true);
@@ -1396,7 +1470,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
               routeId,
               stopSessionId,
               dwellSeconds,
-              doorDirection,
+              noDoors ? AutoStationDoorDirection.NONE : doorDirection,
               facingDirection,
               facingVector,
               facingSource,

@@ -51,11 +51,16 @@ public final class GraphNodeClickResolver {
   /**
    * 沿玩家视线找注册的节点。
    *
-   * <p>TCC 轨道悬在空中，没有实体方块，点击事件拿不到它：只能沿视线逐格查注册表，TCC 节点注册的正是轨道方块。视线碰到实体方块就停，不隔墙选点。
+   * <p>TCC 轨道悬在空中，没有实体方块，点击事件拿不到它：只能沿视线逐格查注册表，TCC
+   * 节点注册的正是轨道方块。视线碰到实体方块就停，不隔墙选点；也不越过点中的方块，轨道、牌子这类方块不算实体，不能穿过去选到后面的节点。
    *
+   * @param player 玩家
+   * @param clicked 点中的方块；点空气时为 {@code null}
+   * @param registry 节点注册表
    * @return 视线上最近的节点；玩家手够不到或中间被挡时为空
    */
-  public static Optional<SignNodeDefinition> alongSight(Player player, SignNodeRegistry registry) {
+  public static Optional<SignNodeDefinition> alongSight(
+      Player player, Block clicked, SignNodeRegistry registry) {
     Location eye = player == null ? null : player.getEyeLocation();
     if (eye == null || eye.getWorld() == null || registry == null) {
       return Optional.empty();
@@ -66,20 +71,40 @@ public final class GraphNodeClickResolver {
         eye.toVector(),
         direction,
         SIGHT_REACH_BLOCKS,
-        new SightProbe() {
+        stoppingAt(
+            clicked,
+            new SightProbe() {
+              @Override
+              public Optional<SignNodeDefinition> nodeAt(int x, int y, int z) {
+                return registry.get(world.getBlockAt(x, y, z));
+              }
+
+              @Override
+              public boolean blocksSight(int x, int y, int z) {
+                return world.getBlockAt(x, y, z).isSolid();
+              }
+            }));
+  }
+
+  /** 视线到点中的方块为止。 */
+  static SightProbe stoppingAt(Block clicked, SightProbe probe) {
+    return clicked == null
+        ? probe
+        : new SightProbe() {
           @Override
           public Optional<SignNodeDefinition> nodeAt(int x, int y, int z) {
-            return registry.get(world.getBlockAt(x, y, z));
+            return probe.nodeAt(x, y, z);
           }
 
           @Override
           public boolean blocksSight(int x, int y, int z) {
-            return world.getBlockAt(x, y, z).isSolid();
+            return (x == clicked.getX() && y == clicked.getY() && z == clicked.getZ())
+                || probe.blocksSight(x, y, z);
           }
-        });
+        };
   }
 
-  /** 从 {@code origin} 沿 {@code direction} 逐格走，先查节点再看挡不挡，所以牌子这类实体方块本身能被选中。 */
+  /** 从 {@code origin} 沿 {@code direction} 逐格走，先查节点再看挡不挡，所以挡视线的方块上注册的节点本身能被选中。 */
   static Optional<SignNodeDefinition> march(
       Vector origin, Vector direction, double reach, SightProbe probe) {
     if (direction.lengthSquared() <= 0.0) {
@@ -110,9 +135,9 @@ public final class GraphNodeClickResolver {
     return Optional.empty();
   }
 
-  /** 沿玩家视线找这个解析器注册表里的节点，见 {@link #alongSight(Player, SignNodeRegistry)}。 */
-  public Optional<SignNodeDefinition> alongSight(Player player) {
-    return alongSight(player, registry);
+  /** 沿玩家视线找这个解析器注册表里的节点，见 {@link #alongSight(Player, Block, SignNodeRegistry)}。 */
+  public Optional<SignNodeDefinition> alongSight(Player player, Block clicked) {
+    return alongSight(player, clicked, registry);
   }
 
   /** 解析“牌子或轨道”对应的节点定义。 */

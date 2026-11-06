@@ -257,6 +257,8 @@ public final class RuntimeDispatchService {
 
   private final DwellRegistry dwellRegistry;
 
+  private NodeArrivalWait nodeArrivalWait = new NodeArrivalWait();
+
   private final ConfigManager configManager;
   private final StorageManager storageManager;
   private final TrainConfigResolver trainConfigResolver;
@@ -6250,7 +6252,48 @@ public final class RuntimeDispatchService {
       handleProgressTrigger(train, event, definition);
       return;
     }
+    int currentIndex =
+        RouteIndexResolver.resolveCurrentIndexWithDynamic(
+            routeOpt.get(),
+            routeDefinitions,
+            TrainTagHelper.readIntTag(properties, RouteProgressRegistry.TAG_ROUTE_INDEX)
+                .map(OptionalInt::of)
+                .orElse(OptionalInt.empty()),
+            definition.nodeId());
+    if (actsOnTheNode(routeOpt.get(), currentIndex, definition)
+        && nodeArrivalWait.runWhenArrived(
+            trainName + "|" + definition.nodeId().value() + "|passed",
+            event,
+            () -> updateLastPassedGraphNode(properties, definition))) {
+      return;
+    }
     updateLastPassedGraphNode(properties, definition);
+  }
+
+  /**
+   * 这个节点上要做的事必须等车头到了才做：回库销毁、路点停站、终到待命。普通经过照旧在牌子触发时推进。
+   *
+   * @param currentIndex 节点在交路里的下标，不在交路里时为负
+   */
+  private boolean actsOnTheNode(
+      RouteDefinition route, int currentIndex, SignNodeDefinition definition) {
+    if (currentIndex < 0) {
+      return matchesDstyTarget(route, definition.nodeId());
+    }
+    return routeDefinitions
+        .findStop(route.id(), currentIndex)
+        .filter(
+            stop ->
+                shouldDestroyAt(stop, definition.nodeId())
+                    || shouldDestroyAtFallback(stop, currentIndex, route, definition)
+                    || shouldEnterLayoverAtTerminateStop(route, currentIndex, stop)
+                    || shouldStopAtWaypoint(definition, stop))
+        .isPresent();
+  }
+
+  /** 换掉等车头到节点的调度（测试用）。 */
+  void useNodeArrivalWait(NodeArrivalWait wait) {
+    this.nodeArrivalWait = Objects.requireNonNull(wait, "wait");
   }
 
   /**
@@ -6419,6 +6462,17 @@ public final class RuntimeDispatchService {
    */
   void handleProgressTrigger(
       RuntimeTrainHandle train, SignActionEvent event, SignNodeDefinition definition) {
+    handleProgressTrigger(train, event, definition, false);
+  }
+
+  /**
+   * @param headAtNode 已经等过车头到节点（见 {@link NodeArrivalWait}）
+   */
+  private void handleProgressTrigger(
+      RuntimeTrainHandle train,
+      SignActionEvent event,
+      SignNodeDefinition definition,
+      boolean headAtNode) {
     if (train == null || event == null || definition == null) {
       return;
     }
@@ -6452,6 +6506,14 @@ public final class RuntimeDispatchService {
     int currentIndex =
         RouteIndexResolver.resolveCurrentIndexWithDynamic(
             route, routeDefinitions, tagIndex, definition.nodeId());
+    if (!headAtNode
+        && actsOnTheNode(route, currentIndex, definition)
+        && nodeArrivalWait.runWhenArrived(
+            trainName + "|" + definition.nodeId().value(),
+            event,
+            () -> handleProgressTrigger(train, event, definition, true))) {
+      return;
+    }
     if (currentIndex < 0) {
       if (matchesDstyTarget(route, definition.nodeId())) {
         handleDestroy(train, properties, trainName, "DSTY");

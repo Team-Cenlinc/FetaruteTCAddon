@@ -16,6 +16,35 @@ import org.junit.jupiter.api.Test;
 class StopAlignmentTest {
 
   @Test
+  @DisplayName("走到节点才算：走过头或离开这段轨道都不算")
+  void walkingToTheNodeLooksAtWhereItEnded() {
+    org.bukkit.block.Block rail = mock(org.bukkit.block.Block.class);
+    org.bukkit.block.Block nextRail = mock(org.bukkit.block.Block.class);
+
+    assertTrue(StopAlignment.reachedNode(rail, rail, 0.0));
+    assertTrue(StopAlignment.reachedNode(rail, rail, StopAlignment.REACHED_NODE_BLOCKS));
+    assertFalse(StopAlignment.reachedNode(rail, rail, 50.0), "车头已过节点时越走越远");
+    assertFalse(StopAlignment.reachedNode(rail, nextRail, 0.0), "已离开这段轨道");
+  }
+
+  @Test
+  @DisplayName("车头还没到车站：不算到站，放开了就开过去，等太久才放弃")
+  void headShortOfTheSign() {
+    assertEquals(StopAlignment.ShortOfSign.ARRIVED, StopAlignment.shortOfSign(0.0, 0, true), "到了");
+    assertEquals(
+        StopAlignment.ShortOfSign.ARRIVED,
+        StopAlignment.shortOfSign(StopAlignment.SHORT_OF_SIGN_BLOCKS, 0, true),
+        "差不到门槛算到了");
+    assertEquals(
+        StopAlignment.ShortOfSign.WAIT, StopAlignment.shortOfSign(141.0, 500, false), "被信号压住或还在开");
+    assertEquals(
+        StopAlignment.ShortOfSign.MOVE_ON, StopAlignment.shortOfSign(141.0, 500, true), "放开了");
+    assertEquals(
+        StopAlignment.ShortOfSign.GIVE_UP,
+        StopAlignment.shortOfSign(141.0, StopAlignment.SHORT_OF_SIGN_CEILING_TICKS, true));
+  }
+
+  @Test
   @DisplayName("沿前进方向量：越过为正，未到为负，只看水平面")
   void signedOffsetAlongTravel() {
     Vector stop = new Vector(100.5, 64.0, 200.5);

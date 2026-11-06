@@ -31,6 +31,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.SectionSpeedService.SectionSpeedChange;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.SectionSpeedService.SectionSpeedPlan;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.GraphNodeClickResolver;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.NodeClickRepeats;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
@@ -48,6 +49,7 @@ public final class SpeedSettingStickListener implements Listener {
   private final RailGraphService railGraphService;
   private final LocaleManager locale;
   private final GraphNodeClickResolver nodeClickResolver;
+  private final NodeClickRepeats clickRepeats;
   private final SectionSpeedService sectionSpeedService;
   private final SectionSpeedOverrideWriter overrideWriter;
   private final Consumer<String> debugLogger;
@@ -70,6 +72,7 @@ public final class SpeedSettingStickListener implements Listener {
         locale,
         new SectionSpeedService(),
         new SectionSpeedOverrideWriter(),
+        new NodeClickRepeats(),
         debugLogger);
   }
 
@@ -80,7 +83,9 @@ public final class SpeedSettingStickListener implements Listener {
       LocaleManager locale,
       SectionSpeedService sectionSpeedService,
       SectionSpeedOverrideWriter overrideWriter,
+      NodeClickRepeats clickRepeats,
       Consumer<String> debugLogger) {
+    this.clickRepeats = Objects.requireNonNull(clickRepeats, "clickRepeats");
     this.plugin = Objects.requireNonNull(plugin, "plugin");
     this.railGraphService = Objects.requireNonNull(railGraphService, "railGraphService");
     this.locale = Objects.requireNonNull(locale, "locale");
@@ -137,7 +142,7 @@ public final class SpeedSettingStickListener implements Listener {
       return;
     }
     Block clicked = event.getClickedBlock();
-    Optional<SignNodeDefinition> sight = nodeClickResolver.alongSight(player);
+    Optional<SignNodeDefinition> sight = nodeClickResolver.alongSight(player, clicked);
     if (clicked == null && sight.isEmpty()) {
       return;
     }
@@ -170,6 +175,9 @@ public final class SpeedSettingStickListener implements Listener {
     }
 
     NodeId nodeId = defOpt.get().nodeId();
+    if (clickRepeats.repeated(player.getUniqueId(), nodeId)) {
+      return;
+    }
     PersistentDataContainer playerData = player.getPersistentDataContainer();
     String worldValue = player.getWorld().getUID().toString();
     String selectedWorld = playerData.get(selectedWorldKey, PersistentDataType.STRING);

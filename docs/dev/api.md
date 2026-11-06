@@ -196,7 +196,7 @@ api.trains().getTrainSnapshot("train-1").ifPresent(train -> {
     // ETA 信息
     train.eta().ifPresent(eta -> {
         System.out.println("预计到达: " + eta.etaMinutes() + " 分钟");
-        System.out.println("即将到站: " + eta.arriving()); // 距离 <= 2 条边
+        System.out.println("即将到站: " + eta.arriving()); // 距离 <= 2 条边，且车头离站牌不超过 128 格
         System.out.println("延误: " + eta.delayed());
     });
 });

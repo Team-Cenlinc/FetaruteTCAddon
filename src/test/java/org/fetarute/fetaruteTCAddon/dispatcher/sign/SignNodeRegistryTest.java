@@ -22,6 +22,42 @@ import org.junit.jupiter.api.Test;
 
 class SignNodeRegistryTest {
 
+  /** TCC 节点搬了位置：重建后只留实地位置，别的节点和别的世界不动。 */
+  @Test
+  void retainLocationsDropsTheOldPositionOfAMovedNode() {
+    SignNodeRegistry registry = new SignNodeRegistry();
+    UUID world = UUID.randomUUID();
+    UUID otherWorld = UUID.randomUUID();
+    SignNodeDefinition moved =
+        new SignNodeDefinition(
+            NodeId.of("SURN:D:DEP:1"), NodeType.DEPOT, Optional.empty(), Optional.empty());
+    SignNodeDefinition unlisted =
+        new SignNodeDefinition(
+            NodeId.of("SURN:S:AAA:1"), NodeType.STATION, Optional.empty(), Optional.empty());
+    registry.put(world, "world", 1, 64, 1, moved);
+    registry.put(world, "world", 9, 64, 9, moved);
+    registry.put(world, "world", 5, 64, 5, unlisted);
+    registry.put(otherWorld, "other", 1, 64, 1, moved);
+
+    registry.retainLocations(
+        world,
+        Map.of(
+            moved.nodeId(),
+            new org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos(9, 64, 9)));
+
+    List<String> left =
+        registry.snapshotInfos().values().stream()
+            .map(
+                info ->
+                    (info.worldId().equals(world) ? "w:" : "o:")
+                        + info.definition().nodeId().value()
+                        + "@"
+                        + info.x())
+            .sorted()
+            .toList();
+    assertEquals(List.of("o:SURN:D:DEP:1@1", "w:SURN:D:DEP:1@9", "w:SURN:S:AAA:1@5"), left);
+  }
+
   @Test
   // 放入、查询、删除应按坐标键生效
   void putGetRemove() {
