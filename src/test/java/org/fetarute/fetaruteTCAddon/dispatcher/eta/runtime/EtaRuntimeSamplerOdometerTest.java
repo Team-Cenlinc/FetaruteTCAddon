@@ -47,6 +47,28 @@ class EtaRuntimeSamplerOdometerTest {
     assertEquals(10.0 + 9.0 * 0.5, next.getAsDouble(), 1e-9);
   }
 
+  /** 进站刹车走过的路不算进开往下一站的路程：停站时归零。 */
+  @Test
+  void dwellingAtAStationZeroesTheOdometer() {
+    OptionalDouble dwelling =
+        EtaRuntimeSampler.traveledAfterDwell(
+            previous(A, 0.0, 30.0),
+            Optional.of(A),
+            Optional.of(12),
+            OptionalDouble.of(0.0),
+            T0.plusMillis(500));
+    assertEquals(0.0, dwelling.getAsDouble(), 1e-9);
+
+    OptionalDouble running =
+        EtaRuntimeSampler.traveledAfterDwell(
+            previous(A, 0.0, 30.0),
+            Optional.of(A),
+            Optional.empty(),
+            OptionalDouble.of(0.0),
+            T0.plusMillis(500));
+    assertEquals(30.0, running.getAsDouble(), 1e-9, "没有在停站：临时停车不能清零");
+  }
+
   @Test
   void resetsWhenPassingANewNode() {
     OptionalDouble next =

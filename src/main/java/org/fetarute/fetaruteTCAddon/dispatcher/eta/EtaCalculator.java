@@ -290,7 +290,11 @@ final class EtaCalculator {
     int edgesForArriving =
         throatEdgesOpt.map(te -> Math.min(te, remainingEdgeCount)).orElse(remainingEdgeCount);
     ArrivingClassifier.Arriving arriving =
-        arrivingClassifier.classify(edgesForArriving, progress.remainingBlocks(), hold.blocked());
+        arrivingClassifier.classify(
+            edgesForArriving,
+            progress.remainingBlocks(),
+            snap.trainLengthBlocks().orElse(0.0),
+            hold.blocked());
     if (!isApproachTarget(routed.node()) && arriving.arriving()) {
       arriving = new ArrivingClassifier.Arriving(false, EtaConfidence.LOW);
     }
@@ -1847,7 +1851,7 @@ final class EtaCalculator {
       }
     }
     ArrivingClassifier.Arriving arriving =
-        arrivingClassifier.classify(edgesForArriving, remainingBlocks, false);
+        arrivingClassifier.classify(edgesForArriving, remainingBlocks, 0.0, false);
     if (waitSec > 0 || !isApproachTarget(targetNode)) {
       arriving = new ArrivingClassifier.Arriving(false, EtaConfidence.LOW);
     }

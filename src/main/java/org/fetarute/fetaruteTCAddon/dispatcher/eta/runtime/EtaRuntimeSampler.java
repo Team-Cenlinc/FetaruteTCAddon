@@ -20,6 +20,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLineChanges;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
@@ -145,7 +146,8 @@ public final class EtaRuntimeSampler {
 
     Instant sampledAt = now != null ? now : Instant.now();
     TrainRuntimeSnapshot previous = snapshotStore.getSnapshot(trainName).orElse(null);
-    OptionalDouble traveled = accumulateTraveled(previous, lastPassedNodeId, speedBps, sampledAt);
+    OptionalDouble traveled =
+        traveledAfterDwell(previous, lastPassedNodeId, dwellRemainingSec, speedBps, sampledAt);
     TrainRuntimeSnapshot.HoldTimeline timeline =
         advanceTimeline(
             previous,
@@ -179,7 +181,39 @@ public final class EtaRuntimeSampler {
             sampleMotion(group),
             TrainTagHelper.readTagValue(group.getProperties(), ConsistKey.TRAIN_TAG)
                 .flatMap(ConsistKey::of),
-            samplePosition(group)));
+            samplePosition(group),
+            sampleLength(group, previous)));
+  }
+
+  /**
+   * 车长：节数没变就沿用上次的，不必每次采样都遍历各节车。
+   *
+   * <p>拆挂后节数变了才重算；量不出时为空。
+   */
+  private static OptionalDouble sampleLength(MinecartGroup group, TrainRuntimeSnapshot previous) {
+    if (previous != null
+        && previous.trainLengthBlocks().isPresent()
+        && previous.load().filter(load -> load.cars().size() == group.size()).isPresent()) {
+      return previous.trainLengthBlocks();
+    }
+    return new TrainCartsRuntimeHandle(group).estimatedTrainLengthBlocks();
+  }
+
+  /**
+   * 在站停站时已走距离归零：车是从站里开出去的。
+   *
+   * <p>TCC 牌子在进入节点段时就触发，节点早已更新，不归零的话进站刹车那段路会算进开往下一站的路程，剩余距离少算。
+   */
+  static OptionalDouble traveledAfterDwell(
+      TrainRuntimeSnapshot previous,
+      Optional<NodeId> lastPassedNodeId,
+      Optional<Integer> dwellRemainingSec,
+      OptionalDouble speedBps,
+      Instant now) {
+    OptionalDouble traveled = accumulateTraveled(previous, lastPassedNodeId, speedBps, now);
+    return traveled.isPresent() && dwellRemainingSec != null && dwellRemainingSec.isPresent()
+        ? OptionalDouble.of(0.0)
+        : traveled;
   }
 
   /**
