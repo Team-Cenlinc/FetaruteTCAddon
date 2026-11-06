@@ -146,7 +146,7 @@ final class FtaGraphCommandTrackSourceTest {
     f.graphs().markPendingRebuild(f.worldId(), Set.of(PendingRebuildCell.trackEdit(f.cell())));
     var pending = f.graphs().pendingRebuildCells(f.worldId());
     f.graphs().recordTrackSourceChange(f.worldId());
-    f.graphs().setSnapshotActivationGuard(() -> false);
+    f.graphs().setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
 
     assertThrows(
         RailGraphService.TrackSourceChangedException.class,

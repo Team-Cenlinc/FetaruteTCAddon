@@ -98,7 +98,7 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     RailGraphService service = new RailGraphService();
     Instant baseTime = Instant.parse("2026-10-12T00:00:00Z");
     service.putSnapshot(world, old, baseTime);
-    service.setSnapshotActivationGuard(() -> false);
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
     var provider = mock(StorageProvider.class);
     var nodeRepo = mock(RailNodeRepository.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
@@ -166,12 +166,12 @@ final class FtaGraphCommandApplyBuildSuccessTest {
             .interlockingState()
             .sameResourceProjection(
                 ((RailGraphInterlockingSupport) candidate.result().graph()).interlockingState()));
-    service.setSnapshotActivationGuard(() -> false);
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
     command.activatePendingGraph(sender, world, locale);
     verify(locale).component("command.graph.pending.still-blocked");
     assertTrue(scheduled.isEmpty(), "重试仍被拦下时候选原样保留，不再重写");
     assertSame(old, service.getSnapshot(world).orElseThrow().graph());
-    service.setSnapshotActivationGuard(() -> true);
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.empty());
     command.activatePendingGraph(sender, world, locale);
     verify(locale).component("command.graph.pending.activated");
     assertEquals(result.builtAt(), service.getSnapshot(world).orElseThrow().builtAt());

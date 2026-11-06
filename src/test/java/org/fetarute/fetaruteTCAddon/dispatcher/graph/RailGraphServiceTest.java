@@ -154,13 +154,160 @@ class RailGraphServiceTest {
     RailGraph changedGraph = interlockingGraph(worldId, new RailEdgeFootprint(0, false, Set.of()));
     RailGraphService service = new RailGraphService();
     service.putSnapshot(world, oldGraph, Instant.parse("2026-01-01T00:00:00Z"));
-    service.setSnapshotActivationGuard(() -> false);
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
 
     assertThrows(
         IllegalStateException.class,
         () -> service.putSnapshot(world, changedGraph, Instant.parse("2026-01-02T00:00:00Z")));
 
     assertSame(oldGraph, service.getSnapshot(world).orElseThrow().graph());
+  }
+
+  /** 闸要看到新旧两张图：车可能还占着旧图才有的资源，也可能授权已经伸到新图才有的资源上。 */
+  @Test
+  void theGuardSeesBothTheOldAndTheNewGraph() {
+    UUID worldId = UUID.randomUUID();
+    World world = mock(World.class);
+    when(world.getUID()).thenReturn(worldId);
+    NodeId oldA = NodeId.of("OLD:A");
+    NodeId oldB = NodeId.of("OLD:B");
+    NodeId newA = NodeId.of("NEW:A");
+    NodeId newB = NodeId.of("NEW:B");
+    RailGraph oldGraph =
+        interlockingGraph(
+            worldId,
+            oldA,
+            oldB,
+            new RailEdgeFootprint(1, true, Set.of(new RailFootprintCell(2, 64, 8))));
+    RailGraph changedGraph =
+        interlockingGraph(worldId, newA, newB, new RailEdgeFootprint(0, false, Set.of()));
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, oldGraph, Instant.parse("2026-01-01T00:00:00Z"));
+    java.util.List<org.fetarute.fetaruteTCAddon.dispatcher.graph.GraphSwitchScope> seen =
+        new java.util.ArrayList<>();
+    service.setSnapshotActivationGuard(
+        scope -> {
+          seen.add(scope);
+          return java.util.Optional.empty();
+        });
+
+    service.putSnapshot(world, changedGraph, Instant.parse("2026-01-02T00:00:00Z"));
+
+    assertEquals(1, seen.size());
+    assertTrue(seen.get(0).complete());
+    assertEquals(Set.of(oldA, oldB, newA, newB), seen.get(0).nodes());
+    assertEquals(
+        Set.of(EdgeId.undirected(oldA, oldB), EdgeId.undirected(newA, newB)), seen.get(0).edges());
+  }
+
+  /** 旧图里没连区间的节点也在范围里：区间读不到它，车可能正占着。 */
+  @Test
+  void aLoneNodeOfTheOldGraphIsInTheScope() {
+    UUID worldId = UUID.randomUUID();
+    World world = mock(World.class);
+    when(world.getUID()).thenReturn(worldId);
+    NodeId a = NodeId.of("OLD:A");
+    NodeId b = NodeId.of("OLD:B");
+    NodeId lone = NodeId.of("OLD:LONE");
+    RailEdge edge = new RailEdge(EdgeId.undirected(a, b), a, b, 10, 0.0, true, Optional.empty());
+    RailEdgeFootprint footprint =
+        new RailEdgeFootprint(1, true, Set.of(new RailFootprintCell(2, 64, 8)));
+    RailGraph oldGraph =
+        new SimpleRailGraph(
+            Map.of(a, node(a), b, node(b), lone, node(lone)),
+            Map.of(edge.id(), edge),
+            Set.of(),
+            RailInterlockingState.from(worldId, Set.of(edge.id()), Map.of(edge.id(), footprint)));
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, oldGraph, Instant.parse("2026-01-01T00:00:00Z"));
+    java.util.List<org.fetarute.fetaruteTCAddon.dispatcher.graph.GraphSwitchScope> seen =
+        new java.util.ArrayList<>();
+    service.setSnapshotActivationGuard(
+        scope -> {
+          seen.add(scope);
+          return java.util.Optional.empty();
+        });
+
+    service.putSnapshot(
+        world,
+        interlockingGraph(
+            worldId,
+            NodeId.of("NEW:A"),
+            NodeId.of("NEW:B"),
+            new RailEdgeFootprint(0, false, Set.of())),
+        Instant.parse("2026-01-02T00:00:00Z"));
+
+    assertEquals(1, seen.size());
+    assertTrue(seen.get(0).nodes().contains(lone));
+  }
+
+  /** 挡住时要说清是哪列车，否则只能猜。 */
+  @Test
+  void aBlockedSwitchNamesTheTrain() {
+    UUID worldId = UUID.randomUUID();
+    World world = mock(World.class);
+    when(world.getUID()).thenReturn(worldId);
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(
+        world,
+        interlockingGraph(
+            worldId, new RailEdgeFootprint(1, true, Set.of(new RailFootprintCell(2, 64, 8)))),
+        Instant.parse("2026-01-01T00:00:00Z"));
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.of("SURC-DS-LW-3193"));
+
+    IllegalStateException blocked =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                service.putSnapshot(
+                    world,
+                    interlockingGraph(worldId, new RailEdgeFootprint(0, false, Set.of())),
+                    Instant.parse("2026-01-02T00:00:00Z")));
+
+    assertTrue(blocked.getMessage().contains("SURC-DS-LW-3193"), blocked.getMessage());
+  }
+
+  /** 快照失效撤下后：旧图没了，范围从上次激活记下的联锁状态读，别的世界的车仍然挡不住。 */
+  @Test
+  void anEvictedGraphStillKnowsItsScopeFromTheLastActivation() {
+    UUID worldId = UUID.randomUUID();
+    World world = mock(World.class);
+    when(world.getUID()).thenReturn(worldId);
+    NodeId oldA = NodeId.of("OLD:A");
+    NodeId oldB = NodeId.of("OLD:B");
+    RailGraph oldGraph =
+        interlockingGraph(
+            worldId,
+            oldA,
+            oldB,
+            new RailEdgeFootprint(1, true, Set.of(new RailFootprintCell(2, 64, 8))));
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, oldGraph, Instant.parse("2026-01-01T00:00:00Z"));
+    service.markStale(
+        world,
+        new RailGraphService.RailGraphStaleState(
+            Instant.parse("2026-01-01T00:00:00Z"), "old", "new", 2, 1, 3));
+    java.util.List<org.fetarute.fetaruteTCAddon.dispatcher.graph.GraphSwitchScope> seen =
+        new java.util.ArrayList<>();
+    service.setSnapshotActivationGuard(
+        scope -> {
+          seen.add(scope);
+          return java.util.Optional.empty();
+        });
+
+    service.putSnapshot(
+        world,
+        interlockingGraph(
+            worldId,
+            NodeId.of("NEW:A"),
+            NodeId.of("NEW:B"),
+            new RailEdgeFootprint(0, false, Set.of())),
+        Instant.parse("2026-01-02T00:00:00Z"));
+
+    assertEquals(1, seen.size());
+    assertTrue(seen.get(0).complete());
+    assertTrue(seen.get(0).edges().contains(EdgeId.undirected(oldA, oldB)));
+    assertTrue(seen.get(0).nodes().containsAll(Set.of(oldA, oldB)));
   }
 
   @Test
@@ -174,7 +321,7 @@ class RailGraphServiceTest {
     RailGraph changedGraph = interlockingGraph(worldId, new RailEdgeFootprint(0, false, Set.of()));
     RailGraphService service = new RailGraphService();
     service.putSnapshot(world, oldGraph, Instant.parse("2026-01-01T00:00:00Z"));
-    service.setSnapshotActivationGuard(() -> false);
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
 
     service.putVerifiedAppendSnapshot(world, changedGraph, Instant.parse("2026-01-02T00:00:00Z"));
 
@@ -192,7 +339,7 @@ class RailGraphServiceTest {
     RailGraph changedGraph = interlockingGraph(worldId, new RailEdgeFootprint(0, false, Set.of()));
     RailGraphService service = new RailGraphService();
     service.putSnapshot(world, oldGraph, Instant.parse("2026-01-01T00:00:00Z"));
-    service.setSnapshotActivationGuard(() -> false);
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
     service.markStale(
         world,
         new RailGraphService.RailGraphStaleState(
@@ -376,8 +523,11 @@ class RailGraphServiceTest {
   }
 
   private static RailGraph interlockingGraph(UUID worldId, RailEdgeFootprint footprint) {
-    NodeId a = NodeId.of("A");
-    NodeId b = NodeId.of("B");
+    return interlockingGraph(worldId, NodeId.of("A"), NodeId.of("B"), footprint);
+  }
+
+  private static RailGraph interlockingGraph(
+      UUID worldId, NodeId a, NodeId b, RailEdgeFootprint footprint) {
     RailEdge edge = new RailEdge(EdgeId.undirected(a, b), a, b, 10, 0.0, true, Optional.empty());
     Map<NodeId, RailNode> nodes = Map.of(a, node(a), b, node(b));
     Map<EdgeId, RailEdge> edges = Map.of(edge.id(), edge);

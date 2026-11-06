@@ -1327,7 +1327,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
         new SimpleOccupancyManager(headwayRule, SignalAspectPolicy.defaultPolicy(), signalEventBus);
     if (this.railGraphService != null) {
       this.railGraphService.setSnapshotActivationGuard(
-          () -> this.occupancyManager == null || this.occupancyManager.snapshotClaims().isEmpty());
+          scope ->
+              this.occupancyManager == null
+                  ? Optional.empty()
+                  : org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.GraphSwitchClaims
+                      .blockingTrain(this.occupancyManager.snapshotClaims(), scope));
     }
   }
 

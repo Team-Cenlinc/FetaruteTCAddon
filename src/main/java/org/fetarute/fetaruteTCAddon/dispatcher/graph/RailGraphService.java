@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,7 +18,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executor;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.bukkit.World;
 import org.bukkit.util.Vector;
@@ -180,7 +180,7 @@ public final class RailGraphService {
 
   private final ConcurrentMap<UUID, ConcurrentMap<String, RailComponentCautionRecord>>
       componentCautions = new ConcurrentHashMap<>();
-  private volatile BooleanSupplier snapshotActivationGuard = () -> true;
+  private volatile SnapshotActivationGuard snapshotActivationGuard = scope -> Optional.empty();
   private volatile Executor backgroundExecutor;
 
   public RailGraphService() {
@@ -340,12 +340,22 @@ public final class RailGraphService {
     activateSnapshot(world.getUID(), graph, builtAt, true, null, captured);
   }
 
+  /** 换图前问：有没有列车还占着这次切换涉及的资源。 */
+  @FunctionalInterface
+  public interface SnapshotActivationGuard {
+    /**
+     * @param scope 这次切换涉及的节点和区间
+     * @return 挡住这次切换的列车；没有时为空
+     */
+    Optional<String> blockingTrain(GraphSwitchScope scope);
+  }
+
   /**
    * 设置图快照激活前的静默条件检查。
    *
    * <p>只有 old/new 物理联锁资源投影发生变化时才调用该 guard。运行时应注入“当前没有任何占用 claim”；默认恒为 true，以保持独立图测试与启动预热兼容。
    */
-  public void setSnapshotActivationGuard(BooleanSupplier snapshotActivationGuard) {
+  public void setSnapshotActivationGuard(SnapshotActivationGuard snapshotActivationGuard) {
     this.snapshotActivationGuard =
         Objects.requireNonNull(snapshotActivationGuard, "snapshotActivationGuard");
   }
@@ -619,10 +629,44 @@ public final class RailGraphService {
                 : interlockingState(current.graph()));
     RailInterlockingState nextState = interlockingState(graph);
     if ((current != null || lastActivatedInterlockingStates.containsKey(worldId))
-        && !currentState.sameResourceProjection(nextState)
-        && !snapshotActivationGuard.getAsBoolean()) {
-      throw new IllegalStateException("仍有列车占用 claim，拒绝切换物理联锁资源投影");
+        && !currentState.sameResourceProjection(nextState)) {
+      snapshotActivationGuard
+          .blockingTrain(switchScope(current, currentState, graph))
+          .ifPresent(
+              train -> {
+                throw new IllegalStateException("仍有列车占用 claim，拒绝切换物理联锁资源投影: train=" + train);
+              });
     }
+  }
+
+  /**
+   * 这次切换涉及的节点和区间。旧图已撤下时（快照失效）区间从上次激活记下的联锁状态读，那张图上的车还占着这些资源。
+   *
+   * @param current 现在的快照；已撤下时为 {@code null}
+   * @param currentState 现在或上次激活的联锁状态
+   * @param next 要换上的图
+   */
+  private static GraphSwitchScope switchScope(
+      RailGraphSnapshot current, RailInterlockingState currentState, RailGraph next) {
+    Set<NodeId> nodes = new HashSet<>();
+    Set<EdgeId> edges = new HashSet<>();
+    if (currentState.available()) {
+      edges.addAll(currentState.expectedEdges());
+    }
+    addTrack(next, nodes, edges);
+    if (current != null) {
+      addTrack(current.graph(), nodes, edges);
+    }
+    for (EdgeId edge : List.copyOf(edges)) {
+      nodes.add(edge.a());
+      nodes.add(edge.b());
+    }
+    return new GraphSwitchScope(nodes, edges, current != null || currentState.available());
+  }
+
+  private static void addTrack(RailGraph graph, Set<NodeId> nodes, Set<EdgeId> edges) {
+    graph.nodes().forEach(node -> nodes.add(node.id()));
+    graph.edges().forEach(edge -> edges.add(edge.id()));
   }
 
   private static RailInterlockingState interlockingState(RailGraph graph) {
