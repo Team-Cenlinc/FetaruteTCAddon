@@ -74,7 +74,7 @@ public final class GraphNodeClickResolver {
 
           @Override
           public boolean blocksSight(int x, int y, int z) {
-            return world.getBlockAt(x, y, z).getType().isSolid();
+            return world.getBlockAt(x, y, z).isSolid();
           }
         });
   }
