@@ -39,19 +39,28 @@ public final class RouteIndexResolver {
    * <ul>
    *   <li>同站不同站台（4 段 vs 4 段）：允许，用于动态站台/自动进路
    *   <li>咽喉 vs 站点本体（5 段 vs 4 段）：<b>不允许</b>，避免咽喉误触发站点推进
-   *   <li>咽喉 vs 咽喉（5 段 vs 5 段）：允许，用于同站不同咽喉
+   *   <li>咽喉 vs 咽喉（5 段 vs 5 段）：允许，用于同站不同咽喉；带停靠表时停车（STOP/TERMINATE）的咽喉不容错，见 {@link
+   *       #resolveCurrentIndexWithDynamic(RouteDefinition, List, OptionalInt, NodeId)}
    * </ul>
    *
    * @return 找不到时返回 -1
    */
   public static int resolveCurrentIndex(
       RouteDefinition route, OptionalInt tagIndex, NodeId currentNode) {
-    return resolveCurrentIndex(route, tagIndex, currentNode, index -> true);
+    return resolveCurrentIndex(route, tagIndex, currentNode, index -> true, index -> true);
   }
 
-  /** 每一处精确或同站匹配都必须通过对应 stop 的资格闸，失败后继续搜索后续合法索引。 */
+  /**
+   * 每一处精确或同站匹配都必须通过对应 stop 的资格闸，失败后继续搜索后续合法索引。
+   *
+   * @param toleranceEligible 同站容错匹配额外要过的闸；精确匹配不受它约束
+   */
   private static int resolveCurrentIndex(
-      RouteDefinition route, OptionalInt tagIndex, NodeId currentNode, IntPredicate eligible) {
+      RouteDefinition route,
+      OptionalInt tagIndex,
+      NodeId currentNode,
+      IntPredicate eligible,
+      IntPredicate toleranceEligible) {
     Objects.requireNonNull(route, "route");
     if (currentNode == null) {
       return -1;
@@ -93,7 +102,8 @@ public final class RouteIndexResolver {
             Optional<String> candidateKey = TerminalKeyResolver.extractStationKey(candidateValue);
             if (candidateKey.isPresent()
                 && candidateKey.get().equals(currentStationKey.get())
-                && eligible.test(i)) {
+                && eligible.test(i)
+                && toleranceEligible.test(i)) {
               return i;
             }
           }
@@ -120,7 +130,8 @@ public final class RouteIndexResolver {
         Optional<String> candidateKey = TerminalKeyResolver.extractStationKey(candidateValue);
         if (candidateKey.isPresent()
             && candidateKey.get().equals(currentStationKey.get())
-            && eligible.test(i)) {
+            && eligible.test(i)
+            && toleranceEligible.test(i)) {
           return i;
         }
       }
@@ -132,6 +143,10 @@ public final class RouteIndexResolver {
    * 解析"当前已抵达节点"的索引（支持 DYNAMIC stop 匹配）。
    *
    * <p>当 route 中的 stop 包含 DYNAMIC 指令时，会检查实际 nodeId 是否在 DYNAMIC 范围内。
+   *
+   * <p>停车（STOP/TERMINATE）的咽喉是折返点，列车必须真的开到那一个咽喉（忽略大小写）：途中经过同站/同车库其他股道的咽喉不算到达，
+   * 否则会在别的咽喉提前判终到、就地折返。途经（PASS）的咽喉照旧允许同站不同咽喉容错。DYNAMIC 回退匹配走 {@link
+   * DynamicStopMatcher#matchesStop}，同一条规则在那里。
    *
    * @param route 路线定义
    * @param stops 路线停靠表（用于 DYNAMIC 匹配）
@@ -151,7 +166,10 @@ public final class RouteIndexResolver {
             index ->
                 index >= definitions.size()
                     || definitions.get(index) == null
-                    || DynamicStopMatcher.allowsStopNode(currentNode, definitions.get(index)));
+                    || DynamicStopMatcher.allowsStopNode(currentNode, definitions.get(index)),
+            index ->
+                !isStoppingThroat(route, definitions, index)
+                    || currentNode.value().equalsIgnoreCase(route.waypoints().get(index).value()));
     if (basicResult >= 0) {
       return basicResult;
     }
@@ -205,6 +223,21 @@ public final class RouteIndexResolver {
     }
     List<RouteStop> stops = cache.listStops(route.id());
     return resolveCurrentIndexWithDynamic(route, stops, tagIndex, currentNode);
+  }
+
+  /** 交路该索引是咽喉、且在此停车（STOP/TERMINATE）。 */
+  private static boolean isStoppingThroat(RouteDefinition route, List<RouteStop> stops, int index) {
+    if (index < 0 || index >= stops.size() || index >= route.waypoints().size()) {
+      return false;
+    }
+    RouteStop stop = stops.get(index);
+    NodeId node = route.waypoints().get(index);
+    return stop != null
+        && stop.stops()
+        && !DynamicStopMatcher.isDynamicStop(stop)
+        && node != null
+        && node.value() != null
+        && isThroatFormat(node.value().toLowerCase(Locale.ROOT));
   }
 
   /**

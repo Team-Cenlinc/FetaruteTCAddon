@@ -269,6 +269,11 @@ public final class RuntimeDispatchDiagnosticGate implements DiagnosticSink {
     if (message.startsWith("Layover ")) {
       return true;
     }
+    // 区间点停车对位停妥与区间点终到：上服核对对位是否发生、停在哪、是否超时的唯一记录（此前的“Waypoint 居中”整段被预算吞掉）。
+    // 每次停车各一行，不随 tick 放大。
+    if (message.startsWith("Waypoint 停妥") || message.startsWith("调度终到")) {
+      return true;
+    }
     int separator = message.indexOf(' ');
     String rawKind = separator < 0 ? message : message.substring(0, separator);
     // 去掉尾部冒号：两种生产端的行格式不一样。

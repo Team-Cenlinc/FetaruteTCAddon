@@ -9676,8 +9676,9 @@ class RuntimeDispatchServiceTest {
     assertTrue(train.launchCalls >= 1);
   }
 
+  /** STOP 区间点与车站一样沿制动曲线进站：不再先降到进站限速慢行，但也不在牌子前刹死，车一定压得上牌子。 */
   @Test
-  void handleSignalTickCapsApproachSpeedAndDoesNotBrakeAgainstStopWaypointNodeDistance() {
+  void handleSignalTickBrakesStopWaypointOnCurveAndStillReachesTheSign() {
     NodeId a = NodeId.of("A");
     NodeId stopWp = NodeId.of("B");
     RouteDefinition route =
@@ -9790,12 +9791,12 @@ class RuntimeDispatchServiceTest {
     ArgumentCaptor<Double> speedCaptor = ArgumentCaptor.forClass(Double.class);
     verify(tags.properties()).setSpeedLimit(speedCaptor.capture());
 
-    // STOP/TERM waypoint 模式下应进入 approaching（6 bps）而非按 1 格距离提前刹到接近 0。
-    double expectedBpt = runtime.approachSpeedBps() / 20.0;
+    // 离停车点 1 格：按曲线已刹得很低（不是进站限速 6 bps 的平台），但仍有压上牌子的保底速度。
+    double approachBpt = runtime.approachSpeedBps() / 20.0;
     double actualBpt = speedCaptor.getValue();
     assertTrue(
-        Math.abs(actualBpt - expectedBpt) < 1.0e-6,
-        "expected speedLimitBpt=" + expectedBpt + " but got " + actualBpt);
+        actualBpt > 0.0 && actualBpt < approachBpt,
+        "expected 0 < speedLimitBpt < " + approachBpt + " but got " + actualBpt);
   }
 
   @Test
@@ -13831,6 +13832,77 @@ class RuntimeDispatchServiceTest {
 
     assertTrue(allowed);
     assertFalse(hasHardBarrierLog(debugMessages));
+  }
+
+  /** 道岔到折返咽喉的单线区：终点咽喉是本交路终到点时可开到咽喉，不因"缺出口"在区内急停。 */
+  @Test
+  void alreadyInsideSameLogicalTrainMayRunToStoppingTurnbackThroat() {
+    List<String> debugMessages = new ArrayList<>();
+    assertTrue(
+        turnbackThroatDrainOutAllowed(RouteStopPassType.TERMINATE, debugMessages),
+        String.join("\n", debugMessages));
+    assertFalse(
+        debugMessages.stream()
+            .anyMatch(message -> message.contains("ALREADY_INSIDE_CONTINUE_MISSING_EXIT_PROOF")));
+  }
+
+  /** 同一咽喉只是途经点（计划被截在这里）时照旧 fail-closed。 */
+  @Test
+  void alreadyInsideTrainStillHeldWhenPlanEndsAtPassingThroat() {
+    List<String> debugMessages = new ArrayList<>();
+    assertFalse(turnbackThroatDrainOutAllowed(RouteStopPassType.PASS, debugMessages));
+    assertTrue(
+        debugMessages.stream()
+            .anyMatch(message -> message.contains("ALREADY_INSIDE_CONTINUE_MISSING_EXIT_PROOF")));
+  }
+
+  private boolean turnbackThroatDrainOutAllowed(
+      RouteStopPassType throatPassType, List<String> debugMessages) {
+    NodeId switcher = NodeId.of("SWITCHER:Towny:-419:74:2314");
+    NodeId throat = NodeId.of("SURC:D:OFL:6:001");
+    RouteId routeId = RouteId.of("SURC:DS:DS-2F_Short");
+    String conflictKey = "single:section:bridge:SURC:D:OFL:6~SWITCHER:Towny:-419:74:2314";
+    OccupancyResource conflict = OccupancyResource.forConflict(conflictKey);
+    RailEdge edge =
+        new RailEdge(
+            EdgeId.undirected(switcher, throat),
+            switcher,
+            throat,
+            21,
+            -1.0,
+            true,
+            Optional.empty());
+    OccupancyManager occupancyManager = mockOccupancyManager();
+    when(occupancyManager.snapshotClaims())
+        .thenReturn(
+            List.of(
+                singleConflictClaim(
+                    conflict,
+                    "follower",
+                    CorridorDirection.A_TO_B,
+                    Instant.parse("2026-01-01T00:00:00Z"))));
+    RouteDefinitionCache routeDefinitions = mock(RouteDefinitionCache.class);
+    when(routeDefinitions.listStops(routeId))
+        .thenReturn(
+            List.of(
+                RuntimeDispatchTestFixtures.routeStop(
+                    0, NodeId.of("SURC:S:OFL:2"), RouteStopPassType.STOP),
+                RuntimeDispatchTestFixtures.routeStop(1, throat, throatPassType)));
+    RuntimeDispatchService service =
+        createMinimalService(
+            occupancyManager, routeDefinitions, new RouteProgressRegistry(), debugMessages);
+
+    return service.smartDepotAdmissionAllowsSpawn(
+        "follower",
+        new ConflictBoundaryGraph(switcher, throat, edge, conflictKey),
+        singleConflictBoundaryContext(
+            "follower",
+            Optional.of(routeId),
+            conflict,
+            CorridorDirection.A_TO_B,
+            edge,
+            switcher,
+            throat));
   }
 
   @Test
@@ -21653,10 +21725,22 @@ class RuntimeDispatchServiceTest {
       RailEdge edge,
       NodeId firstNode,
       NodeId lastNode) {
+    return singleConflictBoundaryContext(
+        trainName, Optional.empty(), conflict, direction, edge, firstNode, lastNode);
+  }
+
+  private static OccupancyRequestContext singleConflictBoundaryContext(
+      String trainName,
+      Optional<RouteId> routeId,
+      OccupancyResource conflict,
+      CorridorDirection direction,
+      RailEdge edge,
+      NodeId firstNode,
+      NodeId lastNode) {
     DirectedTraversalContext directedContext =
         new DirectedTraversalContext(
             trainName,
-            Optional.empty(),
+            routeId,
             0,
             Optional.of(firstNode),
             Optional.of(firstNode),

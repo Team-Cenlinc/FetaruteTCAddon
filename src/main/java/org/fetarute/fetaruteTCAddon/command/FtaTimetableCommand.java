@@ -2980,13 +2980,13 @@ public final class FtaTimetableCommand {
   static String describeRun(RunCurveModel.Settings run) {
     return String.format(
         java.util.Locale.ROOT,
-        "起步 %.2f / 制动 %.2f 格/秒²（常用制动的 %.0f%%），车站刹到停车点，区间停车点 %.0f 格内限 %.1f 格/秒，"
+        "起步 %.2f / 制动 %.2f 格/秒²（常用制动的 %.0f%%），车站、区间停车点与车库咽喉刹到停车点，进车库 %.0f 格内限 %.1f 格/秒，"
             + "车站停站 = dwell + %ds",
         run.motion().accelBps2(),
         run.motion().decelBps2(),
         run.atoBrakeFraction() * 100.0,
         run.approach().windowBlocks(),
-        run.approach().waypointSpeedBps(),
+        run.approach().depotSpeedBps(),
         run.stationStopOverheadSeconds());
   }
 

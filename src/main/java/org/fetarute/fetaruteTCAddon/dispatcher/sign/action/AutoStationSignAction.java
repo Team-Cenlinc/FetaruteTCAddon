@@ -41,7 +41,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
-import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner.Alignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DoorCars;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
@@ -97,45 +98,17 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
               * 20L;
 
   private static final long TICK_MILLIS = 50L;
-  private static final int STOP_WAIT_TIMEOUT_TICKS = 200;
 
   /** 驾驶员控车时等停稳的上限：驾驶员可能要慢慢对位。 */
   private static final int DRIVER_STOP_WAIT_TIMEOUT_TICKS = 2400;
 
   private static final double TICKS_PER_SECOND = 20.0;
 
-  /** 停站刹车动作之外，等停稳多留的 tick（实际速度与理想估计的出入）。 */
-  private static final int MARK_SETTLE_TICKS = 40;
-
-  /** 按车站牌子居中时，从第一节车厢中心沿轨道往前找牌子所在轨道的最远距离（格）：压上站牌时它就在车头附近，找不到说明车头已经过了它。 */
-  private static final double CENTER_SEARCH_BLOCKS = 32.0;
-
   /** 驾驶员停妥后迟迟不开门，过这么久由站台代为开关门。 */
   private static final long DRIVER_DOOR_TIMEOUT_TICKS = 600L;
 
   /** 车掌开关门时站台的兜底：车掌那边的时限（含报告延长）到了会代开门，这么久还没开说明这列车开不了门，由站台接手。 */
   private static final long GUARD_DOOR_BACKSTOP_TICKS = 2400L;
-
-  private static final int STOP_STABLE_TICKS = 1;
-
-  /**
-   * 自动运行的车要连续停稳多少 tick、且对位动作都走完了，才算停妥：对位动作还排着时车速慢到某一拍看着像静止，只看一拍会当成停妥、停在停车点前；再多看两拍防信号某一拍的抖动。
-   * 多一拍就多一拍停站，不往上加。
-   */
-  private static final int AUTO_STOP_STABLE_TICKS = 3;
-
-  /** 自动运行的车停妥后离停车点还差多远（格）就前移再停：与驾驶员的“停准”同一档。 */
-  private static final double AUTO_REALIGN_SHORT_BLOCKS =
-      org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopWindow.DEFAULTS.accurateBlocks();
-
-  /** 停短后最多前移几次；仍到不了（多半被信号挡住）就照原地停站，不卡在站外。 */
-  private static final int AUTO_REALIGN_ATTEMPTS = 3;
-
-  /** 车已静止、对位动作却还挂着（调度把限速压到 0 等，动作走不完）：静止这么多 tick 就照常停妥，不等超时。 */
-  private static final int AUTO_PENDING_SETTLE_TICKS = 20;
-
-  /** 限速低于这个值（格/tick）时不前移：调度正压着车，前移也走不动。 */
-  private static final double MIN_REALIGN_SPEED_LIMIT = 0.001;
 
   private static final int DOOR_OPEN_RETRY_INTERVAL_TICKS = 5;
   private static final long DOOR_CLOSE_EARLY_TICKS = 100L;
@@ -164,6 +137,9 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
 
   private final FetaruteTCAddon plugin;
 
+  /** 自动运行的停车对位（与区间点停车共用）。 */
+  private final AutoStopAligner aligner;
+
   /** 同一辆车在同一站台几拍之内的重复触发（联挂合并编组时）只开一个停站。 */
   private final StopTriggerDedup stopTriggers = new StopTriggerDedup();
 
@@ -175,6 +151,29 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
       SignNodeStorageSynchronizer storageSync) {
     super("autostation", registry, NodeType.STATION, debugLogger, locale, storageSync);
     this.plugin = plugin;
+    this.aligner =
+        new AutoStopAligner(
+            () -> plugin.getConfigManager().current(),
+            this::recheckSignalNextTick,
+            this::debug,
+            "AutoStation");
+  }
+
+  /**
+   * 调度压牌前按半个车长给的限速，停车点更远时（对准远处的停车位置标）会把车压在这个速度上，要等下一次信号检查才放开： 下一 tick
+   * 就按对位动作的余下距离重算一次（照常过信号与移动授权，不自己抬限速）。
+   */
+  private void recheckSignalNextTick(MinecartGroup group) {
+    Bukkit.getScheduler()
+        .runTask(
+            plugin,
+            () -> {
+              if (group.isValid()) {
+                plugin
+                    .getRuntimeDispatchService()
+                    .ifPresent(dispatch -> dispatch.handleSignalTick(group));
+              }
+            });
   }
 
   public AutoStationSignAction(
@@ -599,30 +598,13 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         chimeSettings,
         session,
         firstStop,
-        driverControlled ? DRIVER_STOP_WAIT_TIMEOUT_TICKS : STOP_WAIT_TIMEOUT_TICKS + alignTicks,
+        driverControlled
+            ? DRIVER_STOP_WAIT_TIMEOUT_TICKS
+            : AutoStopAligner.STOP_WAIT_TIMEOUT_TICKS + alignTicks,
         driverStop,
         driverControlled,
         alignment,
         couplingStop);
-  }
-
-  /**
-   * 自动运行对位的结果。
-   *
-   * @param ticks 开往停车点预计还要多少 tick（等停稳时多留这么久）；按 TrainCarts 居中或就地停住时为 0
-   * @param selected 车头对准的停车位置标；按车站牌子居中时为 {@code null}
-   * @param centered 按车站牌子居中、由停站刹车动作开过去的（停短时可以再前移）
-   */
-  private record Alignment(int ticks, StopMarks.Selected selected, boolean centered) {
-
-    private Alignment(int ticks, StopMarks.Selected selected) {
-      this(ticks, selected, false);
-    }
-
-    /** 车头对准的停车位置标；按车站牌子居中时为 {@code null}。 */
-    StopMarkSign mark() {
-      return selected == null ? null : selected.mark().sign();
-    }
   }
 
   /**
@@ -663,7 +645,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     double offset =
         StopAlignment.groupOffset(
             group, center.getWorld().getUID(), center.toVector(), StopAlignment.Reference.CENTER);
-    return !Double.isNaN(offset) && offset >= -AUTO_REALIGN_SHORT_BLOCKS;
+    return !Double.isNaN(offset) && offset >= -AutoStopAligner.AUTO_REALIGN_SHORT_BLOCKS;
   }
 
   /**
@@ -681,10 +663,10 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
                 center.toVector(),
                 StopAlignment.Reference.CENTER);
     if (Double.isNaN(offset)) {
-      centerTrain(info);
+      AutoStopAligner.centerTrain(info);
       return new Alignment(0, null);
     }
-    return new Alignment(Math.max(0, launchHeadBy(group, -offset)), null);
+    return new Alignment(Math.max(0, aligner.launchHeadBy(group, -offset)), null);
   }
 
   /**
@@ -706,7 +688,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     if (Double.isNaN(ahead)) {
       return -1;
     }
-    return launchHeadBy(group, lead - ahead);
+    return aligner.launchHeadBy(group, lead - ahead);
   }
 
   /** 先到联挂站、要停着等对方挂上来时挂上以后整列几节、停在哪（见 {@link CoupleService#awaitedJoin}）；不等时为空。 */
@@ -742,13 +724,15 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     if (mark.isEmpty()) {
       return null;
     }
-    double offset = markOffset(info, group, mark.get());
-    return Math.abs(offset) <= AUTO_REALIGN_SHORT_BLOCKS ? mark.get().mark().sign() : null;
+    double offset = AutoStopAligner.markOffset(info, group, mark.get());
+    return Math.abs(offset) <= AutoStopAligner.AUTO_REALIGN_SHORT_BLOCKS
+        ? mark.get().mark().sign()
+        : null;
   }
 
   /**
-   * 自动运行对位：股道上有对应节数的停车位置标时让车头最前端停在标志处，否则让列车中心停在牌子处（{@link #centerOnSign}，量不出距离时才交给 TrainCarts
-   * 居中）。停车位置标已经选好（见 {@link #stopMarkFor}）。
+   * 自动运行对位：股道上有对应节数的停车位置标时让车头最前端停在标志处，否则让列车中心停在牌子处（{@link
+   * AutoStopAligner#centerOnSignOrHold}，量不出距离时才交给 TrainCarts 居中）。停车位置标已经选好（见 {@link #stopMarkFor}）。
    *
    * @return 开往标志预计还要多少 tick，以及车头对准了哪块标志
    */
@@ -762,7 +746,8 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
       org.bukkit.block.Block markRail =
           info.getWorld().getBlockAt(selected.rail().x(), selected.rail().y(), selected.rail().z());
       // 先到联挂站、按挂上以后的节数停：不加停车误差，后到的车要对得上
-      int ticks = launchHeadTo(group, markRail, awaited.isEmpty() ? stopScatterBlocks() : 0.0);
+      int ticks =
+          aligner.launchHeadTo(group, markRail, awaited.isEmpty() ? stopScatterBlocks() : 0.0);
       if (ticks >= 0) {
         return new Alignment(ticks, mark.get());
       }
@@ -786,71 +771,13 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         return new Alignment(ticks, null);
       }
     }
-    if (group != null && !group.isMoving() && centerPastSign(info, group)) {
-      // 停着的车中心已过车站牌子（拆开后解下的前一段、挂上后的整列重新触发本站牌子）：按牌子居中要往回开，
-      // TrainCarts 起步那一拍就把整列调头，驾驶员与车掌判车门左右跟着反。就地停住，不往回挪。
-      group.getActions().launchReset();
-      group.stop();
-      return new Alignment(0, null);
-    }
     if (group != null) {
-      int ticks = centerOnSign(info, group, awaited.isEmpty() ? stopScatterBlocks() : 0.0);
-      if (ticks >= 0) {
-        return new Alignment(ticks, null, true);
-      }
+      // 停着的车中心已过车站牌子（拆开后解下的前一段、挂上后的整列重新触发本站牌子）时就地停住，不往回挪：
+      // TrainCarts 起步那一拍就把整列调头，驾驶员与车掌判车门左右跟着反。
+      return aligner.centerOnSignOrHold(info, group, awaited.isEmpty() ? stopScatterBlocks() : 0.0);
     }
-    centerTrain(info);
+    AutoStopAligner.centerTrain(info);
     return new Alignment(0, null);
-  }
-
-  /**
-   * 车中心对准车站牌子：从第一节车厢中心沿轨道量到牌子所在的轨道，加上车中心在第一节车厢之后的距离（相邻车厢中心距离之和的一半）， 沿自动运行的制动曲线开过去停下（{@link
-   * #launchHeadBy}）。弯站台、TCC 上量的都是沿轨道的距离。第一节车厢已过牌子所在的轨道时
-   * （往前找不到它），按直线投影量过了多少——离得近，直线与沿轨道几乎相同。车中心已过牌子时就地停住，不往回开。
-   *
-   * @param extraBlocks 多走的距离（停车误差，见 {@link #stopScatterBlocks}；负为少走）
-   * @return 预计还要多少 tick；量不出时为 -1（照 TrainCarts 居中）
-   */
-  private int centerOnSign(SignActionEvent info, MinecartGroup group, double extraBlocks) {
-    if (!info.hasRails() || group.isEmpty()) {
-      return -1;
-    }
-    MinecartMember<?> head = group.head();
-    double headToSign;
-    com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint walk =
-        new com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint(
-            head.getRailTracker().getState().clone());
-    org.bukkit.Location center = info.getCenterLocation();
-    // 车头停在进站途中才走到这里（见 NodeArrivalWait），离节点可能还有半条连接
-    boolean found =
-        TrainCartsAutoBlockTrackProbe.isTcc(info.getRailPiece())
-            ? StopAlignment.walkToNodeOnRail(walk, info.getRails())
-            : walk.moveFindRail(info.getRails(), CENTER_SEARCH_BLOCKS);
-    if (found) {
-      // 走到的是牌子所在轨道按进入方向的中心，停短判定看的是按牌子朝向的中心（TCC 等轨道两者可差半格）：按直线补上
-      headToSign =
-          center == null
-              ? walk.movedTotal
-              : StopAlignment.alongTrackTo(
-                  walk.movedTotal,
-                  walk.state.positionLocation().toVector(),
-                  walk.state.motionVector(),
-                  center.toVector());
-    } else {
-      double past =
-          center == null
-              ? Double.NaN
-              : StopAlignment.signedOffset(
-                  StopAlignment.head(group),
-                  center.toVector(),
-                  head.getRailTracker().getMotionVector());
-      if (!(past >= 0.0) || past > CENTER_SEARCH_BLOCKS) {
-        return -1;
-      }
-      headToSign = -past;
-    }
-    return launchHeadBy(
-        group, headToSign + StopAlignment.bodyLengthBlocks(group) / 2.0 + extraBlocks);
   }
 
   /** 车头沿轨道到车站节点还有多远：只有 TCC 牌子等不到车头到节点、就地处理时才大于 0。 */
@@ -870,17 +797,6 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     return StopAlignment.stopScatterBlocks(
         plugin.getConfigManager().current().autoStationSettings().stopScatterBlocks(),
         java.util.concurrent.ThreadLocalRandom.current());
-  }
-
-  /** 列车中心沿此刻的前进方向已越过车站牌子（见 {@link StopAlignment#centerPastStopPoint}）；量不出时为 false。 */
-  private static boolean centerPastSign(SignActionEvent info, MinecartGroup group) {
-    org.bukkit.Location center = info.getCenterLocation();
-    if (center == null || center.getWorld() == null) {
-      return false;
-    }
-    return StopAlignment.centerPastStopPoint(
-        StopAlignment.groupOffset(
-            group, center.getWorld().getUID(), center.toVector(), StopAlignment.Reference.CENTER));
   }
 
   /**
@@ -906,74 +822,6 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         group.head().getRailTracker().getMotionVector(),
         group.size(),
         awaited.map(join -> OptionalInt.of(join.mergedCars())).orElse(OptionalInt.empty()));
-  }
-
-  /**
-   * 把车头最前端沿轨道送到标志所在的轨道：从第一节车厢中心沿轨道量到标志，少走半个车体长度（{@link
-   * StopAlignment#frontOffsetBlocks}），沿自动运行的制动曲线开过去停下（见 {@link #launchHeadBy}）。
-   *
-   * @param extraBlocks 多走的距离（停车误差，见 {@link #stopScatterBlocks}；负为少走）
-   * @return 预计还要多少 tick；前方沿轨道找不到这段轨道时为 -1（不倒车）
-   */
-  private int launchHeadTo(
-      MinecartGroup group, org.bukkit.block.Block markRail, double extraBlocks) {
-    MinecartMember<?> head = group.head();
-    com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint walk =
-        new com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint(
-            head.getRailTracker().getState().clone());
-    if (!walk.moveFindRail(markRail, 2.0 * StopMarks.SEARCH_BLOCKS)) {
-      return -1;
-    }
-    // 走的是第一节车厢中心到标志的距离；停的是车头最前端，少走半个车体长度。
-    return launchHeadBy(
-        group, walk.movedTotal - StopAlignment.frontOffsetBlocks(group) + extraBlocks);
-  }
-
-  /**
-   * 让第一节车厢沿行进方向再走 {@code distance} 格停下：沿自动运行的制动曲线（本车车种的减速度乘舒适比例，与编表、调度控车同一条）刹车，
-   * 一段刹到停车点，停车前缓解制动、平稳停住（见 {@link
-   * org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopCurveAction}）。不交给 TrainCarts 的距离式
-   * launch：它的平均减速度是 {@code v²/(2·距离)}，与车型无关，余下距离短时刹得极急、长时最后几格在原地爬。不倒车：{@code distance} 不为正时就地停住。
-   *
-   * @return 预计还要多少 tick
-   */
-  private int launchHeadBy(MinecartGroup group, double distance) {
-    MinecartMember<?> head = group.head();
-    group.getActions().launchReset();
-    if (!(distance > 0.01)) {
-      group.stop();
-      return 0;
-    }
-    ConfigManager.ConfigView config = plugin.getConfigManager().current();
-    org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig motion =
-        new org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver()
-            .resolve(group.getProperties(), config);
-    org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopCurveAction action =
-        new org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopCurveAction(
-            org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCurve.ato(
-                motion.accelBps2(),
-                motion.decelBps2(),
-                config.trainConfigSettings().atoBrakeFraction()),
-            motion.decelBps2(),
-            distance,
-            com.bergerkiller.bukkit.tc.Util.vecToFace(
-                head.getRailTracker().getMotionVector(), false));
-    int ticks =
-        action.estimatedTicks(head.getRealSpeedLimited(), group.getProperties().getSpeedLimit());
-    head.getActions().addGroupAction(action);
-    // 调度压牌前按半个车长给的限速，停车点更远时（对准远处的停车位置标）会把车压在这个速度上，要等下一次信号检查才放开：
-    // 下一 tick 就按这个动作的余下距离重算一次（照常过信号与移动授权，不自己抬限速）。
-    Bukkit.getScheduler()
-        .runTask(
-            plugin,
-            () -> {
-              if (group.isValid()) {
-                plugin
-                    .getRuntimeDispatchService()
-                    .ifPresent(dispatch -> dispatch.handleSignalTick(group));
-              }
-            });
-    return ticks + MARK_SETTLE_TICKS;
   }
 
   /** 信号员令这列车越过这一站（按调度逻辑名与交路进度认）。 */
@@ -1071,12 +919,6 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
             + String.format(Locale.ROOT, ", 越过 %.2f 格", stop.offsetBlocks())
             + " @ "
             + locationText(info));
-  }
-
-  private static void centerTrain(SignActionEvent info) {
-    com.bergerkiller.bukkit.tc.Station station = new com.bergerkiller.bukkit.tc.Station(info);
-    info.getGroup().getActions().launchReset();
-    station.centerTrain();
   }
 
   /**
@@ -1267,83 +1109,52 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
       return;
     }
     new org.bukkit.scheduler.BukkitRunnable() {
-      private int waitedTicks = 0;
-
       /** 进站时是驾驶员在停车（停站对象跟踪对标与越站）；车掌开关门的自动运行列车由站台对位，不跟踪。 */
       private boolean driverStopping = driverControlledAtEntry;
 
-      private int stoppedTicks = 0;
+      /** 车头一直到不了车站，放弃开门：这里不是站台。 */
+      private boolean noDoors = false;
 
-      /** 静止但对位动作还挂着的连续 tick 数。 */
-      private int pendingStillTicks = 0;
+      private final AutoStopAligner.Settle settle =
+          new AutoStopAligner.Settle(
+              initialAlignment,
+              stopWaitTimeoutTicks,
+              new AutoStopAligner.NodeHold() {
+                @Override
+                public double headToNode() {
+                  return headToStationNode(info, group);
+                }
 
-      private int realignAttempts = 0;
+                @Override
+                public void gaveUp(double headToNode) {
+                  giveUpDoors(headToNode);
+                }
+              });
 
-      /** 最近一次自动对位：停短前移时朝同一块标志、按同一口径量。 */
-      private Alignment alignment = initialAlignment;
-
-      private int timeoutTicks = stopWaitTimeoutTicks;
+      private final AutoStopAligner.Settle.Probe probe = aligner.probe(info, group, trainName);
 
       private DriverStationStop stop = driverStop;
 
       private AutoStationDoorController.DoorSession doorSession = session;
 
-      /** 车头一直到不了车站，放弃开门：这里不是站台。 */
-      private boolean noDoors = false;
-
-      /**
-       * 车头还没到车站时不算到站：TCC 牌子等不到车头到节点（车在进站途中被压停）时也会处理，这时开门车还在区间里。
-       *
-       * @return 这一拍继续等
-       */
-      private boolean holdShortOfStation() {
-        double headToStation = headToStationNode(info, group);
-        boolean canMoveOn =
-            alignment != null
-                && realignAttempts < AUTO_REALIGN_ATTEMPTS
-                && !group.isMoving()
-                && !stillToMove(group)
-                && group.getProperties().getSpeedLimit() >= MIN_REALIGN_SPEED_LIMIT;
-        switch (StopAlignment.shortOfSign(headToStation, waitedTicks, canMoveOn)) {
-          case ARRIVED:
-            return false;
-          case GIVE_UP:
-            if (noDoors) {
-              return false;
-            }
-            noDoors = true;
-            doorSession =
-                AutoStationDoorController.plan(
-                    group,
-                    facingDirection,
-                    facingVector,
-                    AutoStationDoorDirection.NONE,
-                    chimeSettings,
-                    DoorCars.ALL);
-            plugin
-                .getLoggerManager()
-                .warn(
-                    "列车等了太久还没到车站，这一站不开门: train="
-                        + trainName
-                        + ", node="
-                        + definition.nodeId().value()
-                        + String.format(Locale.ROOT, ", 还差 %.1f 格", headToStation));
-            return false;
-          case MOVE_ON:
-            Optional<Alignment> again =
-                alignment.selected() != null
-                    ? realignToMark(info, alignment.selected())
-                    : realignToCenter(info);
-            realignAttempts++;
-            again.ifPresent(next -> alignment = next);
-            break;
-          case WAIT:
-            break;
-        }
-        stoppedTicks = 0;
-        pendingStillTicks = 0;
-        timeoutTicks = Math.max(timeoutTicks, waitedTicks + STOP_WAIT_TIMEOUT_TICKS);
-        return true;
+      private void giveUpDoors(double headToNode) {
+        noDoors = true;
+        doorSession =
+            AutoStationDoorController.plan(
+                group,
+                facingDirection,
+                facingVector,
+                AutoStationDoorDirection.NONE,
+                chimeSettings,
+                DoorCars.ALL);
+        plugin
+            .getLoggerManager()
+            .warn(
+                "列车等了太久还没到车站，这一站不开门: train="
+                    + trainName
+                    + ", node="
+                    + definition.nodeId().value()
+                    + String.format(Locale.ROOT, ", 还差 %.1f 格", headToNode));
       }
 
       @Override
@@ -1362,9 +1173,9 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
             stop.end();
             stop = null;
           }
-          alignment =
+          Alignment alignment =
               alignForStop(info, group, stopMarkFor(info, couplingStop.awaited()), couplingStop);
-          timeoutTicks = waitedTicks + STOP_WAIT_TIMEOUT_TICKS + alignment.ticks();
+          settle.restart(alignment);
           doorSession =
               AutoStationDoorController.plan(
                   group,
@@ -1385,211 +1196,50 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
             return;
           }
         }
-        if (!driverStopping && !group.isMoving()) {
-          dropStaleLaunches(group, trainName);
+        // 驾驶员停得太靠前时等他前移，不当作停妥。
+        boolean driverAligned =
+            stop == null
+                || !driverStopping
+                || stop.window().classify(stop.offsetBlocks()) != StopAlignment.Outcome.SHORT;
+        AutoStopAligner.Step step = settle.tick(probe, driverStopping, driverAligned);
+        if (step == AutoStopAligner.Step.REALIGNED) {
+          debug(
+              "AutoStation 停短前移: train="
+                  + trainName
+                  + String.format(Locale.ROOT, ", offset=%.2f", settle.lastOffset())
+                  + ", attempt="
+                  + settle.realignAttempts()
+                  + " @ "
+                  + locationText(info));
+          return;
         }
-        // 自动运行的车对位动作还没走完（对位进站途中）时不算停着；静止够久了照样算
-        boolean alignmentPending = !driverStopping && stillToMove(group);
-        pendingStillTicks = !group.isMoving() && alignmentPending ? pendingStillTicks + 1 : 0;
-        if (!group.isMoving()
-            && (!alignmentPending || pendingStillTicks >= AUTO_PENDING_SETTLE_TICKS)) {
-          stoppedTicks++;
-          // 驾驶员停得太靠前时等他前移，不当作停妥。
-          boolean aligned =
-              stop == null
-                  || !driverStopping
-                  || stop.window().classify(stop.offsetBlocks()) != StopAlignment.Outcome.SHORT;
-          int stable = driverStopping ? STOP_STABLE_TICKS : AUTO_STOP_STABLE_TICKS;
-          if (stoppedTicks >= stable && aligned) {
-            if (!driverStopping && holdShortOfStation()) {
-              waitedTicks++;
-              return;
-            }
-            Optional<Alignment> again = Optional.empty();
-            double offset = Double.NaN;
-            if (!driverStopping
-                && realignAttempts < AUTO_REALIGN_ATTEMPTS
-                && alignment != null
-                && (alignment.selected() != null || alignment.centered())
-                && group.getProperties().getSpeedLimit() >= MIN_REALIGN_SPEED_LIMIT) {
-              if (alignment.selected() != null) {
-                offset = markOffset(info, group, alignment.selected());
-                if (offset < -AUTO_REALIGN_SHORT_BLOCKS) {
-                  // 停短了（多半是进站途中被刹了一下）：朝同一块标志前移再停；沿轨道找不到标志就地停妥，不退回去居中
-                  again = realignToMark(info, alignment.selected());
-                }
-              } else {
-                offset = centerOffset(info, group);
-                if (offset < -AUTO_REALIGN_SHORT_BLOCKS) {
-                  // 按车站牌子居中停短了：再量一次、往前补；量不出时就地停妥，不交给 TrainCarts 居中（它可能往回拉）
-                  again = realignToCenter(info);
-                }
-              }
-            }
-            if (again.isPresent()) {
-              realignAttempts++;
-              stoppedTicks = 0;
-              pendingStillTicks = 0;
-              alignment = again.get();
-              timeoutTicks =
-                  Math.max(
-                      timeoutTicks, waitedTicks + STOP_WAIT_TIMEOUT_TICKS + again.get().ticks());
-              debug(
-                  "AutoStation 停短前移: train="
-                      + trainName
-                      + String.format(Locale.ROOT, ", offset=%.2f", offset)
-                      + ", attempt="
-                      + realignAttempts
-                      + " @ "
-                      + locationText(info));
-              return;
-            }
-            cancel();
-            if (!driverStopping) {
-              debugStopOffset(info, group, trainName, alignment, waitedTicks, false);
-            }
-            handleStop(
-                info,
-                definition,
-                trainName,
-                routeId,
-                stopSessionId,
-                dwellSeconds,
-                noDoors ? AutoStationDoorDirection.NONE : doorDirection,
-                facingDirection,
-                facingVector,
-                facingSource,
-                chimeSettings,
-                doorSession,
-                false,
-                firstStop,
-                stop);
-            return;
-          }
-        } else {
-          stoppedTicks = 0;
+        if (step == AutoStopAligner.Step.WAITING) {
+          return;
         }
-        waitedTicks++;
-        if (waitedTicks >= timeoutTicks) {
-          if (!driverStopping && holdShortOfStation()) {
-            return;
-          }
-          cancel();
-          if (!driverStopping) {
-            debugStopOffset(info, group, trainName, alignment, waitedTicks, true);
-          }
-          handleStop(
-              info,
-              definition,
-              trainName,
-              routeId,
-              stopSessionId,
-              dwellSeconds,
-              noDoors ? AutoStationDoorDirection.NONE : doorDirection,
-              facingDirection,
-              facingVector,
-              facingSource,
-              chimeSettings,
-              doorSession,
-              true,
-              firstStop,
-              stop);
+        boolean timedOut = step == AutoStopAligner.Step.TIMED_OUT;
+        cancel();
+        if (!driverStopping) {
+          debugStopOffset(
+              info, group, trainName, settle.alignment(), settle.waitedTicks(), timedOut);
         }
+        handleStop(
+            info,
+            definition,
+            trainName,
+            routeId,
+            stopSessionId,
+            dwellSeconds,
+            noDoors ? AutoStationDoorDirection.NONE : doorDirection,
+            facingDirection,
+            facingVector,
+            facingSource,
+            chimeSettings,
+            doorSession,
+            timedOut,
+            firstStop,
+            stop);
       }
     }.runTaskTimer(plugin, 1L, 1L);
-  }
-
-  /** 停短前移：朝同一块停车位置标再开过去；沿轨道前方找不到那段轨道时为空（不倒车、不改按牌子居中）。 */
-  private Optional<Alignment> realignToMark(SignActionEvent info, StopMarks.Selected selected) {
-    MinecartGroup group = info.getGroup();
-    if (group == null || group.isEmpty()) {
-      return Optional.empty();
-    }
-    StopMarks.Mark mark = selected.mark();
-    // 修正：照准停车点，不再加停车误差
-    int ticks =
-        launchHeadTo(
-            group,
-            info.getWorld().getBlockAt(mark.rail().x(), mark.rail().y(), mark.rail().z()),
-            0.0);
-    return ticks < 0 ? Optional.empty() : Optional.of(new Alignment(ticks, selected));
-  }
-
-  /** 停短前移（按车站牌子居中）：再量一次车中心到牌子的距离、往前补；量不出时为空。 */
-  private Optional<Alignment> realignToCenter(SignActionEvent info) {
-    MinecartGroup group = info.getGroup();
-    if (group == null || group.isEmpty()) {
-      return Optional.empty();
-    }
-    int ticks = centerOnSign(info, group, 0.0);
-    // 0：按车厢中心量已对准或已过牌子（与停短判定的车中心口径在弯道上可能不同），就地停妥，不算前移
-    return ticks <= 0 ? Optional.empty() : Optional.of(new Alignment(ticks, null, true));
-  }
-
-  /** 车中心离车站牌子多远：越过为正、未到为负。量不出时为 {@code NaN}。 */
-  private static double centerOffset(SignActionEvent info, MinecartGroup group) {
-    org.bukkit.Location center = info.getCenterLocation();
-    if (center == null || center.getWorld() == null || group == null || group.isEmpty()) {
-      return Double.NaN;
-    }
-    return StopAlignment.groupOffset(
-        group, center.getWorld().getUID(), center.toVector(), StopAlignment.Reference.CENTER);
-  }
-
-  /** 车头离停车位置标多远：越过为正、未到为负；与对位同一块标志、同一口径（车头最前端）。量不出时为 {@code NaN}。 */
-  private static double markOffset(
-      SignActionEvent info, MinecartGroup group, StopMarks.Selected selected) {
-    org.bukkit.Location center = info.getCenterLocation();
-    if (center == null || center.getWorld() == null || group == null || group.isEmpty()) {
-      return Double.NaN;
-    }
-    return StopAlignment.groupOffset(
-        group, center.getWorld().getUID(), selected.mark().point(), StopAlignment.Reference.HEAD);
-  }
-
-  /** 列车或车头还排着对位动作（等待与调度的发车动作以外的动作）：对位进站途中。 */
-  private static boolean stillToMove(MinecartGroup group) {
-    if (pendingMove(group.getActions())) {
-      return true;
-    }
-    MinecartMember<?> head = group.isEmpty() ? null : group.head();
-    return head != null && pendingMove(head.getActions());
-  }
-
-  private static boolean pendingMove(
-      com.bergerkiller.bukkit.tc.controller.components.ActionTracker actions) {
-    return actions != null
-        && actions.getScheduledActions().stream()
-            .anyMatch(
-                action ->
-                    !(action instanceof com.bergerkiller.bukkit.tc.actions.WaitAction)
-                        && !action.hasTag(TrainCartsRuntimeHandle.ACTION_TAG_LAUNCH));
-  }
-
-  private static boolean pendingLaunch(
-      com.bergerkiller.bukkit.tc.controller.components.ActionTracker actions) {
-    return actions != null
-        && actions.getScheduledActions().stream()
-            .anyMatch(action -> action.hasTag(TrainCartsRuntimeHandle.ACTION_TAG_LAUNCH));
-  }
-
-  /**
-   * 对位进站时排进来的调度发车动作（进站途中信号变化或重算信号时调度会下发）：对位走完、车停住时清掉，不让它在停站前把车开走。 停站开始后调度本来也会清队列， 这里只是提前到车停住的那一拍。
-   */
-  private void dropStaleLaunches(MinecartGroup group, String trainName) {
-    if (stillToMove(group)) {
-      return;
-    }
-    MinecartMember<?> head = group.isEmpty() ? null : group.head();
-    if (!pendingLaunch(group.getActions()) && (head == null || !pendingLaunch(head.getActions()))) {
-      return;
-    }
-    group.getActions().clear();
-    if (head != null) {
-      head.getActions().clear();
-    }
-    group.stop();
-    debug("AutoStation 清掉进站途中的发车动作: train=" + trainName);
   }
 
   /** 自动运行的车停妥（或等停稳超时）时离停车点多远：越过为正、未到为负，按停车位置标对车头、否则按车站牌子对列车中心。查欠标用，只在调试日志开着时算。 */
@@ -1610,7 +1260,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     StopMarks.Selected selected = alignment == null ? null : alignment.selected();
     double offset;
     if (selected != null) {
-      offset = markOffset(info, group, selected);
+      offset = AutoStopAligner.markOffset(info, group, selected);
     } else {
       org.bukkit.Location center = info.getCenterLocation();
       offset =

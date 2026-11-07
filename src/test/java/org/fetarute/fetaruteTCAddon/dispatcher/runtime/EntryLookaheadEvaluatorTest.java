@@ -190,6 +190,49 @@ class EntryLookaheadEvaluatorTest {
     assertEquals("exit-not-visible-after-extension", result.failureReason());
   }
 
+  /** 道岔到折返咽喉这段单线区：终点咽喉是本交路的停车点时与 Station/Depot 一样算区界，车可开到咽喉折返。 */
+  @Test
+  void stoppingTurnbackThroatAtPlanEndIsSingleRegionBoundary() {
+    NodeId fan = NodeId.of("SWITCHER:Towny:-419:74:2314");
+    NodeId turnback = NodeId.of("SURC:D:OFL:6:001");
+    EdgeId edgeId = EdgeId.undirected(fan, turnback);
+    String zone = "single:section:bridge:SURC:D:OFL:6~SWITCHER:Towny:-419:74:2314";
+    MovementPlanSnapshot plan =
+        plan(
+            List.of(fan, turnback),
+            List.of(edge(edgeId, fan, turnback)),
+            Map.of(zone, CorridorDirection.B_TO_A));
+
+    EntryLookaheadEvaluator.Result result =
+        EntryLookaheadEvaluator.evaluate(
+            plan, support(Map.of(edgeId, zone)), OccupancyResource.forConflict(zone), 1, 1, true);
+
+    assertTrue(result.exitFeasible());
+    assertTrue(result.hardAuthorityCoversExit());
+    assertEquals("exit-is-target-boundary", result.failureReason());
+  }
+
+  /** 计划被截在途经咽喉上（不是停车点）时照旧 fail-closed。 */
+  @Test
+  void passingThroatAtPlanEndStillFailsClosed() {
+    NodeId fan = NodeId.of("SWITCHER:Towny:-419:74:2314");
+    NodeId throat = NodeId.of("SURC:D:OFL:6:001");
+    EdgeId edgeId = EdgeId.undirected(fan, throat);
+    String zone = "single:test";
+    MovementPlanSnapshot plan =
+        plan(
+            List.of(fan, throat),
+            List.of(edge(edgeId, fan, throat)),
+            Map.of(zone, CorridorDirection.B_TO_A));
+
+    EntryLookaheadEvaluator.Result result =
+        EntryLookaheadEvaluator.evaluate(
+            plan, support(Map.of(edgeId, zone)), OccupancyResource.forConflict(zone), 1, 1);
+
+    assertTrue(result.failClosed());
+    assertEquals("exit-not-visible-after-extension", result.failureReason());
+  }
+
   private static MovementPlanSnapshot plan(
       List<NodeId> nodes,
       List<DirectedTraversalContext.DirectedEdge> edges,

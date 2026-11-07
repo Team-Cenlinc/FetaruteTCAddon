@@ -99,22 +99,17 @@ public final class RunCurveModel implements RunTimeModel {
   }
 
   /**
-   * 控车在停车点（路径终点）的终点速度。编表与到站预测按停车点停稳计，控车有两处不同：
+   * 控车在停车点（路径终点）的终点速度。编表与到站预测按停车点停稳计；控车在精确停车点（车站、区间停车点、车库咽喉，见 {@link
+   * StopApproach.Target#curveStop}）上不同：列车停在牌子之后 {@code tailBlocks} 格处（车中心对牌子时约半个车长），过牌子时还在刹车途中——
+   * 路径延长到这个停车点、刹到 0，一段刹车，压上牌子后由停车对位（AutoStation 或区间点停车）沿同一条曲线接着刹完；停车点离牌子太近、
+   * 牌子处的速度低于保底速度时，终点速度取保底速度（见 {@link #stationControlExitBps}），车一定压得上牌子、触发停车。关闭速度曲线（{@code curve}
+   * 为空）时没有刹车曲线可接，按 {@code runtime.approach-speed-bps} 进站。
    *
-   * <ul>
-   *   <li>车站：列车停在站牌之后 {@code stationTailBlocks} 格处（车中心对牌子时约半个车长），过站牌时还在刹车途中： 路径延长到这个停车点、刹到
-   *       0，一段刹车，压上站牌后由 AutoStation 沿同一条曲线接着刹完；停车点离站牌太近、站牌处的速度低于保底速度时， 终点速度取保底速度（见 {@link
-   *       #stationControlExitBps}），车一定压得上站牌、触发停站。关闭速度曲线（{@code curve} 为空）时没有刹车曲线可接，照旧按区间停车点的进站限速进站；
-   *   <li>区间停车点（{@code holdWaypointApproach}）：按进站限速到点，由调度层在节点处停车——天花板若在节点降到 0，车会停在牌子前、触发不到停车。
-   * </ul>
-   *
-   * @param holdWaypointApproach 区间停车点按进站限速到点
-   * @param stationTailBlocks 车站停车点在站牌之后的距离（格），非正或非有限按 0
+   * @param tailBlocks 停车点在牌子之后的距离（格），非正或非有限按 0
    */
-  public record ControlEnd(boolean holdWaypointApproach, double stationTailBlocks) {
+  public record ControlEnd(double tailBlocks) {
     public ControlEnd {
-      stationTailBlocks =
-          Double.isFinite(stationTailBlocks) ? Math.max(0.0, stationTailBlocks) : 0.0;
+      tailBlocks = Double.isFinite(tailBlocks) ? Math.max(0.0, tailBlocks) : 0.0;
     }
   }
 
@@ -172,42 +167,35 @@ public final class RunCurveModel implements RunTimeModel {
     if (run.stopsAtEnd() && !edges.isEmpty()) {
       StopApproach.Target target =
           StopApproach.targetOf(graph, run.nodes().get(run.nodes().size() - 1));
-      boolean legacyStation =
-          end != null && curve == null && target.kind() == StopApproach.Kind.STATION;
+      boolean legacyCurveStop = end != null && curve == null && target.curveStop();
       double capSpeed =
-          settings.approach().speedFor(legacyStation ? StopApproach.Kind.WAYPOINT : target.kind());
+          legacyCurveStop
+              ? settings.approach().waypointSpeedBps()
+              : settings.approach().speedFor(target);
       if (capSpeed > 0.0) {
         caps = approachCaps(graph, run.nodes(), lengths, target, capSpeed);
         exitSpeed = capSpeed;
       }
-      switch (target.kind()) {
-        case STATION -> {
-          if (end == null) {
+      if (target.curveStop()) {
+        if (end == null) {
+          exitSpeed = 0.0;
+        } else if (curve != null) {
+          double lastSpeed = speeds[speeds.length - 1];
+          double tail = end.tailBlocks();
+          if (SpeedCeiling.brakingLimitBps(curve, lastSpeed, 0.0, tail)
+              >= STATION_TRIGGER_FLOOR_BPS) {
+            // 一段刹车：路径延长到站牌之后的停车点、刹到 0。站牌处不是刹车的终点，若以站牌处的速度为终点，
+            // 曲线会在站牌前收尾、压上站牌后再从头起一段刹车。
+            lengths = java.util.Arrays.copyOf(lengths, lengths.length + 1);
+            lengths[lengths.length - 1] = SpeedCeiling.quantize(tail);
+            speeds = java.util.Arrays.copyOf(speeds, speeds.length + 1);
+            speeds[speeds.length - 1] = lastSpeed;
             exitSpeed = 0.0;
-          } else if (curve != null) {
-            double lastSpeed = speeds[speeds.length - 1];
-            double tail = end.stationTailBlocks();
-            if (SpeedCeiling.brakingLimitBps(curve, lastSpeed, 0.0, tail)
-                >= STATION_TRIGGER_FLOOR_BPS) {
-              // 一段刹车：路径延长到站牌之后的停车点、刹到 0。站牌处不是刹车的终点，若以站牌处的速度为终点，
-              // 曲线会在站牌前收尾、压上站牌后再从头起一段刹车。
-              lengths = java.util.Arrays.copyOf(lengths, lengths.length + 1);
-              lengths[lengths.length - 1] = SpeedCeiling.quantize(tail);
-              speeds = java.util.Arrays.copyOf(speeds, speeds.length + 1);
-              speeds[speeds.length - 1] = lastSpeed;
-              exitSpeed = 0.0;
-            } else {
-              // 停车点离站牌太近：按保底速度到站牌（车一定压得上站牌），余下由 AutoStation 刹完。
-              exitSpeed = Math.min(exitSpeed, stationControlExitBps(curve, lastSpeed, tail));
-            }
+          } else {
+            // 停车点离牌子太近：按保底速度到牌子（车一定压得上牌子），余下由停车对位刹完。
+            exitSpeed = Math.min(exitSpeed, stationControlExitBps(curve, lastSpeed, tail));
           }
         }
-        case WAYPOINT -> {
-          if (end == null || !end.holdWaypointApproach()) {
-            exitSpeed = 0.0;
-          }
-        }
-        case DEPOT -> {}
       }
     }
     return Optional.of(new CurveInputs(lengths, speeds, caps, exitSpeed));

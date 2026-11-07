@@ -230,6 +230,20 @@ public final class StationStopCoordinator {
         planned.isPresent() ? planned.getAsDouble() : train.headToCenterBlocks().orElse(0.0));
   }
 
+  /**
+   * 区间点停车点在牌子之后多远（第一节车厢中心，格）：区间点只按车中心对牌子停（不认停车位置标），压上牌子后取对位刹车动作的余下距离， 压牌前按半个车长向下取整格（同 {@link
+   * #stationTailBlocks}）。
+   */
+  public double waypointTailBlocks(RuntimeTrainHandle train) {
+    if (train == null) {
+      return 0.0;
+    }
+    OptionalDouble remaining = train.stopCurveRemainingBlocks();
+    return remaining.isPresent()
+        ? remaining.getAsDouble()
+        : Math.floor(train.headToCenterBlocks().orElse(0.0));
+  }
+
   /** 注册联挂等候；{@code null} 恢复不扣。 */
   public void setCouplingHold(Function<String, Optional<Instant>> hold) {
     this.couplingHold = hold == null ? name -> Optional.empty() : hold;

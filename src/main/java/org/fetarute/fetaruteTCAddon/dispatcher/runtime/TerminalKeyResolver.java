@@ -68,7 +68,8 @@ public final class TerminalKeyResolver {
    *
    * <ol>
    *   <li>精确匹配：完整 terminalKey 相同（忽略大小写）
-   *   <li>站点匹配：提取的 stationKey 相同（允许不同站台）
+   *   <li>站点匹配：提取的 stationKey 相同（允许不同站台）；目标是咽喉（5 段）时不适用——咽喉首站是折返点，
+   *       列车必须就停在那个咽喉，停在同站/同车库的别处（库线、别的咽喉）都不算
    * </ol>
    *
    * @param layoverKey Layover 注册时的 terminalKey（列车当前位置）
@@ -87,6 +88,10 @@ public final class TerminalKeyResolver {
       return true;
     }
 
+    if (isThroatKey(normalizedTarget)) {
+      return false;
+    }
+
     // 站点匹配：提取 stationKey 进行比较
     Optional<String> layoverStationKey = extractStationKey(normalizedLayover);
     Optional<String> targetStationKey = extractStationKey(normalizedTarget);
@@ -96,6 +101,12 @@ public final class TerminalKeyResolver {
     }
 
     return false;
+  }
+
+  /** 5 段且第二段为 S/D 的站咽喉/车库咽喉 key。 */
+  private static boolean isThroatKey(String key) {
+    String[] parts = key.split(":", -1);
+    return parts.length == 5 && ("s".equals(parts[1]) || "d".equals(parts[1]));
   }
 
   /**

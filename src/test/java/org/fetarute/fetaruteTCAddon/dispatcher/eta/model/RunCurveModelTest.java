@@ -117,9 +117,9 @@ class RunCurveModelTest {
     assertEquals(curve(new double[] {300}, new double[] {20.0}, List.of(), 0.0), times[1], EPS);
   }
 
-  /** 区间停车点照旧：窗口内按进站限速 10，编表按刹到 0 计。 */
+  /** 区间停车点与车站一样不设进站限速：编表沿制动曲线刹到 0。 */
   @Test
-  void waypointStopsKeepTheirApproachCap() {
+  void waypointStopsBrakeOnTheCurveLikeStations() {
     RailGraph graph =
         TimetableTestFixtures.chain(
             List.of("OP:S:A:1", "OP:A:B:1:001"),
@@ -132,15 +132,44 @@ class RunCurveModelTest {
             .nodeTimes(graph, run(graph, "OP:S:A:1", "OP:A:B:1:001", true))
             .orElseThrow();
 
+    assertEquals(curve(new double[] {300}, new double[] {20.0}, List.of(), 0.0), times[1], EPS);
+  }
+
+  /** 车库咽喉上停车（如在咽喉折返）也是精确停车点；只有车库本体按进库限速 5 进场、以进库限速到点。 */
+  @Test
+  void depotThroatStopsBrakeOnTheCurveButDepotBodyKeepsItsCap() {
+    StopApproach.Rule rule = new StopApproach.Rule(1000.0, 0, 10.0, 5.0);
+    RailGraph throatGraph =
+        TimetableTestFixtures.chain(
+            List.of("OP:S:A:1", "OP:D:DEP:6:001"),
+            List.of(NodeType.STATION, NodeType.WAYPOINT),
+            new int[] {300},
+            new double[] {20.0});
+    double[] throat =
+        model(rule, null)
+            .nodeTimes(throatGraph, run(throatGraph, "OP:S:A:1", "OP:D:DEP:6:001", true))
+            .orElseThrow();
+    assertEquals(curve(new double[] {300}, new double[] {20.0}, List.of(), 0.0), throat[1], EPS);
+
+    RailGraph depotGraph =
+        TimetableTestFixtures.chain(
+            List.of("OP:S:A:1", "OP:D:DEP:6"),
+            List.of(NodeType.STATION, NodeType.DEPOT),
+            new int[] {300},
+            new double[] {20.0});
+    double[] depot =
+        model(rule, null)
+            .nodeTimes(depotGraph, run(depotGraph, "OP:S:A:1", "OP:D:DEP:6", true))
+            .orElseThrow();
     assertEquals(
-        curve(new double[] {300}, new double[] {20.0}, List.of(cap(0.0, 300.0, 10.0)), 0.0),
-        times[1],
+        curve(new double[] {300}, new double[] {20.0}, List.of(cap(0.0, 300.0, 5.0)), 5.0),
+        depot[1],
         EPS);
   }
 
   /**
    * 控车的车站终点：停车点在站牌之后 tail 格，天花板在站牌处取这段剩余距离按同一条曲线算出的速度，不低于保底速度（车要压得上站牌）；
-   * 关闭速度曲线时没有曲线可接，照旧按进站限速进站；区间停车点按进站限速到点。
+   * 关闭速度曲线时没有曲线可接，照旧按进站限速进站；区间停车点与车站同样刹到牌子之后的停车点。
    */
   @Test
   void controlCeilingLeavesTheTailSpeedAtTheStationSign() {
@@ -151,7 +180,7 @@ class RunCurveModelTest {
     RunTimeModel.Run run = run(graph, "OP:S:A:1", "OP:S:B:1", true);
 
     SpeedCeiling far =
-        model.ceiling(graph, run, CURVE, new RunCurveModel.ControlEnd(true, 20.0)).orElseThrow();
+        model.ceiling(graph, run, CURVE, new RunCurveModel.ControlEnd(20.0)).orElseThrow();
     // 一段刹车：把路径延长到站牌之后 20 格的停车点、刹到 0。站牌处不是刹车的终点，不在那里收尾再重新起一段。
     SpeedCeiling extended =
         SpeedCeiling.of(new double[] {300, 20}, new double[] {20.0, 20.0}, List.of(), 0.0, CURVE);
@@ -164,7 +193,7 @@ class RunCurveModelTest {
 
     // 停车点就在站牌处（单节车）：压上站牌时第一节车厢中心离停车点只剩约半格，保底速度不超过这半格里刹得住的速度，最后一拍不骤停。
     SpeedCeiling atSign =
-        model.ceiling(graph, run, CURVE, new RunCurveModel.ControlEnd(true, 0.0)).orElseThrow();
+        model.ceiling(graph, run, CURVE, new RunCurveModel.ControlEnd(0.0)).orElseThrow();
     double atSignExit = atSign.limitBps(300.0);
     assertEquals(SpeedCeiling.brakingLimitBps(CURVE, 20.0, 0.0, 0.5), atSignExit, EPS);
     assertTrue(atSignExit > 0.0, "车要压得上站牌");
@@ -174,7 +203,7 @@ class RunCurveModelTest {
         "半格内刹得住: " + atSignExit);
     // 停车点在站牌后 1 格：曲线在站牌处的速度比保底速度低，取保底速度，但保底速度不超过余下 1.5 格里刹得住的速度。
     SpeedCeiling shortTail =
-        model.ceiling(graph, run, CURVE, new RunCurveModel.ControlEnd(true, 1.0)).orElseThrow();
+        model.ceiling(graph, run, CURVE, new RunCurveModel.ControlEnd(1.0)).orElseThrow();
     assertTrue(
         SpeedCeiling.brakingLimitBps(CURVE, 20.0, 0.0, 1.0)
             < RunCurveModel.STATION_TRIGGER_FLOOR_BPS);
@@ -186,7 +215,7 @@ class RunCurveModelTest {
         EPS);
 
     SpeedCeiling legacy =
-        model.ceiling(graph, run, null, new RunCurveModel.ControlEnd(true, 20.0)).orElseThrow();
+        model.ceiling(graph, run, null, new RunCurveModel.ControlEnd(20.0)).orElseThrow();
     assertEquals(10.0, legacy.limitBps(300.0), EPS);
     assertEquals(10.0, legacy.limitBps(100.0), EPS, "关闭速度曲线：窗口内按进站限速");
 
@@ -202,9 +231,10 @@ class RunCurveModelTest {
                 waypointGraph,
                 run(waypointGraph, "OP:S:A:1", "OP:A:B:1:001", true),
                 CURVE,
-                new RunCurveModel.ControlEnd(true, 20.0))
+                new RunCurveModel.ControlEnd(20.0))
             .orElseThrow();
-    assertEquals(10.0, waypoint.limitBps(300.0), EPS);
+    assertEquals(far.limitBps(300.0), waypoint.limitBps(300.0), EPS);
+    assertEquals(far.limitBps(150.0), waypoint.limitBps(150.0), EPS, "区间停车点也没有进站限速平台");
   }
 
   /** 换车种时减速度乘舒适比例，与控车、编表同一口径；直接给定的曲线不再乘。 */

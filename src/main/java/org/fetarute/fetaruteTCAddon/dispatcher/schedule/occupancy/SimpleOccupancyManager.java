@@ -106,6 +106,13 @@ public final class SimpleOccupancyManager
   private final Map<String, DeadlockReleaseLock> deadlockReleaseLocks = new LinkedHashMap<>();
 
   /**
+   * 列车最近一次 {@link #canEnter} 被哪些车的前进授权（{@link ClaimRole#MOVEMENT_REQUIRED}）挡着（规范化车名 → 挡它的车）。
+   *
+   * <p>被挡的车照样在途经的冲突上排队；它要等的车要过这些冲突时，不能反被它的排队位挡住（见 {@link #yieldQueueEntryWaitingOnRequester}）。
+   */
+  private final Map<String, Set<String>> waitingOnClaimOwners = new LinkedHashMap<>();
+
+  /**
    * OCCUPANCY 层产生阻塞判定时的轻量旁路监听。
    *
    * <p>监听只用于把最近 blocker 证据同步给健康监控与 Smart recovery，不参与占用仲裁，也不改变信号发布结果。
@@ -741,6 +748,7 @@ public final class SimpleOccupancyManager
     Objects.requireNonNull(request, "request");
     Instant now = request.now();
     purgeExpiredQueueEntries(now);
+    waitingOnClaimOwners.remove(TrainNameNormalizer.normalizeKey(request.trainName()));
     List<OccupancyClaim> blockers = new ArrayList<>();
     Set<OccupancyResource> blockedResources = new LinkedHashSet<>();
     for (OccupancyResource resource : request.resourceList()) {
@@ -802,6 +810,16 @@ public final class SimpleOccupancyManager
       }
     }
     if (!blockers.isEmpty()) {
+      // 只认对方的前进授权：被保护性持有挡着时照旧按排队先后，持有者越过队头要另有出清证明（见 verifiedSwitcherOccupantBypassesQueue）
+      Set<String> owners = new LinkedHashSet<>();
+      for (OccupancyClaim blocker : blockers) {
+        if (blocker.role() == ClaimRole.MOVEMENT_REQUIRED) {
+          owners.add(TrainNameNormalizer.normalizeKey(blocker.trainName()));
+        }
+      }
+      if (!owners.isEmpty()) {
+        waitingOnClaimOwners.put(TrainNameNormalizer.normalizeKey(request.trainName()), owners);
+      }
       Set<OccupancyResource> queueTargets = resolveQueueTargets(request, blockedResources);
       enqueueWaiting(request, queueTargets, now);
       Optional<String> singleRegionHardBarrierReason =
@@ -877,7 +895,12 @@ public final class SimpleOccupancyManager
           touchQueueWithDirectionTrace(request, resource, queue, direction, now, "canEnter");
       CorridorDirection effectiveDirection = queueTouch.direction();
       commitQueueTouchChange(request, resource, now, queueTouch);
-      if (!isQueueAllowed(request, resource, effectiveDirection, queue, now)) {
+      boolean queueAllowed = isQueueAllowed(request, resource, effectiveDirection, queue, now);
+      while (!queueAllowed
+          && yieldQueueEntryWaitingOnRequester(request, resource, queue, effectiveDirection, now)) {
+        queueAllowed = isQueueAllowed(request, resource, effectiveDirection, queue, now);
+      }
+      if (!queueAllowed) {
         Optional<OccupancyQueueEntry> blockingEntry = queue.blockingEntry(effectiveDirection, now);
         Optional<OccupancyQueueEntry> forcedBlocker = Optional.empty();
         if (blockingEntry.isPresent()
@@ -3380,6 +3403,7 @@ public final class SimpleOccupancyManager
     if (trainName == null || trainName.isBlank()) {
       return 0;
     }
+    waitingOnClaimOwners.remove(TrainNameNormalizer.normalizeKey(trainName));
     int removed = 0;
     List<OccupancyResource> releasedResources = new ArrayList<>();
     Iterator<Map.Entry<OccupancyResource, List<OccupancyClaim>>> iterator =
@@ -4263,6 +4287,46 @@ public final class SimpleOccupancyManager
     return resource.key().startsWith("single:")
         || resource.key().startsWith("switcher:")
         || OccupancyResourceResolver.isInterlockingConflict(resource);
+  }
+
+  /**
+   * 挡住本车的排队位属于正在等本车让出真实占用的车时，把它撤出这条队列。
+   *
+   * <p>那辆车被本车的占用挡着（{@link #waitingOnClaimOwners}），在本车让出之前它一步也走不了；它排在本车前面只会让两车互等——典型是站台上等折返咽喉腾空的车，
+   * 先在咽喉前的道岔与单线桥上排了队，而占着咽喉的待命车出站正要过这些地方。排队位不是占用（{@link #createQueueBlocker}），撤掉它不会造成共占，
+   * 代价只是排队先后：它下一拍重新排队时排到本车之后。
+   *
+   * @return 撤掉了一条
+   */
+  private boolean yieldQueueEntryWaitingOnRequester(
+      OccupancyRequest request,
+      OccupancyResource resource,
+      ConflictQueue queue,
+      CorridorDirection direction,
+      Instant now) {
+    Optional<OccupancyQueueEntry> blocking =
+        blockingQueueEntryFor(request, resource, queue, direction, null, now);
+    // 与 canEnter 的取法一致：本方向上排在最前的是自己时，挡住自己的是全队的队头
+    if (blocking.isEmpty()
+        || TrainNameNormalizer.sameLogicalTrain(blocking.get().trainName(), request.trainName())) {
+      blocking = queue.headAny(now);
+    }
+    if (blocking.isEmpty()
+        || TrainNameNormalizer.sameLogicalTrain(blocking.get().trainName(), request.trainName())) {
+      return false;
+    }
+    Set<String> waitsOn =
+        waitingOnClaimOwners.get(TrainNameNormalizer.normalizeKey(blocking.get().trainName()));
+    if (waitsOn == null
+        || !waitsOn.contains(TrainNameNormalizer.normalizeKey(request.trainName()))
+        || !queue.remove(blocking.get().trainName())) {
+      return false;
+    }
+    traceQueueLifecycle(
+        resource, blocking.get(), "WAITING_TRAIN", "remove", "waits-on-requester-claim", null);
+    forgetSwitcherQueueSignature(resource, blocking.get().trainName());
+    version.incrementAndGet();
+    return true;
   }
 
   private boolean isQueueAllowed(

@@ -66,6 +66,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteMetadata;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry.LayoverCandidate;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.BrakingSignalDisplay;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlDiagnostics;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlDiagnosticsCache;
@@ -1438,7 +1439,7 @@ public final class RuntimeDispatchService {
    * @param ceiling 到停车点整段路径的速度天花板（沿途各边限速、进站限速区、到站速度），里程从当前图节点量起；与编表运行曲线同一个构造
    * @param ceilingOffsetBlocks 车头在天花板里程上的位置（车头已驶过当前图节点的距离）
    * @param engaged 车头是否已在进站限速区内；诊断在它或进站限速实际收紧时才显示
-   * @param stationCurve 车站停车由天花板沿自动运行曲线刹到站牌之后的停车点（速度曲线开启时的车站）；关闭速度曲线时车站照旧按进站限速
+   * @param stationCurve 精确停车点（车站、区间停车点、车库咽喉）由天花板沿自动运行曲线刹到牌子之后的停车点（速度曲线开启时）；关闭速度曲线时按进站限速
    */
   private record ApproachControl(
       Optional<NodeId> node,
@@ -1495,9 +1496,9 @@ public final class RuntimeDispatchService {
     }
 
     /**
-     * 移动授权终点是否正是本停车点，且进站控制已就绪：按曲线刹车的车站有速度天花板（刹到站牌之后的停车点）；其余（车库、区间停车点、 关闭速度曲线时的车站）有进站限速值与限速区。
+     * 移动授权终点是否正是本停车点，且进站控制已就绪：按曲线刹车的精确停车点有速度天花板（刹到牌子之后的停车点）；其余（车库本体、 关闭速度曲线时）有进站限速值与限速区。
      *
-     * <p>按曲线刹车的车站没有进站限速值，若仍按限速值判断，移动授权会照旧按“刹到站牌节点停住”压速，车停在站牌前、压不上站牌。
+     * <p>按曲线刹车的停车点没有进站限速值，若仍按限速值判断，移动授权会照旧按“刹到牌子节点停住”压速，车停在牌子前、压不上牌子。
      * 反过来，关闭速度曲线、又没有进站限速时，天花板根本不刹车，此时必须留给移动授权刹停。
      */
     private boolean governsAuthorityEnd(AuthorityEnd authorityEnd) {
@@ -6556,29 +6557,45 @@ public final class RuntimeDispatchService {
             currentNode,
             properties,
             now);
-        // TERM 到达：只保留当前节点占用，释放窗口外资源，防止后车追尾
-        if (occupancyManager != null) {
-          RailGraph graph = resolveGraph(event).orElse(null);
-          retainStopOccupancy(trainName, route, currentIndex, currentNode, graph, now, train);
-        }
-        recordStopState(
-            RuntimeStopState.plannedStop(
-                trainName,
-                HardStopReason.LAYOVER_HOLD.name(),
-                "terminate-stop-arrived",
-                RuntimeStopState.ReleaseCondition.LAYOVER_READY_AND_AUTHORITY_REISSUED,
-                RuntimeStopState.RetryTrigger.LAYOVER_RECHECK,
-                now));
-        updateSignalOrWarn(trainName, SignalAspect.STOP, now);
-        if (definition.nodeType() == NodeType.WAYPOINT) {
-          // Waypoint STOP/TERM 的平滑减速由到站前 approach 完成；触发后进入停车保持并等待居中。
-          scheduleWaypointCenterAfterStop(event, definition.nodeId(), trainName, dwellSeconds);
-        }
         // TERM 标记：清除 destination 防止继续寻路
         properties.clearDestinationRoute();
         properties.setDestination("");
-        // 传入 dwellSeconds，readyAt = now + dwell
-        handleLayoverRegistrationIfNeeded(trainName, route, currentNode, properties, dwellSeconds);
+        RailGraph terminalGraph =
+            occupancyManager == null ? null : resolveGraph(event).orElse(null);
+        String terminalTrain = trainName;
+        int terminalIndex = currentIndex;
+        // 区间点终到与 AutoStation 一样，对位停妥才算停下：停妥后才收窄占用（只留当前节点，释放窗口外资源防后车追尾）、转 STOP、
+        // 登记待命（readyAt = 停妥 + dwell）。对位途中照常持有授权；提前登记待命会被待命 tick 的停车当场刹住对位动作。
+        Runnable terminate =
+            () -> {
+              Instant settledAt = clockNow();
+              if (occupancyManager != null) {
+                retainStopOccupancy(
+                    terminalTrain,
+                    route,
+                    terminalIndex,
+                    currentNode,
+                    terminalGraph,
+                    settledAt,
+                    train);
+              }
+              recordStopState(
+                  RuntimeStopState.plannedStop(
+                      terminalTrain,
+                      HardStopReason.LAYOVER_HOLD.name(),
+                      "terminate-stop-arrived",
+                      RuntimeStopState.ReleaseCondition.LAYOVER_READY_AND_AUTHORITY_REISSUED,
+                      RuntimeStopState.RetryTrigger.LAYOVER_RECHECK,
+                      settledAt));
+              updateSignalOrWarn(terminalTrain, SignalAspect.STOP, settledAt);
+              handleLayoverRegistrationIfNeeded(
+                  terminalTrain, route, currentNode, properties, dwellSeconds);
+            };
+        if (definition.nodeType() != NodeType.WAYPOINT
+            || !scheduleWaypointAlignment(
+                event, definition.nodeId(), trainName, dwellSeconds, terminate)) {
+          terminate.run();
+        }
         debugLogger.accept(
             "调度终到: 进入 Layover train="
                 + trainName
@@ -6653,26 +6670,8 @@ public final class RuntimeDispatchService {
       if (event.getAction() == SignActionType.MEMBER_ENTER) {
         return;
       }
-      // STOP waypoint 到达：只保留当前节点占用，释放窗口外资源，防止后车追尾
-      if (occupancyManager != null) {
-        if (dynamicResolution.isBlocked()) {
-          retainDynamicCapacityWaitOccupancy(
-              trainName, route, currentIndex, nextIndex, currentNode, graph, now);
-        } else {
-          retainStopOccupancy(trainName, route, currentIndex, currentNode, graph, now, train);
-        }
-      }
       recordArrivalProgress(
           trainName, routeUuidOpt.orElse(null), route, currentIndex, currentNode, properties, now);
-      recordStopState(
-          RuntimeStopState.plannedStop(
-              trainName,
-              "WAYPOINT_DWELL",
-              "waypoint-stop-arrived",
-              RuntimeStopState.ReleaseCondition.PLANNED_STOP_COMPLETED,
-              RuntimeStopState.RetryTrigger.DWELL_OR_DOOR_EVENT,
-              now));
-      updateSignalOrWarn(trainName, SignalAspect.STOP, now);
       String destinationName =
           dynamicResolution.isBlocked() ? null : resolveDestinationName(nextNode);
       if (destinationName != null && !destinationName.isBlank() && properties != null) {
@@ -6692,8 +6691,36 @@ public final class RuntimeDispatchService {
                 + " reason="
                 + dynamicResolution.reason());
       }
-      // Waypoint STOP 的平滑减速由到站前 approach 完成；触发后进入停车保持并等待居中。
-      scheduleWaypointCenterAfterStop(event, definition.nodeId(), trainName, waypointDwellSeconds);
+      String stopTrain = trainName;
+      int stopIndex = currentIndex;
+      boolean dynamicWait = dynamicResolution.isBlocked();
+      // 与 AutoStation 一样对位停妥才算停下：停妥后才只留当前节点占用（释放窗口外资源防后车追尾）、转 STOP；对位途中照常持有授权。
+      Runnable stopHere =
+          () -> {
+            Instant settledAt = clockNow();
+            if (occupancyManager != null) {
+              if (dynamicWait) {
+                retainDynamicCapacityWaitOccupancy(
+                    stopTrain, route, stopIndex, nextIndex, currentNode, graph, settledAt);
+              } else {
+                retainStopOccupancy(
+                    stopTrain, route, stopIndex, currentNode, graph, settledAt, train);
+              }
+            }
+            recordStopState(
+                RuntimeStopState.plannedStop(
+                    stopTrain,
+                    "WAYPOINT_DWELL",
+                    "waypoint-stop-arrived",
+                    RuntimeStopState.ReleaseCondition.PLANNED_STOP_COMPLETED,
+                    RuntimeStopState.RetryTrigger.DWELL_OR_DOOR_EVENT,
+                    settledAt));
+            updateSignalOrWarn(stopTrain, SignalAspect.STOP, settledAt);
+          };
+      if (!scheduleWaypointAlignment(
+          event, definition.nodeId(), trainName, waypointDwellSeconds, stopHere)) {
+        stopHere.run();
+      }
       return;
     }
     // 普通经过点已实际到达，先提交进度；下一跳缺图、容量不足或授权失败都不能撤销到达事实。
@@ -12257,7 +12284,7 @@ public final class RuntimeDispatchService {
    * <ol>
    *   <li>被卡列车 A 的 blocker <b>全部</b>是 {@code QUEUE_POSITION}——它没有被任何真实占用挡住；
    *   <li>排队者 B 自己也被挡，且挡它的资源 <b>A 正持有</b>——这直接证明 A→B→A 成环；
-   *   <li>满足则撤销 B 在该资源上的排队位次。
+   *   <li>满足则撤销 B 挡着 A 的<b>全部</b>排队位次（成环证明的是 B，不是某一条边）。
    * </ol>
    *
    * 两条都不涉及任何具体线路、道岔或区段，对任意拓扑成立。
@@ -12359,19 +12386,42 @@ public final class RuntimeDispatchService {
       return new SmartRecoveryActionResult(
           true, false, "SMART_QUEUE_POSITION_YIELD", "suppressed-by-mode", effectClass);
     }
+    // ④ 成环证明的是排队者 B（它在等 A 手里的资源），不是某一条排队边：B 挡着 A 的排队位要一起割。
+    //    只割一条时 A 还被 B 的其余排队位挡着，当场重试照样失败，B 下一拍又排回来，环永远割不开。
     SimpleOccupancyManager.QueuePositionYieldResult yield =
         manager.yieldQueuePosition(resourceOpt.get(), queueOwner);
     if (!yield.removed()) {
       return queueYieldSkipped(input.train(), "queue-yield-" + yield.reason());
     }
     queuePositionYieldCooldowns.put(cooldownKey, now.plus(QUEUE_POSITION_YIELD_COOLDOWN));
+    StringBuilder yielded = new StringBuilder(target.resourceKey());
+    for (DeadlockBlockerInfo blocker : blocked.blockers()) {
+      if (blocker.resourceKey() == null
+          || blocker.resourceKey().equals(target.resourceKey())
+          || !TrainNameNormalizer.sameLogicalTrain(blocker.trainName(), queueOwner)) {
+        continue;
+      }
+      String siblingCooldownKey =
+          OccupancyClaimEvidence.queuePositionYieldCooldownKey(blocker.resourceKey(), queueOwner);
+      Instant siblingCooldownUntil = queuePositionYieldCooldowns.get(siblingCooldownKey);
+      if (siblingCooldownUntil != null && siblingCooldownUntil.isAfter(now)) {
+        continue;
+      }
+      Optional<OccupancyResource> sibling =
+          OccupancyClaimEvidence.parseOccupancyResourceKey(blocker.resourceKey());
+      if (sibling.isPresent() && manager.yieldQueuePosition(sibling.get(), queueOwner).removed()) {
+        queuePositionYieldCooldowns.put(
+            siblingCooldownKey, now.plus(QUEUE_POSITION_YIELD_COOLDOWN));
+        yielded.append(',').append(blocker.resourceKey());
+      }
+    }
     debugLogger.accept(
         "SMART_QUEUE_POSITION_YIELDED blockedTrain="
             + input.train()
             + " queueOwner="
             + queueOwner
             + " resource="
-            + target.resourceKey()
+            + yielded
             + " cooldownMs="
             + QUEUE_POSITION_YIELD_COOLDOWN.toMillis()
             + " reason=proven-wait-cycle-through-queue-edge");
@@ -17507,7 +17557,7 @@ public final class RuntimeDispatchService {
   /**
    * 以运行时真实停车状态校验折返候选，而不是只相信候选登记时推算的 {@code readyAt}。
    *
-   * <p>Waypoint TERM 在列车触牌时登记候选，随后才执行居中并启动 dwell；因此 {@code readyAt} 可能比实际关停流程早。只要居中状态或 {@link
+   * <p>{@code readyAt} 只是登记时的推算：Waypoint TERM 在对位停妥时登记候选并启动 dwell，复用时序仍可能与推算不符。只要居中状态或 {@link
    * DwellRegistry} 仍然存在，就必须保持旧方向授权，不能提前占用折返后的站外咽喉/平交资源。AutoStation 在正常关门后可能仍持有 departure gate，故这里不以
    * gate 本身作为阻塞证据。
    */
@@ -20350,52 +20400,62 @@ public final class RuntimeDispatchService {
   // 说明：发车方向统一交由 TrainCartsRuntimeHandle 在 launch 时按 destination 推导，不通过 tag/反向修正。
 
   /**
-   * Waypoint STOP/TERM 停稳后居中。
+   * 区间点 STOP/TERM 触牌后的停车对位：与 AutoStation 共用 {@link
+   * AutoStopAligner}，列车中心沿自动运行的制动曲线开到牌子处停下（区间点不认停车位置标），
+   * 停短再前移，列车中心已过牌子时就地停住、不往回开。停妥后启动停站计时、挂等待动作，再执行 {@code onSettled}。驾驶员控车时不对位，等驾驶员停稳。
    *
-   * <p>在 GROUP_ENTER 时只写入 stopState，随后等待列车停稳再执行 launchReset + centerTrain， 以获得与 AutoStation
-   * 类似的“先刹车后居中”观感，避免触发即硬停。
+   * <p>自动运行对位期间登记居中中的 {@link WaypointStopState}，信号 tick 不干预控车；驾驶员控车时照常保持 STOP。停站计时启动后清掉，由 {@link
+   * DwellRegistry} 接管。
+   *
+   * @return 是否已开始对位；未开始（不是编组进入、列车无效、无法调度）时调用方须自行收尾
    */
-  private void scheduleWaypointCenterAfterStop(
-      SignActionEvent event, NodeId nodeId, String trainName, int dwellSeconds) {
-    if (event == null || nodeId == null || trainName == null || trainName.isBlank()) {
-      return;
+  private boolean scheduleWaypointAlignment(
+      SignActionEvent event,
+      NodeId nodeId,
+      String trainName,
+      int dwellSeconds,
+      Runnable onSettled) {
+    if (event == null
+        || nodeId == null
+        || trainName == null
+        || trainName.isBlank()
+        || event.getAction() != SignActionType.GROUP_ENTER
+        || !event.hasGroup()
+        || event.getGroup() == null
+        || !event.getGroup().isValid()) {
+      return false;
     }
-    if (event.getAction() != SignActionType.GROUP_ENTER) {
-      return;
-    }
-    if (!event.hasGroup() || event.getGroup() == null) {
-      return;
-    }
-    com.bergerkiller.bukkit.tc.controller.MinecartGroup group = event.getGroup();
-    if (!group.isValid()) {
-      return;
-    }
-
-    // 先设置 waypointStopState，防止 handleSignalTick 在列车停稳前走到 stall failover 等逻辑
-    String key = trainName.toLowerCase(java.util.Locale.ROOT);
-    String sessionId = Long.toString(waypointStopCounter.incrementAndGet());
-    WaypointStopState stopState =
-        new WaypointStopState(sessionId, nodeId, clockNow(), dwellSeconds, false);
-    waypointStopStates.put(key, stopState);
-
     JavaPlugin plugin = resolveSchedulerPlugin();
     if (plugin == null || !plugin.isEnabled()) {
-      // 兜底：无法调度任务时仍尝试居中，避免停稳后无反馈
-      performWaypointCenter(
-          event, group, trainName, nodeId, dwellSeconds, key, sessionId, "scheduler_missing");
-      return;
+      return false;
     }
-
+    MinecartGroup group = event.getGroup();
+    TrainProperties props = group.getProperties();
+    boolean driverControlled = runtimeTrainController.isDriverControlled(props);
+    String key = trainName.toLowerCase(Locale.ROOT);
+    String sessionId = Long.toString(waypointStopCounter.incrementAndGet());
+    waypointStopStates.put(
+        key, new WaypointStopState(sessionId, nodeId, clockNow(), dwellSeconds, !driverControlled));
+    AutoStopAligner aligner = new AutoStopAligner(configManager::current, debugLogger, "Waypoint");
+    SignActionEvent signEvent = adaptForGroupCenter(event, group);
+    AutoStopAligner.Alignment alignment = null;
+    if (!driverControlled) {
+      // 触牌前调度可能已把限速压低：放到对位速度，且不低于此刻车速（TrainCarts 的限速是硬截速）
+      runtimeTrainController.setTemporarySpeedLimit(
+          props, Math.max(WAYPOINT_CENTER_SPEED_LIMIT, group.head().getRealSpeedLimited()));
+      alignment = aligner.centerOnSignOrHold(signEvent, group, 0.0);
+    }
+    AutoStopAligner.Settle settle =
+        new AutoStopAligner.Settle(
+            alignment,
+            AutoStopAligner.STOP_WAIT_TIMEOUT_TICKS + (alignment == null ? 0 : alignment.ticks()));
+    AutoStopAligner.Settle.Probe probe = aligner.probe(signEvent, group, trainName);
     new org.bukkit.scheduler.BukkitRunnable() {
-      private int waitedTicks = 0;
-      private int stoppedTicks = 0;
-      private static final int STABLE_TICKS = 2;
-      private static final int MAX_WAIT_TICKS = 100; // 5 秒超时
-
       @Override
       public void run() {
         WaypointStopState current = waypointStopStates.get(key);
-        if (current == null || !sessionId.equals(current.sessionId())) {
+        if (current != null && !sessionId.equals(current.sessionId())) {
+          // 同车的新一次停车接手了，到站效果由它做
           cancel();
           return;
         }
@@ -20404,93 +20464,45 @@ public final class RuntimeDispatchService {
           clearWaypointStopState(key, sessionId);
           return;
         }
-        waitedTicks++;
-        if (!group.isMoving()) {
-          stoppedTicks++;
-          if (stoppedTicks >= STABLE_TICKS) {
-            cancel();
-            performWaypointCenter(
-                event, group, trainName, nodeId, dwellSeconds, key, sessionId, "stopped");
+        // 停车状态被清掉（自愈、改名迁移等）而车还在：不再等停妥，到站效果照做——否则 STOP 区间点不停站、TERM 不登记待命
+        String outcome = "cleared";
+        if (current != null) {
+          AutoStopAligner.Step step = settle.tick(probe, driverControlled, true);
+          if (step == AutoStopAligner.Step.WAITING || step == AutoStopAligner.Step.REALIGNED) {
             return;
           }
-        } else {
-          stoppedTicks = 0;
+          outcome = step == AutoStopAligner.Step.TIMED_OUT ? "timedOut" : "settled";
         }
-        if (waitedTicks >= MAX_WAIT_TICKS) {
-          cancel();
-          performWaypointCenter(
-              event, group, trainName, nodeId, dwellSeconds, key, sessionId, "timeout");
+        cancel();
+        debugLogger.accept(
+            "Waypoint 停妥: train="
+                + trainName
+                + " node="
+                + nodeId.value()
+                + String.format(
+                    Locale.ROOT, " offset=%.2f", AutoStopAligner.centerOffset(signEvent, group))
+                + " realign="
+                + settle.realignAttempts()
+                + " waited="
+                + settle.waitedTicks()
+                + " outcome="
+                + outcome
+                + " dwell="
+                + dwellSeconds
+                + "s");
+        if (dwellSeconds > 0
+            && dwellRegistry != null
+            && dwellRegistry.remainingSeconds(trainName).isEmpty()) {
+          dwellRegistry.start(trainName, dwellSeconds);
         }
-      }
-    }.runTaskTimer(plugin, 1L, 1L);
-  }
-
-  private void performWaypointCenter(
-      SignActionEvent event,
-      com.bergerkiller.bukkit.tc.controller.MinecartGroup group,
-      String trainName,
-      NodeId nodeId,
-      int dwellSeconds,
-      String key,
-      String sessionId,
-      String reason) {
-    try {
-      // 标记居中阶段：防止 handleSignalTick 在居中期间下发 speedLimit=0 + stop，阻止居中移动
-      WaypointStopState prev = waypointStopStates.get(key);
-      if (prev != null && sessionId.equals(prev.sessionId())) {
-        waypointStopStates.put(
-            key, new WaypointStopState(sessionId, nodeId, prev.createdAt(), dwellSeconds, true));
-      }
-
-      // 恢复速度限制：signal tick 遗留的 speedLimit=0 会阻止 Station.centerTrain() 的移动动作
-      com.bergerkiller.bukkit.tc.properties.TrainProperties props = group.getProperties();
-      if (props != null) {
-        runtimeTrainController.setTemporarySpeedLimit(props, WAYPOINT_CENTER_SPEED_LIMIT);
-      }
-
-      // 关键：强制按 group 语义执行 centerTrain，避免某些事件上下文被识别为 cart sign 后只按单车居中。
-      SignActionEvent centerEvent = adaptForGroupCenter(event, group);
-      // 驾驶员控车时由驾驶员停车：不对位、不清控车动作，也不加等待动作（停站由驻站计时把住）。
-      boolean driverControlled = props != null && runtimeTrainController.isDriverControlled(props);
-      if (!driverControlled) {
-        com.bergerkiller.bukkit.tc.Station station =
-            new com.bergerkiller.bukkit.tc.Station(centerEvent);
-        group.getActions().launchReset();
-        station.centerTrain();
-      }
-
-      debugLogger.accept(
-          "Waypoint 居中: train="
-              + trainName
-              + " node="
-              + nodeId.value()
-              + " dwell="
-              + dwellSeconds
-              + "s reason="
-              + reason
-              + " signMode="
-              + (event.isTrainSign() ? "train" : event.isCartSign() ? "cart" : "unknown")
-              + " centeredAs="
-              + (centerEvent.isTrainSign() ? "train" : "cart"));
-
-      if (dwellSeconds > 0 && dwellRegistry != null) {
-        scheduleWaypointDwellAfterCenter(group, trainName, dwellSeconds, key, sessionId);
-      } else {
-        if (!driverControlled) {
+        if (!runtimeTrainController.isDriverControlled(group.getProperties())) {
           group.getActions().addActionWaitState();
         }
+        onSettled.run();
         clearWaypointStopState(key, sessionId);
       }
-    } catch (Throwable ex) {
-      clearWaypointStopState(key, sessionId);
-      debugLogger.accept(
-          "Waypoint 居中失败: train="
-              + trainName
-              + " node="
-              + nodeId.value()
-              + " error="
-              + ex.getClass().getSimpleName());
-    }
+    }.runTaskTimer(plugin, 1L, 1L);
+    return true;
   }
 
   private boolean isProtectiveOnlyStop(OccupancyDecision decision) {
@@ -20602,76 +20614,6 @@ public final class RuntimeDispatchService {
     }
     // 无 tracked sign 时避免使用已弃用的 Block 构造器，回退原事件语义。
     return original;
-  }
-
-  /**
-   * Waypoint 居中后调度 dwell：等待列车停稳后启动 dwell 计时。
-   *
-   * <p>与 AutoStation 类似，在列车停稳后（centerTrain 动作完成后）启动 dwell，并添加 WaitState 等待发车信号。 当 dwell 启动后，清理
-   * waypointStopState，由 dwellRegistry 接管控制。
-   */
-  private void scheduleWaypointDwellAfterCenter(
-      com.bergerkiller.bukkit.tc.controller.MinecartGroup group,
-      String trainName,
-      int dwellSeconds,
-      String waypointKey,
-      String sessionId) {
-    JavaPlugin plugin = resolveSchedulerPlugin();
-    if (plugin == null || !plugin.isEnabled()) {
-      // 兜底：直接启动 dwell
-      if (dwellRegistry != null && dwellRegistry.remainingSeconds(trainName).isEmpty()) {
-        dwellRegistry.start(trainName, dwellSeconds);
-      }
-      group.getActions().addActionWaitState();
-      clearWaypointStopState(waypointKey, sessionId);
-      return;
-    }
-
-    // 等待居中动作完成后启动 dwell
-    new org.bukkit.scheduler.BukkitRunnable() {
-      private int waitedTicks = 0;
-      private int stoppedTicks = 0;
-      private static final int STABLE_TICKS = 2;
-      private static final int MAX_WAIT_TICKS = 100; // 5 秒超时
-
-      @Override
-      public void run() {
-        if (!group.isValid()) {
-          cancel();
-          clearWaypointStopState(waypointKey, sessionId);
-          return;
-        }
-        waitedTicks++;
-        if (!group.isMoving()) {
-          stoppedTicks++;
-          if (stoppedTicks >= STABLE_TICKS) {
-            cancel();
-            if (dwellRegistry != null && dwellRegistry.remainingSeconds(trainName).isEmpty()) {
-              dwellRegistry.start(trainName, dwellSeconds);
-            }
-            if (!runtimeTrainController.isDriverControlled(group.getProperties())) {
-              group.getActions().addActionWaitState();
-            }
-            // dwell 启动后，清理 waypointStopState，由 dwellRegistry 接管
-            clearWaypointStopState(waypointKey, sessionId);
-            return;
-          }
-        } else {
-          stoppedTicks = 0;
-        }
-        if (waitedTicks >= MAX_WAIT_TICKS) {
-          cancel();
-          // 超时兜底
-          if (dwellRegistry != null && dwellRegistry.remainingSeconds(trainName).isEmpty()) {
-            dwellRegistry.start(trainName, dwellSeconds);
-          }
-          if (!runtimeTrainController.isDriverControlled(group.getProperties())) {
-            group.getActions().addActionWaitState();
-          }
-          clearWaypointStopState(waypointKey, sessionId);
-        }
-      }
-    }.runTaskTimer(plugin, 1L, 1L);
   }
 
   private Optional<WaypointStopState> resolveWaypointStopState(String trainName, NodeId nodeId) {
@@ -22529,6 +22471,30 @@ public final class RuntimeDispatchService {
   }
 
   /**
+   * 运行计划的终点是否为本交路真的停车的停靠点。
+   *
+   * <p>与 {@link DynamicAuthorityWindow#endsAtStop()} 同一口径：DYNAMIC 授权边界把计划截在 PASS 途经点上时为假。
+   * 只按当前索引之后首次出现的同名停靠判定。
+   */
+  private boolean planEndsAtRouteStop(MovementPlanSnapshot plan) {
+    if (plan == null
+        || routeDefinitions == null
+        || plan.routeId().isEmpty()
+        || plan.expandedPathNodes().isEmpty()) {
+      return false;
+    }
+    String end = plan.expandedPathNodes().get(plan.expandedPathNodes().size() - 1).value();
+    List<RouteStop> stops = routeDefinitions.listStops(plan.routeId().get());
+    for (int i = Math.max(0, plan.routeIndex()); i < stops.size(); i++) {
+      RouteStop stop = stops.get(i);
+      if (stop != null && stop.waypointNodeId().filter(end::equalsIgnoreCase).isPresent()) {
+        return stop.stops();
+      }
+    }
+    return false;
+  }
+
+  /**
    * 在 DYNAMIC materialization 边界内构建占用请求。
    *
    * <p>route 中的声明节点只是 DYNAMIC 语法占位，不是已经选定的物理站台。请求最多到达首个已 materialize 的 DYNAMIC 目标；若首个 DYNAMIC 尚未
@@ -23953,17 +23919,15 @@ public final class RuntimeDispatchService {
         traceSmartAdmissionResult(trainName, context, result);
         return result;
       }
+      MovementPlanSnapshot insidePlan = context.request().movementPlanSnapshot().orElse(null);
       EntryLookaheadEvaluator.Result lookahead =
           EntryLookaheadEvaluator.evaluate(
-              context.request().movementPlanSnapshot().orElse(null),
+              insidePlan,
               support,
               conflict,
               context.edges().size(),
-              context
-                  .request()
-                  .movementPlanSnapshot()
-                  .map(plan -> plan.directedEdges().size())
-                  .orElse(context.edges().size()));
+              insidePlan == null ? context.edges().size() : insidePlan.directedEdges().size(),
+              planEndsAtRouteStop(insidePlan));
       if (lookahead.failClosed() && !exitFoundOutsideHardAuthority(lookahead)) {
         SmartAdmissionResult result =
             smartAdmissionBlocked(
@@ -24081,17 +24045,15 @@ public final class RuntimeDispatchService {
       traceSmartAdmissionResult(trainName, context, result);
       return result;
     }
+    MovementPlanSnapshot entryPlan = context.request().movementPlanSnapshot().orElse(null);
     EntryLookaheadEvaluator.Result lookahead =
         EntryLookaheadEvaluator.evaluate(
-            context.request().movementPlanSnapshot().orElse(null),
+            entryPlan,
             support,
             conflict,
             context.edges().size(),
-            context
-                .request()
-                .movementPlanSnapshot()
-                .map(plan -> plan.directedEdges().size())
-                .orElse(context.edges().size()));
+            entryPlan == null ? context.edges().size() : entryPlan.directedEdges().size(),
+            planEndsAtRouteStop(entryPlan));
     traceSingleZoneAdmissionCheck(trainName, context, conflict, direction, lookahead);
     traceSmartRegionView(trainName, context, conflict, direction, lookahead, safeContext);
     SingleZoneAdmissionState admission =
@@ -28639,9 +28601,16 @@ public final class RuntimeDispatchService {
       // 速度天花板与编表运行曲线同一个：进站限速区、沿途慢速边与到站速度都在内，随列车前进一直有效，登记为保持约束，
       // 过节点的推进放行也不得越过它。
       // 人工驾驶不受进站限速（驾驶员自己掌握停车，越过停车点另有防护），另记一份给驾驶员（见 SpeedEnvelope#manual）；
-      // 车库没有驾驶员停车防护，进库限速对人工驾驶照样有效。
-      envelope =
+      // 车库（含停在车库咽喉上）没有驾驶员停车防护，进库限速对人工驾驶照样有效。
+      boolean depotStop =
           "depot".equals(approach.kind())
+              || approach
+                  .stopNode()
+                  .flatMap(RuntimeDispatchService::parseWaypointKind)
+                  .filter(WaypointKind.DEPOT_THROAT::equals)
+                  .isPresent();
+      envelope =
+          depotStop
               ? envelope.withHold(approach::ceilingLimitBps)
               : envelope.withApproachHold(approach::ceilingLimitBps, target);
       double atHead = approach.ceilingLimitBps(0.0);
@@ -28812,13 +28781,13 @@ public final class RuntimeDispatchService {
         break;
       }
     }
-    // 车站不按进站限速（沿舒适减速度曲线刹到停车点）；关闭速度曲线时没有曲线可接，照旧按区间停车点的进站限速。
+    // 精确停车点（车站、区间停车点、车库咽喉）不按进站限速，沿舒适减速度曲线刹到停车点；关闭速度曲线时没有曲线可接，按进站限速。
+    // 车库本体按进库限速进场。
+    boolean curveStop = !"depot".equals(target.kind());
     double limit =
-        switch (target.kind()) {
-          case "depot" -> runtime.approachDepotSpeedBps();
-          case "station" -> curve == null ? runtime.approachSpeedBps() : 0.0;
-          default -> runtime.approachSpeedBps();
-        };
+        !curveStop
+            ? runtime.approachDepotSpeedBps()
+            : curve == null ? runtime.approachSpeedBps() : 0.0;
     long headDistance = Math.round(Math.max(0.0, positions[firstTrigger] - head));
     String reason =
         "route_stop:"
@@ -28838,8 +28807,7 @@ public final class RuntimeDispatchService {
     OptionalDouble limitOpt =
         Double.isFinite(limit) && limit > 0.0 ? OptionalDouble.of(limit) : OptionalDouble.empty();
     // 速度天花板与编表运行曲线同一个构造（RunCurveModel#ceiling）：从当前图节点出发的整段展开路径，车头处按偏移取值。
-    // 车站刹到站牌之后的停车点（过站牌时还有余速，压上站牌后由 AutoStation 接着刹完）；区间停车点保持进站限速到点（调度层在节点处停车），
-    // 都不像编表那样刹到 0，否则车会停在牌子前触发不到停车。
+    // 精确停车点刹到牌子之后的停车点（过牌子时还有余速，压上牌子后由停车对位接着刹完），不像编表那样在牌子处刹到 0，否则车会停在牌子前触发不到停车。
     int edgeCount = Math.min(last, path.edges().size());
     RunCurveModel runModel =
         new RunCurveModel(
@@ -28857,10 +28825,12 @@ public final class RuntimeDispatchService {
                 true),
             curve,
             new RunCurveModel.ControlEnd(
-                true,
-                "station".equals(target.kind())
-                    ? stationStopCoordinator.stationTailBlocks(train, target.stopNode())
-                    : 0.0));
+                switch (target.kind()) {
+                  case "station" -> stationStopCoordinator.stationTailBlocks(
+                      train, target.stopNode());
+                  case "stop_waypoint" -> stationStopCoordinator.waypointTailBlocks(train);
+                  default -> 0.0;
+                }));
     return new ApproachControl(
         Optional.of(path.nodes().get(firstTrigger)),
         Optional.of(target.stopNode()),
@@ -28872,7 +28842,7 @@ public final class RuntimeDispatchService {
         ceiling,
         head,
         engaged,
-        "station".equals(target.kind()) && curve != null);
+        curveStop && curve != null);
   }
 
   /** 往后第一个停车的停靠点；信号员令越过的那一站当通过。 */
@@ -28915,10 +28885,12 @@ public final class RuntimeDispatchService {
     if (isStationApproachNode(graph, node, keyOpt)) {
       return Optional.of(new ApproachTarget(node, "station", stop.passType()));
     }
-    if (isDepotApproachNode(graph, node, keyOpt)) {
+    boolean depotThroat =
+        metadataOpt.map(metadata -> metadata.kind() == WaypointKind.DEPOT_THROAT).orElse(false);
+    if (!depotThroat && isDepotApproachNode(graph, node, keyOpt)) {
       return Optional.of(new ApproachTarget(node, "depot", stop.passType()));
     }
-    if (shouldStopAtWaypoint(node, stop)) {
+    if (depotThroat || shouldStopAtWaypoint(node, stop)) {
       return Optional.of(new ApproachTarget(node, "stop_waypoint", stop.passType()));
     }
     return Optional.empty();
@@ -29855,7 +29827,9 @@ public final class RuntimeDispatchService {
    * <p>当列车经过未在 route 中声明的中间 waypoint 时，允许使用 lastPassedGraphNode 作为“当前节点”，
    * 使占用与信号评估贴合真实位置，避免路径滞后导致的反向发车/误放行。
    *
-   * <p>仅当 lastPassedGraphNode 位于 currentIndex -> nextIndex 的最短路路径中时才采用，确保不会跨段跳跃。
+   * <p>lastPassedGraphNode 位于 currentIndex -> nextIndex 的最短路上时直接采用；不在最短路上（两条并行进路、图里残留已拆除的道岔等，
+   * 图上的最短路与列车实际走的不是同一条）时，只要经它能无折返地接上前后两段也采用——以现场经过为准。否则退回 route 节点，确保不会跨段跳跃。 退回 route 节点代价很大：身后保护会从
+   * route 节点起算，列车已驶出很远时会把身后整段（含后车所在的站台）一直占着。
    */
   private NodeId resolveEffectiveCurrentNodeForSignal(
       String trainName, RouteDefinition route, int currentIndex, RailGraph graph) {
@@ -29888,10 +29862,34 @@ public final class RuntimeDispatchService {
     if (pathOpt.isEmpty()) {
       return routeNode;
     }
-    if (!pathOpt.get().nodes().contains(lastPassed)) {
-      return routeNode;
+    return pathOpt.get().nodes().contains(lastPassed)
+            || passesThroughWithoutReversal(pathFinder, graph, routeNode, lastPassed, nextNode)
+        ? lastPassed
+        : routeNode;
+  }
+
+  /**
+   * 经 {@code via} 能否无折返地从 {@code from} 走到 {@code to}：两段最短路都存在，且拼起来不重复经过任何节点。
+   *
+   * <p>重复经过节点意味着要在途中掉头，{@code via} 不在这一段的行进方向上（例如岔出去的尽头线）。
+   */
+  static boolean passesThroughWithoutReversal(
+      RailGraphPathFinder pathFinder, RailGraph graph, NodeId from, NodeId via, NodeId to) {
+    Optional<RailGraphPath> head =
+        pathFinder.shortestPath(graph, from, via, RailGraphPathFinder.Options.shortestDistance());
+    Optional<RailGraphPath> tail =
+        pathFinder.shortestPath(graph, via, to, RailGraphPathFinder.Options.shortestDistance());
+    if (head.isEmpty() || tail.isEmpty()) {
+      return false;
     }
-    return lastPassed;
+    Set<NodeId> visited = new HashSet<>(head.get().nodes());
+    List<NodeId> rest = tail.get().nodes();
+    for (int i = 1; i < rest.size(); i++) {
+      if (!visited.add(rest.get(i))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private List<NodeId> resolveEffectiveWaypoints(
