@@ -7042,6 +7042,7 @@ public final class FtaGraphCommand {
     }
     sender.sendMessage(locale.component("command.graph.refresh.coverage-incomplete"));
     reportUnterminatedDirections(sender, world, explorer.unterminatedDirections());
+    announceGraphToTrainCarts(world);
     sender.sendMessage(locale.component("command.graph.build.reroute-hint"));
   }
 
@@ -7565,7 +7566,26 @@ public final class FtaGraphCommand {
     reportPendingRebuild(sender, locale, pendingRebuild);
     reportUnterminatedDirections(sender, world, explorer.unterminatedDirections());
     validateRoutesAfterBuild(sender, world, appended);
+    announceGraphToTrainCarts(world);
     sender.sendMessage(locale.component("command.graph.build.reroute-hint"));
+  }
+
+  /** 建图后把节点告诉 TrainCarts：出错不影响建图本身，发车时还有兜底。 */
+  private void announceGraphToTrainCarts(World world) {
+    try {
+      plugin
+          .getRailGraphService()
+          .getSnapshot(world)
+          .ifPresent(
+              snapshot ->
+                  org.fetarute.fetaruteTCAddon.dispatcher.sign.TrainCartsPathNodes.afterGraphBuild(
+                      world,
+                      snapshot.graph().nodes(),
+                      org.fetarute.fetaruteTCAddon.dispatcher.graph.build.VirtualSignRails.of(
+                          world, plugin.getLogger()::warning)));
+    } catch (RuntimeException | LinkageError ex) {
+      plugin.getLogger().warning("建图后通知 TrainCarts 登记节点失败: " + ex);
+    }
   }
 
   /** 变了键的旧资源里，第一个正被占用或有列车排队的；都空闲时为空。 */
@@ -8390,6 +8410,7 @@ public final class FtaGraphCommand {
     sendDuplicateNodeIdWarnings(sender, world, applied.result());
     reportUnterminatedDirections(sender, world, outcome.unterminatedDirections());
     validateRoutesAfterBuild(sender, world, applied.result().graph());
+    announceGraphToTrainCarts(world);
     sender.sendMessage(locale.component("command.graph.build.reroute-hint"));
   }
 

@@ -9,8 +9,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.bergerkiller.bukkit.common.BlockLocation;
+import com.bergerkiller.bukkit.tc.TrainCarts;
 import com.bergerkiller.bukkit.tc.events.SignActionEvent;
 import com.bergerkiller.bukkit.tc.events.SignChangeActionEvent;
+import com.bergerkiller.bukkit.tc.pathfinding.PathProvider;
+import com.bergerkiller.bukkit.tc.pathfinding.PathWorld;
 import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import java.util.Optional;
 import java.util.UUID;
@@ -18,6 +22,7 @@ import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockState;
+import org.bukkit.entity.Player;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
@@ -214,6 +219,103 @@ class VirtualNodeSignBuildTest {
     verify(storage).delete(rail, definition(OLD_ID));
   }
 
+  /** 注册成功才通知 TC：TC 的寻路表不会因为放牌就记下名字。 */
+  @Test
+  void aRegisteredNodeIsAnnouncedToTrainCarts() {
+    Block rail = block(world(), 1, 64, 2);
+    SignChangeActionEvent event = event(rail, NEW_ID, false);
+    PathProvider provider = onRails(event, rail);
+
+    new Action().build(event);
+
+    verify(provider).discoverFromRail(new BlockLocation("world", 1, 64, 2));
+  }
+
+  @Test
+  void aRefusedNodeIsNotAnnounced() {
+    Block rail = block(world(), 1, 64, 2);
+    registry.put(rail, definition(OLD_ID));
+    SignChangeActionEvent event = event(rail, NEW_ID, false);
+    PathProvider provider = onRails(event, rail);
+    Action action = new Action();
+    action.onRail = true;
+
+    action.build(event);
+
+    verify(provider, never()).discoverFromRail(any());
+  }
+
+  /** 实体牌子放牌不通知：TC 会沿连通的路网逐级重寻，每放一块来一遍太贵，建图后统一处理。 */
+  @Test
+  void aRealSignIsNotAnnouncedWhenPlaced() {
+    Block rail = block(world(), 1, 64, 2);
+    SignChangeActionEvent event = event(rail, NEW_ID, true);
+    PathProvider provider = onRails(event, rail);
+
+    new Action().build(event);
+
+    assertEquals(NEW_ID, registry.get(rail).orElseThrow().nodeId().value());
+    verify(provider, never()).discoverFromRail(any());
+  }
+
+  /** 玩家重建定义没变的 TCC 牌子（改第四行）：TC 认识这个名字，不重新登记就误报同名。 */
+  @Test
+  void anUnchangedVirtualSignRebuiltByAPlayerIsAnnouncedAgain() {
+    Block rail = block(world(), 1, 64, 2);
+    registry.put(rail, definition(OLD_ID));
+    SignChangeActionEvent event = event(rail, OLD_ID, false);
+    when(event.getPlayer()).thenReturn(mock(Player.class));
+    PathProvider provider = onRails(event, rail);
+
+    new Action().build(event);
+
+    verify(provider).discoverFromRail(new BlockLocation("world", 1, 64, 2));
+    verify(storage, never()).upsert(any(), any());
+  }
+
+  /** 没有玩家在看，也就没有误报可防，不值得让 TC 重走路网。 */
+  @Test
+  void anUnchangedSignWithoutAPlayerIsNotAnnounced() {
+    Block rail = block(world(), 1, 64, 2);
+    registry.put(rail, definition(OLD_ID));
+    SignChangeActionEvent event = event(rail, OLD_ID, false);
+    PathProvider provider = onRails(event, rail);
+
+    new Action().build(event);
+
+    verify(provider, never()).discoverFromRail(any());
+  }
+
+  /** 这一格挂着别的节点、建牌被拒：不是同一块牌子，不能动 TC 的登记。 */
+  @Test
+  void aRefusedReplacementByAPlayerIsNotAnnounced() {
+    Block rail = block(world(), 1, 64, 2);
+    registry.put(rail, definition(OLD_ID));
+    SignChangeActionEvent event = event(rail, NEW_ID, false);
+    when(event.getPlayer()).thenReturn(mock(Player.class));
+    PathProvider provider = onRails(event, rail);
+    Action action = new Action();
+    action.onRail = true;
+
+    action.build(event);
+
+    verify(provider, never()).discoverFromRail(any());
+  }
+
+  private static PathProvider onRails(SignChangeActionEvent event, Block rail) {
+    World world = rail.getWorld();
+    PathWorld pathWorld = mock(PathWorld.class);
+    PathProvider provider = mock(PathProvider.class);
+    when(provider.getWorld(world)).thenReturn(pathWorld);
+    TrainCarts trainCarts = mock(TrainCarts.class);
+    when(trainCarts.getPathProvider()).thenReturn(provider);
+    when(event.hasRails()).thenReturn(true);
+    when(event.getRails()).thenReturn(rail);
+    when(event.getWorld()).thenReturn(world);
+    when(event.getTrainCarts()).thenReturn(trainCarts);
+    return provider;
+  }
+
   private static World world() {
     World world = mock(World.class);
     when(world.getUID()).thenReturn(UUID.randomUUID());
@@ -236,6 +338,9 @@ class VirtualNodeSignBuildTest {
     Block block = mock(Block.class);
     when(block.getLocation()).thenReturn(location);
     when(block.getWorld()).thenReturn(world);
+    when(block.getX()).thenReturn(x);
+    when(block.getY()).thenReturn(y);
+    when(block.getZ()).thenReturn(z);
     return block;
   }
 }

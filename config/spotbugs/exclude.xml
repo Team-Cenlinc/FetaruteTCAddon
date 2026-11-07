@@ -516,6 +516,16 @@
         <Method name="lambda$ignoresTagSignsOnBukkitSign$0"/>
         <Bug pattern="RV_RETURN_VALUE_IGNORED_NO_SIDE_EFFECT"/>
     </Match>
+    <!-- doReturn(...).when(mock).getter() 是 Mockito 打桩，不是忽略返回值：SpotBugs 分析到 TC 的 Attachment 后才会误报。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.dispatcher.sign.action.QueuedAnimationsTest"/>
+        <Method name="attachment"/>
+        <Bug pattern="RV_RETURN_VALUE_IGNORED_NO_SIDE_EFFECT"/>
+    </Match>
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.dispatcher.sign.action.TrainCartsAnimationSemanticsTest"/>
+        <Bug pattern="RV_RETURN_VALUE_IGNORED_NO_SIDE_EFFECT"/>
+    </Match>
 
     <!-- Paper 1.21 的 ItemStack#setItemMeta 返回兼容性 boolean，但仍会修改 ItemStack；SpotBugs 将其误判为无副作用。 -->
     <Match>

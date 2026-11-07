@@ -1649,6 +1649,20 @@ public final class FetaruteTCAddon extends JavaPlugin {
     }
     org.bukkit.plugin.Plugin coasters = getServer().getPluginManager().getPlugin("TCCoasters");
     if (coasters != null && coasters.isEnabled() && railNodeSync != null) {
+      // 已经放好的 TCC 节点牌子不会再走建牌，TC 的寻路表里可能还没有它们
+      getServer()
+          .getScheduler()
+          .runTask(
+              this,
+              () -> {
+                for (org.bukkit.World world : getServer().getWorlds()) {
+                  org.fetarute.fetaruteTCAddon.dispatcher.sign.TrainCartsPathNodes.discover(
+                      TrainCarts.plugin.getPathProvider(),
+                      world,
+                      org.fetarute.fetaruteTCAddon.dispatcher.graph.build.VirtualSignRails.of(
+                          world, loggerManager::warn));
+                }
+              });
       // 监听器直接引用 TCC 的事件类，只在 TCC 已启用时加载。
       var trackEdits =
           new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditListener(

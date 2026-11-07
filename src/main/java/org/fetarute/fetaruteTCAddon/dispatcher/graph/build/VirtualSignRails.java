@@ -8,7 +8,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.integration.tcc.TccNodeSignRails;
 
 /** 虚拟牌子所在的轨道方块：扫方块实体找不到它们，要问 TCCoasters。 */
-final class VirtualSignRails {
+public final class VirtualSignRails {
 
   private VirtualSignRails() {}
 
@@ -17,7 +17,7 @@ final class VirtualSignRails {
    * @param warnLogger 读不出来时的告警：这时建出来的图会缺 TCC 节点
    * @return 没装 TCCoasters 或读不出来时为空
    */
-  static List<RailBlockPos> of(World world, Consumer<String> warnLogger) {
+  public static List<RailBlockPos> of(World world, Consumer<String> warnLogger) {
     try {
       var coasters = Bukkit.getPluginManager().getPlugin("TCCoasters");
       return coasters == null || !coasters.isEnabled()

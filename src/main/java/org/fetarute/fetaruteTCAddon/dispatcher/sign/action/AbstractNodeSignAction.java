@@ -30,13 +30,14 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeStorageSynchronizer;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeTypeNames;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignTextParser;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.TrainCartsPathNodes;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
 /**
  * 统一的节点牌子逻辑：匹配头、解析节点并在建牌时写入注册表。
  *
  * <p>注意：本插件采用“调度层动态下发下一跳 destination”的模式，因此 execute 阶段不再改写经过列车的 destination； 牌子体系的职责是：解析/注册节点，提供
- * TrainCarts destination 名称供 TC 清缓存与诊断使用。
+ * TrainCarts destination 名称，并在建牌时通知 TC 来登记。
  */
 abstract class AbstractNodeSignAction extends SignAction {
 
@@ -98,6 +99,7 @@ abstract class AbstractNodeSignAction extends SignAction {
     Optional<SignNodeDefinition> registered = registry.get(event.getBlock());
     if (registered.isPresent()
         && !mayReplaceVirtualRegistration(event, registered.get(), parseDefinition(event))) {
+      announceUnchangedVirtualSign(event, registered.get());
       return true;
     }
     // 仅在建牌阶段写入注册表，后续执行阶段直接复用解析结果。
@@ -156,6 +158,9 @@ abstract class AbstractNodeSignAction extends SignAction {
           .ifPresent(old -> cleanupStaleConflict(event.getBlock(), old, "轨道方块上的节点牌子已更换"));
       registry.put(event.getBlock(), definition.get());
       storageSync.upsert(event.getBlock(), definition.get());
+      if (isVirtualSign(event)) {
+        TrainCartsPathNodes.announce(event, definition.get().trainCartsDestination());
+      }
       String playerName = event.getPlayer() == null ? "unknown" : event.getPlayer().getName();
       debugLogger.accept(
           "注册 "
@@ -196,6 +201,22 @@ abstract class AbstractNodeSignAction extends SignAction {
               + ")");
     }
     return true;
+  }
+
+  private static boolean isVirtualSign(SignChangeActionEvent event) {
+    TrackedSign tracked = event.getTrackedSign();
+    return tracked != null && !tracked.isRealSign();
+  }
+
+  /** 玩家重建了一块定义没变的 TCC 节点牌子（例如改了不参与解析的第四行）：注册不用动，但 TC 接下来要查重名，它已经认识这个名字，不撤掉会误报同名。 */
+  private void announceUnchangedVirtualSign(
+      SignChangeActionEvent event, SignNodeDefinition registered) {
+    if (!event.isCancelled()
+        && event.getPlayer() != null
+        && isVirtualSign(event)
+        && parseDefinition(event).filter(registered::equals).isPresent()) {
+      TrainCartsPathNodes.announce(event, registered.trainCartsDestination());
+    }
   }
 
   /**
