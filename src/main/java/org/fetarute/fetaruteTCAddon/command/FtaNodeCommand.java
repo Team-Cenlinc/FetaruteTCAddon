@@ -18,7 +18,7 @@ import org.incendo.cloud.parser.standard.StringParser;
 import org.incendo.cloud.suggestion.SuggestionProvider;
 
 /**
- * /fta node：给 TCC 编辑器里选中的节点写 FTA 牌子。
+ * /fta node：给 TCC 编辑器里选中的节点写 FTA 牌子，以及给分岔节点写寻路道岔牌子。
  *
  * <p>TCC 没装时本类照常注册，只在执行时提示；调用 {@link TccNodeSignEditor} 之前必须确认 TCC 已启用，否则会加载不到它引用的类。
  */
@@ -104,6 +104,7 @@ public final class FtaNodeCommand {
                   }
                   write(player, lines.get(), false);
                 }));
+    manager.command(set(manager, "switcher").handler(ctx -> writeSwitchers((Player) ctx.sender())));
     manager.command(
         manager
             .commandBuilder("fta")
@@ -151,6 +152,34 @@ public final class FtaNodeCommand {
     report(player, result, "command.node.done");
   }
 
+  private void writeSwitchers(Player player) {
+    Optional<Plugin> coasters = coasters(player);
+    if (coasters.isEmpty()) {
+      return;
+    }
+    TccNodeSignEditor.SwitcherResult result =
+        TccNodeSignEditor.setSwitchers(coasters.get(), player);
+    report(player, result.result(), "command.node.switcher-done");
+    TccNodeSignEditor.Outcome outcome = result.result().outcome();
+    if (outcome != TccNodeSignEditor.Outcome.DONE
+        && outcome != TccNodeSignEditor.Outcome.UNCHANGED) {
+      return;
+    }
+    LocaleManager locale = locale();
+    if (result.plain() > 0) {
+      player.sendMessage(
+          locale.component(
+              "command.node.switcher-skipped-plain",
+              Map.of("count", String.valueOf(result.plain()))));
+    }
+    if (result.conditional() > 0) {
+      player.sendMessage(
+          locale.component(
+              "command.node.switcher-skipped-conditional",
+              Map.of("count", String.valueOf(result.conditional()))));
+    }
+  }
+
   private void clear(Player player) {
     Optional<Plugin> coasters = coasters(player);
     if (coasters.isEmpty()) {
@@ -168,6 +197,7 @@ public final class FtaNodeCommand {
     LocaleManager locale = locale();
     switch (result.outcome()) {
       case NO_SELECTION -> player.sendMessage(locale.component("command.node.no-selection"));
+      case NO_JUNCTION -> player.sendMessage(locale.component("command.node.no-junction"));
       case ONE_NODE_ONLY -> player.sendMessage(
           locale.component(
               "command.node.one-node-only", Map.of("count", String.valueOf(result.selected()))));

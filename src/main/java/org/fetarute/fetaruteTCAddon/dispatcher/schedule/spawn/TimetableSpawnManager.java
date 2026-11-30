@@ -730,23 +730,15 @@ public final class TimetableSpawnManager
         .orElse(null);
   }
 
-  /** 车次从车库始发（线路首站就是车库）时的车库节点；由终点站待命车接班、或经出库走行接车的车次为空。 */
-  private static Optional<String> depotStartOf(TimetableService.DueTrip trip) {
+  /**
+   * 车次从车库始发（线路首站 CRET）时的车库节点；由终点站待命车接班、或经出库走行接车的车次为空。起点在车库股道上的折返点不算，判法同 {@link
+   * TimetableService#startsAtDepot}。
+   */
+  private Optional<String> depotStartOf(TimetableService.DueTrip trip) {
     return trip.timetable()
         .tripPlan(trip.trip())
-        .flatMap(
-            plan ->
-                plan.depotNodeId()
-                    .or(
-                        () ->
-                            isDepotNode(plan.originNodeId())
-                                ? Optional.of(plan.originNodeId())
-                                : Optional.empty()));
-  }
-
-  /** 节点写法“运营商:D:车库:股道”。 */
-  private static boolean isDepotNode(String nodeId) {
-    return nodeId != null && nodeId.toUpperCase(java.util.Locale.ROOT).contains(":D:");
+        .filter(timetableService::startsAtDepot)
+        .map(plan -> plan.depotNodeId().orElse(plan.originNodeId()));
   }
 
   /** 同一个车库：节点相同，或只是股道不同。 */

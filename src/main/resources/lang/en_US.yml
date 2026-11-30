@@ -2385,6 +2385,10 @@ command:
     invalid-door: "<prefix> <red>Invalid door direction: </red><white><door></white> <gray>Use N/E/S/W/NE/NW/SE/SW/BOTH/NONE</gray>"
     invalid-stopmark: "<prefix> <red>Invalid stop mark: </red><gray>car: is required, door: is optional, e.g. car:4 door:1</gray>"
     done: "<prefix> <dark_aqua>Updated <white><count></white> node(s)</dark_aqua>"
+    no-junction: "<prefix> <red>None of the selected nodes is a junction</red> <gray>Switcher signs only go on nodes with three or more connections</gray>"
+    switcher-done: "<prefix> <dark_aqua>Wrote path-finding switcher signs on <white><count></white> junction node(s)</dark_aqua>"
+    switcher-skipped-plain: "<prefix> <gray>Skipped <white><count></white> node(s) that are not junctions</gray>"
+    switcher-skipped-conditional: "<prefix> <yellow>Skipped <white><count></white> node(s) with a hand-configured switcher sign (conditions, or a header other than [train] / [+train]); those signs were left unchanged</yellow>"
     rebuild-hint: "<prefix> <yellow>The edited section stays blocked until the graph is rebuilt, and new nodes take effect only after that: </yellow><white>/fta graph build</white>"
     cleared: "<prefix> <dark_aqua>Removed FTA signs from <white><count></white> node(s)</dark_aqua>"
     nothing-to-clear: "<prefix> <gray>The selected nodes have no FTA signs</gray>"
@@ -2423,6 +2427,28 @@ command:
       save-hint: "<gray>Only this train was changed; save it back to its saved train so trains spawned later carry the mark too</gray> <aqua>[/train save]</aqua>"
       save-hover: "<gray>Click to fill in /train save, then add the saved train name</gray>"
   graph:
+    build:
+      missing-switcher:
+        header: "<prefix> <yellow><white><count></white> TCC junction(s) have no switcher sign</yellow> <gray>(world=<white><world></white>; TrainCarts will not switch these junctions by destination, so trains follow the current setting and may run onto another line. Select these nodes, run /fta node set switcher, then rebuild)</gray>"
+        entry: "<gray>-</gray> <location>"
+        more: "<gray>… <white><more></white> more not shown; see the console for the full list</gray>"
+      auto-block-shortfall:
+        header: "<prefix> <yellow><white><count></white> TCC section(s) did not get enough auto block points for the spacing</yellow> <gray>(world=<white><world></white>; these sections run as longer blocks and may show yellow even when the train ahead is far away. Check the track and signs at the listed positions, then rebuild)</gray>"
+        entry: "<gray>-</gray> <white><from></white> <gray>↔</gray> <white><to></white> <gray>length <white><length></white>, wanted <white><wanted></white>, placed <white><placed></white>; reasons: <reasons></gray> <location>"
+        more: "<gray>… <white><more></white> more section(s) not shown; see the console for the full list</gray>"
+        separator: ", "
+        reason:
+          no_interior_track: "no other TCC node between the two end nodes"
+          not_tcc: "ordinary rails nearby"
+          junction: "the nearby TCC node is a junction"
+          signed: "the nearby TCC node has a sign"
+          unstable: "the nearby TCC node is animated or its state cannot be read"
+          no_room: "no room nearby (already used, or too close to the neighbouring point or a section end)"
+          anchor_ambiguous: "no nearby anchor block resolves back to this track piece (parallel or crossing track, no track found there, or the chunk is not loaded)"
+          path_short: "the track path could not be read in full"
+          tracks_differ: "the two exploration directions found different tracks"
+          footprint_incomplete: "the track footprint was not fully captured"
+          anchor_conflict: "the block point overlaps another section's point or an existing node"
     debugstick:
       auto-block:
         status:

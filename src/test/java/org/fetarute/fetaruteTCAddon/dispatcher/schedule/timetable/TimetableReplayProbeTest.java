@@ -443,7 +443,8 @@ class TimetableReplayProbeTest {
         runtime.rearGuardEdges(),
         runtime.dispatchTickIntervalTicks() / 20.0D,
         Math.max(runtime.lookaheadEdges(), runtime.minClearEdges()),
-        Map.of());
+        Map.of(),
+        config.timetableSettings().softMarginSeconds());
   }
 
   // ---------------------------------------------------------------- 报告

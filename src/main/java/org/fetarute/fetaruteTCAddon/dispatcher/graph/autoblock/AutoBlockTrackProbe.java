@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock;
 
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
+import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 
 /**
@@ -10,12 +11,12 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
  */
 public interface AutoBlockTrackProbe {
 
-  /** 不放任何闭塞点。 */
+  /** 不放任何闭塞点，所有轨道都按普通轨道看待。 */
   AutoBlockTrackProbe NONE =
       new AutoBlockTrackProbe() {
         @Override
-        public boolean eligible(RailPiece piece) {
-          return false;
+        public Optional<AutoBlockShortfall.Reason> blocker(RailPiece piece) {
+          return Optional.of(AutoBlockShortfall.Reason.NOT_TCC);
         }
 
         @Override
@@ -25,11 +26,17 @@ public interface AutoBlockTrackProbe {
       };
 
   /**
-   * 这段轨道能否放闭塞点：只认 TCC 轨道，且不是道岔、段上没有任何牌子。
+   * 这段轨道为什么不能放闭塞点：只认 TCC 轨道，且不是道岔、段上没有任何牌子、几何不会随动画变化。
    *
    * @param piece 行走当前所在的轨道段
+   * @return 能放时为空
    */
-  boolean eligible(RailPiece piece);
+  Optional<AutoBlockShortfall.Reason> blocker(RailPiece piece);
+
+  /** 这段轨道能否放闭塞点。 */
+  default boolean eligible(RailPiece piece) {
+    return blocker(piece).isEmpty();
+  }
 
   /**
    * 锚点方块按位置反查时是否只落在这一段轨道上。

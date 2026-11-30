@@ -53,8 +53,9 @@ TCC 节点上的牌子是虚拟牌子，没有牌子方块，注册表与 `rail_
 - `/fta node set waypoint <nodeId>`
 - `/fta node set depot <nodeId> [spawnPattern]`
 - `/fta node set stopmark <car:…> [door:…]`：可一次写多个选中节点。
+- `/fta node set switcher`：给选中节点里的分岔节点（连着三条及以上轨道）写寻路道岔牌子 `[+train] switcher`（第三、四行空，TrainCarts 按列车目的地扳道岔）。可一次选一片：不是分岔的节点跳过；已有写了条件或 tag 的道岔牌子、或牌头不是 `[train]`/`[+train]` 的寻路道岔牌子（`[!train]` 反相红石、`[cart]` 逐车厢触发、限方向等）的节点不动，也不另加；已有 `[train]` 寻路道岔牌子换成常开牌头。
 - `/fta node info`：列出选中节点上的牌子，标出已注册的那块。
-- `/fta node clear`：摘掉选中节点上的 FTA 牌子，其余牌子不动。
+- `/fta node clear`：摘掉选中节点上的 FTA 牌子，其余牌子不动。道岔牌子是 TrainCarts 的牌子，`clear` 不摘，免得改站点牌子时顺手把道岔摘掉；要摘用 TCC 自己的改牌。
 
 TCC 节点搬到别的轨道方块时没有事件能清旧位置：重建调度图拿到实地位置后，把这个节点留在别处的注册记录清掉。
 

@@ -23,7 +23,9 @@ public final class NodeSignLines {
   /** 同一个节点上互相替换的一类牌子。 */
   public enum Family {
     NODE,
-    STOP_MARK
+    STOP_MARK,
+    /** 寻路道岔：TrainCarts 的牌子，不算本插件的牌子。 */
+    SWITCHER
   }
 
   /** 这个节点上这块牌子怎么写：加一块、换掉第 {@code index} 块、不用动，或已有多块分不清换哪块。 */
@@ -76,6 +78,29 @@ public final class NodeSignLines {
         .map(ignored -> new String[] {HEADER, StopMarkSign.TYPE, car.trim(), doors});
   }
 
+  /** 寻路道岔牌子：第三、四行空着，TrainCarts 按列车目的地扳道岔。 */
+  public static String[] switcher() {
+    return new String[] {HEADER, "switcher", "", ""};
+  }
+
+  /**
+   * 手工配的扳道逻辑，命令不替换也不加寻路道岔：写了条件或 tag 的道岔牌子；或牌头不是 {@code [train]}、{@code [+train]} 的寻路道岔
+   * （反相红石、逐车厢触发、限方向等），换成常开牌头会改掉原意。
+   */
+  public static boolean isConditionalSwitcher(String[] lines) {
+    SwitcherSignDefinitionParser.Kind kind = switcherKindOf(lines);
+    if (kind != SwitcherSignDefinitionParser.Kind.PATHFINDING) {
+      return kind == SwitcherSignDefinitionParser.Kind.CONDITIONAL;
+    }
+    String header = lineOf(lines, 0).trim();
+    return !HEADER.equalsIgnoreCase(header) && !"[train]".equalsIgnoreCase(header);
+  }
+
+  /** 本插件自己的牌子（节点牌子、停车位置标），{@code /fta node clear} 只摘这些。 */
+  public static boolean isFtaSign(String[] lines) {
+    return familyOf(lines).filter(family -> family != Family.SWITCHER).isPresent();
+  }
+
   /** 手写牌子写不写得对的同一标准：能认出方向，或显式写 {@code NONE}。 */
   public static boolean validDoor(String door) {
     return door != null
@@ -83,7 +108,7 @@ public final class NodeSignLines {
             || AutoStationDoorDirection.parse(door) != AutoStationDoorDirection.NONE);
   }
 
-  /** 这块牌子属于哪一类；写错 ID 的节点牌子也算节点牌子，这样能被命令换掉。 */
+  /** 这块牌子属于哪一类；写错 ID 的节点牌子也算节点牌子，这样能被命令换掉。写了条件的道岔牌子不归任何一类。 */
   public static Optional<Family> familyOf(String[] lines) {
     if (lines == null || lines.length < 2) {
       return Optional.empty();
@@ -96,7 +121,27 @@ public final class NodeSignLines {
     if (NODE_ACTIONS.contains(action)) {
       return Optional.of(Family.NODE);
     }
-    return StopMarkSign.isStopMark(action) ? Optional.of(Family.STOP_MARK) : Optional.empty();
+    if (StopMarkSign.isStopMark(action)) {
+      return Optional.of(Family.STOP_MARK);
+    }
+    return switcherKindOf(lines) == SwitcherSignDefinitionParser.Kind.PATHFINDING
+        ? Optional.of(Family.SWITCHER)
+        : Optional.empty();
+  }
+
+  private static SwitcherSignDefinitionParser.Kind switcherKindOf(String[] lines) {
+    if (lines == null || lines.length < 2) {
+      return SwitcherSignDefinitionParser.Kind.NONE;
+    }
+    return SwitcherSignDefinitionParser.kindOf(
+        SignActionHeader.parse(lineOf(lines, 0).trim()),
+        lineOf(lines, 1),
+        lineOf(lines, 2),
+        lineOf(lines, 3));
+  }
+
+  private static String lineOf(String[] lines, int index) {
+    return index < lines.length && lines[index] != null ? lines[index] : "";
   }
 
   /**

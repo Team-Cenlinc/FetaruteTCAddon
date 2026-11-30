@@ -2077,6 +2077,12 @@ public final class FtaTimetableCommand {
             CommandUx.suggestAction("[本次覆盖]", buildPrefix + " --separation ", "只对这一次构建生效")));
     sender.sendMessage(
         configRow(
+            "软余量",
+            settings.softMarginSeconds() > 0 ? settings.softMarginSeconds() + "s" : "不留",
+            "config.yml 的 timetable.soft-margin-seconds：周期层闭塞缓冲，前后车在同一闭塞分区上隔开的秒数；按它与它的一半降档试，与不加缓冲的表逐项比过才采用（车数不能多；首末班取消至多多 1 班、交路至多多 1 条）",
+            Component.empty()));
+    sender.sendMessage(
+        configRow(
             "缺省停站",
             TimetableBuildOptions.DEFAULT_DWELL_SECONDS + "s",
             "默认（无持久化位置）",
@@ -2972,7 +2978,7 @@ public final class FtaTimetableCommand {
 
   /**
    * 编表的跟车规则：与运行时控车读同一组配置，快车被卡按它算闭塞时间。减速度按默认车种（与 {@link #runCurveSettings} 同一来源）。 车长不在配置里，由 build
-   * 按出车编组补上（{@link #trainLengthsOf}）。
+   * 按出车编组补上（{@link #trainLengthsOf}）。软余量取 {@code timetable.soft-margin-seconds}。
    *
    * @param config 当前配置；为空时（插件未加载配置）不按闭塞时间算
    */
@@ -2993,7 +2999,8 @@ public final class FtaTimetableCommand {
         runtime.rearGuardEdges(),
         runtime.dispatchTickIntervalTicks() / 20.0D,
         Math.max(runtime.lookaheadEdges(), runtime.minClearEdges()),
-        Map.of());
+        Map.of(),
+        config.timetableSettings().softMarginSeconds());
   }
 
   /**

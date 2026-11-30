@@ -58,6 +58,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.TrackSourceChangedException;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfall;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfallReport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.ChunkLoadOptions;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.DuplicateNodeId;
@@ -7042,6 +7044,11 @@ public final class FtaGraphCommand {
     }
     sender.sendMessage(locale.component("command.graph.refresh.coverage-incomplete"));
     reportUnterminatedDirections(sender, world, explorer.unterminatedDirections());
+    reportMissingSwitcherJunctions(sender, world, explorer.missingSwitcherJunctions());
+    reportAutoBlockShortfalls(
+        sender,
+        world,
+        () -> AutoBlockShortfallReport.collect(explorer.getExploredEdges(), plan.explored()));
     announceGraphToTrainCarts(world);
     sender.sendMessage(locale.component("command.graph.build.reroute-hint"));
   }
@@ -7565,6 +7572,7 @@ public final class FtaGraphCommand {
                 String.valueOf(tookMs))));
     reportPendingRebuild(sender, locale, pendingRebuild);
     reportUnterminatedDirections(sender, world, explorer.unterminatedDirections());
+    reportMissingSwitcherJunctions(sender, world, explorer.missingSwitcherJunctions());
     validateRoutesAfterBuild(sender, world, appended);
     announceGraphToTrainCarts(world);
     sender.sendMessage(locale.component("command.graph.build.reroute-hint"));
@@ -8409,6 +8417,8 @@ public final class FtaGraphCommand {
                             String.valueOf(cont.discoverySession().pendingChunksToLoad())))));
     sendDuplicateNodeIdWarnings(sender, world, applied.result());
     reportUnterminatedDirections(sender, world, outcome.unterminatedDirections());
+    reportMissingSwitcherJunctions(sender, world, outcome.result().missingSwitcherJunctions());
+    reportAutoBlockShortfalls(sender, world, outcome::autoBlockShortfalls);
     validateRoutesAfterBuild(sender, world, applied.result().graph());
     announceGraphToTrainCarts(world);
     sender.sendMessage(locale.component("command.graph.build.reroute-hint"));
@@ -8775,6 +8785,173 @@ public final class FtaGraphCommand {
               "command.graph.build.unterminated.more",
               Map.of("more", String.valueOf(count - limit))));
     }
+  }
+
+  /**
+   * 汇报没挂道岔牌子的 TCC 分岔。
+   *
+   * <p>控制台始终写一行完整清单；玩家执行时另在聊天栏列出前 10 处，附可点击传送。只是诊断：发不出时记一行日志，不打断后面的收尾。
+   */
+  private void reportMissingSwitcherJunctions(
+      CommandSender sender, World world, List<RailBlockPos> junctions) {
+    try {
+      sendMissingSwitcherJunctions(sender, world, junctions);
+    } catch (RuntimeException ex) {
+      plugin.getLogger().warning("调度图构建：缺道岔牌子提示失败: " + ex);
+    }
+  }
+
+  private void sendMissingSwitcherJunctions(
+      CommandSender sender, World world, List<RailBlockPos> junctions) {
+    if (junctions == null || junctions.isEmpty()) {
+      return;
+    }
+    plugin
+        .getLogger()
+        .warning(
+            "调度图构建：以下 TCC 分岔没有道岔牌子，TrainCarts 不会在这里按目的地扳道岔: world="
+                + world.getName()
+                + " "
+                + junctions.stream()
+                    .map(at -> at.x() + "," + at.y() + "," + at.z())
+                    .collect(Collectors.joining("; ")));
+    if (!(sender instanceof Player)) {
+      return;
+    }
+
+    LocaleManager locale = plugin.getLocaleManager();
+    int count = junctions.size();
+    sender.sendMessage(
+        locale.component(
+            "command.graph.build.missing-switcher.header",
+            Map.of("count", String.valueOf(count), "world", world.getName())));
+    int limit = Math.min(10, count);
+    for (RailBlockPos at : junctions.subList(0, limit)) {
+      String tp = "/tp " + at.x() + " " + at.y() + " " + at.z();
+      Component location =
+          Component.text(at.x() + " " + at.y() + " " + at.z())
+              .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand(tp))
+              .hoverEvent(net.kyori.adventure.text.event.HoverEvent.showText(Component.text(tp)));
+      sender.sendMessage(
+          locale.component(
+              "command.graph.build.missing-switcher.entry",
+              TagResolver.builder().resolver(Placeholder.component("location", location)).build()));
+    }
+    if (count > limit) {
+      sender.sendMessage(
+          locale.component(
+              "command.graph.build.missing-switcher.more",
+              Map.of("more", String.valueOf(count - limit))));
+    }
+  }
+
+  /**
+   * 汇报没按间隔切够自动闭塞点的 TCC 区间。
+   *
+   * <p>只是诊断：算不出或发不出时记一行日志，不打断后面的收尾（通知 TrainCarts 登记节点等）。
+   */
+  private void reportAutoBlockShortfalls(
+      CommandSender sender,
+      World world,
+      java.util.function.Supplier<List<AutoBlockShortfallReport>> reports) {
+    try {
+      sendAutoBlockShortfalls(sender, world, reports.get());
+    } catch (RuntimeException ex) {
+      plugin.getLogger().warning("调度图构建：自动闭塞少切汇报失败: " + ex);
+    }
+  }
+
+  /** 控制台始终写一行完整清单；玩家执行时另在聊天栏列出前 10 条，附原因与可点击传送的核对位置。这些区间按较长的闭塞区间运行，前车较远时也会出黄灯。 */
+  private void sendAutoBlockShortfalls(
+      CommandSender sender, World world, List<AutoBlockShortfallReport> reports) {
+    if (reports == null || reports.isEmpty()) {
+      return;
+    }
+    LocaleManager locale = plugin.getLocaleManager();
+    plugin
+        .getLogger()
+        .warning(
+            "调度图构建：以下 TCC 区间未按间隔切够自动闭塞点: world="
+                + world.getName()
+                + " "
+                + reports.stream()
+                    .map(
+                        report ->
+                            report.edge().a().value()
+                                + "~"
+                                + report.edge().b().value()
+                                + " len="
+                                + report.lengthBlocks()
+                                + " wanted="
+                                + report.shortfall().wanted()
+                                + " placed="
+                                + report.shortfall().placed()
+                                + " reasons="
+                                + autoBlockShortfallReasons(locale, report.shortfall())
+                                + report
+                                    .shortfall()
+                                    .location()
+                                    .map(at -> " at=" + at.x() + "," + at.y() + "," + at.z())
+                                    .orElse(""))
+                    .collect(Collectors.joining("; ")));
+    if (!(sender instanceof Player)) {
+      return;
+    }
+
+    int count = reports.size();
+    sender.sendMessage(
+        locale.component(
+            "command.graph.build.auto-block-shortfall.header",
+            Map.of("count", String.valueOf(count), "world", world.getName())));
+    int limit = Math.min(10, count);
+    for (AutoBlockShortfallReport report : reports.subList(0, limit)) {
+      Component location =
+          report
+              .shortfall()
+              .location()
+              .map(
+                  at -> {
+                    String tp = "/tp " + at.x() + " " + at.y() + " " + at.z();
+                    return (Component)
+                        Component.text(at.x() + " " + at.y() + " " + at.z())
+                            .clickEvent(net.kyori.adventure.text.event.ClickEvent.runCommand(tp))
+                            .hoverEvent(
+                                net.kyori.adventure.text.event.HoverEvent.showText(
+                                    Component.text(tp)));
+                  })
+              .orElse(Component.empty());
+      sender.sendMessage(
+          locale.component(
+              "command.graph.build.auto-block-shortfall.entry",
+              TagResolver.builder()
+                  .resolver(Placeholder.unparsed("from", report.edge().a().value()))
+                  .resolver(Placeholder.unparsed("to", report.edge().b().value()))
+                  .resolver(Placeholder.unparsed("length", String.valueOf(report.lengthBlocks())))
+                  .resolver(
+                      Placeholder.unparsed("wanted", String.valueOf(report.shortfall().wanted())))
+                  .resolver(
+                      Placeholder.unparsed("placed", String.valueOf(report.shortfall().placed())))
+                  .resolver(
+                      Placeholder.unparsed(
+                          "reasons", autoBlockShortfallReasons(locale, report.shortfall())))
+                  .resolver(Placeholder.component("location", location))
+                  .build()));
+    }
+    if (count > limit) {
+      sender.sendMessage(
+          locale.component(
+              "command.graph.build.auto-block-shortfall.more",
+              Map.of("more", String.valueOf(count - limit))));
+    }
+  }
+
+  /** 少切原因的本地化文本，按枚举顺序连起来。 */
+  private static String autoBlockShortfallReasons(
+      LocaleManager locale, AutoBlockShortfall shortfall) {
+    return shortfall.reasons().stream()
+        .map(reason -> locale.enumText("command.graph.build.auto-block-shortfall.reason", reason))
+        .collect(
+            Collectors.joining(locale.text("command.graph.build.auto-block-shortfall.separator")));
   }
 
   private ItemStack createDebugStick(LocaleManager locale) {

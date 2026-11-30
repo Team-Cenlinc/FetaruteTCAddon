@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph.build;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfallReport;
 
 /**
  * 一次调度图 build 的最终输出（可能带续跑状态）。
@@ -14,12 +15,15 @@ import java.util.Optional;
  * continue} 续跑（内存缓存，不保证跨重启）。
  *
  * <p>{@link #unterminatedDirections()} 列出按尽头线处理的超距方向，命令层需提示运维核对：若其中本应有真实区间，它已从图中缺失。
+ *
+ * <p>{@link #autoBlockShortfalls()} 列出没按间隔切够自动闭塞点的 TCC 区间及原因，命令层需提示运维到现场核对。
  */
 public record RailGraphBuildOutcome(
     RailGraphBuildResult result,
     RailGraphBuildCompletion completion,
     Optional<RailGraphBuildContinuation> continuation,
-    List<UnterminatedDirection> unterminatedDirections) {
+    List<UnterminatedDirection> unterminatedDirections,
+    List<AutoBlockShortfallReport> autoBlockShortfalls) {
 
   public RailGraphBuildOutcome {
     Objects.requireNonNull(result, "result");
@@ -27,5 +31,16 @@ public record RailGraphBuildOutcome(
     continuation = continuation != null ? continuation : Optional.empty();
     unterminatedDirections =
         unterminatedDirections != null ? List.copyOf(unterminatedDirections) : List.of();
+    autoBlockShortfalls =
+        autoBlockShortfalls != null ? List.copyOf(autoBlockShortfalls) : List.of();
+  }
+
+  /** 没有少切汇报的输出。 */
+  public RailGraphBuildOutcome(
+      RailGraphBuildResult result,
+      RailGraphBuildCompletion completion,
+      Optional<RailGraphBuildContinuation> continuation,
+      List<UnterminatedDirection> unterminatedDirections) {
+    this(result, completion, continuation, unterminatedDirections, List.of());
   }
 }

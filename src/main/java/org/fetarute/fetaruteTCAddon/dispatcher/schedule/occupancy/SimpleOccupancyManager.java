@@ -487,6 +487,8 @@ public final class SimpleOccupancyManager
     claims.clear();
     claims.putAll(nextClaims);
     queues.clear();
+    // 等待关系随队列一起作废：重建前的"谁在等谁"不能再拿去撤重建后的排队位
+    waitingOnClaimOwners.clear();
     switcherClaimSignatures.clear();
     switcherClaimSignatures.putAll(stagedSignatures);
     switcherQueueSignatures.clear();

@@ -209,6 +209,9 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private final java.util.concurrent.atomic.AtomicLong routeNodeUsageVersion =
       new java.util.concurrent.atomic.AtomicLong();
 
+  /** 交路首站是不是 CRET，按交路缓存版本整张作废。 */
+  private volatile VersionedCretRoutes cretRoutes;
+
   private volatile StationDirectory stationDirectory;
   private final ControlZoneDirectory controlZoneDirectory = new ControlZoneDirectory();
   private RouteProgressRegistry routeProgressRegistry;
@@ -1410,6 +1413,57 @@ public final class FetaruteTCAddon extends JavaPlugin {
     // 启动时图已从库里载入，监听注册得晚，补一次
     if (routePathPrewarmer != null) {
       routePathPrewarmer.requestPrewarm();
+    }
+  }
+
+  /**
+   * 交路首站是不是 CRET：查交路缓存；缓存未就绪或查不到交路时拿不准，按是处理（不派替补、不取消）。
+   *
+   * <p>查到的结果按交路记下，交路缓存一变就整张作废：替补与空缺的逐班扫描会对同一条交路反复问。拿不准的不记，缓存就绪后重新查。
+   */
+  private boolean routeStartsWithCret(java.util.UUID routeId) {
+    RouteDefinitionCache cache = routeDefinitionCache;
+    if (cache == null || routeId == null) {
+      return true;
+    }
+    long version = routeNodeUsageVersion.get();
+    VersionedCretRoutes current = cretRoutes;
+    if (current == null || current.version != version) {
+      current = new VersionedCretRoutes(version);
+      cretRoutes = current;
+    }
+    VersionedCretRoutes memo = current;
+    Boolean known = memo.byRoute.get(routeId);
+    if (known != null) {
+      return known;
+    }
+    Optional<Boolean> found =
+        cache
+            .findById(routeId)
+            .map(definition -> cache.listStops(definition.id()))
+            .filter(stops -> !stops.isEmpty())
+            .map(
+                stops ->
+                    org.fetarute
+                        .fetaruteTCAddon
+                        .dispatcher
+                        .schedule
+                        .spawn
+                        .SpawnDirectiveParser
+                        .findDirectiveTarget(stops.get(0), "CRET")
+                        .isPresent());
+    found.ifPresent(cret -> memo.byRoute.putIfAbsent(routeId, cret));
+    return found.orElse(true);
+  }
+
+  /** 交路首站是不是 CRET 的查询结果，带查询时的交路缓存版本。 */
+  private static final class VersionedCretRoutes {
+    final long version;
+    final java.util.Map<java.util.UUID, Boolean> byRoute =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    VersionedCretRoutes(long version) {
+      this.version = version;
     }
   }
 
@@ -2814,6 +2868,8 @@ public final class FetaruteTCAddon extends JavaPlugin {
           trainName ->
               consistTagOf(trainName)
                   .flatMap(org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistKey::of));
+      // 班次是不是自己从车库出车，与发车侧同一个依据：交路首站带 CRET。替补与取消据此跳过这类班次。
+      timetableService.setRouteStartsWithCret(this::routeStartsWithCret);
     }
     if (etaService != null) {
       etaService.attachTicketSources(spawnManager, spawnTicketAssigner);

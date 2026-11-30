@@ -10,8 +10,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 /**
  * 图构建结果。
  *
- * <p>{@code missingSwitcherJunctions} 预留字段：历史上用于输出“道岔附近缺少 switcher 牌子”的运维提示。
- * 当前版本不再生成该提示，因此该列表通常为空；保留字段仅用于兼容与未来扩展。
+ * <p>{@code missingSwitcherJunctions}：本次探索走到的、一块道岔牌子都没挂的 TCC 分岔（轨道方块），命令层提示运维补挂。build 填写，
+ * 合并进旧图时沿用；refresh 与 extend 直接从探索器取，删除与载入暂存图时为空。
  */
 public record RailGraphBuildResult(
     RailGraph graph,

@@ -3,6 +3,8 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph.explore;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.rails.type.RailType;
 import java.util.Objects;
+import java.util.Optional;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfall;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackAnimationSafety;
 
@@ -24,25 +26,24 @@ public final class TrainCartsAutoBlockTrackProbe implements AutoBlockTrackProbe 
   }
 
   @Override
-  public boolean eligible(RailPiece piece) {
-    if (piece == null || piece.isNone()) {
-      return false;
-    }
-    if (!isTcc(piece)) {
-      return false;
+  public Optional<AutoBlockShortfall.Reason> blocker(RailPiece piece) {
+    if (piece == null || piece.isNone() || !isTcc(piece)) {
+      return Optional.of(AutoBlockShortfall.Reason.NOT_TCC);
     }
     // 两个以上的出入口就是道岔：道岔段的走向取决于扳向，不能当闭塞边界。
     if (piece.getJunctions().size() > 2) {
-      return false;
+      return Optional.of(AutoBlockShortfall.Reason.JUNCTION);
     }
     if (piece.signs().length != 0) {
-      return false;
+      return Optional.of(AutoBlockShortfall.Reason.SIGNED);
     }
     try {
-      return TccTrackAnimationSafety.isStable(piece);
+      return TccTrackAnimationSafety.isStable(piece)
+          ? Optional.empty()
+          : Optional.of(AutoBlockShortfall.Reason.UNSTABLE);
     } catch (LinkageError | RuntimeException ex) {
       // 可选集成版本不匹配或现场状态不可读时，不能证明闭塞边界稳定。
-      return false;
+      return Optional.of(AutoBlockShortfall.Reason.UNSTABLE);
     }
   }
 

@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -990,7 +991,7 @@ class TimetableSpawnManagerTest {
             .routeId());
   }
 
-  /** 首班线路本身从车库始发（首站就是车库、计划写了出库点）：提前出这一班；同一车库换条股道也认，出库点按指定的股道。 */
+  /** 首班线路本身从车库始发（首站 CRET；已发布档案不记出库点，按交路首站认）：提前出这一班；同一车库换条股道也认，出库点按指定的股道。 */
   @Test
   void anEarlySpawnTakesADepotStartTripOnAnyTrackOfThatDepot() {
     Timetable base = depotStartTimetable();
@@ -1010,6 +1011,7 @@ class TimetableSpawnManagerTest {
               : plan);
     }
     Fixture fixture = fixture(base.withPlansTripsAndDuties(plans, base.trips(), base.duties()));
+    fixture.service.setRouteStartsWithCret(ROUTE::equals);
     Instant now = DAY.plusSeconds(7 * 3600 + 50 * 60);
 
     TimetableSpawnManager.EarlySpawn early =
@@ -1023,6 +1025,39 @@ class TimetableSpawnManagerTest {
         fixture.manager.pollDueTickets(fixture.provider, now.plusSeconds(1)).get(0);
     assertEquals(Optional.of("OP:D:DEP:2"), ticket.selectedDepotNodeId());
     assertEquals("OP:D:DEP:2", ticket.service().depotNodeId());
+  }
+
+  /** 同一份档案、首站不是 CRET：起点只是车库股道上的折返点，这一班要前一班的车来接，不当成车库始发提前出。 */
+  @Test
+  void aTurnbackOnADepotTrackIsNotAnEarlyDepotStart() {
+    Timetable base = depotStartTimetable();
+    List<TimetableRoutePlan> plans = new ArrayList<>();
+    for (TimetableRoutePlan plan : base.routePlans()) {
+      plans.add(
+          plan.routeId().equals(ROUTE)
+              ? new TimetableRoutePlan(
+                  ROUTE,
+                  "R1",
+                  1,
+                  plan.stops(),
+                  "OP:D:DEP:1",
+                  "OP:S:CCC:1",
+                  Optional.empty(),
+                  Optional.empty())
+              : plan);
+    }
+    Fixture fixture = fixture(base.withPlansTripsAndDuties(plans, base.trips(), base.duties()));
+
+    TimetableSpawnManager.EarlySpawn early =
+        fixture.manager.issueEarly(
+            ROUTE,
+            "OP:D:DEP:2",
+            DAY.plusSeconds(7 * 3600 + 50 * 60),
+            Duration.ofMinutes(60),
+            MAX_LEAD,
+            REQUESTED_TRACK);
+
+    assertNotEquals(TimetableSpawnManager.EarlySpawnOutcome.ISSUED, early.outcome());
   }
 
   /** 计划时刻已过、票还在车库等出库的那一班仍是下一班：不往后提前出下下班。 */

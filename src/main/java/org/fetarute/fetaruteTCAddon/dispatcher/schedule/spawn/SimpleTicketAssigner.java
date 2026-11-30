@@ -4178,6 +4178,35 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       requeue(effectiveTicket, now, reasonPrefix + "dynamic-authority-unavailable");
       return Optional.empty();
     }
+    Optional<RouteBlockageCheck.Blocked> blocked =
+        railGraphService
+            .runtimeQueryGraph(worldIdOpt.get(), now)
+            .flatMap(
+                view ->
+                    RouteBlockageCheck.firstBlocked(
+                        view, preparedWaypointsOpt.get(), startIndex, new RailGraphPathFinder()));
+    if (blocked.isPresent()) {
+      runtimeDispatchService.cancelPreparedDepotSpawnDynamicAuthority(trainName);
+      releaseSpawnLease(spawnLease);
+      String segment = blocked.get().from().value() + "->" + blocked.get().to().value();
+      String reason = reasonPrefix + "route-blocked:" + segment;
+      // 车出来也一步走不了，健康监控几分钟后清掉再出替补，如此循环；封锁解除前不出车，也不耗重试预算
+      if (entry.isPresent()) {
+        deferByGate(effectiveTicket, now, reason);
+      } else {
+        // 挡住的可能只是这条股道的出口：丢掉已选股道并记退避，下次换一条走得通的
+        deferBlockedAtDepot(effectiveTicket, now, reason);
+      }
+      warnThrottled(
+          "route-blocked:" + route.id() + ":" + segment,
+          "自动发车暂缓: 交路 "
+              + routeEntity.code()
+              + " 在 "
+              + segment
+              + " 之间不通（区间被封锁，开服几何核验未完成时也是如此），封锁解除前不出车；可用 /fta graph rebuild list"
+              + " 与 /fta graph edge block list 查看封锁");
+      return Optional.empty();
+    }
 
     ConfigManager.RuntimeSettings runtime = configManager.current().runtimeSettings();
     OccupancyRequestBuilder builder =
@@ -4887,7 +4916,9 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     if (error == null) {
       return false;
     }
-    return error.contains("gate-blocked") || error.contains("occupancy");
+    return error.contains("gate-blocked")
+        || error.contains("occupancy")
+        || error.contains("route-blocked");
   }
 
   private void warnThrottled(String key, String message) {

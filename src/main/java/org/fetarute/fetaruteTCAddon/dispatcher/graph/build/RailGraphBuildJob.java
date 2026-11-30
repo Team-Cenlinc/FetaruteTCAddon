@@ -23,6 +23,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSettings;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfallReport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplitter;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
@@ -317,7 +318,12 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       cancel();
       RailGraphBuildResult result =
           new RailGraphBuildResult(
-              graph, builtAt, signature, resultNodes, List.of(), currentDuplicateNodeIds);
+              graph,
+              builtAt,
+              signature,
+              resultNodes,
+              currentNodeExplorer.missingSwitcherJunctions(),
+              currentDuplicateNodeIds);
       Optional<RailGraphBuildContinuation> nextContinuation = Optional.empty();
       if (mode == BuildMode.HERE && connectedDiscovery != null && connectedDiscovery.isPaused()) {
         nextContinuation =
@@ -330,8 +336,19 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       }
       List<UnterminatedDirection> unterminatedDirections =
           currentNodeExplorer.unterminatedDirections();
+      // 少切汇报只是诊断：算不出来也不能让这次建图失败
+      List<AutoBlockShortfallReport> autoBlockShortfalls;
+      try {
+        autoBlockShortfalls = AutoBlockShortfallReport.collect(publishedEdges, graph);
+      } catch (RuntimeException ex) {
+        if (plugin != null) {
+          plugin.getLogger().warning("调度图构建：自动闭塞少切汇报失败: " + ex);
+        }
+        autoBlockShortfalls = List.of();
+      }
       onFinish.accept(
-          new RailGraphBuildOutcome(result, completion, nextContinuation, unterminatedDirections));
+          new RailGraphBuildOutcome(
+              result, completion, nextContinuation, unterminatedDirections, autoBlockShortfalls));
     } catch (Throwable ex) {
       cancel();
       onFailure.accept(ex);

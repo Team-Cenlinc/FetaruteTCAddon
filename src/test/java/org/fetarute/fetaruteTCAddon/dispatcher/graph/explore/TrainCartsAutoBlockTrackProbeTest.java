@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.explore;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -21,8 +22,10 @@ import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import com.bergerkiller.bukkit.tc.rails.type.RailType;
 import java.util.List;
+import java.util.Optional;
 import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfall;
 import org.junit.jupiter.api.Test;
 
 /** 自动闭塞候选必须避开 TCC 动画会改变的轨道。 */
@@ -258,10 +261,24 @@ final class TrainCartsAutoBlockTrackProbeTest {
     RailPiece rail = railWithNodes(nodeAt(8.5));
     when(rail.signs()).thenReturn(new TrackedSign[] {mock(TrackedSign.class)});
     assertFalse(probe.eligible(rail));
+    assertEquals(Optional.of(AutoBlockShortfall.Reason.SIGNED), probe.blocker(rail));
     when(rail.type()).thenReturn(mock(RailType.class));
     assertFalse(probe.eligible(rail));
+    assertEquals(Optional.of(AutoBlockShortfall.Reason.NOT_TCC), probe.blocker(rail));
     assertFalse(probe.eligible(null));
     assertFalse(probe.eligible(RailPiece.NONE));
+  }
+
+  @Test
+  void namesWhyATrackPieceCannotHoldABlockPoint() {
+    TrainCartsAutoBlockTrackProbe probe = probe();
+    TrackNode node = nodeAt(8.5);
+    RailPiece rail = railWithNodes(node);
+    assertEquals(Optional.empty(), probe.blocker(rail));
+
+    animate(
+        node, node.getState().changePosition(new Vector(8.5, 68, 0.5)), TrackConnectionState.EMPTY);
+    assertEquals(Optional.of(AutoBlockShortfall.Reason.UNSTABLE), probe.blocker(rail));
   }
 
   private static void animate(

@@ -498,6 +498,10 @@ public final class RuntimeDispatchService {
   /** 仅用于需要跨两个列车 key 原子迁移有效节点覆盖的复合操作。 */
   private final Object effectiveNodeOverridesLock = new Object();
 
+  /** 列车 → 上一次"当前节点能否取 lastPassed"的判定。结果只随图与三个节点变，信号 tick 每拍都问，不每拍重跑寻路。 */
+  private final java.util.concurrent.ConcurrentMap<String, ThroughCheck> throughChecks =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
   /** 串行化 TrainCarts 改名触发的跨注册表 owner 迁移。 */
   private final Object runtimeOwnerMigrationLock = new Object();
 
@@ -6562,12 +6566,12 @@ public final class RuntimeDispatchService {
         properties.setDestination("");
         RailGraph terminalGraph =
             occupancyManager == null ? null : resolveGraph(event).orElse(null);
-        String terminalTrain = trainName;
         int terminalIndex = currentIndex;
         // 区间点终到与 AutoStation 一样，对位停妥才算停下：停妥后才收窄占用（只留当前节点，释放窗口外资源防后车追尾）、转 STOP、
         // 登记待命（readyAt = 停妥 + dwell）。对位途中照常持有授权；提前登记待命会被待命 tick 的停车当场刹住对位动作。
-        Runnable terminate =
-            () -> {
+        // 车名取停妥时的：对位途中可能改名。
+        java.util.function.Consumer<String> terminate =
+            terminalTrain -> {
               Instant settledAt = clockNow();
               if (occupancyManager != null) {
                 retainStopOccupancy(
@@ -6594,7 +6598,7 @@ public final class RuntimeDispatchService {
         if (definition.nodeType() != NodeType.WAYPOINT
             || !scheduleWaypointAlignment(
                 event, definition.nodeId(), trainName, dwellSeconds, terminate)) {
-          terminate.run();
+          terminate.accept(trainName);
         }
         debugLogger.accept(
             "调度终到: 进入 Layover train="
@@ -6691,12 +6695,12 @@ public final class RuntimeDispatchService {
                 + " reason="
                 + dynamicResolution.reason());
       }
-      String stopTrain = trainName;
       int stopIndex = currentIndex;
       boolean dynamicWait = dynamicResolution.isBlocked();
       // 与 AutoStation 一样对位停妥才算停下：停妥后才只留当前节点占用（释放窗口外资源防后车追尾）、转 STOP；对位途中照常持有授权。
-      Runnable stopHere =
-          () -> {
+      // 车名取停妥时的：对位途中可能改名。
+      java.util.function.Consumer<String> stopHere =
+          stopTrain -> {
             Instant settledAt = clockNow();
             if (occupancyManager != null) {
               if (dynamicWait) {
@@ -6719,7 +6723,7 @@ public final class RuntimeDispatchService {
           };
       if (!scheduleWaypointAlignment(
           event, definition.nodeId(), trainName, waypointDwellSeconds, stopHere)) {
-        stopHere.run();
+        stopHere.accept(trainName);
       }
       return;
     }
@@ -7640,7 +7644,7 @@ public final class RuntimeDispatchService {
   /**
    * 返回 Smart Dispatcher 是否要求所有物理出车统一经过 epoch、硬授权与 footprint 水合事务。
    *
-   * <p>启用后，任何直接调用 TrainCarts spawn API 的旁路都不安全；命令层应拒绝该旁路，直到它复用正式发车协调器。
+   * <p>启用后，任何直接调用 TrainCarts spawn API 的旁路都不安全；命令层不得走该旁路，要改走正式发车流程。
    */
   public boolean requiresCoordinatedMaterializedSpawn() {
     return startupRecoveryEnforced;
@@ -9367,6 +9371,7 @@ public final class RuntimeDispatchService {
     dynamicCapacityWaits.remove(trainName);
     routeTrainTracker.remove(trainName);
     effectiveNodeOverrides.remove(key);
+    throughChecks.remove(key);
     blockerSnapshots.remove(key);
     canonicalForwardMovementPlans.remove(key);
     movementAuthorizationTokens.remove(key);
@@ -20402,7 +20407,8 @@ public final class RuntimeDispatchService {
   /**
    * 区间点 STOP/TERM 触牌后的停车对位：与 AutoStation 共用 {@link
    * AutoStopAligner}，列车中心沿自动运行的制动曲线开到牌子处停下（区间点不认停车位置标），
-   * 停短再前移，列车中心已过牌子时就地停住、不往回开。停妥后启动停站计时、挂等待动作，再执行 {@code onSettled}。驾驶员控车时不对位，等驾驶员停稳。
+   * 停短再前移，列车中心已过牌子时就地停住、不往回开。停妥后启动停站计时、挂等待动作，再按车此刻的名字执行 {@code onSettled}。驾驶员控车时不对位，等驾驶员停稳；
+   * 对位途中接管或交还时按当下改判。
    *
    * <p>自动运行对位期间登记居中中的 {@link WaypointStopState}，信号 tick 不干预控车；驾驶员控车时照常保持 STOP。停站计时启动后清掉，由 {@link
    * DwellRegistry} 接管。
@@ -20414,7 +20420,7 @@ public final class RuntimeDispatchService {
       NodeId nodeId,
       String trainName,
       int dwellSeconds,
-      Runnable onSettled) {
+      java.util.function.Consumer<String> onSettled) {
     if (event == null
         || nodeId == null
         || trainName == null
@@ -20451,6 +20457,8 @@ public final class RuntimeDispatchService {
             AutoStopAligner.STOP_WAIT_TIMEOUT_TICKS + (alignment == null ? 0 : alignment.ticks()));
     AutoStopAligner.Settle.Probe probe = aligner.probe(signEvent, group, trainName);
     new org.bukkit.scheduler.BukkitRunnable() {
+      private boolean driverStopping = driverControlled;
+
       @Override
       public void run() {
         WaypointStopState current = waypointStopStates.get(key);
@@ -20467,7 +20475,29 @@ public final class RuntimeDispatchService {
         // 停车状态被清掉（自愈、改名迁移等）而车还在：不再等停妥，到站效果照做——否则 STOP 区间点不停站、TERM 不登记待命
         String outcome = "cleared";
         if (current != null) {
-          AutoStopAligner.Step step = settle.tick(probe, driverControlled, true);
+          boolean driverNow = runtimeTrainController.isDriverControlled(group.getProperties());
+          if (driverNow != driverStopping) {
+            // 对位途中驾驶员接管或交还：接管后不再替他对位，只等他停稳；交还后按自动运行重新对位，从此刻重新计等停稳的上限
+            driverStopping = driverNow;
+            waypointStopStates.computeIfPresent(
+                key,
+                (k, state) ->
+                    sessionId.equals(state.sessionId())
+                        ? new WaypointStopState(
+                            state.sessionId(),
+                            state.nodeId(),
+                            state.createdAt(),
+                            state.dwellSeconds(),
+                            !driverNow)
+                        : state);
+            if (!driverNow) {
+              runtimeTrainController.setTemporarySpeedLimit(
+                  group.getProperties(),
+                  Math.max(WAYPOINT_CENTER_SPEED_LIMIT, group.head().getRealSpeedLimited()));
+              settle.restart(aligner.centerOnSignOrHold(signEvent, group, 0.0));
+            }
+          }
+          AutoStopAligner.Step step = settle.tick(probe, driverStopping, true);
           if (step == AutoStopAligner.Step.WAITING || step == AutoStopAligner.Step.REALIGNED) {
             return;
           }
@@ -20490,15 +20520,20 @@ public final class RuntimeDispatchService {
                 + " dwell="
                 + dwellSeconds
                 + "s");
+        // 对位途中可能改名（迁移、复用）：停站计时与到站效果记到车现在的名字上
+        String settledName = group.getProperties().getTrainName();
+        if (settledName == null || settledName.isBlank()) {
+          settledName = trainName;
+        }
         if (dwellSeconds > 0
             && dwellRegistry != null
-            && dwellRegistry.remainingSeconds(trainName).isEmpty()) {
-          dwellRegistry.start(trainName, dwellSeconds);
+            && dwellRegistry.remainingSeconds(settledName).isEmpty()) {
+          dwellRegistry.start(settledName, dwellSeconds);
         }
         if (!runtimeTrainController.isDriverControlled(group.getProperties())) {
           group.getActions().addActionWaitState();
         }
-        onSettled.run();
+        onSettled.accept(settledName);
         clearWaypointStopState(key, sessionId);
       }
     }.runTaskTimer(plugin, 1L, 1L);
@@ -22485,9 +22520,25 @@ public final class RuntimeDispatchService {
     }
     String end = plan.expandedPathNodes().get(plan.expandedPathNodes().size() - 1).value();
     List<RouteStop> stops = routeDefinitions.listStops(plan.routeId().get());
+    // DYNAMIC 停靠与按车站写的停靠没有 waypointNodeId：再按本车在这一索引上的有效节点（选定的站台、车站节点）对。
+    RouteDefinition route =
+        routeDefinitions
+            .findUuid(plan.routeId().get())
+            .flatMap(routeDefinitions::findById)
+            .orElse(null);
     for (int i = Math.max(0, plan.routeIndex()); i < stops.size(); i++) {
       RouteStop stop = stops.get(i);
-      if (stop != null && stop.waypointNodeId().filter(end::equalsIgnoreCase).isPresent()) {
+      if (stop == null) {
+        continue;
+      }
+      // 只读：判定里不修剪有效节点覆盖
+      NodeId effective =
+          route == null || i >= route.waypoints().size()
+              ? null
+              : readEffectiveNode(plan.trainKey(), route, i, false)
+                  .orElse(route.waypoints().get(i));
+      if (stop.waypointNodeId().filter(end::equalsIgnoreCase).isPresent()
+          || (effective != null && end.equalsIgnoreCase(effective.value()))) {
         return stop.stops();
       }
     }
@@ -29856,16 +29907,39 @@ public final class RuntimeDispatchService {
     if (nextNode == null) {
       return routeNode;
     }
-    Optional<RailGraphPath> pathOpt =
-        pathFinder.shortestPath(
-            graph, routeNode, nextNode, RailGraphPathFinder.Options.shortestDistance());
-    if (pathOpt.isEmpty()) {
-      return routeNode;
+    String key = normalizeTrainKey(trainName);
+    ThroughCheck cached = throughChecks.get(key);
+    if (cached == null || !cached.matches(graph, routeNode, lastPassed, nextNode)) {
+      // 判定只随图与三个节点变：在最短路上，或经它能无折返接上前后两段，都以现场经过为准
+      Optional<RailGraphPath> pathOpt =
+          pathFinder.shortestPath(
+              graph, routeNode, nextNode, RailGraphPathFinder.Options.shortestDistance());
+      boolean through =
+          pathOpt.isPresent()
+              && (pathOpt.get().nodes().contains(lastPassed)
+                  || passesThroughWithoutReversal(
+                      pathFinder, graph, routeNode, lastPassed, nextNode));
+      cached =
+          new ThroughCheck(
+              new java.lang.ref.WeakReference<>(graph), routeNode, lastPassed, nextNode, through);
+      throughChecks.put(key, cached);
     }
-    return pathOpt.get().nodes().contains(lastPassed)
-            || passesThroughWithoutReversal(pathFinder, graph, routeNode, lastPassed, nextNode)
-        ? lastPassed
-        : routeNode;
+    return cached.through() ? lastPassed : routeNode;
+  }
+
+  /** 一次"经 lastPassed 能否接上"的判定；图按实例比，换图即失效。图只弱引用：不再 tick 的车留下的记录不钉住旧图。 */
+  private record ThroughCheck(
+      java.lang.ref.WeakReference<RailGraph> graph,
+      NodeId from,
+      NodeId via,
+      NodeId to,
+      boolean through) {
+    boolean matches(RailGraph graph, NodeId from, NodeId via, NodeId to) {
+      return this.graph.get() == graph
+          && this.from.equals(from)
+          && this.via.equals(via)
+          && this.to.equals(to);
+    }
   }
 
   /**

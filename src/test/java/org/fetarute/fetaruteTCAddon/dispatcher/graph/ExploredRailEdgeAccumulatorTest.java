@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfall;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplit;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -147,6 +148,96 @@ final class ExploredRailEdgeAccumulatorTest {
     accumulator.recordCandidate(210, Set.of(START, MIDDLE_1, END), true);
 
     assertTrue(accumulator.snapshot(true).autoBlockSplit().isEmpty());
+  }
+
+  @Test
+  void aSplitDroppedForDifferentTracksIsReportedAsAShortfall() {
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        200,
+        Set.of(START, MIDDLE_1, MIDDLE_2, END),
+        true,
+        Optional.of(split(200)),
+        Set.of(MIDDLE_1, MIDDLE_2));
+    accumulator.recordCandidate(
+        220,
+        Set.of(START, MIDDLE_1, DETOUR, END),
+        true,
+        Optional.of(split(220)),
+        Set.of(MIDDLE_1, DETOUR));
+
+    AutoBlockShortfall shortfall = accumulator.snapshot(true).autoBlockShortfall().orElseThrow();
+
+    assertEquals(1, shortfall.wanted());
+    assertEquals(0, shortfall.placed());
+    assertEquals(Set.of(AutoBlockShortfall.Reason.TRACKS_DIFFER), shortfall.reasons());
+    assertEquals(
+        Optional.of(new RailBlockPos(100, 64, 0)), shortfall.location(), "方案切够了时核对位置取它的闭塞点");
+  }
+
+  @Test
+  void aSplitDroppedForAnUncapturedWalkIsReportedAsAShortfall() {
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        200, Set.of(START, MIDDLE_1, END), true, Optional.of(split(200)), Set.of(MIDDLE_1));
+    accumulator.recordCandidate(
+        210, Set.of(START, MIDDLE_1, END), false, Optional.of(split(210)), Set.of(MIDDLE_1));
+
+    assertEquals(
+        Set.of(AutoBlockShortfall.Reason.FOOTPRINT_INCOMPLETE),
+        accumulator.snapshot(true).autoBlockShortfall().orElseThrow().reasons());
+  }
+
+  @Test
+  void theShortestCandidatesShortfallTravelsWithItsSplit() {
+    AutoBlockShortfall partial =
+        new AutoBlockShortfall(2, 1, Set.of(AutoBlockShortfall.Reason.SIGNED), Optional.empty());
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        210, Set.of(START, MIDDLE_1, END), true, Optional.of(split(210)), Set.of(MIDDLE_1));
+    accumulator.recordCandidate(
+        200,
+        Set.of(START, MIDDLE_1, END),
+        true,
+        Optional.of(split(200)),
+        Optional.of(partial),
+        Set.of(MIDDLE_1));
+
+    ExploredRailEdge result = accumulator.snapshot(true);
+
+    assertEquals(
+        200, result.autoBlockSplit().orElseThrow().lengths().stream().mapToInt(i -> i).sum());
+    assertEquals(Optional.of(partial), result.autoBlockShortfall());
+  }
+
+  @Test
+  void aDroppedPartialSplitKeepsItsReasonsAndCountsNothingPlaced() {
+    AutoBlockShortfall partial =
+        new AutoBlockShortfall(2, 1, Set.of(AutoBlockShortfall.Reason.SIGNED), Optional.empty());
+    ExploredRailEdgeAccumulator accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordCandidate(
+        200,
+        Set.of(START, MIDDLE_1, MIDDLE_2, END),
+        true,
+        Optional.of(split(200)),
+        Optional.of(partial),
+        Set.of(MIDDLE_1, MIDDLE_2));
+    accumulator.recordCandidate(
+        220,
+        Set.of(START, MIDDLE_1, DETOUR, END),
+        true,
+        Optional.of(split(220)),
+        Set.of(MIDDLE_1, DETOUR));
+
+    AutoBlockShortfall shortfall = accumulator.snapshot(true).autoBlockShortfall().orElseThrow();
+
+    assertEquals(2, shortfall.wanted());
+    assertEquals(0, shortfall.placed());
+    assertEquals(
+        Set.of(AutoBlockShortfall.Reason.SIGNED, AutoBlockShortfall.Reason.TRACKS_DIFFER),
+        shortfall.reasons());
+    assertEquals(
+        Optional.of(new RailBlockPos(100, 64, 0)), shortfall.location(), "少切记录说不出位置时同样取闭塞点");
   }
 
   private static AutoBlockSplit split(int length) {

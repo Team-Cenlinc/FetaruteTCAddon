@@ -1,16 +1,22 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Random;
+import java.util.Set;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockPlanner.AnchorCheck;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockPlanner.Cut;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockPlanner.Piece;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockPlanner.Plan;
 import org.junit.jupiter.api.Test;
 
-/** 自动闭塞点选位：等分目标、就近挪进合格段、两端与相邻点留最小间距、子区间长度总和守恒。 */
+/** 自动闭塞点选位：等分目标、就近挪进合格段、现场不行就逐格换位置、两端与相邻点留最小间距、子区间长度总和守恒、少切说得出原因。 */
 class AutoBlockPlannerTest {
 
   private static final AutoBlockSettings SPACING_128 = new AutoBlockSettings(true, 128);
@@ -225,6 +231,166 @@ class AutoBlockPlannerTest {
 
     assertEquals(1, cuts.size());
     assertEquals(1, cuts.get(0).pieceIndex());
+  }
+
+  @Test
+  void aRejectedPositionMovesBlockByBlockWithinThePiece() {
+    // 目标 101 附近 3 格内的方块都有别的轨道穿过：往两侧逐格换，同样近时取前面的
+    Plan plan =
+        AutoBlockPlanner.plan(
+            longCurveWithBareNode(),
+            202,
+            SPACING_128,
+            rejectWithin(101, 3, AutoBlockShortfall.Reason.ANCHOR_AMBIGUOUS));
+
+    assertEquals(List.of(new Cut(1, 97.5)), plan.cuts());
+    assertFalse(plan.shortfall());
+    assertTrue(plan.reasons().isEmpty());
+  }
+
+  @Test
+  void aPieceRejectedEverywhereHandsTheTargetToTheNextPiece() {
+    Plan plan =
+        AutoBlockPlanner.plan(
+            longCurveWithBareNode(),
+            202,
+            SPACING_128,
+            (pieceIndex, distance) ->
+                pieceIndex == 1
+                    ? Optional.of(AutoBlockShortfall.Reason.ANCHOR_AMBIGUOUS)
+                    : Optional.empty());
+
+    assertEquals(List.of(new Cut(2, 120.5)), plan.cuts());
+    assertFalse(plan.shortfall());
+  }
+
+  @Test
+  void anUnplaceableTargetReportsEveryReasonInItsWindow() {
+    List<Piece> pieces =
+        List.of(
+            blocked(0, 51, AutoBlockShortfall.Reason.SIGNED),
+            blocked(51, 120, AutoBlockShortfall.Reason.SIGNED),
+            blocked(120, 160, AutoBlockShortfall.Reason.JUNCTION),
+            blocked(160, 202, AutoBlockShortfall.Reason.SIGNED));
+
+    Plan plan = AutoBlockPlanner.plan(pieces, 202, SPACING_128, AnchorCheck.ACCEPT_ALL);
+
+    assertTrue(plan.cuts().isEmpty());
+    assertEquals(1, plan.wanted());
+    assertTrue(plan.shortfall());
+    assertEquals(
+        Set.of(AutoBlockShortfall.Reason.SIGNED, AutoBlockShortfall.Reason.JUNCTION),
+        plan.reasons());
+    assertEquals(OptionalInt.of(1), plan.firstMissedPiece());
+  }
+
+  @Test
+  void rejectedPositionsAreReportedWhenNoPositionWorks() {
+    Plan plan =
+        AutoBlockPlanner.plan(
+            longCurveWithBareNode(),
+            202,
+            SPACING_128,
+            (pieceIndex, distance) -> Optional.of(AutoBlockShortfall.Reason.ANCHOR_AMBIGUOUS));
+
+    assertTrue(plan.cuts().isEmpty());
+    assertEquals(Set.of(AutoBlockShortfall.Reason.ANCHOR_AMBIGUOUS), plan.reasons());
+  }
+
+  @Test
+  void twoNodesJoinedByOneConnectionHaveNoInteriorTrack() {
+    List<Piece> pieces =
+        List.of(
+            blocked(0, 101, AutoBlockShortfall.Reason.SIGNED),
+            blocked(101, 202, AutoBlockShortfall.Reason.SIGNED));
+
+    Plan plan = AutoBlockPlanner.plan(pieces, 202, SPACING_128, AnchorCheck.ACCEPT_ALL);
+
+    assertEquals(1, plan.wanted());
+    assertEquals(Set.of(AutoBlockShortfall.Reason.NO_INTERIOR_TRACK), plan.reasons());
+    assertEquals(OptionalInt.of(1), plan.firstMissedPiece());
+  }
+
+  @Test
+  void ordinaryTrackIsNeverAShortfall() {
+    List<Piece> pieces = new ArrayList<>();
+    for (int entry = 0; entry < 300; entry += 10) {
+      pieces.add(blocked(entry, entry + 10, AutoBlockShortfall.Reason.NOT_TCC));
+    }
+
+    Plan plan = AutoBlockPlanner.plan(pieces, 300, SPACING_128, AnchorCheck.ACCEPT_ALL);
+
+    assertEquals(0, plan.wanted());
+    assertFalse(plan.shortfall());
+  }
+
+  @Test
+  void ordinaryTrackBetweenTccNodesIsNeverAShortfall() {
+    List<Piece> pieces = new ArrayList<>();
+    pieces.add(blocked(0, 20, AutoBlockShortfall.Reason.SIGNED));
+    for (int entry = 20; entry < 280; entry += 10) {
+      pieces.add(blocked(entry, entry + 10, AutoBlockShortfall.Reason.NOT_TCC));
+    }
+    pieces.add(blocked(280, 300, AutoBlockShortfall.Reason.SIGNED));
+
+    Plan plan = AutoBlockPlanner.plan(pieces, 300, SPACING_128, AnchorCheck.ACCEPT_ALL);
+
+    assertEquals(0, plan.wanted(), "两端是 TCC 节点、中间全是普通轨道：本来就不切");
+    assertFalse(plan.shortfall());
+  }
+
+  @Test
+  void randomRejectionsNeverBreakThePlacementRules() {
+    Random random = new Random(7331L);
+    int[] spacings = {32, 64, 128, 200};
+    for (int trial = 0; trial < 500; trial++) {
+      AutoBlockSettings settings = new AutoBlockSettings(true, spacings[trial % spacings.length]);
+      int spacing = settings.spacingBlocks();
+      double length = spacing + 1 + random.nextDouble() * spacing * 6;
+      List<Piece> pieces = randomPieces(random, length);
+      int modulus = 2 + trial % 5;
+      AnchorCheck check =
+          (pieceIndex, distance) ->
+              ((long) Math.floor(distance)) % modulus == 0
+                  ? Optional.of(AutoBlockShortfall.Reason.ANCHOR_AMBIGUOUS)
+                  : Optional.empty();
+
+      Plan plan = AutoBlockPlanner.plan(pieces, length, settings, check);
+
+      assertEquals((int) Math.ceil(length / spacing) - 1, plan.wanted());
+      assertEquals(plan.cuts().size() < plan.wanted(), !plan.reasons().isEmpty(), "少切才有原因");
+      Set<Integer> used = new java.util.HashSet<>();
+      double previous = 0.0;
+      for (Cut cut : plan.cuts()) {
+        assertTrue(check.reject(cut.pieceIndex(), cut.distance()).isEmpty(), "只用核对通过的位置");
+        assertTrue(used.add(cut.pieceIndex()), "一段一个点");
+        assertTrue(pieces.get(cut.pieceIndex()).eligible(), "只用合格段");
+        assertTrue(cut.distance() - previous >= settings.minGapBlocks() - EPSILON, "与前一点/起点留间距");
+        previous = cut.distance();
+      }
+      assertTrue(
+          length - previous >= settings.minGapBlocks() - EPSILON || plan.cuts().isEmpty(),
+          "离终点留间距");
+    }
+  }
+
+  /** 车站自己的段、一段长弯带一个光节点、一段长坡、车站自己的段。 */
+  private static List<Piece> longCurveWithBareNode() {
+    return List.of(
+        blocked(0, 51, AutoBlockShortfall.Reason.SIGNED),
+        new Piece(51, 120, true),
+        new Piece(120, 160, true),
+        blocked(160, 202, AutoBlockShortfall.Reason.SIGNED));
+  }
+
+  private static Piece blocked(double entry, double exit, AutoBlockShortfall.Reason reason) {
+    return new Piece(entry, exit, Optional.of(reason));
+  }
+
+  private static AnchorCheck rejectWithin(
+      double target, double radius, AutoBlockShortfall.Reason reason) {
+    return (pieceIndex, distance) ->
+        Math.abs(distance - target) < radius ? Optional.of(reason) : Optional.empty();
   }
 
   private static List<Piece> uniformPieces(double length, double pieceLength) {

@@ -130,6 +130,213 @@ class PeriodicSolverTest {
     assertEquals(360, PeriodicSolver.solve(input).hyperperiod());
   }
 
+  /**
+   * 先放的流挡住后放的流时，局部修复把先放的那条挪开。A、B 各占股道 60 秒，偏好相位分别在 0 与 100；Z 占 100 秒、最后放。 贪心按偏好把 A、B 放在 [0,60) 与
+   * [100,160)，只剩 40 秒与 80 秒两个空档，Z 放不下；回溯的候选只在偏好相位附近几秒，也挪不出 100 秒的空档。 把 A 拿出来按 B、Z 已放好的位置重放，就落进 Z
+   * 后面的空档，整环排开。
+   */
+  @Test
+  void localRepairMovesAnEarlierFlowOutOfTheWay() {
+    UUID a = route("a");
+    UUID b = route("b");
+    UUID z = route("z");
+    PeriodicSolver.Solution solution =
+        PeriodicSolver.solve(
+            new PeriodicSolver.Input(
+                List.of(flow("A", 240, a), flow("B", 240, b), flow("Z", 240, z)),
+                Map.of(
+                    a, shape(a, cell("e1", 0, 60)),
+                    b, shape(b, cell("e1", 0, 60)),
+                    z, shape(z, cell("e1", 0, 100))),
+                FOOTPRINTS,
+                0,
+                600,
+                0,
+                Map.of("B", 100)));
+    assertEquals(0, solution.conflicts(), solution::describe);
+    assertTrue(solution.repairs() > 0, "回溯解不出、须经局部修复: " + solution.describe());
+    assertTrue(solution.describe().contains("逐流重放调整"), solution::describe);
+  }
+
+  /** 回溯已经排开的输入不做局部修复：报告里也不提。 */
+  @Test
+  void aSettledSolutionIsNotRepaired() {
+    UUID a = route("a");
+    UUID b = route("b");
+    PeriodicSolver.Solution solution =
+        PeriodicSolver.solve(
+            input(
+                List.of(flow("A", 100, a), flow("B", 100, b)),
+                Map.of(a, shape(a, cell("e1", 0, 40)), b, shape(b, cell("e1", 0, 40))),
+                0));
+    assertEquals(0, solution.conflicts());
+    assertEquals(0, solution.repairs());
+    assertFalse(solution.describe().contains("逐流重放"), solution::describe);
+  }
+
+  /** 闭塞格缓冲：两条流在同一闭塞格上各占 40 秒，缓冲 10 秒，环 100 秒里只剩前后各隔 10 秒这一种排法。 */
+  @Test
+  void theBlockingBufferSpacesRunsOnABlockingCell() {
+    UUID a = route("a");
+    UUID b = route("b");
+    PeriodicSolver.Solution solution =
+        PeriodicSolver.solve(
+            buffered(
+                List.of(flow("A", 100, a), flow("B", 100, b)),
+                Map.of(
+                    a, shape(a, blockingCell("e1", 0, 40)),
+                    b, shape(b, blockingCell("e1", 0, 40))),
+                List.of(),
+                10));
+    assertEquals(0, solution.conflicts(), solution::describe);
+    assertEquals(50, Math.floorMod(solution.phases().get("B") - solution.phases().get("A"), 100));
+  }
+
+  /** 缓冲只加在闭塞格上：两条流各占同一占用格 40 秒，30 秒的缓冲若也加在占用格上，环 100 秒就排不下；不加才排得开。 */
+  @Test
+  void theBlockingBufferLeavesOccupationCellsAlone() {
+    UUID a = route("a");
+    UUID b = route("b");
+    PeriodicSolver.Solution solution =
+        PeriodicSolver.solve(
+            buffered(
+                List.of(flow("A", 100, a), flow("B", 100, b)),
+                Map.of(a, shape(a, cell("e1", 0, 40)), b, shape(b, cell("e1", 0, 40))),
+                List.of(),
+                30));
+    assertEquals(0, solution.conflicts(), solution::describe);
+  }
+
+  /** 邻表在闭塞格上的那一趟同样加缓冲：本表这一班要落在它放出之后再隔 10 秒，也要在它下一趟之前留出 10 秒。 */
+  @Test
+  void aNeighborRunOnABlockingCellIsBufferedToo() {
+    UUID a = route("a");
+    PeriodicSolver.Solution solution =
+        PeriodicSolver.solve(
+            buffered(
+                List.of(flow("A", 100, a)),
+                Map.of(a, shape(a, blockingCell("e1", 0, 40))),
+                List.of(new PeriodicSolver.Fixed(blockingCell("e1", 0, 40), 0)),
+                10));
+    assertEquals(50, solution.phases().get("A"), solution::describe);
+  }
+
+  /**
+   * 出入库走行的闭塞格同样加缓冲。A 每班从车库出车，出库走行在闭塞格 x 上占 25 秒；B 的运营班次也占 x 25 秒，环 60 秒。不加缓冲两段排得开； 缓冲 10
+   * 秒只加在运营格上也刚好排得开（35 + 25 = 60）；走行格也加才排不开（70 > 60），出入库走行碰撞数大于 0。
+   */
+  @Test
+  void depotLegCellsCarryTheBufferToo() {
+    UUID a = route("a");
+    UUID b = route("b");
+    TimetableConflictChecker.Slot leg = blockingCell("x", 0, 25);
+    PeriodicSolver.Shape fromDepot =
+        new PeriodicSolver.Shape(
+            a,
+            "",
+            List.of(cell("a", 0, 10)),
+            new int[0],
+            new int[0],
+            10,
+            Optional.empty(),
+            Optional.empty(),
+            0,
+            true,
+            true,
+            false,
+            List.of(),
+            Optional.of(new PeriodicSolver.Leg(List.of(leg), 25, 0)),
+            Optional.of(new PeriodicSolver.Leg(List.of(), 10, 0)),
+            false,
+            "X",
+            "Y");
+    Map<UUID, PeriodicSolver.Shape> shapes =
+        Map.of(a, fromDepot, b, shape(b, blockingCell("x", 0, 25)));
+    List<PeriodicSolver.Flow> flows = List.of(flow("A", 60, a), flow("B", 60, b));
+    assertEquals(0, PeriodicSolver.solve(oneTripDuties(flows, shapes, 0)).depotConflicts());
+    assertTrue(PeriodicSolver.solve(oneTripDuties(flows, shapes, 10)).depotConflicts() > 0);
+  }
+
+  /** 局部修复只换严格更好的：开着它的解不比关掉的差；同一输入解两次逐字相同。 */
+  @Test
+  void localRepairNeverMakesItWorseAndIsRepeatable() {
+    UUID a = route("a");
+    UUID b = route("b");
+    UUID z = route("z");
+    PeriodicSolver.Input blocked =
+        new PeriodicSolver.Input(
+            List.of(flow("A", 240, a), flow("B", 240, b), flow("Z", 240, z)),
+            Map.of(
+                a, shape(a, cell("e1", 0, 60)),
+                b, shape(b, cell("e1", 0, 60)),
+                z, shape(z, cell("e1", 0, 100))),
+            FOOTPRINTS,
+            0,
+            600,
+            0,
+            Map.of("B", 100));
+    UUID c = route("c");
+    PeriodicSolver.Input overfull =
+        input(
+            List.of(flow("A", 100, a), flow("B", 100, b), flow("C", 100, c)),
+            Map.of(
+                a, shape(a, cell("e1", 0, 40)),
+                b, shape(b, cell("e1", 0, 40)),
+                c, shape(c, cell("e1", 0, 40))),
+            0);
+    for (PeriodicSolver.Input input : List.of(blocked, overfull)) {
+      PeriodicSolver.Solution repaired = PeriodicSolver.solve(input, true);
+      PeriodicSolver.Solution plain = PeriodicSolver.solve(input, false);
+      assertTrue(repaired.score() <= plain.score(), repaired.describe() + " / " + plain.describe());
+      assertEquals(repaired, PeriodicSolver.solve(input, true));
+    }
+    assertTrue(PeriodicSolver.solve(blocked, false).conflicts() > 0);
+    assertEquals(0, PeriodicSolver.solve(blocked, true).conflicts());
+  }
+
+  /**
+   * 解里的冲突只数不加缓冲也撞的；只差缓冲的另计，报告也分开说。两条流在同一闭塞格上各占 45 秒、缓冲 10 秒，环 100 秒放不下缓冲； B 偏好相位 50，落在 A 后面：真占用
+   * [0,45) 与 [50,95) 不撞，只是互相压着对方的缓冲。
+   */
+  @Test
+  void bufferOnlyOverlapsAreNotCountedAsConflicts() {
+    UUID a = route("a");
+    UUID b = route("b");
+    PeriodicSolver.Solution solution =
+        PeriodicSolver.solve(
+            new PeriodicSolver.Input(
+                List.of(flow("A", 100, a), flow("B", 100, b)),
+                Map.of(
+                    a, shape(a, blockingCell("e1", 0, 45)),
+                    b, shape(b, blockingCell("e1", 0, 45))),
+                FOOTPRINTS,
+                0,
+                600,
+                0,
+                Map.of("B", 50),
+                Integer.MAX_VALUE,
+                List.of(),
+                0,
+                java.util.Set.of(),
+                600,
+                10));
+    assertEquals(50, Math.floorMod(solution.phases().get("B") - solution.phases().get("A"), 100));
+    assertEquals(0, solution.conflicts(), solution::describe);
+    assertTrue(solution.bufferOverlaps() > 0, solution::describe);
+    assertTrue(solution.describe().contains("超周期内排开"), solution::describe);
+    assertTrue(solution.describe().contains("只差闭塞缓冲"), solution::describe);
+  }
+
+  /** 格后余量：占用格加最小间隔，闭塞格只加缓冲。 */
+  @Test
+  void marginsAddTheBufferToBlockingCellsOnly() {
+    assertEquals(25, PeriodicSolver.marginOf("edge:a~b", 25, 5));
+    assertEquals(
+        5, PeriodicSolver.marginOf("edge:a~b" + TimetableConflictChecker.BLOCKING_SUFFIX, 25, 5));
+    assertEquals(
+        0, PeriodicSolver.marginOf("edge:a~b" + TimetableConflictChecker.BLOCKING_SUFFIX, 25, 0));
+  }
+
   /** 间隔组合的最小公倍数超过上限时不解、给出原因，而不是铺一张几十小时的环。 */
   @Test
   void hyperperiodBeyondTheCapIsRefused() {
@@ -200,6 +407,61 @@ class PeriodicSolverTest {
     assertEquals(0, Math.floorMod(solution.phases().get("B") - solution.phases().get("A"), 100));
   }
 
+  /**
+   * 错过第一班的车只按闲置上限等：Y 上 A、C 两车 40、50 秒就绪，60 秒那班 B 接走 A，C 看着它开走，只能等 110 秒那班。
+   *
+   * <p>C 等 60 秒，过了 30 秒的闲置上限、没过 100 秒的第一班上限；Y 没有回库线路，C 接不上车，每个周期记一班。相位全部固定，不让求解器挪开。
+   */
+  @Test
+  void aVehicleThatWatchedASlotLeaveWaitsOnlyTheIdleLimit() {
+    UUID a = route("a");
+    UUID c = route("c");
+    UUID b = route("b");
+    PeriodicSolver.Solution solution =
+        PeriodicSolver.solve(
+            new PeriodicSolver.Input(
+                List.of(flow("A", 100, a), flow("C", 100, c), flow("B", 50, b)),
+                Map.of(
+                    a, noReturnAtTerminal(a, "X", "Y", cell("e1", 0, 40)),
+                    c, noReturnAtTerminal(c, "Z", "Y", cell("e2", 0, 40)),
+                    b, depotEnds(b, "Y", "X", cell("e3", 0, 40))),
+                FOOTPRINTS,
+                0,
+                30,
+                0,
+                Map.of("A", 0, "C", 10, "B", 60),
+                Integer.MAX_VALUE,
+                List.of(),
+                0,
+                java.util.Set.of("A", "C", "B"),
+                100));
+    assertEquals(1, solution.stranded(), solution::describe);
+  }
+
+  /** 起点有出库走行、终点没有回库线路：等不到下一班的车卡在终点。 */
+  private static PeriodicSolver.Shape noReturnAtTerminal(
+      UUID route, String origin, String terminal, TimetableConflictChecker.Slot cell) {
+    return new PeriodicSolver.Shape(
+        route,
+        "",
+        List.of(cell),
+        new int[0],
+        new int[0],
+        cell.to(),
+        Optional.empty(),
+        Optional.empty(),
+        0,
+        false,
+        true,
+        false,
+        List.of(),
+        Optional.of(new PeriodicSolver.Leg(List.of(), 10, 0)),
+        Optional.empty(),
+        false,
+        origin,
+        terminal);
+  }
+
   /** 起终点都不是站台、两端都有出入库走行：配对按节点，不占站台。 */
   private static PeriodicSolver.Shape depotEnds(
       UUID route, String origin, String terminal, TimetableConflictChecker.Slot cell) {
@@ -246,6 +508,51 @@ class PeriodicSolverTest {
         List.of(new PeriodicSolver.Fixed(neighbor, 0)),
         0,
         java.util.Set.of());
+  }
+
+  /** 带闭塞格缓冲与邻表的输入；计划窗口为零，不做整体旋转。 */
+  private static PeriodicSolver.Input buffered(
+      List<PeriodicSolver.Flow> flows,
+      Map<UUID, PeriodicSolver.Shape> shapes,
+      List<PeriodicSolver.Fixed> fixed,
+      int buffer) {
+    return new PeriodicSolver.Input(
+        flows,
+        shapes,
+        FOOTPRINTS,
+        0,
+        600,
+        0,
+        Map.of(),
+        Integer.MAX_VALUE,
+        fixed,
+        0,
+        java.util.Set.of(),
+        600,
+        buffer);
+  }
+
+  /** 每条交路只跑一班（每班出库、回库）、带闭塞格缓冲的输入；计划窗口为零，不做整体旋转。 */
+  private static PeriodicSolver.Input oneTripDuties(
+      List<PeriodicSolver.Flow> flows, Map<UUID, PeriodicSolver.Shape> shapes, int buffer) {
+    return new PeriodicSolver.Input(
+        flows,
+        shapes,
+        FOOTPRINTS,
+        0,
+        600,
+        0,
+        Map.of(),
+        1,
+        List.of(),
+        0,
+        java.util.Set.of(),
+        600,
+        buffer);
+  }
+
+  private static TimetableConflictChecker.Slot blockingCell(String key, int from, int to) {
+    return cell(key + TimetableConflictChecker.BLOCKING_SUFFIX, from, to);
   }
 
   private static PeriodicSolver.Flow flow(String key, int interval, UUID route) {

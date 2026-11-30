@@ -1169,7 +1169,8 @@ public final class TrainHealthMonitor {
                     + " 恢复尝试="
                     + recovery.progressRecoveryAttempts
                     + creepSummary(trainName, currentSignal, recovery, cleanupDuration)
-                    + cleanupVerdict));
+                    + cleanupVerdict
+                    + unresolvablePathHint(dispatchService.getActiveStopState(trainName))));
       } else if (progressed || progressDuration.compareTo(progressStuckThreshold) <= 0) {
         recovery.resetProgress();
       }
@@ -2005,6 +2006,9 @@ public final class TrainHealthMonitor {
             + context.trainName()
             + " source=health-stuck-cleanup dispatcherAction=false");
     lastStuckCleanupAt = now;
+    // 车销毁后停车记录随之没了，告警要说的不通区间先取出来
+    String unresolvable =
+        unresolvablePathHint(dispatchService.getActiveStopState(context.trainName()));
     boolean destroyed =
         dispatchService.destroyTrainByName(context.trainName(), "health-stuck-cleanup-timeout");
     debugLogger.accept(
@@ -2023,9 +2027,39 @@ public final class TrainHealthMonitor {
                   + context.progressIndex()
                   + (target.waitCycle().isEmpty()
                       ? ""
-                      : " 等待环=" + String.join(",", target.waitCycle()))));
+                      : " 等待环=" + String.join(",", target.waitCycle()))
+                  + unresolvable));
     }
     return destroyed;
+  }
+
+  private static final String PATH_UNRESOLVABLE = "path_unresolvable:";
+
+  /**
+   * 停在"路不通"上时点明是哪两站之间：调度在叠加了运维封锁的路网上找不到这一段路，多半是区间被封锁（几何核验、待重建、手动或限时封锁）。
+   *
+   * @return 以空格开头的告警片段；不是这种停车时为空串
+   */
+  static String unresolvablePathHint(Optional<RuntimeStopState> stop) {
+    return stop.map(RuntimeStopState::detail)
+        .map(
+            detail -> {
+              int at = detail.indexOf(PATH_UNRESOLVABLE);
+              if (at < 0) {
+                return "";
+              }
+              String segment = detail.substring(at + PATH_UNRESOLVABLE.length());
+              int arrow = segment.indexOf("->");
+              if (arrow <= 0 || arrow + 2 >= segment.length()) {
+                return "";
+              }
+              return " 不通区间="
+                  + segment.substring(0, arrow)
+                  + "→"
+                  + segment.substring(arrow + 2)
+                  + "（可能被封锁，可用 /fta graph rebuild list 与 /fta graph edge block list 查看）";
+            })
+        .orElse("");
   }
 
   /**

@@ -133,6 +133,22 @@ public final class LocaleManagerTest {
     assertTrue(yaml.isString("drive.guard.command.player-only"));
   }
 
+  /** 缺道岔牌子的提示两种语言都有，并指明补设命令。 */
+  @ParameterizedTest
+  @ValueSource(strings = {"zh_CN", "en_US"})
+  void missingSwitcherWarningIsAvailableInBothLocales(String localeTag) throws Exception {
+    YamlConfiguration yaml = bundled("lang/" + localeTag + ".yml");
+    for (String suffix : List.of("header", "entry", "more")) {
+      assertTrue(
+          yaml.isString("command.graph.build.missing-switcher." + suffix),
+          localeTag + ": " + suffix);
+    }
+    String header =
+        java.util.Objects.toString(
+            yaml.getString("command.graph.build.missing-switcher.header"), "");
+    assertTrue(header.contains("/fta node set switcher"), localeTag);
+  }
+
   private static YamlConfiguration bundled(String path) throws Exception {
     try (InputStream stream = LocaleManagerTest.class.getClassLoader().getResourceAsStream(path)) {
       YamlConfiguration yaml = new YamlConfiguration();

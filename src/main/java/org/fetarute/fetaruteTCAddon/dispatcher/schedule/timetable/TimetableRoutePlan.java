@@ -220,11 +220,14 @@ public record TimetableRoutePlan(
     return kind == RouteOperationType.OPERATION;
   }
 
-  /** 列车在这条 route 上从车库出车：出库线路，或有出库点、起点就是车库（首站 CRET）的运营线路。 */
+  /**
+   * 列车在这条 route 上从车库出车：出库线路，或记着出库点的运营线路。
+   *
+   * <p>不按起点节点名判断：车库股道上的折返点也写成 {@code :D:}，从那里发车的是折返车，不出车。档案没记出库点时，首站是不是 CRET
+   * 要由调用方查交路本身（编表看停靠表，运行时看交路缓存）。
+   */
   public boolean startsAtDepot() {
-    return kind == RouteOperationType.CREATE
-        || depotNodeId.isPresent()
-        || TimetableConflictChecker.groupOf(originNodeId).contains(":D:");
+    return kind == RouteOperationType.CREATE || depotNodeId.isPresent();
   }
 
   /** 全程时分（首站发车 → 末站到达），秒。 */

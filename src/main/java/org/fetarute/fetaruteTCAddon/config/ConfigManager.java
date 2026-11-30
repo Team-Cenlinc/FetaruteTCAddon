@@ -23,7 +23,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.supervisor.SmartDispatche
  */
 public final class ConfigManager {
 
-  private static final int EXPECTED_CONFIG_VERSION = 54;
+  private static final int EXPECTED_CONFIG_VERSION = 55;
   private static final String DEFAULT_LOCALE = "zh_CN";
   private static final double DEFAULT_GRAPH_SPEED_BLOCKS_PER_SECOND = 8.0;
   private static final int DEFAULT_GRAPH_SIGN_ANCHOR_SEARCH_RADIUS = 6;
@@ -349,6 +349,9 @@ public final class ConfigManager {
     int maxDelaySeconds =
         readNonNegativeInt(
             section, "max-delay-seconds", defaults.maxDelaySeconds(), "timetable", logger);
+    int softMarginSeconds =
+        readNonNegativeInt(
+            section, "soft-margin-seconds", defaults.softMarginSeconds(), "timetable", logger);
     ConfigurationSection recovery = section.getConfigurationSection("recovery");
     int recoveryMinDwellSeconds = defaults.recoveryMinDwellSeconds();
     int recoveryOverspeedPercent = defaults.recoveryOverspeedPercent();
@@ -385,7 +388,8 @@ public final class ConfigManager {
         recoveryOverspeedPercent,
         recoveryEngageDelaySeconds,
         maxDelaySeconds,
-        parseBuildThreads(section, logger));
+        parseBuildThreads(section, logger),
+        softMarginSeconds);
   }
 
   /**
@@ -1835,6 +1839,8 @@ public final class ConfigManager {
    * @param recoveryEngageDelaySeconds 晚点追赶：晚点达到多少秒才放宽线路限速
    * @param maxDelaySeconds 交路上的下一班晚过计划发车这么多秒还没开出，车就从交路上解下、后面的班次交给替补；0 表示不限
    * @param buildThreads 编表用几个线程并行编互不依赖的候选：{@link #AUTO_BUILD_THREADS} 按核数自动取，0 表示全部核，1 为串行；结果与线程数无关
+   * @param softMarginSeconds 软余量：编表时周期层给闭塞分区加的缓冲秒数，前后两车在同一闭塞分区上至少隔开这么多秒；按它与它的一半降档试，
+   *     每档整张表都要与不加缓冲时逐项比过才采用——车数、间隔、冲突、让车、运营车现场等待与班距不能更差，首末班边缘的取消至多多 1 班、 交路至多多 1 条；0 表示不加
    */
   public record TimetableSettings(
       boolean enabled,
@@ -1849,7 +1855,8 @@ public final class ConfigManager {
       int recoveryOverspeedPercent,
       int recoveryEngageDelaySeconds,
       int maxDelaySeconds,
-      int buildThreads) {
+      int buildThreads,
+      int softMarginSeconds) {
 
     /** 车站停车开销的缺省值：运行曲线算到停稳为止，停稳后约 1 秒开门、dwell 从开门起算。 */
     public static final int DEFAULT_STATION_STOP_OVERHEAD_SECONDS = 1;
@@ -1873,6 +1880,13 @@ public final class ConfigManager {
     /** 编表线程数按核数自动取（{@code build-threads: auto}）：核数一半，至少 1、至多 4。 */
     public static final int AUTO_BUILD_THREADS = -1;
 
+    /**
+     * 软余量的缺省值：调度 tick 1 秒，加上实测准点车逐区间晚点的 95 分位约 4 秒。
+     *
+     * <p>前车放出线路与后车要用之间留不到这么多，前车在区间里慢上一两秒（准点车里最常见的情形）后车就拿不到授权、要刹车。
+     */
+    public static final int DEFAULT_SOFT_MARGIN_SECONDS = 5;
+
     public TimetableSettings {
       holdMaxSeconds = Math.max(0, holdMaxSeconds);
       assignToleranceSeconds = Math.max(0, assignToleranceSeconds);
@@ -1885,6 +1899,7 @@ public final class ConfigManager {
       recoveryEngageDelaySeconds = Math.max(0, recoveryEngageDelaySeconds);
       maxDelaySeconds = Math.max(0, maxDelaySeconds);
       buildThreads = buildThreads < 0 ? AUTO_BUILD_THREADS : buildThreads;
+      softMarginSeconds = Math.max(0, softMarginSeconds);
     }
 
     /** 全部关闭的默认值；晚点追赶的参数有缺省值，但按表运行关着时不起作用。 */
@@ -1902,7 +1917,8 @@ public final class ConfigManager {
           DEFAULT_RECOVERY_OVERSPEED_PERCENT,
           DEFAULT_RECOVERY_ENGAGE_DELAY_SECONDS,
           DEFAULT_MAX_DELAY_SECONDS,
-          AUTO_BUILD_THREADS);
+          AUTO_BUILD_THREADS,
+          DEFAULT_SOFT_MARGIN_SECONDS);
     }
   }
 

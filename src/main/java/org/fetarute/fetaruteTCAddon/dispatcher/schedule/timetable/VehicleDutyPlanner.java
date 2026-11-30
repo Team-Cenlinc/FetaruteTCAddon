@@ -248,9 +248,10 @@ public final class VehicleDutyPlanner {
     }
 
     // 各起点上本车池的实际发车：判"到站后的第一班"用（Limits#firstSlotIdleSeconds）。
+    // 与 closePassedBy 同口径，只记不分车型的班次：列了车型的班次未必是这辆车能跑的，开走了也不算错过。
     Map<String, NavigableSet<Integer>> departuresByOrigin = new HashMap<>();
     for (PlannedTrip trip : ordered) {
-      if (!trip.startsAtDepot()) {
+      if (!trip.startsAtDepot() && trip.consists().isEmpty()) {
         departuresByOrigin
             .computeIfAbsent(poolKey(trip.originNodeId(), trip.pool()), key -> new TreeSet<>())
             .add(trip.departureSeconds());

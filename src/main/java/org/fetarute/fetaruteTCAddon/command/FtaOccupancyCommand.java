@@ -27,6 +27,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationP
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.CorridorDirection;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyPreviewSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyQueueEntry;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyQueueSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyQueueSupport;
@@ -726,7 +727,13 @@ public final class FtaOccupancyCommand {
       sendNotReady(sender);
       return;
     }
-    var decision = acquire ? occupancy.acquire(request) : occupancy.canEnter(request);
+    // 不写入时走只读预演：可写的 canEnter 会排队、记等待关系，管理员用真实车名预演会改动运行状态
+    var decision =
+        acquire
+            ? occupancy.acquire(request)
+            : occupancy instanceof OccupancyPreviewSupport preview
+                ? preview.canEnterPreview(request)
+                : occupancy.canEnter(request);
     SignalAspect signal = decision.signal();
     sender.sendMessage(
         locale.component(

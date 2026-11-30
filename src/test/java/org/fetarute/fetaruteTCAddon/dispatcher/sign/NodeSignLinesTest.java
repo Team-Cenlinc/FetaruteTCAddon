@@ -83,6 +83,31 @@ class NodeSignLinesTest {
     assertTrue(NodeSignLines.familyOf(new String[] {"[train]"}).isEmpty());
   }
 
+  /** 寻路道岔自成一类，但不算本插件的牌子；写了条件的道岔不归任何一类。 */
+  @Test
+  void switcherFamilyCoversOnlyPathFindingSwitchers() {
+    assertEquals(
+        Optional.of(NodeSignLines.Family.SWITCHER),
+        NodeSignLines.familyOf(NodeSignLines.switcher()));
+    assertEquals(
+        Optional.of(NodeSignLines.Family.SWITCHER),
+        NodeSignLines.familyOf(new String[] {"[cart]", "Switcher"}));
+    String[] conditional = {"[train]", "switcher", "", "tag1"};
+    assertTrue(NodeSignLines.familyOf(conditional).isEmpty());
+    assertTrue(NodeSignLines.isConditionalSwitcher(conditional));
+    assertFalse(NodeSignLines.isConditionalSwitcher(NodeSignLines.switcher()));
+    assertFalse(NodeSignLines.isConditionalSwitcher(new String[] {"[train]", "tag", "a", ""}));
+    assertFalse(NodeSignLines.isConditionalSwitcher(new String[] {"[train]", "switcher", "", ""}));
+    // 反相红石、逐车厢触发的寻路道岔是手工配的，换成常开牌头会改掉原意
+    assertTrue(NodeSignLines.isConditionalSwitcher(new String[] {"[!train]", "switcher", "", ""}));
+    assertTrue(NodeSignLines.isConditionalSwitcher(new String[] {"[cart]", "switcher", "", ""}));
+
+    assertFalse(NodeSignLines.isFtaSign(NodeSignLines.switcher()));
+    assertTrue(NodeSignLines.isFtaSign(new String[] {"[train]", "stopmark", "car:4", ""}));
+    assertTrue(NodeSignLines.isFtaSign(new String[] {"[+train]", "waypoint", "写错的 ID", ""}));
+    assertFalse(NodeSignLines.isFtaSign(new String[] {"[train]", "property", "", ""}));
+  }
+
   /** 牌头是常开的：TC 真按常开解析，不是只有文字带加号。 */
   @Test
   void writtenHeaderIsAlwaysOn() {

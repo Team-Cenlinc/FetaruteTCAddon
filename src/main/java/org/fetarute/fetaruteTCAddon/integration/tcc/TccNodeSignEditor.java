@@ -27,6 +27,8 @@ public final class TccNodeSignEditor {
   /** 操作结果。 */
   public enum Outcome {
     NO_SELECTION,
+    /** 写道岔牌子时选中的节点都不是分岔节点。 */
+    NO_JUNCTION,
     ONE_NODE_ONLY,
     ANIMATED,
     AMBIGUOUS,
@@ -40,6 +42,17 @@ public final class TccNodeSignEditor {
    * @param selected 选中的节点数
    */
   public record Result(Outcome outcome, int changed, int selected) {}
+
+  /**
+   * 写道岔牌子的结果。
+   *
+   * @param plain 跳过的非分岔节点数
+   * @param conditional 已有写了条件的道岔牌子、没动的分岔节点数
+   */
+  public record SwitcherResult(Result result, int plain, int conditional) {}
+
+  /** 连着这么多条轨道的节点才是分岔节点。 */
+  private static final int JUNCTION_CONNECTIONS = 3;
 
   /**
    * 一个选中的节点。
@@ -69,7 +82,13 @@ public final class TccNodeSignEditor {
         (sign, who) -> sign.fireBuildEvent(who, true));
   }
 
-  /** 摘掉选中节点上的 FTA 牌子，其余牌子不动。 */
+  /** 给选中节点里的分岔节点写寻路道岔牌子，可一次选一片：非分岔节点跳过，已有写了条件的道岔牌子的节点不动。已有寻路道岔牌子的换成常开牌头（红石通道保留）。 */
+  public static SwitcherResult setSwitchers(Plugin coasters, Player player) {
+    return setSwitchers(
+        stateOf(coasters, player), player, (sign, who) -> sign.fireBuildEvent(who, true));
+  }
+
+  /** 摘掉选中节点上的 FTA 牌子，其余牌子（含道岔牌子）不动。 */
   public static Result clear(Plugin coasters, Player player) {
     return clear(stateOf(coasters, player), player);
   }
@@ -98,19 +117,60 @@ public final class TccNodeSignEditor {
     if (oneNodeOnly && nodes.size() > 1) {
       return new Result(Outcome.ONE_NODE_ONLY, 0, nodes.size());
     }
+    return write(state, player, nodes, wanted, build, nodes.size());
+  }
+
+  static SwitcherResult setSwitchers(
+      PlayerEditState state, Player player, BiPredicate<TrackNodeSign, Player> build) {
+    state.deselectLockedNodes();
+    List<TrackNode> selected = List.copyOf(state.getEditedNodes());
+    if (selected.isEmpty()) {
+      return new SwitcherResult(new Result(Outcome.NO_SELECTION, 0, 0), 0, 0);
+    }
+    List<TrackNode> junctions = new ArrayList<>();
+    int conditional = 0;
+    for (TrackNode node : selected) {
+      if (node.getConnections().size() < JUNCTION_CONNECTIONS) {
+        continue;
+      }
+      if (linesOf(node).stream().anyMatch(NodeSignLines::isConditionalSwitcher)) {
+        conditional++;
+        continue;
+      }
+      junctions.add(node);
+    }
+    int plain = selected.size() - junctions.size() - conditional;
+    if (junctions.isEmpty() && conditional == 0) {
+      return new SwitcherResult(new Result(Outcome.NO_JUNCTION, 0, selected.size()), plain, 0);
+    }
+    Result result =
+        junctions.isEmpty()
+            ? new Result(Outcome.UNCHANGED, 0, selected.size())
+            : write(state, player, junctions, NodeSignLines.switcher(), build, selected.size());
+    return new SwitcherResult(result, plain, conditional);
+  }
+
+  /** 先逐个定好写法，有动画节点或分不清换哪块的就一个都不写；写入记进同一条撤销记录。 */
+  private static Result write(
+      PlayerEditState state,
+      Player player,
+      List<TrackNode> nodes,
+      String[] wanted,
+      BiPredicate<TrackNodeSign, Player> build,
+      int selected) {
     List<NodeSignLines.Plan> plans = new ArrayList<>();
     for (TrackNode node : nodes) {
       if (node.hasAnimationStates()) {
-        return new Result(Outcome.ANIMATED, 0, nodes.size());
+        return new Result(Outcome.ANIMATED, 0, selected);
       }
       NodeSignLines.Plan plan = NodeSignLines.plan(linesOf(node), wanted);
       if (plan.action() == NodeSignLines.Plan.Action.AMBIGUOUS) {
-        return new Result(Outcome.AMBIGUOUS, 0, nodes.size());
+        return new Result(Outcome.AMBIGUOUS, 0, selected);
       }
       plans.add(plan);
     }
     if (plans.stream().allMatch(plan -> plan.action() == NodeSignLines.Plan.Action.UNCHANGED)) {
-      return new Result(Outcome.UNCHANGED, 0, nodes.size());
+      return new Result(Outcome.UNCHANGED, 0, selected);
     }
     HistoryChange changes = state.getHistory().addChangeGroup();
     int changed = 0;
@@ -138,11 +198,11 @@ public final class TccNodeSignEditor {
       TrackNodeSign[] old = node.getSigns();
       if (!setSigns(changes, player, node, next) || !build.test(added, player)) {
         node.setSigns(old);
-        return new Result(Outcome.FAILED, changed, nodes.size());
+        return new Result(Outcome.FAILED, changed, selected);
       }
       changed++;
     }
-    return new Result(Outcome.DONE, changed, nodes.size());
+    return new Result(Outcome.DONE, changed, selected);
   }
 
   static Result clear(PlayerEditState state, Player player) {
@@ -165,7 +225,7 @@ public final class TccNodeSignEditor {
       TrackNodeSign[] old = node.getSigns();
       TrackNodeSign[] kept =
           Arrays.stream(old)
-              .filter(sign -> NodeSignLines.familyOf(sign.getLines()).isEmpty())
+              .filter(sign -> !NodeSignLines.isFtaSign(sign.getLines()))
               .toArray(TrackNodeSign[]::new);
       if (kept.length == old.length) {
         continue;
@@ -188,7 +248,7 @@ public final class TccNodeSignEditor {
 
   private static boolean hasOurSign(TrackNode node) {
     return Arrays.stream(node.getSigns())
-        .anyMatch(sign -> NodeSignLines.familyOf(sign.getLines()).isPresent());
+        .anyMatch(sign -> NodeSignLines.isFtaSign(sign.getLines()));
   }
 
   private static boolean setSigns(

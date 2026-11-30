@@ -175,6 +175,10 @@ command:
     invalid-door: "<prefix> <red>无效的开门方向：</red><white><door></white> <gray>可用 N/E/S/W/NE/NW/SE/SW/BOTH/NONE</gray>"
     invalid-stopmark: "<prefix> <red>无效的停车位置标：</red><gray>须写 car:，可选 door:，例如 car:4 door:1</gray>"
     done: "<prefix> <dark_aqua>已写入 <white><count></white> 个节点</dark_aqua>"
+    no-junction: "<prefix> <red>所选节点均不是分岔节点</red> <gray>道岔牌子只写在连接三条及以上轨道的节点上</gray>"
+    switcher-done: "<prefix> <dark_aqua>已在 <white><count></white> 个分岔节点写入寻路道岔牌子</dark_aqua>"
+    switcher-skipped-plain: "<prefix> <gray>已跳过 <white><count></white> 个非分岔节点</gray>"
+    switcher-skipped-conditional: "<prefix> <yellow>已跳过 <white><count></white> 个带手工配置道岔牌子（写了条件，或牌头不是 [train]、[+train]）的节点，其牌子保持不变</yellow>"
     rebuild-hint: "<prefix> <yellow>改动处在重建调度图前保持封锁，新节点也须重建后才生效：</yellow><white>/fta graph build</white>"
     cleared: "<prefix> <dark_aqua>已移除 <white><count></white> 个节点上的 FTA 牌子</dark_aqua>"
     nothing-to-clear: "<prefix> <gray>所选节点上没有 FTA 牌子</gray>"
@@ -659,13 +663,30 @@ command:
       pending-rebuild-evicted: "<prefix> <red>调度图已停止使用</red> <gray>有待重建的位置可能落在足迹不完整的区间上，无法只封锁受影响的区间。请到改动处附近完整重建：</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
       pending-rebuild-remaining: "<prefix> <yellow>仍有</yellow> <white><count></white> <yellow>个区间待重建封锁</yellow> <gray>本次构建没有完整走过改动处（--all、区块未全部加载或达到 maxChunks 时足迹不完整，解不了封），请到改动处附近执行</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click><gray>；可用 /fta graph edge block list 查看。</gray>"
       missing-switcher:
-        header: "<prefix> <red>发现 <white><count></white> 处道岔附近缺少 switcher 牌子</red> <gray>(world=<white><world></white>)</gray>"
+        header: "<prefix> <yellow>有 <white><count></white> 处 TCC 分岔未设道岔牌子</yellow> <gray>(world=<white><world></white>；TrainCarts 不会在这些分岔按目的地扳道岔，列车将按当前扳向行驶，可能驶入其他线路。请选中这些节点执行 /fta node set switcher 补设后重建)</gray>"
         entry: "<gray>-</gray> <location>"
-        more: "<gray>… 还有 <white><more></white> 处未显示</gray>"
+        more: "<gray>… 另有 <white><more></white> 处未显示，完整清单见控制台</gray>"
       unterminated:
         header: "<prefix> <yellow>有 <white><count></white> 个探索方向超过上限仍未遇到节点，已按尽头线处理</yellow> <gray>(world=<white><world></white>；另一侧视为无 FTA 节点或施工中。若此处本应为真实区间，请补设节点牌子或截断轨道后重建)</gray>"
         entry: "<gray>-</gray> <white><node></white> <gray>→ 探索止于</gray> <location>"
         more: "<gray>… 另有 <white><more></white> 个方向未显示，完整清单见控制台</gray>"
+      auto-block-shortfall:
+        header: "<prefix> <yellow>有 <white><count></white> 个 TCC 区间未按间隔设足自动闭塞点</yellow> <gray>(world=<white><world></white>；这些区间按较长的闭塞分区运行，与前车相距较远时也可能显示黄灯。请到所列位置核对轨道与牌子后重建)</gray>"
+        entry: "<gray>-</gray> <white><from></white> <gray>↔</gray> <white><to></white> <gray>长 <white><length></white> 格，应设 <white><wanted></white> 个、实设 <white><placed></white> 个；原因：<reasons></gray> <location>"
+        more: "<gray>… 另有 <white><more></white> 个区间未显示，完整清单见控制台</gray>"
+        separator: "、"
+        reason:
+          no_interior_track: "两端节点之间没有其他 TCC 节点"
+          not_tcc: "附近为普通轨道"
+          junction: "附近的 TCC 节点为道岔"
+          signed: "附近的 TCC 节点设有牌子"
+          unstable: "附近的 TCC 节点设有动画或状态无法读取"
+          no_room: "附近已无余地（已设闭塞点，或距相邻闭塞点、区间端点过近）"
+          anchor_ambiguous: "附近的锚点方块均无法按位置反查回本段轨道（可能有平行或交叉轨道穿过，或该处查不到轨道、区块未加载）"
+          path_short: "轨道路径读取不全"
+          tracks_differ: "两个方向探索所得的轨迹不一致"
+          footprint_incomplete: "轨迹未完整取得"
+          anchor_conflict: "闭塞点与其他区间或节点重叠"
       duplicate-node-id:
         header: "<prefix> <red>发现 <white><count></white> 个重复 nodeId</red> <gray>(world=<white><world></white>)</gray>"
         entry: "<gray>-</gray> <white><node></white> <gray>→</gray> <locations>"
@@ -1536,7 +1557,6 @@ command:
         done: "<prefix> <dark_aqua>已撤下公告 <white><id></white></dark_aqua> <gray>· <title></gray>"
   depot:
     spawn:
-      coordinated-only: "<prefix> <red>手动出车已停用：出车由调度统一管理</red> <gray>请通过发车计划或发车队列出车</gray>"
       early-issued: "<prefix> <dark_aqua>已提前出车</dark_aqua> <white><trip></white> <gray>：计划 <white><time></white> 自股道 <white><node></white> 发车，列车出库后在车库等候至计划时刻</gray>"
       early-none: "<prefix> <yellow>未来 <white><minutes></white> 分钟内没有线路 <white><route></white> 自车库 <white><node></white> 开出的车次</yellow>"
       early-already-out: "<prefix> <yellow>下一班 <white><trip></white>（计划 <white><time></white> 发车）已安排出车；提前出车仅限下一班</yellow>"

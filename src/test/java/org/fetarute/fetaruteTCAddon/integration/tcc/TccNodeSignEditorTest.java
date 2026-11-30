@@ -16,6 +16,7 @@ import com.bergerkiller.bukkit.coasters.editor.PlayerEditHistory;
 import com.bergerkiller.bukkit.coasters.editor.PlayerEditState;
 import com.bergerkiller.bukkit.coasters.editor.history.ChangeCancelledException;
 import com.bergerkiller.bukkit.coasters.editor.history.HistoryChange;
+import com.bergerkiller.bukkit.coasters.tracks.TrackConnection;
 import com.bergerkiller.bukkit.coasters.tracks.TrackNode;
 import com.bergerkiller.bukkit.coasters.tracks.TrackNodeSign;
 import java.util.ArrayList;
@@ -217,5 +218,112 @@ class TccNodeSignEditorTest {
     assertEquals(1, result.changed());
     assertSigns(ours, PROPERTY);
     verify(other, never()).setSigns(any());
+  }
+
+  private static final String[] SWITCHER = NodeSignLines.switcher();
+  private static final String[] CONDITIONAL_SWITCHER = {"[train]", "switcher", "tag1", ""};
+
+  /** 分岔节点：连着三条轨道。 */
+  private TrackNode junction(String[]... signs) {
+    TrackNode node = node(signs);
+    List<TrackConnection> connections =
+        List.of(
+            mock(TrackConnection.class), mock(TrackConnection.class), mock(TrackConnection.class));
+    when(node.getConnections()).thenReturn(connections);
+    return node;
+  }
+
+  private TccNodeSignEditor.SwitcherResult setSwitchers() {
+    return TccNodeSignEditor.setSwitchers(state, player, accept);
+  }
+
+  /** 选一片：只给分岔节点写寻路道岔牌子，别的牌子留着，普通节点跳过并计数。 */
+  @Test
+  void switchersGoOnlyOnJunctions() {
+    TrackNode first = junction(WAYPOINT);
+    TrackNode second = junction();
+    TrackNode plain = node();
+
+    TccNodeSignEditor.SwitcherResult result = setSwitchers();
+
+    assertEquals(TccNodeSignEditor.Outcome.DONE, result.result().outcome());
+    assertEquals(2, result.result().changed());
+    assertEquals(3, result.result().selected());
+    assertEquals(1, result.plain());
+    assertEquals(0, result.conditional());
+    assertArrayEquals(new String[] {"[+train]", "switcher", "", ""}, SWITCHER);
+    assertSigns(first, WAYPOINT, SWITCHER);
+    assertSigns(second, SWITCHER);
+    verify(plain, never()).setSigns(any());
+    assertEquals(2, built.size());
+  }
+
+  @Test
+  void switchersNeedAJunction() {
+    TrackNode plain = node();
+
+    TccNodeSignEditor.SwitcherResult result = setSwitchers();
+
+    assertEquals(TccNodeSignEditor.Outcome.NO_JUNCTION, result.result().outcome());
+    assertEquals(1, result.plain());
+    verify(plain, never()).setSigns(any());
+    assertEquals(
+        TccNodeSignEditor.Outcome.NO_SELECTION,
+        TccNodeSignEditor.setSwitchers(mock(PlayerEditState.class), player, accept)
+            .result()
+            .outcome());
+  }
+
+  /** 已是常开寻路道岔的不动；不带加号的换成常开牌头，位置不变。 */
+  @Test
+  void existingPathFindingSwitchersAreKeptOrUpgraded() {
+    String[] plainHeader = {"[train]", "switcher", "", ""};
+    TrackNode upgraded = junction(plainHeader, PROPERTY);
+    TrackNode current = junction(SWITCHER.clone());
+
+    TccNodeSignEditor.SwitcherResult result = setSwitchers();
+
+    assertEquals(TccNodeSignEditor.Outcome.DONE, result.result().outcome());
+    assertEquals(1, result.result().changed());
+    assertSigns(upgraded, SWITCHER, PROPERTY);
+    verify(current, never()).setSigns(any());
+  }
+
+  /** 写了条件的道岔牌子是手工配的扳道逻辑：这个节点不动，也不另加寻路道岔。 */
+  @Test
+  void conditionalSwitchersAreLeftAlone() {
+    TrackNode conditional = junction(CONDITIONAL_SWITCHER);
+
+    TccNodeSignEditor.SwitcherResult result = setSwitchers();
+
+    assertEquals(TccNodeSignEditor.Outcome.UNCHANGED, result.result().outcome());
+    assertEquals(1, result.conditional());
+    assertEquals(0, result.plain());
+    verify(conditional, never()).setSigns(any());
+    assertTrue(built.isEmpty());
+  }
+
+  /** 动画分岔节点和写别的牌子一样拒绝。 */
+  @Test
+  void animatedJunctionsAreRefused() {
+    TrackNode node = junction();
+    when(node.hasAnimationStates()).thenReturn(true);
+
+    assertEquals(TccNodeSignEditor.Outcome.ANIMATED, setSwitchers().result().outcome());
+    verify(node, never()).setSigns(any());
+  }
+
+  /** 道岔牌子是 TrainCarts 的牌子：清除时留着，只有道岔牌子的节点不算有可摘的。 */
+  @Test
+  void clearKeepsSwitchers() {
+    TrackNode both = junction(STATION, SWITCHER.clone());
+    TrackNode onlySwitcher = junction(SWITCHER.clone());
+
+    TccNodeSignEditor.Result result = TccNodeSignEditor.clear(state, player);
+
+    assertEquals(TccNodeSignEditor.Outcome.DONE, result.outcome());
+    assertEquals(1, result.changed());
+    assertSigns(both, SWITCHER);
+    verify(onlySwitcher, never()).setSigns(any());
   }
 }
