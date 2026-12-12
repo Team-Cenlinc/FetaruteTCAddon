@@ -3,8 +3,10 @@ package org.fetarute.fetaruteTCAddon.integration.tcc;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.when;
 
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -167,7 +169,118 @@ class TccTrackCommandGuardTest {
     assertFalse(invalidated.get());
   }
 
+  /** execute/return 转交的 TCC 命令同样先查占用：命名空间写法、多层嵌套、叫 run 的玩家名都绕不过去。 */
+  @Test
+  void redirectedHistoryReplayIsCheckedLikeADirectCommand() {
+    AtomicInteger invalidated = new AtomicInteger();
+    TccTrackCommandGuard guard =
+        new TccTrackCommandGuard(
+            root -> Set.of("tcc", "tccoasters", "tccoasters:tcc").contains(root),
+            sender -> true,
+            () -> true,
+            () -> {
+              invalidated.incrementAndGet();
+              return true;
+            },
+            sender -> {},
+            sender -> {});
+    for (String command :
+        Set.of(
+            "/execute as @s run tcc undo",
+            "/minecraft:execute at @p run tcc reload",
+            "/EXECUTE as @a at @s run execute positioned ~ ~ ~ run tccoasters:tcc smoothness 0.5",
+            "/execute as run run tcc redo",
+            "/return run tccoasters load")) {
+      PlayerCommandPreprocessEvent event = playerCommand(command);
+      guard.onPlayerCommand(event);
+      assertTrue(event.isCancelled(), command);
+    }
+    try (var bukkit = mockStatic(Bukkit.class)) {
+      bukkit.when(Bukkit::isPrimaryThread).thenReturn(true);
+      CommandSender consoleSender = mock(CommandSender.class);
+      when(consoleSender.hasPermission(anyString())).thenReturn(true);
+      ServerCommandEvent console = new ServerCommandEvent(consoleSender, "execute run tcc load");
+      guard.onServerCommand(console);
+      assertTrue(console.isCancelled());
+    }
+    assertEquals(0, invalidated.get(), "被拒绝的命令不应使调度图失效");
+  }
+
+  /** 转交的是只读命令、别的命令，或 run 出现在非转交命令的参数里：不拦也不使图失效；用不了 execute 的发送者照旧放行。 */
+  @Test
+  void redirectedReadOnlyAndNonRedirectingCommandsDoNotInvalidate() {
+    AtomicBoolean invalidated = new AtomicBoolean();
+    TccTrackCommandGuard guard =
+        new TccTrackCommandGuard(
+            root -> root.equals("tcc"),
+            sender -> true,
+            () -> false,
+            () -> {
+              invalidated.set(true);
+              return true;
+            },
+            sender -> {},
+            sender -> {});
+    for (String command :
+        Set.of(
+            "/execute run tcc smoothness",
+            "/execute as @s run say tcc undo",
+            "/execute run other undo",
+            "/msg bob run tcc undo",
+            "/execute run")) {
+      PlayerCommandPreprocessEvent event = playerCommand(command);
+      guard.onPlayerCommand(event);
+      assertFalse(event.isCancelled(), command);
+    }
+    TccTrackCommandGuard unauthorized =
+        new TccTrackCommandGuard(
+            root -> root.equals("tcc"),
+            sender -> false,
+            () -> true,
+            () -> {
+              invalidated.set(true);
+              return true;
+            },
+            sender -> {},
+            sender -> {});
+    PlayerCommandPreprocessEvent event =
+        new PlayerCommandPreprocessEvent(mock(Player.class), "/execute run tcc undo", Set.of());
+    unauthorized.onPlayerCommand(event);
+
+    assertFalse(event.isCancelled());
+    assertFalse(invalidated.get());
+  }
+
+  /** execute as 别人时 TCC 按被指定的人判权限：能用 execute 的发送者转交的改轨命令照判，不看他自己的 TCC 权限。 */
+  @Test
+  void redirectingSenderWithoutTccPermissionIsStillChecked() {
+    AtomicBoolean invalidated = new AtomicBoolean();
+    TccTrackCommandGuard guard =
+        new TccTrackCommandGuard(
+            root -> root.equals("tcc"),
+            sender -> false,
+            () -> true,
+            () -> {
+              invalidated.set(true);
+              return true;
+            },
+            sender -> {},
+            sender -> {});
+
+    PlayerCommandPreprocessEvent redirected = playerCommand("/execute as Steve run tcc undo");
+    guard.onPlayerCommand(redirected);
+    PlayerCommandPreprocessEvent direct = playerCommand("/tcc undo");
+    guard.onPlayerCommand(direct);
+
+    assertTrue(redirected.isCancelled(), "转交的改轨命令照判占用");
+    assertFalse(direct.isCancelled(), "直接写的命令仍按发送者的 TCC 权限");
+    assertFalse(invalidated.get());
+  }
+
+  /** 发送者能用 execute 等原版转交命令。 */
   private static PlayerCommandPreprocessEvent playerCommand(String command) {
-    return new PlayerCommandPreprocessEvent(mock(Player.class), command, Set.of());
+    Player player = mock(Player.class);
+    when(player.hasPermission(anyString())).thenReturn(true);
+    return new PlayerCommandPreprocessEvent(player, command, Set.of());
   }
 }

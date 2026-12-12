@@ -57,7 +57,7 @@ final class PushTargetFinder {
    * @param member 对方端车
    * @param end 对方端车朝着我们的那一端
    * @param gap 两车之间的空隙（沿轨道，格；不小于 0）
-   * @param pathCells 从本车端车中心沿轨道走到对方端车中心经过的轨道方块（推车会走过的地方）
+   * @param pathCells 从本车端车中心沿轨道走到对方端车中心经过的方块（推车会走过的地方）：轨道方块，TCC 上另加走行点实际经过的方块
    */
   record Target(
       MinecartMember<?> member,
@@ -132,7 +132,7 @@ final class PushTargetFinder {
     double walked = 0.0;
     Set<RailFootprintCell> cells = new TreeSet<>();
     try {
-      addCell(cells, point);
+      addCell(cells, point, null);
       long checkedArea = Long.MIN_VALUE;
       while (walked < reach) {
         Vector at = point.state.positionLocation().toVector();
@@ -149,7 +149,7 @@ final class PushTargetFinder {
         }
         boolean full = point.move(STEP_BLOCKS);
         walked += full ? STEP_BLOCKS : point.moved;
-        addCell(cells, point);
+        addCell(cells, point, at);
         Vector position = point.state.positionLocation().toVector();
         Optional<Candidate> hit = firstHit(position, candidates);
         if (hit.isPresent()) {
@@ -202,11 +202,24 @@ final class PushTargetFinder {
         | (maxZ & 0xFFFFL);
   }
 
-  /** 记下走到的这一步所在的轨道方块。 */
-  private static void addCell(Set<RailFootprintCell> cells, TrackWalkingPoint point) {
+  /**
+   * 记下走到的这一步所在的轨道方块。
+   *
+   * <p>TCC 的轨道方块整段挂在节点上（从前一条连接的中点延伸到后一条连接的中点），只记它就只看得到节点近旁，连接中段的平交查不到；TCC
+   * 上另记从上一步走到这一步经过的方块。轨道方块照记，原来查得到的联锁区照样查得到。
+   *
+   * @param previous 上一步走到的位置；第一步为空
+   */
+  private static void addCell(
+      Set<RailFootprintCell> cells, TrackWalkingPoint point, Vector previous) {
     Block rail = point.state.railBlock();
-    if (rail != null) {
-      cells.add(new RailFootprintCell(rail.getX(), rail.getY(), rail.getZ()));
+    if (rail == null) {
+      return;
+    }
+    cells.add(new RailFootprintCell(rail.getX(), rail.getY(), rail.getZ()));
+    if (CarCells.onTcc(point.state)) {
+      Vector at = point.state.positionLocation().toVector();
+      CarCells.addSegment(cells, previous == null ? at : previous, at);
     }
   }
 

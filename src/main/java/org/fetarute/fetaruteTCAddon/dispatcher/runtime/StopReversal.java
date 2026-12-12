@@ -16,6 +16,7 @@ import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.EdgeDeparture;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPath;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -34,7 +35,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
  * <ul>
  *   <li>站、前后路径点不在同一张调度图上（图没建好、跨了世界），或走不通；
  *   <li>站节点接了三条以上区间，哪两条是一进一出说不准；
- *   <li>站两头接的节点在同一侧（点积大于 {@link #SAME_SIDE_DOT}），看不出直通还是折返；
+ *   <li>站两头的区间从同一侧离开（点积大于 {@link #SAME_SIDE_DOT}），看不出直通还是折返：图上有区间足迹时看区间在站旁的走向，弯道站台也认得出；
+ *       没有足迹时只能看站与两头节点的连线；
  *   <li>交路首尾，没有前后两段。
  * </ul>
  *
@@ -240,14 +242,25 @@ final class StopReversal implements StopSkips.Reversal {
     return out;
   }
 
-  /** 从站看两个节点方向的点积（X/Z 平面）；位置算不出时为空。 */
+  /**
+   * 从站看两条区间方向的点积（X/Z 平面）：两条都有站旁的足迹时按区间在站处离开的方向（{@link EdgeDeparture}，弯道站台上也贴着轨道）；
+   * 有一条没有就两条都按站到节点的连线，不拿两种量相比。位置算不出时为空。
+   */
   private static OptionalDouble dot(RailGraph graph, NodeId station, NodeId a, NodeId b) {
+    Optional<Vector> localA = EdgeDeparture.direction(graph, station, a);
+    Optional<Vector> localB = EdgeDeparture.direction(graph, station, b);
+    if (localA.isPresent() && localB.isPresent()) {
+      return OptionalDouble.of(dotXz(localA.get(), localB.get()));
+    }
     Optional<Vector> toA = PlatformApproach.direction(graph, station, a);
     Optional<Vector> toB = PlatformApproach.direction(graph, station, b);
     if (toA.isEmpty() || toB.isEmpty()) {
       return OptionalDouble.empty();
     }
-    return OptionalDouble.of(
-        toA.get().getX() * toB.get().getX() + toA.get().getZ() * toB.get().getZ());
+    return OptionalDouble.of(dotXz(toA.get(), toB.get()));
+  }
+
+  private static double dotXz(Vector a, Vector b) {
+    return a.getX() * b.getX() + a.getZ() * b.getZ();
   }
 }

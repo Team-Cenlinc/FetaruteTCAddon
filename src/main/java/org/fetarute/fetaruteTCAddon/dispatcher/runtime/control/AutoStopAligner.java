@@ -6,6 +6,7 @@ import com.bergerkiller.bukkit.tc.actions.WaitAction;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
 import com.bergerkiller.bukkit.tc.controller.components.ActionTracker;
+import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.events.SignActionEvent;
 import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
 import java.util.Optional;
@@ -38,6 +39,9 @@ public final class AutoStopAligner {
 
   /** 按牌子居中时，从第一节车厢中心沿轨道往前找牌子所在轨道的最远距离（格）：压上牌子时它就在车头附近，找不到说明车头已经过了它。 */
   private static final double CENTER_SEARCH_BLOCKS = 32.0;
+
+  /** 从第一节车厢中心沿轨道往前找停车位置标所在轨道的最远距离（格）。 */
+  private static final double MARK_SEARCH_BLOCKS = 2.0 * StopMarks.SEARCH_BLOCKS;
 
   /** 驾驶员停车时连续停稳多少 tick 算停妥。 */
   private static final int DRIVER_STOP_STABLE_TICKS = 1;
@@ -179,17 +183,31 @@ public final class AutoStopAligner {
    * StopAlignment#frontOffsetBlocks}），沿自动运行的制动曲线开过去停下（见 {@link #launchHeadBy}）。
    *
    * @param extraBlocks 多走的距离（停车误差；负为少走）
-   * @return 预计还要多少 tick；前方沿轨道找不到这段轨道时为 -1（不倒车）
+   * @return 预计还要多少 tick；前方沿轨道找不到这段轨道、或 TCC 上车头已过标志节点时为 -1（不倒车）
    */
   public int launchHeadTo(MinecartGroup group, Block markRail, double extraBlocks) {
     MinecartMember<?> head = group.head();
     TrackWalkingPoint walk = new TrackWalkingPoint(head.getRailTracker().getState().clone());
-    if (!walk.moveFindRail(markRail, 2.0 * StopMarks.SEARCH_BLOCKS)) {
+    // TCC 的一段轨道很长，车头可能已在标志那段轨道上、越过了节点：moveFindRail 这时会顺着路径往前走、还算找到，要看走到的是不是节点（同 centerOnSign）
+    boolean found =
+        isTccRail(markRail)
+            ? StopAlignment.walkToNodeOnRail(walk, markRail, MARK_SEARCH_BLOCKS)
+            : walk.moveFindRail(markRail, MARK_SEARCH_BLOCKS);
+    if (!found) {
       return -1;
     }
     // 走的是第一节车厢中心到标志的距离；停的是车头最前端，少走半个车体长度。
     return launchHeadBy(
         group, walk.movedTotal - StopAlignment.frontOffsetBlocks(group) + extraBlocks);
+  }
+
+  /** 标志所在的轨道是不是 TCC 轨道；读不出时当普通轨道，照旧用 {@code moveFindRail}。 */
+  private static boolean isTccRail(Block rail) {
+    try {
+      return rail != null && TrainCartsAutoBlockTrackProbe.isTcc(RailPiece.create(rail));
+    } catch (RuntimeException | LinkageError ex) {
+      return false;
+    }
   }
 
   /**

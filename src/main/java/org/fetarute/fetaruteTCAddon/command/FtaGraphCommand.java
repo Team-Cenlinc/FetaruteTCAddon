@@ -31,7 +31,6 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.BlockState;
 import org.bukkit.block.Sign;
-import org.bukkit.block.sign.Side;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -110,6 +109,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteStopResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignDefinitionParser;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignLines;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.RealSignWriter;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignTextParser;
@@ -5726,6 +5726,8 @@ public final class FtaGraphCommand {
    *   <li>{@code depot}：只接受车库本体（4 段 D）
    * </ul>
    *
+   * <p>写入经 {@link RealSignWriter} 走和手写牌子同一套建牌流程；建牌被拒（例如节点 ID 已被别处占用）时牌子不动。
+   *
    * @param actionName SignAction 名称（写入牌子第 2 行）
    * @param nodeType 注册用的节点类型（用于复用解析器）
    */
@@ -5781,18 +5783,45 @@ public final class FtaGraphCommand {
       player.sendMessage(locale.component("command.graph.sign.no-target"));
       return;
     }
-    org.bukkit.block.BlockState state = target.getState();
-    if (!(state instanceof Sign sign)) {
+    SignNodeRegistry registry = plugin.getSignNodeRegistry();
+    // TrainCarts 建牌时先撤掉这块牌子原有内容的登记、再查重名：重名被拒时牌子没动，原登记却没了。重名先在这里拦下，不发改牌事件。
+    Optional<SignNodeRegistry.SignNodeInfo> duplicate =
+        registry.findByNodeId(defOpt.get().nodeId(), target);
+    if (duplicate.isPresent()) {
+      player.sendMessage(
+          locale.component(
+              "command.graph.sign.duplicate",
+              Map.of("id", normalizedId, "location", duplicate.get().locationText())));
+      return;
+    }
+    // 和玩家手写牌子走同一套建牌流程：查重名、写注册表与存储、开门方向提醒都在节点牌子的建牌逻辑里
+    RealSignWriter.Outcome outcome =
+        RealSignWriter.write(
+            target,
+            player,
+            new String[] {NodeSignLines.HEADER, actionName, defOpt.get().nodeId().value(), ""},
+            plugin.getServer().getPluginManager());
+    if (outcome == RealSignWriter.Outcome.NOT_A_SIGN) {
       player.sendMessage(locale.component("command.graph.sign.not-a-sign"));
       return;
     }
-
-    var side = sign.getSide(Side.FRONT);
-    side.line(0, Component.text(NodeSignLines.HEADER));
-    side.line(1, Component.text(actionName));
-    side.line(2, Component.text(defOpt.get().nodeId().value()));
-    side.line(3, Component.empty());
-    sign.update(true, false);
+    if (outcome == RealSignWriter.Outcome.REJECTED) {
+      player.sendMessage(locale.component("command.graph.sign.rejected"));
+      return;
+    }
+    // 注册表一块方块只记一条：这块牌子已登记了别的节点（背面或旧记录）时，建牌不会换掉它，新节点没进注册表
+    Optional<SignNodeDefinition> registered = registry.get(target);
+    if (registered.isEmpty() || !registered.get().nodeId().equals(defOpt.get().nodeId())) {
+      player.sendMessage(
+          locale.component(
+              "command.graph.sign.not-registered",
+              Map.of(
+                  "id",
+                  normalizedId,
+                  "registered",
+                  registered.map(definition -> definition.nodeId().value()).orElse("-"))));
+      return;
+    }
 
     player.sendMessage(locale.component(successLocaleKey, Map.of("id", normalizedId)));
   }

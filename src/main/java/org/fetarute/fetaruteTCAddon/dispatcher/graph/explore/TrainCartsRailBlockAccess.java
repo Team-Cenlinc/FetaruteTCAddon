@@ -21,6 +21,8 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.Sign;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailPathFootprintRasterizer;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SwitcherSignDefinitionParser;
 
@@ -112,6 +114,58 @@ public final class TrainCartsRailBlockAccess implements RailBlockAccess {
     return rail == null
         ? Optional.empty()
         : Optional.of(new RailBlockPos(rail.getX(), rail.getY(), rail.getZ()));
+  }
+
+  /**
+   * 能放自动闭塞点的 TCC 轨道段：路径途经的、轨道方块所在区块以外的区块，每个区块取一个路径经过的方块。
+   *
+   * <p>长连接中段的锚点要按位置反查所属轨道段，反查要求区块已加载（见 {@link #uniqueRailAtPosition}）。 放不了闭塞点的段不用反查，返回空，规则与 {@link
+   * TrainCartsAutoBlockTrackProbe#blocker} 相同（普通轨道、道岔、带牌子、几何随动画变化）。 读不出路径（TrainCarts
+   * 版本不同或轨道正在变化）也返回空。不加载区块。
+   */
+  @Override
+  public Set<RailBlockPos> pathBlocksInOtherChunks(RailBlockPos pos) {
+    Objects.requireNonNull(pos, "pos");
+    int ownChunkX = pos.x() >> 4;
+    int ownChunkZ = pos.z() >> 4;
+    if (!world.isChunkLoaded(ownChunkX, ownChunkZ)) {
+      return Set.of();
+    }
+    try {
+      RailPiece piece = RailPiece.create(world.getBlockAt(pos.x(), pos.y(), pos.z()));
+      if (piece == null || piece.isNone() || piece.block() == null) {
+        return Set.of();
+      }
+      Block railBlock = piece.block();
+      if (railBlock.getX() != pos.x()
+          || railBlock.getY() != pos.y()
+          || railBlock.getZ() != pos.z()) {
+        return Set.of();
+      }
+      if (!new TrainCartsAutoBlockTrackProbe(this).eligible(piece)) {
+        return Set.of();
+      }
+      RailState state = RailState.getSpawnState(piece);
+      RailLogic logic = state != null ? state.loadRailLogic() : null;
+      RailPath path = logic != null ? logic.getPath() : null;
+      if (path == null || path.isEmpty()) {
+        return Set.of();
+      }
+      Map<Long, RailBlockPos> byChunk = new HashMap<>();
+      for (RailFootprintCell cell : RailPathFootprintRasterizer.rasterize(path, pos)) {
+        int chunkX = cell.x() >> 4;
+        int chunkZ = cell.z() >> 4;
+        if (chunkX == ownChunkX && chunkZ == ownChunkZ) {
+          continue;
+        }
+        byChunk.putIfAbsent(
+            (((long) chunkX) << 32) ^ (chunkZ & 0xffffffffL),
+            new RailBlockPos(cell.x(), cell.y(), cell.z()));
+      }
+      return Set.copyOf(byChunk.values());
+    } catch (RuntimeException | LinkageError ex) {
+      return Set.of();
+    }
   }
 
   @Override

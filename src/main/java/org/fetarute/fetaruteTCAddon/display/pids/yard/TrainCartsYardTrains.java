@@ -13,8 +13,10 @@ import java.util.UUID;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainNameFormatter;
@@ -24,7 +26,10 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableServi
 import org.fetarute.fetaruteTCAddon.drive.session.ManagedTrains;
 
 /**
- * 从 TrainCarts 读出一个世界里已加载的调度列车：各节车厢所在的轨道方块、车次号、线路色与晚点。
+ * 从 TrainCarts 读出一个世界里已加载的调度列车：各节车厢的位置、车次号、线路色与晚点。
+ *
+ * <p>车厢位置普通轨道按所在的轨道方块；TCC 的轨道方块整段挂在节点上（从前一条连接的中点延伸到后一条连接的中点），不代表车厢在哪，改按车厢实际位置所在的方块，
+ * 轨道方块另记一份，实际位置在调度图上找不到时退回用它。
  *
  * <p>只读，在主线程调用。没加载的列车不在 TrainCarts 的列车表里，站场图上也就不画。
  */
@@ -61,7 +66,8 @@ public final class TrainCartsYardTrains implements Function<UUID, List<YardTrain
         continue;
       }
       String name = properties.getTrainName();
-      out.add(new YardTrain(name, cars(group), () -> details(name, properties)));
+      Cars cars = cars(group);
+      out.add(new YardTrain(name, cars.at(), cars.rails(), () -> details(name, properties)));
     }
     return out;
   }
@@ -92,8 +98,17 @@ public final class TrainCartsYardTrains implements Function<UUID, List<YardTrain
     return lineColors.apply(operator.get(), line.get());
   }
 
-  private static List<RailFootprintCell> cars(MinecartGroup group) {
-    List<RailFootprintCell> cars = new ArrayList<>(group.size());
+  /**
+   * 各节车厢定位用的方块与所在的轨道方块，一一对应。
+   *
+   * @param at 定位用的方块
+   * @param rails 所在的轨道方块
+   */
+  private record Cars(List<RailFootprintCell> at, List<RailFootprintCell> rails) {}
+
+  private static Cars cars(MinecartGroup group) {
+    List<RailFootprintCell> at = new ArrayList<>(group.size());
+    List<RailFootprintCell> rails = new ArrayList<>(group.size());
     for (MinecartMember<?> member : group) {
       if (member == null || member.isUnloaded() || member.getRailTracker() == null) {
         continue;
@@ -101,9 +116,31 @@ public final class TrainCartsYardTrains implements Function<UUID, List<YardTrain
       RailState state = member.getRailTracker().getState();
       Block rail = state == null ? null : state.railBlock();
       if (rail != null) {
-        cars.add(new RailFootprintCell(rail.getX(), rail.getY(), rail.getZ()));
+        RailFootprintCell railCell = new RailFootprintCell(rail.getX(), rail.getY(), rail.getZ());
+        rails.add(railCell);
+        at.add(positionOnTcc(state).orElse(railCell));
       }
     }
-    return cars;
+    return new Cars(at, rails);
+  }
+
+  /** TCC 上车厢实际位置所在的方块；普通轨道或读不出时为空（按轨道方块定位）。 */
+  static Optional<RailFootprintCell> positionOnTcc(RailState state) {
+    try {
+      if (!TrainCartsAutoBlockTrackProbe.isTcc(state.railPiece())) {
+        return Optional.empty();
+      }
+      Location position = state.positionLocation();
+      if (position == null
+          || !Double.isFinite(position.getX())
+          || !Double.isFinite(position.getY())
+          || !Double.isFinite(position.getZ())) {
+        return Optional.empty();
+      }
+      return Optional.of(
+          new RailFootprintCell(position.getBlockX(), position.getBlockY(), position.getBlockZ()));
+    } catch (RuntimeException | LinkageError ex) {
+      return Optional.empty();
+    }
   }
 }

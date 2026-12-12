@@ -7044,7 +7044,8 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         diagnostics.stopKind(),
         diagnostics.distanceToStopNode(),
         diagnostics.sampledAt(),
-        StopAlignment.halfLengthBlocks(group));
+        // 与站台交来停站后的列车中心同一口径（车身沿轨道长度的一半），交接时剩余距离不跳
+        StopAlignment.bodyLengthBlocks(group) / 2.0);
   }
 
   /** 按交路进度刷新下一个停靠站与表定时刻（与乘客 HUD 同一口径）；展示层未启用或不明时清空。 */

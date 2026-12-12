@@ -21,6 +21,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
@@ -144,6 +145,61 @@ class YardProviderTest {
     YardPicture.TrainMark train = provider.picture(ABC, WORLD, WIDGET).trains().get(0);
 
     assertEquals(2, train.runs().size(), "中间那节不在图上，两边不连成一条车身");
+  }
+
+  /** TCC 的轨道方块整段挂在节点上：按车厢实际位置定位；实际位置在调度图上找不到时退回轨道方块；落在站场外的区间上时不画。 */
+  @Test
+  void tccCarsArePlacedByTheirActualPosition() {
+    RailFootprintCell platform = cell(0, 0, false);
+    trains.add(
+        new YardTrain(
+            "tcc-a",
+            List.of(cell(-10, 0, false), cell(-12, 0, false)),
+            List.of(platform, platform),
+            () -> new YardTrain.Details("1111", Optional.empty(), 0)));
+    trains.add(
+        new YardTrain(
+            "tcc-b",
+            List.of(cell(-10, 20, false)),
+            List.of(platform),
+            () -> new YardTrain.Details("2222", Optional.empty(), 0)));
+    trains.add(
+        new YardTrain(
+            "tcc-c",
+            List.of(cell(-90, 0, false)),
+            List.of(cell(-40, 0, false)),
+            () -> new YardTrain.Details("3333", Optional.empty(), 0)));
+
+    YardPicture picture = provider.picture(ABC, WORLD, WIDGET);
+    YardGeometry geometry = picture.geometry().orElseThrow();
+    List<YardPicture.TrainMark> marks = picture.trains();
+
+    assertEquals(
+        List.of("1111", "2222"),
+        marks.stream().map(YardPicture.TrainMark::label).toList(),
+        "实际位置在站场外的区间上：不画，也不退回画在节点上");
+    List<YardGeometry.Point> body = marks.get(0).runs().get(0);
+    assertEquals(geometry.pointOf(cell(-10, 0, false)).orElseThrow(), body.get(0), "按实际位置画");
+    assertEquals(
+        geometry.pointOf(cell(-12, 0, false)).orElseThrow(),
+        body.get(body.size() - 1),
+        "两节车不缩到节点上的一个点");
+    assertEquals(
+        List.of(geometry.pointOf(platform).orElseThrow()),
+        marks.get(1).runs().get(0),
+        "实际位置在调度图上找不到：退回轨道方块");
+  }
+
+  @Test
+  void railsMustMatchCars() {
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new YardTrain(
+                "x",
+                List.of(cell(-10, 0, false)),
+                List.of(),
+                () -> new YardTrain.Details("x", Optional.empty(), 0)));
   }
 
   /** 后台算几何：第一次显示“正在绘制”；图换了以后算好之前照旧用上一张图；用不着的旧图几何在下一次排算时清掉。 */

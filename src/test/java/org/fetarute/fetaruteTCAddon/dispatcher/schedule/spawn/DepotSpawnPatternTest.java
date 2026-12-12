@@ -103,6 +103,40 @@ class DepotSpawnPatternTest {
     }
   }
 
+  /** 注册位置上是实体牌子、但写的是别的车库：和虚拟牌子一样按节点 ID 核对，不算这个车库的牌子。 */
+  @Test
+  void aRealSignOfAnotherDepotIsNotThisDepot() {
+    Block block = mock(Block.class);
+    Sign sign = sign(side("[train]", "depot", "SURC:D:OFL:2", "metro6"), side("", "", "", ""));
+    when(block.getState()).thenReturn(sign);
+
+    try (MockedStatic<SignActionHeader> headers = trainHeader();
+        MockedStatic<NodeSignRailLookup> lookup = mockStatic(NodeSignRailLookup.class)) {
+      lookup
+          .when(() -> NodeSignRailLookup.findVirtualSign(block, DEPOT))
+          .thenReturn(Optional.empty());
+
+      assertFalse(DepotSpawnPattern.signPresent(block, DEPOT));
+      assertTrue(DepotSpawnPattern.at(block, DEPOT).isEmpty());
+    }
+  }
+
+  /** 两面都看：编组取写着这个车库的那一面，不是一律先读正面。 */
+  @Test
+  void aRealSignNamingTheDepotOnTheBackReadsTheBackPattern() {
+    Block block = mock(Block.class);
+    Sign sign =
+        sign(
+            side("[train]", "depot", "SURC:D:OFL:2", "metro6"),
+            side("[train]", "depot", DEPOT.value(), "dmu3"));
+    when(block.getState()).thenReturn(sign);
+
+    try (MockedStatic<SignActionHeader> headers = trainHeader()) {
+      assertTrue(DepotSpawnPattern.signPresent(block, DEPOT));
+      assertEquals(Optional.of("dmu3"), DepotSpawnPattern.at(block, DEPOT));
+    }
+  }
+
   @Test
   void nonDepotSignHasNoPattern() {
     Sign sign = sign(side("[train]", "station", "", "metro6"), side("", "", "", ""));
@@ -157,7 +191,7 @@ class DepotSpawnPatternTest {
   void loadedChunkReadsTheSign() {
     World world = mock(World.class);
     Block block = mock(Block.class);
-    Sign sign = sign(side("[train]", "depot", "", "metro6"), side("", "", "", ""));
+    Sign sign = sign(side("[train]", "depot", DEPOT.value(), "metro6"), side("", "", "", ""));
     when(world.isChunkLoaded(-2, 3)).thenReturn(true);
     when(world.getBlockAt(X, Y, Z)).thenReturn(block);
     when(block.getState()).thenReturn(sign);

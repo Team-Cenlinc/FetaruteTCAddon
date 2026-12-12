@@ -343,7 +343,7 @@ public final class RouteEditorAppendListener implements Listener {
   /**
    * 从轨道方块反推其对应的节点牌子。
    *
-   * <p>策略：以轨道为中心在小范围内扫描牌子，并校验该牌子的“轨道锚点”是否包含该轨道。
+   * <p>策略：以轨道为中心在小范围内扫描牌子，并校验该牌子的“轨道锚点”是否包含该轨道；都对不上时再认这段轨道上的 TCC 虚拟道岔牌子。
    */
   private Optional<SignNodeDefinition> resolveNodeFromRail(Block clicked) {
     if (clicked == null) {
@@ -392,7 +392,8 @@ public final class RouteEditorAppendListener implements Listener {
         }
       }
     }
-    return Optional.ofNullable(best);
+    // 附近没有实体牌子能对上这段轨道时，再看轨道上有没有 TCC 虚拟道岔牌子（道岔节点不进注册表）
+    return Optional.ofNullable(best).or(() -> GraphNodeClickResolver.virtualSwitcherAt(railBlock));
   }
 
   private String localizedType(SignNodeDefinition definition) {

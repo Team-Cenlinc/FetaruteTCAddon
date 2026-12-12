@@ -191,16 +191,21 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
         }
         nodesById.putIfAbsent(node.nodeId().value(), node);
       }
-      this.connectedDiscovery = cached.discoverySession();
-      this.connectedDiscovery.beginChunkLoading(chunkLoadOptions);
+      ConnectedRailNodeDiscoverySession resumed = cached.discoverySession();
+      resumed.beginChunkLoading(chunkLoadOptions);
+      // 长 TCC 连接中段的自动闭塞锚点按位置反查，要求区块已加载：开了自动闭塞点才沿连接加载途经区块
+      resumed.loadPassThroughChunks(autoBlockSettings.enabled());
+      this.connectedDiscovery = resumed;
     } else {
       if (mode == BuildMode.HERE) {
         if (seedRails.isEmpty()) {
           throw new IllegalStateException("HERE 模式缺少起始轨道锚点");
         }
-        this.connectedDiscovery =
+        ConnectedRailNodeDiscoverySession discovery =
             new ConnectedRailNodeDiscoverySession(
                 world, seedRails, access, debugLogger, chunkLoadOptions, plugin);
+        discovery.loadPassThroughChunks(autoBlockSettings.enabled());
+        this.connectedDiscovery = discovery;
       } else {
         this.loadedChunkDiscovery =
             new LoadedChunkNodeScanSession(

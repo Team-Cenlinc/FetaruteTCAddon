@@ -18,7 +18,7 @@ import org.bukkit.plugin.Plugin;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignLines;
 
 /**
- * 给 TCC 编辑器里选中的节点写牌子：只经 TCC 公开的改牌流程，权限、占用检查、粒子与撤销记录都和手动加牌一样。
+ * 给 TCC 编辑器里选中的节点写牌子：只经 TCC 公开的改牌流程，权限、粒子与撤销记录都和手动加牌一样。只改牌子不算改轨，见 {@link TccTrackEditListener}。
  *
  * <p>本类直接引用 TCC 的类，只能在 TCCoasters 已启用时调用。
  */

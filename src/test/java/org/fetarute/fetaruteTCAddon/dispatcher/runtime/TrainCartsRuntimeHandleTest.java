@@ -268,4 +268,41 @@ class TrainCartsRuntimeHandleTest {
     return new TrainCartsRuntimeHandle.SearchedRoute(
         direction, walked, OptionalDouble.of(routed), reverses);
   }
+
+  @Test
+  @DisplayName("退路并上整条路径：TCC 的方块链只有节点方块，盖不住连接中段的车身")
+  void fallbackAddsTheWholePathToTheTrackedRailBlocks() {
+    LiveRailFootprintObservation observation =
+        TrainCartsRuntimeHandle.withTrackedRailBlocks(
+            Set.of(new RailFootprintCell(10, 64, 0), new RailFootprintCell(20, 64, 0)),
+            List.of(new RailBlockPos(0, 64, 0)));
+
+    assertTrue(observation.available());
+    assertEquals(
+        Set.of(
+            new RailFootprintCell(0, 64, 0),
+            new RailFootprintCell(10, 64, 0),
+            new RailFootprintCell(20, 64, 0)),
+        observation.cells().orElseThrow());
+  }
+
+  @Test
+  @DisplayName("路径没有光栅化结果时退路就是方块链")
+  void fallbackWithoutPathCellsIsTheTrackedRailBlocks() {
+    LiveRailFootprintObservation observation =
+        TrainCartsRuntimeHandle.withTrackedRailBlocks(
+            Set.of(), List.of(new RailBlockPos(0, 64, 0)));
+
+    assertEquals(Set.of(new RailFootprintCell(0, 64, 0)), observation.cells().orElseThrow());
+  }
+
+  @Test
+  @DisplayName("方块链缺失时即使有路径也不给出清空证明")
+  void fallbackStaysFailClosedWithoutTrackedRailBlocks() {
+    LiveRailFootprintObservation observation =
+        TrainCartsRuntimeHandle.withTrackedRailBlocks(
+            Set.of(new RailFootprintCell(10, 64, 0)), List.of());
+
+    assertFalse(observation.available());
+  }
 }

@@ -1,6 +1,8 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction;
 
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
+import com.bergerkiller.bukkit.tc.rails.RailLookup;
+import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -18,12 +20,15 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlock
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.GraphSignParsers;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.SwitcherSignDefinitionParser;
 
 /**
  * 将玩家点击的牌子或轨道方块解析为调度图节点。
  *
  * <p>调试棍、限速设置棍都需要一致的选点体验：直接点节点牌子时优先读 registry，点击轨道时按 TrainCarts
  * 轨道锚点反查附近节点牌子。这里集中这套规则，避免写入类工具与只读诊断工具出现不同的节点识别结果。
+ *
+ * <p>TCC 道岔节点不进注册表，按轨道方块上的虚拟道岔牌子解析，见 {@link #virtualSwitcherAt(Block)}。
  */
 public final class GraphNodeClickResolver {
 
@@ -51,8 +56,8 @@ public final class GraphNodeClickResolver {
   /**
    * 沿玩家视线找注册的节点。
    *
-   * <p>TCC 轨道悬在空中，没有实体方块，点击事件拿不到它：只能沿视线逐格查注册表，TCC
-   * 节点注册的正是轨道方块。视线碰到实体方块就停，不隔墙选点；也不越过点中的方块，轨道、牌子这类方块不算实体，不能穿过去选到后面的节点。
+   * <p>TCC 轨道悬在空中，没有实体方块，点击事件拿不到它：只能沿视线逐格查注册表，TCC 节点注册的正是轨道方块；不进注册表的 TCC
+   * 道岔节点按这格轨道上的虚拟道岔牌子认。视线碰到实体方块就停，不隔墙选点；也不越过点中的方块，轨道、牌子这类方块不算实体，不能穿过去选到后面的节点。
    *
    * @param player 玩家
    * @param clicked 点中的方块；点空气时为 {@code null}
@@ -65,25 +70,75 @@ public final class GraphNodeClickResolver {
     if (eye == null || eye.getWorld() == null || registry == null) {
       return Optional.empty();
     }
-    World world = eye.getWorld();
-    Vector direction = eye.getDirection();
     return march(
         eye.toVector(),
-        direction,
+        eye.getDirection(),
         SIGHT_REACH_BLOCKS,
-        stoppingAt(
-            clicked,
-            new SightProbe() {
-              @Override
-              public Optional<SignNodeDefinition> nodeAt(int x, int y, int z) {
-                return registry.get(world.getBlockAt(x, y, z));
-              }
+        stoppingAt(clicked, probeOf(eye.getWorld(), registry)));
+  }
 
-              @Override
-              public boolean blocksSight(int x, int y, int z) {
-                return world.getBlockAt(x, y, z).isSolid();
-              }
-            }));
+  /**
+   * 视线逐格查的内容：先查注册表，再查这格轨道上的 TCC 虚拟道岔牌子。
+   *
+   * <p>道岔节点不进注册表（注册表只登记节点牌子，供查重名），实体道岔牌子点牌子本身就能解析；TCC 的道岔牌子没有方块可点，只能按轨道方块问 TrainCarts。
+   */
+  static SightProbe probeOf(World world, SignNodeRegistry registry) {
+    return new SightProbe() {
+      @Override
+      public Optional<SignNodeDefinition> nodeAt(int x, int y, int z) {
+        Block block = world.getBlockAt(x, y, z);
+        return registry.get(block).or(() -> virtualSwitcherAt(block));
+      }
+
+      @Override
+      public boolean blocksSight(int x, int y, int z) {
+        return world.getBlockAt(x, y, z).isSolid();
+      }
+    };
+  }
+
+  /**
+   * 轨道方块上 TCC 虚拟道岔牌子对应的道岔节点，节点 ID 与建图同一口径（取牌子所挂的轨道方块）。
+   *
+   * <p>只认虚拟牌子：实体道岔牌子照旧按点中的牌子或轨道附近的牌子解析，选点结果不变。轨道一圈的区块没全加载时不查，免得 TrainCarts 查牌子柱时同步加载区块。
+   *
+   * @param railBlock 轨道方块
+   * @return 不是轨道、没有寻路道岔虚拟牌子或查询出错时为空
+   */
+  public static Optional<SignNodeDefinition> virtualSwitcherAt(Block railBlock) {
+    if (railBlock == null) {
+      return Optional.empty();
+    }
+    try {
+      RailBlockPos pos = new RailBlockPos(railBlock.getX(), railBlock.getY(), railBlock.getZ());
+      if (!TrainCartsRailBlockAccess.chunksAroundLoaded(railBlock.getWorld(), pos)) {
+        return Optional.empty();
+      }
+      RailPiece piece = RailPiece.create(railBlock);
+      if (piece == null || piece.isNone()) {
+        return Optional.empty();
+      }
+      return virtualSwitcherOf(RailLookup.discoverSignsAtRailPiece(piece));
+    } catch (RuntimeException | LinkageError ex) {
+      return Optional.empty();
+    }
+  }
+
+  /** 一段轨道上的牌子里，第一块寻路道岔虚拟牌子对应的道岔节点；实体牌子跳过。 */
+  static Optional<SignNodeDefinition> virtualSwitcherOf(TrackedSign[] signs) {
+    if (signs == null) {
+      return Optional.empty();
+    }
+    for (TrackedSign sign : signs) {
+      if (sign == null || sign.isRealSign()) {
+        continue;
+      }
+      Optional<SignNodeDefinition> switcher = SwitcherSignDefinitionParser.parse(sign);
+      if (switcher.isPresent()) {
+        return switcher;
+      }
+    }
+    return Optional.empty();
   }
 
   /** 视线到点中的方块为止。 */
@@ -226,6 +281,7 @@ public final class GraphNodeClickResolver {
         bestDistance = distance;
       }
     }
-    return Optional.ofNullable(best);
+    // 附近没有实体牌子能对上这段轨道时，再看轨道上有没有 TCC 虚拟道岔牌子
+    return Optional.ofNullable(best).or(() -> virtualSwitcherAt(canonical));
   }
 }

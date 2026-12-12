@@ -192,7 +192,7 @@ class TccNodeSignEditorTest {
     assertSigns(node, WAYPOINT);
   }
 
-  /** TCC 拦下改牌（有车占用、没权限）：牌子退回原样，也不发建牌事件。 */
+  /** TCC 拦下改牌（没权限、或别的插件取消了事件）：牌子退回原样，也不发建牌事件。 */
   @Test
   void cancelledChangeRestoresTheSigns() throws Exception {
     TrackNode node = node(WAYPOINT);

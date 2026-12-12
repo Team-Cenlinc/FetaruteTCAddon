@@ -45,6 +45,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailInterlocking
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.TrainPositionResolver;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 
 /** 管理各世界的 RailGraph 快照，供命令与运行时调度复用。 */
@@ -241,6 +242,7 @@ public final class RailGraphService {
   public long recordTrackSourceChange(UUID worldId) {
     Objects.requireNonNull(worldId, "worldId");
     synchronized (trackSourceLock) {
+      TrainPositionResolver.invalidateTrackDistances(worldId);
       return ++trackSources.computeIfAbsent(worldId, ignored -> new TrackSourceState()).epoch;
     }
   }
@@ -262,6 +264,7 @@ public final class RailGraphService {
       TrackSourceState state =
           trackSources.computeIfAbsent(worldId, ignored -> new TrackSourceState());
       if (state.activeEdits.add(token)) {
+        TrainPositionResolver.invalidateTrackDistances(worldId);
         state.epoch++;
       }
     }
@@ -279,6 +282,7 @@ public final class RailGraphService {
       TrackSourceState state =
           trackSources.computeIfAbsent(worldId, ignored -> new TrackSourceState());
       state.activeEdits.remove(token);
+      TrainPositionResolver.invalidateTrackDistances(worldId);
       state.epoch++;
     }
   }
@@ -512,6 +516,7 @@ public final class RailGraphService {
       edgeOverrideSnapshots.remove(worldId);
     }
     snapshots.put(worldId, new RailGraphSnapshot(graph, builtAt));
+    TrainPositionResolver.invalidateTrackDistances(worldId);
     indexedEdgeCache.remove(worldId);
     long version = snapshotVersion.incrementAndGet();
     componentIndexes.put(worldId, nextComponentIndex);
@@ -945,6 +950,7 @@ public final class RailGraphService {
     }
     snapshots.remove(worldId);
     trackGeometryIssues.remove(worldId);
+    TrainPositionResolver.invalidateTrackDistances(worldId);
     indexedEdgeCache.remove(worldId);
     snapshotVersion.incrementAndGet();
     componentIndexes.remove(worldId);
@@ -997,6 +1003,7 @@ public final class RailGraphService {
     UUID worldId = world.getUID();
     staleStates.remove(worldId);
     componentIndexes.remove(worldId);
+    TrainPositionResolver.invalidateTrackDistances(worldId);
     indexedEdgeCache.remove(worldId);
     synchronized (edgeOverrideLock) {
       // 图都没了，待重建的位置也就无所谓封锁：重建出的新图本就按现场建。
@@ -1778,6 +1785,7 @@ public final class RailGraphService {
   private void evictOnLoad(UUID worldId, RailGraphStaleState state) {
     snapshots.remove(worldId);
     trackGeometryIssues.remove(worldId);
+    TrainPositionResolver.invalidateTrackDistances(worldId);
     indexedEdgeCache.remove(worldId);
     componentIndexes.remove(worldId);
     snapshotVersion.incrementAndGet();

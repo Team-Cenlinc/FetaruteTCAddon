@@ -4,6 +4,9 @@ import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
 import com.bergerkiller.bukkit.tc.properties.CartProperties;
 import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.OptionalDouble;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -119,6 +122,18 @@ public final class StopAlignment {
    * @return 走到了节点；车头已过节点或已离开这段轨道时为 false
    */
   public static boolean walkToNodeOnRail(TrackWalkingPoint walk, Block rail) {
+    return walkToNodeOnRail(walk, rail, SIGN_LOOKAHEAD_BLOCKS);
+  }
+
+  /**
+   * 同上，但车头还没到这段轨道时最远往前找 {@code maxBlocks}：给目标本来就可能在远处的调用方（停车位置标）。
+   *
+   * <p>车头已离开这段轨道时同样会往前找这么远，环线比这短就可能绕回来，与直接用 {@code moveFindRail} 找一样。
+   *
+   * @param maxBlocks 车头还没到这段轨道时往前找多远（格）
+   * @return 走到了节点；车头已过节点或找不到这段轨道时为 false
+   */
+  public static boolean walkToNodeOnRail(TrackWalkingPoint walk, Block rail, double maxBlocks) {
     return walkToNode(
         new NodeWalk() {
           @Override
@@ -138,7 +153,8 @@ public final class StopAlignment {
                 .distance(walk.state.railType().getSpawnLocation(target, walk.state.enterFace()));
           }
         },
-        rail);
+        rail,
+        maxBlocks);
   }
 
   /** 沿轨道走的那几步：单独成接口，判定逻辑才测得了。 */
@@ -160,7 +176,11 @@ public final class StopAlignment {
   }
 
   static boolean walkToNode(NodeWalk walk, Block rail) {
-    walk.findRail(rail, SIGN_LOOKAHEAD_BLOCKS);
+    return walkToNode(walk, rail, SIGN_LOOKAHEAD_BLOCKS);
+  }
+
+  static boolean walkToNode(NodeWalk walk, Block rail, double maxBlocks) {
+    walk.findRail(rail, maxBlocks);
     return rail.equals(walk.railBlock()) && walk.distanceToNode(rail) <= REACHED_NODE_BLOCKS;
   }
 
@@ -229,7 +249,11 @@ public final class StopAlignment {
   }
 
   /**
-   * 列车（按 {@code reference} 取中心或车头）相对停车点的偏移。列车总是朝车头方向走：前进方向取车尾指向车头，单节车取它的行进方向。
+   * 列车（按 {@code reference} 取中心或车头）相对停车点的偏移。列车总是朝车头方向走。
+   *
+   * <p>沿车身量（见 {@link #positionAlongBody}）：停车点落在车身范围内时按相邻车厢中心连成的折线量，弯道站台上也是沿轨道的距离；
+   * 列车中心取车身沿轨道长度的一半处，车头最前端在第一节车厢中心前方半个车体。停车点离车身与两端延长线都太远（停车点在前方远处的弯道上）时，照旧按直线：
+   * 列车中心取车头与车尾的中点，前进方向取车尾指向车头，单节车取它的行进方向。
    *
    * @return 不在同一世界或量不出方向时为 {@code NaN}
    */
@@ -241,8 +265,180 @@ public final class StopAlignment {
     if (!group.getWorld().getUID().equals(worldId)) {
       return Double.NaN;
     }
+    double alongBody = alongBodyOffset(group, stopPoint, reference);
+    if (!Double.isNaN(alongBody)) {
+      return alongBody;
+    }
     Vector point = reference == Reference.HEAD ? front(group) : center(group);
     return signedOffset(point, stopPoint, travel(group));
+  }
+
+  /** 停车点离车身折线（或两端的延长线）超过这么多格就不按车身量：多半是前方远处弯道上的点，延长线已经偏离轨道。 */
+  static final double BODY_LATERAL_MAX_BLOCKS = 3.0;
+
+  /** 沿车身量的偏移（见 {@link #groupOffset}）；量不出时为 {@code NaN}。 */
+  @SuppressFBWarnings(
+      value = "BC_UNCONFIRMED_CAST_OF_RETURN_VALUE",
+      justification = "TrainCarts 的 MinecartMember#getEntity 泛型契约保证返回该成员对应的 CommonMinecart")
+  private static double alongBodyOffset(
+      MinecartGroup group, Vector stopPoint, Reference reference) {
+    if (stopPoint == null) {
+      return Double.NaN;
+    }
+    try {
+      List<Vector> carts = new ArrayList<>(group.size());
+      for (MinecartMember<?> member : group) {
+        carts.add(member.getEntity().getLocation().toVector());
+      }
+      if (carts.isEmpty()) {
+        return Double.NaN;
+      }
+      int last = carts.size() - 1;
+      Vector headForward;
+      Vector tailBackward = null;
+      if (last == 0) {
+        headForward = travel(group);
+      } else {
+        headForward =
+            orientedLike(railMotion(group.head()), carts.get(0).clone().subtract(carts.get(1)));
+        tailBackward =
+            orientedLike(
+                railMotion(group.tail()), carts.get(last).clone().subtract(carts.get(last - 1)));
+      }
+      double position = positionAlongBody(carts, headForward, tailBackward, stopPoint);
+      if (Double.isNaN(position)) {
+        return Double.NaN;
+      }
+      double referenceAt =
+          reference == Reference.HEAD ? -frontOffsetBlocks(group) : bodyLength(carts) / 2.0;
+      return position - referenceAt;
+    } catch (RuntimeException ex) {
+      return Double.NaN;
+    }
+  }
+
+  /**
+   * 一点沿车身在车头之后多远（格）：第一节车厢中心为 0，往车尾为正，车头前方为负。纯计算。
+   *
+   * <p>车身内按相邻车厢中心连成的折线量（水平面上找最近的一段，长度按车厢中心之间的实际距离折算，与 {@link #bodyLengthBlocks} 同一口径）； 车头前方沿 {@code
+   * headForward}、车尾后方沿 {@code tailBackward} 延长。取离这一点最近的那一处；最近也超过 {@link #BODY_LATERAL_MAX_BLOCKS}
+   * 格时量不出。单节车只沿 {@code headForward} 投影。
+   *
+   * @param carts 各节车厢中心，从车头排起
+   * @param headForward 车头处朝前的走向；量不出时为 {@code null}
+   * @param tailBackward 车尾处朝后的走向；量不出或单节车时为 {@code null}
+   * @return 量不出时为 {@code NaN}
+   */
+  static double positionAlongBody(
+      List<Vector> carts, Vector headForward, Vector tailBackward, Vector point) {
+    if (carts == null || carts.isEmpty() || point == null) {
+      return Double.NaN;
+    }
+    Vector head = carts.get(0);
+    double[] forward = unitXz(headForward);
+    if (carts.size() == 1) {
+      if (forward.length == 0) {
+        return Double.NaN;
+      }
+      return -((point.getX() - head.getX()) * forward[0]
+          + (point.getZ() - head.getZ()) * forward[1]);
+    }
+    double[] backward = unitXz(tailBackward);
+    if (forward.length == 0 || backward.length == 0) {
+      // 两端走向量不出：车头前方、车尾后方的点会被夹到端点上，量出来的距离不对
+      return Double.NaN;
+    }
+    double bestLateral = Double.POSITIVE_INFINITY;
+    double bestPosition = Double.NaN;
+    double headDx = point.getX() - head.getX();
+    double headDz = point.getZ() - head.getZ();
+    double ahead = headDx * forward[0] + headDz * forward[1];
+    if (ahead >= 0.0) {
+      bestLateral = Math.abs(headDx * forward[1] - headDz * forward[0]);
+      bestPosition = -ahead;
+    }
+    double walked = 0.0;
+    for (int i = 0; i + 1 < carts.size(); i++) {
+      Vector a = carts.get(i);
+      Vector b = carts.get(i + 1);
+      double sx = b.getX() - a.getX();
+      double sz = b.getZ() - a.getZ();
+      double spanSquared = sx * sx + sz * sz;
+      double length = a.distance(b);
+      double t =
+          spanSquared < 1.0e-12
+              ? 0.0
+              : ((point.getX() - a.getX()) * sx + (point.getZ() - a.getZ()) * sz) / spanSquared;
+      t = Math.max(0.0, Math.min(1.0, t));
+      double lateral =
+          Math.hypot(point.getX() - (a.getX() + t * sx), point.getZ() - (a.getZ() + t * sz));
+      if (lateral < bestLateral) {
+        bestLateral = lateral;
+        bestPosition = walked + t * length;
+      }
+      walked += length;
+    }
+    Vector tail = carts.get(carts.size() - 1);
+    double tailDx = point.getX() - tail.getX();
+    double tailDz = point.getZ() - tail.getZ();
+    double behind = tailDx * backward[0] + tailDz * backward[1];
+    if (behind >= 0.0) {
+      double lateral = Math.abs(tailDx * backward[1] - tailDz * backward[0]);
+      if (lateral < bestLateral) {
+        bestLateral = lateral;
+        bestPosition = walked + behind;
+      }
+    }
+    return bestLateral <= BODY_LATERAL_MAX_BLOCKS ? bestPosition : Double.NaN;
+  }
+
+  /** 相邻车厢中心的距离之和（格）。 */
+  private static double bodyLength(List<Vector> carts) {
+    double total = 0.0;
+    for (int i = 0; i + 1 < carts.size(); i++) {
+      total += carts.get(i).distance(carts.get(i + 1));
+    }
+    return total;
+  }
+
+  /** 水平面上的单位方向 {x, z}；量不出时为空数组。 */
+  private static double[] unitXz(Vector direction) {
+    if (direction == null) {
+      return new double[0];
+    }
+    double length = Math.hypot(direction.getX(), direction.getZ());
+    return length > 1.0e-6
+        ? new double[] {direction.getX() / length, direction.getZ() / length}
+        : new double[0];
+  }
+
+  /**
+   * 轨道切线按 {@code hint} 定正反：轨道切线只说明沿哪条线走，正反以 {@code hint}（车厢相对位置、车厢的行进方向）为准。纯计算。
+   *
+   * @return 切线量不出时为 {@code hint}；{@code hint} 水平分量为零时为 {@code null}
+   */
+  static Vector orientedLike(Vector tangent, Vector hint) {
+    if (hint == null || !(Math.abs(hint.getX()) + Math.abs(hint.getZ()) > 1.0e-9)) {
+      return null;
+    }
+    if (tangent == null || !(Math.abs(tangent.getX()) + Math.abs(tangent.getZ()) > 1.0e-9)) {
+      return hint.clone();
+    }
+    Vector out = tangent.clone();
+    return out.getX() * hint.getX() + out.getZ() * hint.getZ() < 0.0 ? out.multiply(-1.0) : out;
+  }
+
+  /** 这节车所在轨道的行进切线（TrainCarts 轨道状态的走向）；取不到时为 {@code null}。 */
+  private static Vector railMotion(MinecartMember<?> member) {
+    try {
+      if (member == null || member.getRailTracker() == null) {
+        return null;
+      }
+      Vector motion = member.getRailTracker().getMotionVector();
+      return motion == null ? null : motion.clone();
+    } catch (RuntimeException ex) {
+      return null;
+    }
   }
 
   /** 车头（第一节车厢）的位置。 */
@@ -296,11 +492,16 @@ public final class StopAlignment {
     return headPos.add(tailPos).multiply(0.5);
   }
 
-  /** 列车前进方向：车尾指向车头，单节车取它的行进方向；量不出时为 {@code null}。 */
+  /**
+   * 列车前进方向：车尾指向车头；单节车取它所在轨道的行进切线，正反按车厢的行进方向（{@link BlockFace} 只有八个方位，斜向以外的角度会差出去），
+   * 切线取不到时就用这个方位。量不出时为 {@code null}。
+   */
   public static Vector travel(MinecartGroup group) {
     if (group.size() < 2) {
       BlockFace direction = group.head().getDirection();
-      return direction == null ? null : direction.getDirection();
+      Vector face = direction == null ? null : direction.getDirection();
+      Vector along = face == null ? null : orientedLike(railMotion(group.head()), face);
+      return along != null ? along : face;
     }
     Vector headPos = group.head().getEntity().getLocation().toVector();
     Vector tailPos = group.tail().getEntity().getLocation().toVector();

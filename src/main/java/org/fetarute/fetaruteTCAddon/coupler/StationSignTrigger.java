@@ -10,8 +10,10 @@ import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.Sign;
+import org.bukkit.block.sign.Side;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignDefinitionParser;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignRailLookup;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 
@@ -36,11 +38,7 @@ final class StationSignTrigger {
     }
     Block block = world.getBlockAt(sign.get().x(), sign.get().y(), sign.get().z());
     try {
-      // TCC 节点牌子没有牌子方块，注册位置是轨道方块，要从轨道上取虚拟牌子。
-      Optional<RailLookup.TrackedSign> tracked =
-          block.getState() instanceof Sign
-              ? Optional.of(RailLookup.TrackedSign.forRealSign(block, true, null))
-              : NodeSignRailLookup.findVirtualSign(block, platform);
+      Optional<RailLookup.TrackedSign> tracked = signAt(block, platform);
       if (tracked.isEmpty()) {
         return Optional.of("sign-missing");
       }
@@ -49,5 +47,23 @@ final class StationSignTrigger {
     } catch (RuntimeException ex) {
       return Optional.of(ex.toString());
     }
+  }
+
+  /**
+   * 注册位置上这个站台的牌子。
+   *
+   * <p>实体牌子两面都看、按节点 ID 核对，取写着这个站台的那一面，写的不是它就不算。TCC 节点牌子没有牌子方块，注册位置是轨道方块，要从轨道上取虚拟牌子。
+   *
+   * @return 位置上没有这个站台的牌子时为空
+   */
+  static Optional<RailLookup.TrackedSign> signAt(Block block, NodeId platform) {
+    Optional<Side> side =
+        block.getState() instanceof Sign sign
+            ? NodeSignDefinitionParser.sideOf(sign, platform)
+            : Optional.empty();
+    if (side.isPresent()) {
+      return Optional.of(RailLookup.TrackedSign.forRealSign(block, side.get() == Side.FRONT, null));
+    }
+    return NodeSignRailLookup.findVirtualSign(block, platform);
   }
 }

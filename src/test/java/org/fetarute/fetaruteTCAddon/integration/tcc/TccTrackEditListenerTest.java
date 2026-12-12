@@ -17,6 +17,7 @@ import com.bergerkiller.bukkit.coasters.events.CoasterDeleteConnectionEvent;
 import com.bergerkiller.bukkit.coasters.events.CoasterEvent;
 import com.bergerkiller.bukkit.coasters.tracks.TrackConnection;
 import com.bergerkiller.bukkit.coasters.tracks.TrackNode;
+import com.bergerkiller.bukkit.coasters.tracks.TrackNodeState;
 import com.bergerkiller.bukkit.common.bases.IntVector3;
 import java.time.Duration;
 import java.time.Instant;
@@ -444,6 +445,125 @@ class TccTrackEditListenerTest {
     when(after.getPlayer()).thenReturn(second);
     dispatch(listener, after);
     assertDoesNotThrow(() -> graphs.captureTrackSource(world.getUID()));
+  }
+
+  /** TCC 改牌子也发 Before：有车占用也照改，不封锁，也不让进行中的构建作废。 */
+  @Test
+  void signEditOnOccupiedTrackIsNeitherDeniedNorBlocked() throws ReflectiveOperationException {
+    World world = world();
+    RailGraphService graphs = serving(world);
+    var source = graphs.captureTrackSource(world.getUID());
+    TrackNode node = trackNode(new Vector(5.5, 64, 0.5), new IntVector3(5, 63, 0));
+    when(node.getBukkitWorld()).thenReturn(world);
+    Player player = mock(Player.class);
+    when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+    CoasterBeforeChangeNodeEvent before = new CoasterBeforeChangeNodeEvent(player, node);
+    AtomicReference<Boolean> invalidated = new AtomicReference<>(false);
+    TccTrackEditListener listener =
+        new TccTrackEditListener(
+            graphs,
+            (w, cells) -> {
+              invalidated.set(true);
+              return TrackEditOutcome.BLOCKED;
+            },
+            (w, cells) -> false,
+            mock(LocaleManager.class),
+            message -> {},
+            Instant::now,
+            () -> true);
+
+    dispatch(listener, before);
+
+    assertFalse(before.isCancelled(), "只改牌子不看占用");
+    assertFalse(invalidated.get(), "只改牌子不封锁");
+    assertDoesNotThrow(() -> graphs.validateTrackSource(world.getUID(), source), "只改牌子不让进行中的构建作废");
+    assertDoesNotThrow(() -> graphs.captureTrackSource(world.getUID()), "只改牌子不登记编辑中");
+  }
+
+  /** 连同 MONITOR 级的收尾一起分发：只改牌子的 After 既不封锁，也不让进行中的构建作废。 */
+  @Test
+  void afterThatOnlyChangedSignsIsNotATrackEdit() throws ReflectiveOperationException {
+    World world = world();
+    RailGraphService graphs = serving(world);
+    var source = graphs.captureTrackSource(world.getUID());
+    AtomicReference<Boolean> invalidated = new AtomicReference<>(false);
+    TccTrackEditListener listener =
+        listener(
+            graphs,
+            (w, cells) -> {
+              invalidated.set(true);
+              return TrackEditOutcome.BLOCKED;
+            },
+            mock(LocaleManager.class),
+            message -> {});
+
+    dispatch(listener, changedFrom(world, "none"));
+
+    assertFalse(invalidated.get());
+    assertDoesNotThrow(() -> graphs.validateTrackSource(world.getUID(), source));
+  }
+
+  /** 位置、朝向、轨道方块任一变了都是改轨。 */
+  @ParameterizedTest
+  @ValueSource(strings = {"position", "orientation", "rail"})
+  void afterThatChangedGeometryIsATrackEdit(String changed) {
+    World world = world();
+    AtomicReference<Boolean> invalidated = new AtomicReference<>(false);
+    TccTrackEditListener listener =
+        listener(
+            serving(world),
+            (w, cells) -> {
+              invalidated.set(true);
+              return TrackEditOutcome.IGNORED;
+            },
+            mock(LocaleManager.class),
+            message -> {});
+
+    listener.onNodeChanged(changedFrom(world, changed));
+
+    assertTrue(invalidated.get(), changed);
+  }
+
+  @Test
+  void stackCheckFindsAMethodOnlyWhileItRuns() {
+    assertFalse(TccTrackEditListener.calledFrom(getClass().getName(), "stackMarker"));
+    assertTrue(stackMarker());
+  }
+
+  /** 升级 TCC 后改牌入口若改了名，只改牌子又会被当成改轨（失效时保守），这里先报出来。 */
+  @Test
+  void theSignEditEntryStillExistsInTcc() throws ClassNotFoundException {
+    Class<?> type =
+        Class.forName(TccTrackEditListener.SIGN_EDIT_CLASS, false, getClass().getClassLoader());
+
+    assertTrue(
+        java.util.Arrays.stream(type.getDeclaredMethods())
+            .anyMatch(method -> method.getName().equals(TccTrackEditListener.SIGN_EDIT_METHOD)));
+  }
+
+  private boolean stackMarker() {
+    return TccTrackEditListener.calledFrom(getClass().getName(), "stackMarker");
+  }
+
+  /** After 事件：节点现状固定，旧状态按 {@code changed} 改一项（none 为都不变）。 */
+  private static CoasterAfterChangeNodeEvent changedFrom(World world, String changed) {
+    Vector position = new Vector(5.5, 64, 0.5);
+    Vector orientation = new Vector(0, 1, 0);
+    IntVector3 rail = new IntVector3(5, 63, 0);
+    TrackNode node = trackNode(position, rail);
+    when(node.getState())
+        .thenReturn(TrackNodeState.create(position.clone(), orientation.clone(), rail));
+    CoasterAfterChangeNodeEvent event = mock(CoasterAfterChangeNodeEvent.class);
+    when(event.getWorld()).thenReturn(world);
+    when(event.getNode()).thenReturn(node);
+    when(event.getPlayer()).thenReturn(mock(Player.class));
+    when(event.getPreviousPosition())
+        .thenReturn(changed.equals("position") ? new Vector(6.5, 64, 0.5) : position.clone());
+    when(event.getPreviousOrientation())
+        .thenReturn(changed.equals("orientation") ? new Vector(1, 0, 0) : orientation.clone());
+    when(event.getPreviousRailBlock())
+        .thenReturn(changed.equals("rail") ? new IntVector3(5, 62, 0) : new IntVector3(5, 63, 0));
+    return event;
   }
 
   private static TccTrackEditListener listener(

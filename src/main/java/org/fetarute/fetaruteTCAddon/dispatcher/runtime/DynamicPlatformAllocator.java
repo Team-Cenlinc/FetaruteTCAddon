@@ -1082,7 +1082,8 @@ public final class DynamicPlatformAllocator {
     }
 
     // 计算列车运行方向：优先使用列车实际 BlockFace；fallback 为 prev -> current
-    Vector travelDir = trainDirection.map(this::blockFaceToVector2d).orElse(null);
+    Vector travelDir =
+        trainDirection.map(DynamicPlatformAllocator::blockFaceToVector2d).orElse(null);
     if (travelDir == null && currentIndex > 0 && currentIndex - 1 < routeWaypoints.size()) {
       NodeId prevNode = routeWaypoints.get(currentIndex - 1);
       travelDir = PlatformApproach.direction(graph, prevNode, currentNode).orElse(null);
@@ -1556,18 +1557,18 @@ public final class DynamicPlatformAllocator {
     return best != null ? best : candidates.get(0);
   }
 
-  /** 将 BlockFace 转换为归一化 2D 方向向量（X/Z 平面）。 */
-  private Vector blockFaceToVector2d(BlockFace face) {
-    if (face == null) {
+  /**
+   * 将 BlockFace 转换为归一化 2D 方向向量（X/Z 平面）。四个正方向以外的水平方位（斜向、十六方位）同样换算：列车在斜向或 TCC 任意角度的轨道上时
+   * 车头朝向就是这些方位；竖直方向与 {@code SELF} 为 {@code null}。
+   */
+  static Vector blockFaceToVector2d(BlockFace face) {
+    if (face == null || face.getModY() != 0) {
       return null;
     }
-    return switch (face) {
-      case NORTH -> new Vector(0.0, 0.0, -1.0);
-      case SOUTH -> new Vector(0.0, 0.0, 1.0);
-      case EAST -> new Vector(1.0, 0.0, 0.0);
-      case WEST -> new Vector(-1.0, 0.0, 0.0);
-      default -> null;
-    };
+    double x = face.getModX();
+    double z = face.getModZ();
+    double length = Math.sqrt(x * x + z * z);
+    return length < 1.0e-9 ? null : new Vector(x / length, 0.0, z / length);
   }
 
   /** 计算从 currentIndex 到 targetIndex 的 edge 数量（沿 waypoints 路径）。 */

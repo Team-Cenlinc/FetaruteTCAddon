@@ -256,8 +256,8 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
    *
    * <p>使用 group rail tracker 的 TrackedRail 链，而不是只采样各车厢中心方块；这样会包含车厢之间的曲线、坡道和中间轨道。整列位于同一条长 TCCoasters
    * 路径时，投影每节车公开的前后轮绝对位置，并按真实 cartLength 补足轮轴到车体端部的余量，只离散完整车体覆盖的局部切片；跨多个路径时保守保留 tracker
-   * 全部路径，并从每节车中心沿正反方向继续行走半车长与方块边界余量。若 TrainCarts 已提供完整、连续且同世界的 {@code TrackedRail} block 链，但自定义轨道的
-   * {@link RailPath} 或 body-walk 无法解析，则退回该链声明的全部实际占用方块；这是更保守的真实现场证据，而非由 route 或实体坐标猜测。任一
+   * 全部路径，并从每节车中心沿正反方向继续行走半车长与方块边界余量。若 TrainCarts 已提供完整、连续且同世界的 {@code TrackedRail} block 链，但切片或
+   * body-walk 无法解析，则退回该链声明的全部实际占用方块，并上已光栅化的整条路径（TCC 的方块链只有节点方块）；这是更保守的真实现场证据，而非由 route 或实体坐标猜测。任一
    * disconnected 段、跨世界、成员覆盖缺失、物理模型矛盾或 tracker 本身缺失时仍返回 empty。
    */
   @Override
@@ -463,24 +463,33 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
       Optional<Set<RailFootprintCell>> resolved =
           RailPathOccupancySliceResolver.resolve(
               sharedPath, sharedRailBlock, relativeWheelPositions, endPaddingBlocks);
+      RailPath slicedPath = sharedPath;
+      RailBlockPos slicedRailBlock = sharedRailBlock;
       return resolved
           .map(LiveRailFootprintObservation::available)
-          .orElseGet(() -> trackedRailBlockFootprint(trackedRailBlocks));
+          .orElseGet(
+              () ->
+                  withTrackedRailBlocks(
+                      RailPathFootprintRasterizer.rasterize(slicedPath, slicedRailBlock),
+                      trackedRailBlocks));
     }
 
     Set<RailFootprintCell> cells = new java.util.TreeSet<>();
+    boolean incompletePath = false;
     for (LiveRailPathSample sample : pathSamples) {
       Set<RailFootprintCell> pathCells =
           RailPathFootprintRasterizer.rasterize(sample.path(), sample.railBlock());
-      if (pathCells.isEmpty()) {
-        return trackedRailBlockFootprint(trackedRailBlocks);
-      }
+      incompletePath |= pathCells.isEmpty();
       cells.addAll(pathCells);
+    }
+    // 任一段光栅化失败也保留其余各段已取得的路径证据。
+    if (incompletePath) {
+      return withTrackedRailBlocks(cells, trackedRailBlocks);
     }
     for (LiveCartGeometry geometry : cartGeometries) {
       if (!rasterizeMemberBodyFromCenter(
           cells, geometry.member(), geometry.centerWalkDistanceBlocks(), expectedWorldId)) {
-        return trackedRailBlockFootprint(trackedRailBlocks);
+        return withTrackedRailBlocks(cells, trackedRailBlocks);
       }
     }
     return cells.isEmpty()
@@ -520,6 +529,23 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
         ? unavailable(
             LiveRailFootprintObservation.FailureReason.FOOTPRINT_EMPTY, "tracked-rail-blocks-empty")
         : LiveRailFootprintObservation.available(cells);
+  }
+
+  /**
+   * 切片或沿车身行走没走通时的退路：已光栅化的整条路径并上方块链。
+   *
+   * <p>普通轨道的路径落在自己的方块里，结果与方块链相同。TCC 上一条路径从前一条连接的中点延伸到后一条连接的中点，方块链却只有节点的轨道方块，
+   * 单用它盖不住停在连接中段的车身；并上整条路径只会多占，不会漏占。方块链本身不可用时照旧返回失败。
+   */
+  static LiveRailFootprintObservation withTrackedRailBlocks(
+      Set<RailFootprintCell> pathCells, java.util.Collection<RailBlockPos> trackedRailBlocks) {
+    LiveRailFootprintObservation tracked = trackedRailBlockFootprint(trackedRailBlocks);
+    if (!tracked.available() || pathCells == null || pathCells.isEmpty()) {
+      return tracked;
+    }
+    Set<RailFootprintCell> cells = new java.util.TreeSet<>(pathCells);
+    cells.addAll(tracked.cells().orElseThrow());
+    return LiveRailFootprintObservation.available(cells);
   }
 
   private static LiveRailFootprintObservation unavailable(
@@ -1093,6 +1119,20 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
     }
     // 用轨道方向字段作为“发车/折返”判定依据；模型朝向（orientationForward）可能与轨道前进方向相反，
     // 会导致错误 reverse（例如站台/车库端头直接掉轨）。
+    // 先取车头所在轨道的行进切线（getDirectionTo 就是由它取整到四个正方向的），按十六个水平方位取最近的：
+    // 斜向轨道与 TCC 任意角度的轨道上，只认四个正方向会差出 45°，DYNAMIC 选台比来车方向时会比偏。
+    Optional<BlockFace> alongRail;
+    try {
+      alongRail =
+          head.getRailTracker() == null
+              ? Optional.empty()
+              : nearestHorizontalFace(head.getRailTracker().getMotionVector());
+    } catch (RuntimeException ex) {
+      alongRail = Optional.empty();
+    }
+    if (alongRail.isPresent()) {
+      return alongRail;
+    }
     BlockFace face = head.getDirectionTo();
     if (isCardinalFace(face)) {
       return Optional.of(face);
@@ -1115,6 +1155,56 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
       return Optional.empty();
     }
     return Optional.ofNullable(head.getRailTracker().getState());
+  }
+
+  /** 十六个水平方位。 */
+  private static final BlockFace[] HORIZONTAL_FACES = {
+    BlockFace.NORTH,
+    BlockFace.NORTH_NORTH_EAST,
+    BlockFace.NORTH_EAST,
+    BlockFace.EAST_NORTH_EAST,
+    BlockFace.EAST,
+    BlockFace.EAST_SOUTH_EAST,
+    BlockFace.SOUTH_EAST,
+    BlockFace.SOUTH_SOUTH_EAST,
+    BlockFace.SOUTH,
+    BlockFace.SOUTH_SOUTH_WEST,
+    BlockFace.SOUTH_WEST,
+    BlockFace.WEST_SOUTH_WEST,
+    BlockFace.WEST,
+    BlockFace.WEST_NORTH_WEST,
+    BlockFace.NORTH_WEST,
+    BlockFace.NORTH_NORTH_WEST
+  };
+
+  /**
+   * 与行进方向最接近的水平方位（十六个里取）。纯计算。
+   *
+   * @return 方向为空、或几乎竖直（水平分量不到总长的十分之一）时为空
+   */
+  static Optional<BlockFace> nearestHorizontalFace(org.bukkit.util.Vector motion) {
+    if (motion == null) {
+      return Optional.empty();
+    }
+    double x = motion.getX();
+    double z = motion.getZ();
+    double horizontal = Math.sqrt(x * x + z * z);
+    double total = Math.sqrt(horizontal * horizontal + motion.getY() * motion.getY());
+    if (!(horizontal > 1.0e-6) || !(horizontal >= 0.1 * total)) {
+      return Optional.empty();
+    }
+    BlockFace best = null;
+    double bestDot = Double.NEGATIVE_INFINITY;
+    for (BlockFace face : HORIZONTAL_FACES) {
+      double fx = face.getModX();
+      double fz = face.getModZ();
+      double dot = (fx * x + fz * z) / Math.sqrt(fx * fx + fz * fz);
+      if (dot > bestDot) {
+        bestDot = dot;
+        best = face;
+      }
+    }
+    return Optional.ofNullable(best);
   }
 
   private static boolean isCardinalFace(BlockFace face) {

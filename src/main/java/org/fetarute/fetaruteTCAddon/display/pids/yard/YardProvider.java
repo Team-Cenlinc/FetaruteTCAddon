@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
@@ -34,7 +35,8 @@ import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
  *       同一世界的各站共用一份按区间整理好的轨道方块。图换了之后，旧图的几何（连同它拖着的整张旧图）在下一次重算时清掉。
  *   <li>占用只认区间（EDGE）资源：MOVEMENT_REQUIRED 记为进路锁闭；PROTECTIVE_RETAIN、HOLD_ONLY 与 PHYSICAL_FOOTPRINT
  *       记为保护占用， 两者都有时按保护占用（还没出清）。排队位、前瞻预览与解锁预约不画。
- *   <li>车身按各节车厢所在的轨道方块定位，比按占用推算准；只画落在站场图上的车厢，车次窗信息也只查这些车。
+ *   <li>车身按各节车厢所在的轨道方块定位，比按占用推算准；TCC 上按车厢实际位置所在的方块（见 {@link
+ *       TrainCartsYardTrains}）。只画落在站场图上的车厢，车次窗信息也只查这些车。
  *   <li>全网占用整理成的区间标记与每个世界的列车位置在 {@code shareNanos} 内由各块屏幕共用，几块屏同时在看时不必各取一遍。
  * </ul>
  *
@@ -138,7 +140,7 @@ public final class YardProvider implements PidsYardSource {
     return new YardPicture(
         cached.geometry(),
         marks(cached.edges(), edgeMarks()),
-        trainMarks(geometry, trainsIn(worldId)),
+        trainMarks(geometry, trainsIn(worldId), tracked(cached.graph())),
         Optional.empty());
   }
 
@@ -271,14 +273,32 @@ public final class YardProvider implements PidsYardSource {
     return out;
   }
 
-  /** 落在站场图上的列车：连续在图上的车厢为一段，段内相邻两节之间沿画出的轨道连（{@link YardGeometry#trace}），落在同一像素的点只记一次； 车次窗信息只查这些车。 */
-  static List<YardPicture.TrainMark> trainMarks(YardGeometry geometry, List<YardTrain> trains) {
+  /** 调度图区间足迹覆盖到的方块；足迹索引不可用时一概当作覆盖不到。 */
+  static Predicate<RailFootprintCell> tracked(RailGraph graph) {
+    if (graph instanceof RailGraphInterlockingSupport support) {
+      RailInterlockingState state = support.interlockingState();
+      if (state.cellCoverageAvailable()) {
+        return cell -> !state.edgesForCell(cell).isEmpty();
+      }
+    }
+    return cell -> false;
+  }
+
+  /**
+   * 落在站场图上的列车：连续在图上的车厢为一段，段内相邻两节之间沿画出的轨道连（{@link YardGeometry#trace}），落在同一像素的点只记一次； 车次窗信息只查这些车。
+   *
+   * @param tracked 调度图区间足迹覆盖到的方块（{@link #tracked(RailGraph)}）
+   */
+  static List<YardPicture.TrainMark> trainMarks(
+      YardGeometry geometry, List<YardTrain> trains, Predicate<RailFootprintCell> tracked) {
     List<YardTrainEntry> found = new ArrayList<>();
     for (YardTrain train : trains) {
       List<List<YardGeometry.Point>> runs = new ArrayList<>();
       List<YardGeometry.Point> run = new ArrayList<>();
       RailFootprintCell previous = null;
-      for (RailFootprintCell cell : train.cars()) {
+      for (int i = 0; i < train.cars().size(); i++) {
+        RailFootprintCell cell =
+            placed(geometry, train.cars().get(i), train.rails().get(i), tracked);
         Optional<YardGeometry.Point> point = geometry.pointOf(cell);
         if (point.isEmpty()) {
           if (!run.isEmpty()) {
@@ -317,6 +337,21 @@ public final class YardProvider implements PidsYardSource {
         Comparator.comparing((YardTrainEntry entry) -> entry.mark().label())
             .thenComparing(YardTrainEntry::name));
     return found.stream().map(YardTrainEntry::mark).toList();
+  }
+
+  /**
+   * 车厢按哪个方块定位：定位用的方块画在图上，或不在图上但在调度图别的区间上（车厢在站场外），都按它；调度图上找不到它时（足迹与实际位置差了一格之类）
+   * 退回车厢所在的轨道方块，照旧画。普通轨道两者是同一个方块。
+   */
+  static RailFootprintCell placed(
+      YardGeometry geometry,
+      RailFootprintCell at,
+      RailFootprintCell rail,
+      Predicate<RailFootprintCell> tracked) {
+    if (at.equals(rail) || geometry.pointOf(at).isPresent() || tracked.test(at)) {
+      return at;
+    }
+    return rail;
   }
 
   private record YardTrainEntry(String name, YardPicture.TrainMark mark) {}

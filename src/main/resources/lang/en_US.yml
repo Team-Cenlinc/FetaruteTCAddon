@@ -2389,7 +2389,7 @@ command:
     switcher-done: "<prefix> <dark_aqua>Wrote path-finding switcher signs on <white><count></white> junction node(s)</dark_aqua>"
     switcher-skipped-plain: "<prefix> <gray>Skipped <white><count></white> node(s) that are not junctions</gray>"
     switcher-skipped-conditional: "<prefix> <yellow>Skipped <white><count></white> node(s) with a hand-configured switcher sign (conditions, or a header other than [train] / [+train]); those signs were left unchanged</yellow>"
-    rebuild-hint: "<prefix> <yellow>The edited section stays blocked until the graph is rebuilt, and new nodes take effect only after that: </yellow><white>/fta graph build</white>"
+    rebuild-hint: "<prefix> <yellow>New or changed nodes and switchers take effect only after the graph is rebuilt: </yellow><white>/fta graph build</white>"
     cleared: "<prefix> <dark_aqua>Removed FTA signs from <white><count></white> node(s)</dark_aqua>"
     nothing-to-clear: "<prefix> <gray>The selected nodes have no FTA signs</gray>"
     info-node: "<prefix> <dark_aqua>Node</dark_aqua> <white><x> <y> <z></white> <gray><count> sign(s)</gray>"
@@ -2472,6 +2472,10 @@ command:
         geometry-missing: "Incomplete geometry evidence: rebuild required"
         geometry-changed: "Track geometry differs from snapshot: rebuild required"
         geometry-unreadable: "Cannot read track geometry: check dependencies and rebuild"
+    sign:
+      rejected: "<prefix> <red>The sign build was refused; the sign was left unchanged</red> <gray>(see the message above for the reason, if any)</gray>"
+      duplicate: "<prefix> <red>Node ID</red> <white><id></white> <red>is already used by the sign at</red> <white><location></white><red>; the sign was left unchanged</red>"
+      not-registered: "<prefix> <yellow>The sign was written, but this sign is already registered as node</yellow> <white><registered></white> <yellow>(its back side or a stale record), so</yellow> <white><id></white> <yellow>was not registered. Break the sign and set it again.</yellow>"
     portal:
       disabled: "<prefix> <red>Cross-world is disabled (graph.cross-world in config.yml)</red>"
       no-graph: "<prefix> <red>The rail graph service is not ready</red>"

@@ -9,6 +9,7 @@ import com.bergerkiller.bukkit.coasters.events.CoasterDeleteConnectionEvent;
 import com.bergerkiller.bukkit.coasters.events.CoasterDeleteNodeEvent;
 import com.bergerkiller.bukkit.coasters.events.CoasterEvent;
 import com.bergerkiller.bukkit.coasters.tracks.TrackNode;
+import com.bergerkiller.bukkit.coasters.tracks.TrackNodeState;
 import com.bergerkiller.bukkit.common.bases.IntVector3;
 import java.time.Duration;
 import java.time.Instant;
@@ -22,6 +23,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.bukkit.World;
@@ -43,11 +45,26 @@ import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
  * <p>调度图是建图时的快照，TCC 的轨道改动不经过节点牌子、不会同步进图；改动后 TrainCarts 立刻按新轨道开车，调度层却还按旧的区间长度、 足迹与自动闭塞点算距离与冲突。 定位规则见
  * {@link RailGraphService#placementOf}。
  *
+ * <p>只改牌子不算改轨：TCC 改牌子也发 Before/After 改节点事件，但轨道几何不变，不拒绝、不封锁、也不让进行中的构建作废。 节点牌子的增删改走 {@link
+ * TccNodeSignListener} 与节点牌子同步，和实体牌子同一套规则。
+ *
  * <p>本类直接引用 TCC 的事件类，只能在 TCCoasters 已启用时实例化并注册。
  */
 public final class TccTrackEditListener implements Listener {
 
   static final Duration NOTICE_INTERVAL = Duration.ofSeconds(30);
+
+  /**
+   * TCC 改牌子的入口：先发 Before，在同一次调用里改完牌子再发 After。拖动等改轨也发同样的 Before，事件本身不带要改什么，只能看调用栈。 {@code /fta node}
+   * 写牌子也走这里。
+   */
+  static final String SIGN_EDIT_CLASS =
+      "com.bergerkiller.bukkit.coasters.editor.history.HistoryChangeCollection";
+
+  static final String SIGN_EDIT_METHOD = "addChangeBeforeSetSigns";
+
+  /** 从监听方法回溯到 TCC 改牌入口只隔着 Bukkit 的事件分发，几十帧足够；找不到时按改轨处理。 */
+  private static final int SIGN_EDIT_STACK_DEPTH = 64;
 
   /** 接收改轨的一方：定位、封锁、标失效与告警（{@code RailNodeIncrementalSync#markTrackEdited}）。 */
   @FunctionalInterface
@@ -64,6 +81,12 @@ public final class TccTrackEditListener implements Listener {
   private final LocaleManager locale;
   private final Consumer<String> debugLogger;
   private final Supplier<Instant> clock;
+  private final BooleanSupplier signEditInProgress;
+
+  /** 同一个 Before 事件要经过两个监听方法：调用栈只看一次。批量改牌时每个节点各发一次 Before。 */
+  private CoasterBeforeChangeNodeEvent lastBefore;
+
+  private boolean lastBeforeIsSignEdit;
   private final Map<UUID, Instant> lastNotice = new HashMap<>();
 
   /** 同一控制点可被多名玩家同时拖动；每对玩家与节点持有独立的来源 token。 */
@@ -88,23 +111,48 @@ public final class TccTrackEditListener implements Listener {
       LocaleManager locale,
       Consumer<String> debugLogger,
       Supplier<Instant> clock) {
+    this(
+        railGraphService,
+        sink,
+        editAllowed,
+        locale,
+        debugLogger,
+        clock,
+        TccTrackEditListener::calledFromSignEdit);
+  }
+
+  /**
+   * @param signEditInProgress 当前的 Before 事件是否由 TCC 改牌入口发出
+   */
+  TccTrackEditListener(
+      RailGraphService railGraphService,
+      TrackEditSink sink,
+      BiPredicate<World, Set<RailFootprintCell>> editAllowed,
+      LocaleManager locale,
+      Consumer<String> debugLogger,
+      Supplier<Instant> clock,
+      BooleanSupplier signEditInProgress) {
     this.railGraphService = Objects.requireNonNull(railGraphService, "railGraphService");
     this.sink = Objects.requireNonNull(sink, "sink");
     this.editAllowed = Objects.requireNonNull(editAllowed, "editAllowed");
     this.locale = Objects.requireNonNull(locale, "locale");
     this.debugLogger = debugLogger != null ? debugLogger : message -> {};
     this.clock = Objects.requireNonNull(clock, "clock");
+    this.signEditInProgress = Objects.requireNonNull(signEditInProgress, "signEditInProgress");
   }
 
   @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
   public void onNodeChanging(CoasterBeforeChangeNodeEvent event) {
+    if (isSignEdit(event)) {
+      return;
+    }
     check(event, trackPositions(event.getNode()));
   }
 
   /** 只在最终未取消的 Before 后登记；拖动跨多个 tick，期间不能发布任何探索结果。 */
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
   public void onDragStarted(CoasterBeforeChangeNodeEvent event) {
-    if (event.isCancelled()) {
+    if (event.isCancelled() || isSignEdit(event)) {
       return;
     }
     UUID worldId = event.getWorld().getUID();
@@ -129,6 +177,9 @@ public final class TccTrackEditListener implements Listener {
 
   @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
   public void onNodeChanged(CoasterAfterChangeNodeEvent event) {
+    if (geometryUnchanged(event)) {
+      return;
+    }
     List<Vector> positions = trackPositions(event.getNode());
     positions.add(event.getPreviousPosition());
     IntVector3 previousRail = event.getPreviousRailBlock();
@@ -192,6 +243,57 @@ public final class TccTrackEditListener implements Listener {
           .values()
           .forEach(editing -> railGraphService.endTrackSourceEdit(editing.worldId(), editing));
     }
+  }
+
+  private boolean isSignEdit(CoasterBeforeChangeNodeEvent event) {
+    if (event != lastBefore) {
+      lastBefore = event;
+      lastBeforeIsSignEdit = signEditInProgress.getAsBoolean();
+    }
+    return lastBeforeIsSignEdit;
+  }
+
+  /**
+   * 当前调用是否来自 TCC 的改牌入口。调用栈里找不到（TCC 改了方法名、或是别的入口）时为假，按改轨处理。
+   *
+   * <p>Bukkit 事件同步分发，监听方法就在 TCC 发事件的调用栈上。
+   */
+  static boolean calledFromSignEdit() {
+    return calledFrom(SIGN_EDIT_CLASS, SIGN_EDIT_METHOD);
+  }
+
+  /** 调用栈上（{@value #SIGN_EDIT_STACK_DEPTH} 帧以内）有没有正在执行的指定方法。 */
+  static boolean calledFrom(String className, String methodName) {
+    return StackWalker.getInstance()
+        .walk(
+            frames ->
+                frames
+                    .limit(SIGN_EDIT_STACK_DEPTH)
+                    .anyMatch(
+                        frame ->
+                            methodName.equals(frame.getMethodName())
+                                && className.equals(frame.getClassName())));
+  }
+
+  /**
+   * 改动前后节点的位置、朝向与轨道方块都相同：只改了牌子（或拖回了原处），轨道几何不变。
+   *
+   * <p>读不到旧状态或当前状态时为假，按改轨处理。
+   */
+  static boolean geometryUnchanged(CoasterAfterChangeNodeEvent event) {
+    TrackNode node = event.getNode();
+    Vector previousPosition = event.getPreviousPosition();
+    Vector previousOrientation = event.getPreviousOrientation();
+    if (node == null || previousPosition == null || previousOrientation == null) {
+      return false;
+    }
+    TrackNodeState current = node.getState();
+    if (current == null || current.position == null || current.orientation == null) {
+      return false;
+    }
+    return previousPosition.equals(current.position)
+        && previousOrientation.equals(current.orientation)
+        && Objects.equals(event.getPreviousRailBlock(), current.railBlock);
   }
 
   /**

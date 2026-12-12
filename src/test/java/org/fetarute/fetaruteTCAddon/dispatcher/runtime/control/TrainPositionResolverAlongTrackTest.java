@@ -48,26 +48,51 @@ class TrainPositionResolverAlongTrackTest {
   void theMeasuredDistanceWinsOverTheCoordinateEstimate() {
     TrainPositionResolver.PositionResult result =
         TrainPositionResolver.resolve(
-            train, graph, FROM, TO, EDGE, (rail, ignored, next) -> OptionalLong.of(141L));
+            train, graph, FROM, TO, EDGE, (rail, ignored, next, edge) -> OptionalLong.of(141L));
 
     assertEquals(141L, result.distanceToNextBlocks().getAsLong());
     assertEquals(0.5, result.edgeProgressRatio().getAsDouble(), 0.01);
   }
 
+  /** 车头还在当前节点之前时量出的比区间长：进度为 0，距离按区间长度封顶（与按坐标估算一样不超过区间长度）。 */
   @Test
   void aMeasuredDistanceLongerThanTheEdgeStaysInRange() {
     TrainPositionResolver.PositionResult result =
         TrainPositionResolver.resolve(
-            train, graph, FROM, TO, EDGE, (rail, ignored, next) -> OptionalLong.of(EDGE + 10));
+            train,
+            graph,
+            FROM,
+            TO,
+            EDGE,
+            (rail, ignored, next, edge) -> OptionalLong.of(EDGE + 10));
 
     assertEquals(0.0, result.edgeProgressRatio().getAsDouble(), 1e-9);
+    assertEquals(EDGE, result.distanceToNextBlocks().getAsLong());
+  }
+
+  /** 沿轨道走的上限按区间长度定：把区间长度交给量距离的一方。 */
+  @Test
+  void theEdgeLengthIsHandedToTheMeasurement() {
+    long[] handed = {-1L};
+    TrainPositionResolver.resolve(
+        train,
+        graph,
+        FROM,
+        TO,
+        EDGE,
+        (rail, ignored, next, edge) -> {
+          handed[0] = edge;
+          return OptionalLong.empty();
+        });
+
+    assertEquals(EDGE, handed[0]);
   }
 
   @Test
   void withoutAMeasurementItFallsBackToCoordinates() {
     TrainPositionResolver.PositionResult result =
         TrainPositionResolver.resolve(
-            train, graph, FROM, TO, EDGE, (rail, ignored, next) -> OptionalLong.empty());
+            train, graph, FROM, TO, EDGE, (rail, ignored, next, edge) -> OptionalLong.empty());
 
     assertEquals(0L, result.distanceToNextBlocks().getAsLong());
   }

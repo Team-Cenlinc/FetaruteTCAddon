@@ -120,4 +120,28 @@ class StopAlignmentWalkToNodeTest {
   void exactlyAtTheNodeCounts() {
     assertTrue(walkFrom(241.0));
   }
+
+  /** 停车位置标可能在远处：放宽往前找的距离，就能从这段轨道之前一路走到节点。 */
+  @Test
+  void aLongerSearchReachesARailFarAhead() {
+    FakeWalk walk = new FakeWalk(0.0);
+    assertTrue(StopAlignment.walkToNode(walk, target, MARK_SEARCH));
+    assertEquals(241.0, walk.moved, 1e-9);
+  }
+
+  /** 放宽了往前找的距离，车头已过节点照样不算走到（不会顺着这段轨道往前走、还当找到了）。 */
+  @Test
+  void aLongerSearchStillRejectsAHeadPastTheNode() {
+    FakeWalk walk = new FakeWalk(250.0);
+    assertFalse(StopAlignment.walkToNode(walk, target, MARK_SEARCH));
+    assertFalse(StopAlignment.walkToNode(new FakeWalk(241.05), target, MARK_SEARCH));
+  }
+
+  @Test
+  void aLongerSearchStillHonoursItsOwnLimit() {
+    assertFalse(StopAlignment.walkToNode(new FakeWalk(0.0), target, 50.0));
+  }
+
+  /** 与停车对位往前找标志的距离相同。 */
+  private static final double MARK_SEARCH = 2.0 * StopMarks.SEARCH_BLOCKS;
 }

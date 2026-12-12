@@ -8,6 +8,7 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -39,6 +40,9 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.GraphSignParsers;
  * <p>该会话默认不会主动加载区块；未加载区块会被视为不可达，因此探索范围等同于“已加载且连通”的轨道区域。
  *
  * <p>当启用 {@link ChunkLoadOptions} 后，会在“沿轨道扩张”的过程中按需异步加载相邻区块（不会随便扩张）。
+ *
+ * <p>再开启 {@link #loadPassThroughChunks} 时，TCC 长连接中段途经的区块也加载并挂票留到区间探索：自动闭塞锚点按位置反查轨道段要求区块已加载。
+ * 这些区块排在沿轨道扩张之后、只用剩下的配额，不扫牌子，加载不了也不算暂停或失败（只是那段少切闭塞点）。
  */
 public final class ConnectedRailNodeDiscoverySession {
 
@@ -68,6 +72,18 @@ public final class ConnectedRailNodeDiscoverySession {
 
   /** 持有 chunk ticket 的区块（chunkKey），用于在 build 完成后释放 */
   private final Set<Long> ticketedChunkKeys = new HashSet<>();
+
+  /** 是否加载 TCC 长连接途经的区块，见 {@link #loadPassThroughChunks}。 */
+  private boolean loadPassThroughChunks;
+
+  /** 已发现、还没排进加载的途经区块（chunkKey），按发现先后。 */
+  private final Set<Long> pendingPassThroughChunkKeys = new LinkedHashSet<>();
+
+  /** 已当作途经区块处理的区块（chunkKey）：排进了加载、已挂票或加载失败。 */
+  private final Set<Long> passThroughChunkKeys = new HashSet<>();
+
+  /** 本次配额内途经区块加载不完时是否已记过日志。 */
+  private boolean passThroughShortfallLogged;
 
   private BlockState[] currentStates;
   private int stateIndex;
@@ -117,10 +133,21 @@ public final class ConnectedRailNodeDiscoverySession {
   public void beginChunkLoading(ChunkLoadOptions options) {
     this.chunkLoadOptions = options != null ? options : ChunkLoadOptions.disabled();
     this.chunkBudgetRemaining = this.chunkLoadOptions.maxChunks();
+    this.passThroughShortfallLogged = false;
     if (!this.chunkLoadOptions.enabled()) {
       return;
     }
     scheduleBlockedChunks();
+  }
+
+  /**
+   * 是否加载 TCC 长连接中段途经的区块（默认不加载）。
+   *
+   * <p>长连接上的自动闭塞锚点在区间探索时按位置反查所属轨道段，反查要求区块已加载；只在开启自动闭塞点时需要。 只在启用了 {@link ChunkLoadOptions}
+   * 时生效：途经区块与沿轨道扩张共用配额与并发上限，同样挂票、在 {@link #releaseChunkTickets()} 时释放。
+   */
+  public void loadPassThroughChunks(boolean enabled) {
+    this.loadPassThroughChunks = enabled;
   }
 
   private void scheduleBlockedChunks() {
@@ -161,6 +188,13 @@ public final class ConnectedRailNodeDiscoverySession {
    */
   public int step(long deadlineNanos, Map<String, RailNodeRecord> byNodeId) {
     Objects.requireNonNull(byNodeId, "byNodeId");
+    int progressed = advance(deadlineNanos, byNodeId);
+    // 每次推进后都看一眼：时间片恰好在走完最后一段轨道时用完，也不能漏排途经区块就被判为完成。
+    schedulePassThroughChunks();
+    return progressed;
+  }
+
+  private int advance(long deadlineNanos, Map<String, RailNodeRecord> byNodeId) {
     int progressed = 0;
     // 更激进地限制每 tick 处理量，避免 TrainCarts 轨道查询成为瓶颈
     int maxRailStepsPerTick = 32;
@@ -265,9 +299,89 @@ public final class ConnectedRailNodeDiscoverySession {
             .add(candidate);
         scheduleChunkLoad(key);
       }
+      notePassThroughChunks(current);
     }
 
     return progressed;
+  }
+
+  /** 记下这段轨道的路径途经、还没处理过的区块，等沿轨道扩张停下后再排进加载。 */
+  private void notePassThroughChunks(RailBlockPos rail) {
+    if (!loadPassThroughChunks) {
+      return;
+    }
+    long own = chunkKey(rail.x() >> 4, rail.z() >> 4);
+    for (RailBlockPos block : access.pathBlocksInOtherChunks(rail)) {
+      if (block == null) {
+        continue;
+      }
+      long key = chunkKey(block.x() >> 4, block.z() >> 4);
+      if (key == own
+          || passThroughChunkKeys.contains(key)
+          || processedChunkKeys.contains(key)
+          || queuedChunkKeys.contains(key)) {
+        continue;
+      }
+      pendingPassThroughChunkKeys.add(key);
+    }
+  }
+
+  /**
+   * 沿轨道的扩张全部停下（轨道走完、沿轨道要加载的区块都处理完）后，把途经区块排进加载。
+   *
+   * <p>排在后面是为了不和沿轨道扩张抢配额：途经区块只用剩下的配额，已加载的直接挂票、不占配额。配额不够的不算 blocked，不让建图暂停：
+   * 沿轨道扩张走完时这些区块就不加载了，那几段少切自动闭塞点（建图后的少切汇报会列出）；沿轨道扩张本身因配额暂停时，续跑给了新配额会接着排。同时也是沿轨道要加载的区块（有待处理的轨道候选）交给沿轨道的流程处理。
+   */
+  private void schedulePassThroughChunks() {
+    if (!loadPassThroughChunks
+        || !chunkLoadOptions.enabled()
+        || pendingPassThroughChunkKeys.isEmpty()
+        || !railQueue.isEmpty()
+        || !chunkQueue.isEmpty()
+        || currentStates != null
+        || !chunkLoadQueue.isEmpty()
+        || !inFlightChunkLoads.isEmpty()) {
+      return;
+    }
+    for (Iterator<Long> iterator = pendingPassThroughChunkKeys.iterator(); iterator.hasNext(); ) {
+      long key = iterator.next();
+      if (processedChunkKeys.contains(key)
+          || queuedChunkKeys.contains(key)
+          || failedChunkKeys.contains(key)
+          || pendingRailCandidatesByChunk.containsKey(key)) {
+        iterator.remove();
+        continue;
+      }
+      int chunkX = chunkX(key);
+      int chunkZ = chunkZ(key);
+      if (world.isChunkLoaded(chunkX, chunkZ)) {
+        iterator.remove();
+        passThroughChunkKeys.add(key);
+        // 已加载的也挂票：区间探索之前可能被卸载
+        if (ticketPlugin != null && !ticketedChunkKeys.contains(key)) {
+          if (world.addPluginChunkTicket(chunkX, chunkZ, ticketPlugin)) {
+            ticketedChunkKeys.add(key);
+          }
+        }
+        continue;
+      }
+      if (chunkBudgetRemaining <= 0) {
+        if (!passThroughShortfallLogged) {
+          passThroughShortfallLogged = true;
+          debugLogger.accept(
+              "区块配额用完，TCC 长连接途经区块暂未加载: world="
+                  + world.getName()
+                  + " chunks="
+                  + pendingPassThroughChunkKeys.size());
+        }
+        return;
+      }
+      iterator.remove();
+      passThroughChunkKeys.add(key);
+      chunkBudgetRemaining--;
+      pendingLoadChunkKeys.add(key);
+      chunkLoadQueue.add(key);
+    }
   }
 
   private int stepChunkLoads() {
@@ -303,8 +417,7 @@ public final class ConnectedRailNodeDiscoverySession {
       try {
         chunk = future.join();
       } catch (Throwable ex) {
-        failedChunkKeys.add(key);
-        pendingRailCandidatesByChunk.remove(key);
+        recordFailedLoad(key);
         debugLogger.accept(
             "区块异步加载失败: world="
                 + world.getName()
@@ -317,8 +430,7 @@ public final class ConnectedRailNodeDiscoverySession {
       }
 
       if (chunk == null) {
-        failedChunkKeys.add(key);
-        pendingRailCandidatesByChunk.remove(key);
+        recordFailedLoad(key);
         continue;
       }
 
@@ -328,8 +440,22 @@ public final class ConnectedRailNodeDiscoverySession {
     return completed;
   }
 
+  /** 记下加载失败。只为途经而加载的区块失败不算沿轨道的失败（不影响建图完整度），只是那段少切闭塞点。 */
+  private void recordFailedLoad(long key) {
+    Set<RailBlockPos> candidates = pendingRailCandidatesByChunk.remove(key);
+    if (candidates == null && passThroughChunkKeys.contains(key)) {
+      return;
+    }
+    failedChunkKeys.add(key);
+  }
+
   private void processLoadedChunk(long key, int chunkX, int chunkZ) {
-    processedChunkKeys.add(key);
+    Set<RailBlockPos> candidates = pendingRailCandidatesByChunk.remove(key);
+    // 只为途经而加载的区块：挂票留到区间探索，不扫牌子，也不算沿轨道触达的区块
+    boolean passThroughOnly = candidates == null && passThroughChunkKeys.contains(key);
+    if (!passThroughOnly) {
+      processedChunkKeys.add(key);
+    }
     blockedChunkKeys.remove(key);
     // 添加 chunk ticket 防止区块被卸载
     if (ticketPlugin != null && !ticketedChunkKeys.contains(key)) {
@@ -337,8 +463,10 @@ public final class ConnectedRailNodeDiscoverySession {
         ticketedChunkKeys.add(key);
       }
     }
+    if (passThroughOnly) {
+      return;
+    }
     queueChunk(chunkX, chunkZ);
-    Set<RailBlockPos> candidates = pendingRailCandidatesByChunk.remove(key);
     if (candidates == null || candidates.isEmpty()) {
       return;
     }

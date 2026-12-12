@@ -14,6 +14,7 @@ import org.bukkit.block.sign.SignSide;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignDefinitionParser;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignRailLookup;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 
@@ -132,14 +133,19 @@ public final class DepotSpawnPattern {
   /** 注册位置上的车库牌子；编组可以没写。 */
   private record DepotSign(Optional<String> pattern) {}
 
+  /** 实体牌子两面都看、按节点 ID 核对，编组取写着这个车库的那一面；写的不是这个车库就不算，再按 TCC 虚拟牌子从轨道上找。 */
   private static Optional<DepotSign> signAt(Block block, NodeId depotId) {
-    return block.getState() instanceof Sign sign
-        ? Optional.of(new DepotSign(fromSign(sign)))
-        : NodeSignRailLookup.findVirtualSign(block, depotId)
-            .map(
-                tracked ->
-                    new DepotSign(
-                        fromLines(tracked.getLine(0), tracked.getLine(1), tracked.getLine(3))));
+    if (block.getState() instanceof Sign sign) {
+      Optional<Side> side = NodeSignDefinitionParser.sideOf(sign, depotId);
+      if (side.isPresent()) {
+        return Optional.of(new DepotSign(fromSide(sign.getSide(side.get()))));
+      }
+    }
+    return NodeSignRailLookup.findVirtualSign(block, depotId)
+        .map(
+            tracked ->
+                new DepotSign(
+                    fromLines(tracked.getLine(0), tracked.getLine(1), tracked.getLine(3))));
   }
 
   private static Optional<String> fromSide(SignSide side) {

@@ -179,7 +179,7 @@ command:
     switcher-done: "<prefix> <dark_aqua>已在 <white><count></white> 个分岔节点写入寻路道岔牌子</dark_aqua>"
     switcher-skipped-plain: "<prefix> <gray>已跳过 <white><count></white> 个非分岔节点</gray>"
     switcher-skipped-conditional: "<prefix> <yellow>已跳过 <white><count></white> 个带手工配置道岔牌子（写了条件，或牌头不是 [train]、[+train]）的节点，其牌子保持不变</yellow>"
-    rebuild-hint: "<prefix> <yellow>改动处在重建调度图前保持封锁，新节点也须重建后才生效：</yellow><white>/fta graph build</white>"
+    rebuild-hint: "<prefix> <yellow>新写入或改动的节点与道岔须重建调度图后才生效：</yellow><white>/fta graph build</white>"
     cleared: "<prefix> <dark_aqua>已移除 <white><count></white> 个节点上的 FTA 牌子</dark_aqua>"
     nothing-to-clear: "<prefix> <gray>所选节点上没有 FTA 牌子</gray>"
     info-node: "<prefix> <dark_aqua>节点</dark_aqua> <white><x> <y> <z></white> <gray>共 <count> 块牌子</gray>"
@@ -849,6 +849,9 @@ command:
     sign:
       no-target: "<prefix> <red>请对准一个牌子方块再执行该命令</red>"
       not-a-sign: "<prefix> <red>目标方块不是牌子</red>"
+      rejected: "<prefix> <red>建牌未获通过，牌子未改动</red> <gray>（如有原因，见上方提示）</gray>"
+      duplicate: "<prefix> <red>节点 ID</red> <white><id></white> <red>已被</red> <white><location></white> <red>的牌子占用，牌子未改动</red>"
+      not-registered: "<prefix> <yellow>牌子已写入，但这块牌子已登记节点</yellow> <white><registered></white><yellow>（背面或旧记录），</yellow><white><id></white> <yellow>没有登记。请先拆除这块牌子再重新设置。</yellow>"
       waypoint:
         invalid-id: "<prefix> <red>无效的 waypoint 节点 ID：</red><white><id></white>"
         success: "<prefix> <dark_aqua>已设置 waypoint 牌子：</dark_aqua><white><id></white>"

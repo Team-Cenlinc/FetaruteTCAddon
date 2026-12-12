@@ -5,11 +5,13 @@ import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Optional;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.block.Sign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.block.sign.SignSide;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.AutoStationDoorDirection;
@@ -28,6 +30,27 @@ public final class NodeSignDefinitionParser {
     }
 
     return parseFromSide(sign, Side.FRONT).or(() -> parseFromSide(sign, Side.BACK));
+  }
+
+  /**
+   * 实体牌子上写着这个节点的那一面：两面分别解析、按节点 ID 核对，正面优先。
+   *
+   * <p>与建图同一口径：TrainCarts 把实体牌子的两面各当一块牌子，任何一面写着这个节点都算。
+   *
+   * @return 两面都不是这个节点的牌子时为空
+   */
+  public static Optional<Side> sideOf(Sign sign, NodeId nodeId) {
+    if (sign == null || nodeId == null) {
+      return Optional.empty();
+    }
+    for (Side side : List.of(Side.FRONT, Side.BACK)) {
+      if (parseFromSide(sign, side)
+          .filter(definition -> definition.nodeId().equals(nodeId))
+          .isPresent()) {
+        return Optional.of(side);
+      }
+    }
+    return Optional.empty();
   }
 
   private static Optional<SignNodeDefinition> parseFromSide(Sign sign, Side side) {

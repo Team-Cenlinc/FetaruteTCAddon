@@ -1737,6 +1737,19 @@ public final class FetaruteTCAddon extends JavaPlugin {
                   task -> getServer().getScheduler().runTask(this, task),
                   loggerManager::debug),
               this);
+      // TCC 摘停车位置标、删节点不触发 destroy：按节点改动前后的牌子作废停车位置标缓存
+      getServer()
+          .getPluginManager()
+          .registerEvents(
+              new org.fetarute.fetaruteTCAddon.integration.tcc.TccStopMarkSignListener(
+                  () -> {
+                    StopMarkIndex marks = getStopMarkIndex();
+                    if (marks != null) {
+                      marks.invalidate();
+                    }
+                  },
+                  task -> getServer().getScheduler().runTask(this, task)),
+              this);
       tccTrackEditTask =
           getServer()
               .getScheduler()
