@@ -130,6 +130,11 @@ public final class FtaInfoCommand {
         locale.component("command.help.hover-stationmaster"));
     sendHelpEntry(
         sender,
+        locale.component("command.help.entry-inspector"),
+        ClickEvent.suggestCommand("/fta inspector "),
+        locale.component("command.help.hover-inspector"));
+    sendHelpEntry(
+        sender,
         locale.component("command.help.entry-graph"),
         ClickEvent.suggestCommand("/fta graph "),
         locale.component("command.help.hover-graph"));

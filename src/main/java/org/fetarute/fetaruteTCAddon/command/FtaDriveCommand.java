@@ -39,8 +39,8 @@ import org.fetarute.fetaruteTCAddon.drive.driver.task.TaskBoardStations;
 import org.fetarute.fetaruteTCAddon.drive.dynamics.ReverserPosition;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSession;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
+import org.fetarute.fetaruteTCAddon.inspector.InspectorModule;
 import org.fetarute.fetaruteTCAddon.stationmaster.StationMasterModule;
-import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.incendo.cloud.CommandManager;
 import org.incendo.cloud.parser.standard.StringParser;
@@ -796,6 +796,7 @@ public final class FtaDriveCommand {
             // 车掌、站长提示与驾驶提示一起重置。
             drive.guards().ifPresent(guards -> guards.resetTips(player));
             StationMasterModule.resetTips(plugin, player);
+            InspectorModule.resetTips(plugin, player);
             yield drive.tutorials().reset(player);
           }
           case "skip" -> drive.skipTutorialStep(player);
@@ -912,7 +913,8 @@ public final class FtaDriveCommand {
       target = other.getUniqueId();
       targetName = other.getName() == null ? playerName : other.getName();
     }
-    queryAsync(
+    CrewRecords.queryAsync(
+        plugin,
         sender,
         provider -> provider.driveTaskRecords().listByPlayer(target, RECORD_LINES),
         records -> {
@@ -957,6 +959,9 @@ public final class FtaDriveCommand {
     if (DriveTaskRecord.MODE_STATION_MASTER.equals(record.mode())) {
       return locale.text("drive.station-master.end." + state.replace('_', '-'));
     }
+    if (DriveTaskRecord.MODE_INSPECTOR.equals(record.mode())) {
+      return locale.text("inspector.end." + state.replace('_', '-'));
+    }
     return locale.text("drive.task.state." + state);
   }
 
@@ -965,7 +970,8 @@ public final class FtaDriveCommand {
     LocaleManager locale = plugin.getLocaleManager();
     boolean all = period.equalsIgnoreCase("all");
     Instant since = all ? null : Instant.now().minus(Duration.ofDays(7));
-    queryAsync(
+    CrewRecords.queryAsync(
+        plugin,
         sender,
         provider -> provider.driveTaskRecords().leaderboard(since, RECORD_LINES),
         rows -> {
@@ -1016,46 +1022,6 @@ public final class FtaDriveCommand {
             .component(
                 revoked ? "drive.command.revoke.done" : "drive.command.revoke.none",
                 Map.of("player", playerName)));
-  }
-
-  /** 在异步线程查库，回主线程回复。存储未就绪时直接提示。 */
-  private <T> void queryAsync(
-      CommandSender sender,
-      java.util.function.Function<StorageProvider, T> query,
-      java.util.function.Consumer<T> reply) {
-    Optional<StorageProvider> provider =
-        plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()
-            ? Optional.empty()
-            : plugin.getStorageManager().provider();
-    if (provider.isEmpty()) {
-      sender.sendMessage(plugin.getLocaleManager().component("drive.command.records.unavailable"));
-      return;
-    }
-    Bukkit.getScheduler()
-        .runTaskAsynchronously(
-            plugin,
-            () -> {
-              T result;
-              try {
-                result = query.apply(provider.get());
-              } catch (RuntimeException ex) {
-                plugin.getLogger().warning("读取驾驶记录失败: " + ex);
-                if (plugin.isEnabled()) {
-                  Bukkit.getScheduler()
-                      .runTask(
-                          plugin,
-                          () ->
-                              sender.sendMessage(
-                                  plugin
-                                      .getLocaleManager()
-                                      .component("drive.command.records.unavailable")));
-                }
-                return;
-              }
-              if (plugin.isEnabled()) {
-                Bukkit.getScheduler().runTask(plugin, () -> reply.accept(result));
-              }
-            });
   }
 
   /** 查看或解除拥堵保护。 */

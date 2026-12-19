@@ -5,8 +5,8 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * 操作许可证上的一项资格：叫什么、要先有哪几项、怎么考、考过给哪些权限节点。驾驶、车掌、信号员三个岗位并列（见 {@link #post()}）：驾驶分级（见习、正式……，按配置先后排级数），
- * 车掌与信号员各是一项资格，不占驾驶的级数。
+ * 操作许可证上的一项资格：叫什么、要先有哪几项、怎么考、考过给哪些权限节点。驾驶、车掌、信号员、站长与列检员五个岗位并列（见 {@link
+ * #post()}）：驾驶分级（见习、正式……，按配置先后排级数）， 车掌与信号员各是一项资格，不占驾驶的级数。
  *
  * @param id 等级标识（配置里的键，小写）
  * @param name 显示名
@@ -54,7 +54,9 @@ public record LicenseClass(
     /** 信号员：在控制台上值守、转人工，亲手排满几列车的进路后按扣分判定。 */
     SIGNALLER,
     /** 站长：在车站上岗，亲手给满几列车发车信号、处置一次模拟事件后按扣分判定。 */
-    STATION_MASTER;
+    STATION_MASTER,
+    /** 列检员：完整检查出库列车并完成听音题。 */
+    INSPECTOR;
 
     /** 按配置写法解析（旧写法 {@code dispatch} 照认）；认不出时为空。 */
     public static Exam parse(String raw) {
@@ -66,6 +68,7 @@ public record LicenseClass(
         case "road-test", "dispatch" -> ROAD_TEST;
         case "guard" -> GUARD;
         case "signaller" -> SIGNALLER;
+        case "inspector" -> INSPECTOR;
         case "station-master" -> STATION_MASTER;
         default -> null;
       };
@@ -86,7 +89,7 @@ public record LicenseClass(
     drillSeconds = Math.max(0, drillSeconds);
   }
 
-  /** 岗位：操作许可证上并列的四项。 */
+  /** 岗位：操作许可证上并列的五项。 */
   public enum Post {
     /** 驾驶：分级，见习、正式……按配置先后排级数。 */
     DRIVER,
@@ -95,7 +98,9 @@ public record LicenseClass(
     /** 信号员。 */
     SIGNALLER,
     /** 站长。 */
-    STATION_MASTER
+    STATION_MASTER,
+    /** 列检员。 */
+    INSPECTOR
   }
 
   /** 这一项属于哪个岗位：按考法定，教程与路考是驾驶。 */
@@ -105,6 +110,7 @@ public record LicenseClass(
       case GUARD -> Post.GUARD;
       case SIGNALLER -> Post.SIGNALLER;
       case STATION_MASTER -> Post.STATION_MASTER;
+      case INSPECTOR -> Post.INSPECTOR;
     };
   }
 

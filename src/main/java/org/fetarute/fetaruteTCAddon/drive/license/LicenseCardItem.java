@@ -28,7 +28,7 @@ import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 public final class LicenseCardItem {
 
   /** 现在的版式版本：旧版驾驶证没有这一项，算 1。 */
-  public static final int CURRENT_VERSION = 4;
+  public static final int CURRENT_VERSION = 5;
 
   /** 成书一页最多 14 行。 */
   static final int PAGE_LINES = 14;
@@ -74,7 +74,7 @@ public final class LicenseCardItem {
   }
 
   /**
-   * 证上的各栏：按岗位先后（驾驶、车掌、信号员、站长）。每个岗位只印持有的最高一项（按配置先后，驾驶即最高一级）。
+   * 证上的各栏：按岗位先后（驾驶、车掌、信号员、站长、列检员）。每个岗位只印持有的最高一项（按配置先后，驾驶即最高一级）。
    * 一个岗位什么都没取得、也没开放考试时整栏不印；配置里已没有的资格不印（也不再给权限）。
    *
    * @param config 资格配置
@@ -117,6 +117,9 @@ public final class LicenseCardItem {
     lines.add(new Line("drive.license.card.holder", Map.of("player", playerName)));
     lines.add(new Line("drive.license.card.serial", Map.of("serial", serial)));
     lines.add(new Line("drive.license.card.rule", Map.of()));
+    if (sections.size() >= 5) {
+      lines.removeLast(); // 五岗同页时省掉分隔线，成书每页最多 14 行
+    }
     for (Section section : sections) {
       lines.add(
           new Line(

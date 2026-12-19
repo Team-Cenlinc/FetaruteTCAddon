@@ -36,6 +36,9 @@ public final class DrivePacketListener implements PacketListener {
     /** 驾驶员的按键输入。运行在网络线程，实现必须自行切回主线程处理。 */
     void onInput(Player player, InputSignal signal);
 
+    /** 右键点到了某个实体（实体编号，可能是只发给这名玩家的发包实体），紧接着还会有一次 {@link #onInput}。运行在网络线程，实现必须线程安全。 */
+    default void onUseEntity(Player player, int entityId) {}
+
     /** 驾驶员打开着的停车后菜单上半部分的槽位数；没有打开菜单时为 0。运行在网络线程，实现必须线程安全。 */
     default int menuTopSize(UUID playerId) {
       return 0;
@@ -191,6 +194,7 @@ public final class DrivePacketListener implements PacketListener {
           PacketPlayInUseEntityHandle.createHandle(event.getPacket().getHandle());
       if (packet.isInteractAt()) {
         host.trace(player, "右键使用(实体)");
+        host.onUseEntity(player, packet.getUsedEntityId());
         host.onInput(player, InputSignal.USE_ENTITY);
       }
     } catch (RuntimeException | LinkageError ex) {

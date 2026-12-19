@@ -13,15 +13,16 @@ import java.util.concurrent.ThreadLocalRandom;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
+import org.fetarute.fetaruteTCAddon.drive.crew.InspectorShift;
+import org.fetarute.fetaruteTCAddon.drive.crew.SiteExaminer;
 import org.fetarute.fetaruteTCAddon.drive.crew.StationMasterShift;
-import org.fetarute.fetaruteTCAddon.stationmaster.StationMasterExaminer;
 
 /**
- * 站长的考试与练习：报名后到车站上岗，亲手给满几列车发车信号，其间考官安排一次模拟事件；按扣分判定（见 {@link StationMasterExam}）。
+ * 站长、列检员共用的考试与练习：每个岗位单独登记，完成规定列数，其间考官安排一次模拟事件；按扣分判定（见 {@link SiteExam}）。
  *
  * <p>练习与考试同一套做法，只是不发证、不冷却：做满列数并处置对模拟事件（处置错了再来一次）计一次练习。考试与练习的这一班照常结算（考试写记录不发奖励，练习两样都不做）。只在主线程调用。
  */
-final class StationMasterExams implements StationMasterExaminer {
+final class SiteExams implements SiteExaminer {
 
   /** 一次考试或练习。 */
   private static final class Run {
@@ -35,7 +36,7 @@ final class StationMasterExams implements StationMasterExaminer {
     int simWrong;
     int simMissed;
 
-    /** 亲手发满几次发车信号后安排模拟事件。 */
+    /** 完成几列后安排模拟事件。 */
     int drillAfter;
 
     Drill drill = Drill.NONE;
@@ -57,9 +58,19 @@ final class StationMasterExams implements StationMasterExaminer {
 
   private final FetaruteTCAddon plugin;
   private final LicenseService licenses;
+  private final boolean inspector;
+  private final String role;
+  private final DriverHandbook handbook;
   private final Map<UUID, Run> runs = new HashMap<>();
 
-  StationMasterExams(FetaruteTCAddon plugin, LicenseService licenses) {
+  SiteExams(
+      FetaruteTCAddon plugin,
+      LicenseService licenses,
+      LicenseClass.Exam kind,
+      DriverHandbook handbook) {
+    this.inspector = kind == LicenseClass.Exam.INSPECTOR;
+    this.role = inspector ? "inspector" : "station-master";
+    this.handbook = handbook;
     this.plugin = plugin;
     this.licenses = licenses;
   }
@@ -68,36 +79,37 @@ final class StationMasterExams implements StationMasterExaminer {
 
   /** 报名考试或练习（等级、前置、冷却、练习次数已由调用方查过）。 */
   LicenseService.Reply start(Player player, LicenseClass license, boolean practice, Instant now) {
-    if (plugin.getStationMasterService().isEmpty()) {
+    if (inspector
+        ? plugin.getInspectorService().filter(service -> service.available()).isEmpty()
+        : plugin.getStationMasterService().isEmpty()) {
       return new LicenseService.Reply(
-          "drive.license.exam.station-master-unavailable", Map.of("name", license.name()));
+          "drive.license.exam." + role + "-unavailable", Map.of("name", license.name()));
     }
     UUID id = player.getUniqueId();
     int minutes = licenses.config().examWindowMinutes();
     licenses.beginExam(
         player,
         new LicenseService.Exam(
-            license.id(),
-            LicenseClass.Exam.STATION_MASTER,
-            now.plus(Duration.ofMinutes(minutes)),
-            practice));
+            license.id(), license.exam(), now.plus(Duration.ofMinutes(minutes)), practice));
     Run run = new Run(license.id(), practice);
     int trains = license.examStops();
     run.drillAfter =
-        trains <= 1 ? 0 : 1 + ThreadLocalRandom.current().nextInt(Math.max(1, trains - 1));
+        inspector || trains <= 1
+            ? 0
+            : 1 + ThreadLocalRandom.current().nextInt(Math.max(1, trains - 1));
     runs.put(id, run);
     Map<String, String> values = new LinkedHashMap<>(licenses.passValues(license, ""));
     values.put("trains", String.valueOf(trains));
     values.put("window", String.valueOf(minutes));
-    values.put("penalty", String.valueOf(StationMasterExam.PENALTY));
+    values.put("penalty", String.valueOf(SiteExam.PENALTY));
     String brief =
         practice
-            ? "drive.license.practice.station-master.brief."
-            : "drive.license.exam.brief.station-master.";
+            ? "drive.license.practice." + role + ".brief."
+            : "drive.license.exam.brief." + role + ".";
     for (String line : List.of("header", "how", "pass")) {
       licenses.tell(player, brief + line, values);
     }
-    licenses.stationMasterHandbook().give(player, plugin.getLocaleManager(), true);
+    handbook.give(player, plugin.getLocaleManager(), true);
     return new LicenseService.Reply(brief + "handbook", values);
   }
 
@@ -131,11 +143,15 @@ final class StationMasterExams implements StationMasterExaminer {
       licenses.tell(
           player,
           run.practice
-              ? "drive.license.practice.station-master.expired"
+              ? "drive.license.practice." + role + ".expired"
               : "drive.license.exam.expired",
           Map.of("name", licenses.nameOf(run.classId)));
       endShiftLater(id, run);
       return;
+    }
+    // 列检听音不依赖真车，在首班提前出库前出题，避免繁忙车库一直没有空档。
+    if (inspector && plugin.getInspectorService().map(service -> service.drill(id)).orElse(false)) {
+      run.drill = Drill.OUT;
     }
     licenses
         .config()
@@ -144,7 +160,7 @@ final class StationMasterExams implements StationMasterExaminer {
             license -> {
               Map<String, String> values = progress(license, run);
               values.put("station", run.station);
-              licenses.tell(player, "drive.license.exam.station-master.started", values);
+              licenses.tell(player, "drive.license.exam." + role + ".started", values);
             });
   }
 
@@ -155,9 +171,9 @@ final class StationMasterExams implements StationMasterExaminer {
       return;
     }
     switch (event) {
-      case SIGNAL -> run.signals++;
-      case AUTO_SIGNAL -> run.autoSignals++;
-      case WATCH_MISSED -> run.watchMissed++;
+      case COMPLETED -> run.signals++;
+      case INCOMPLETE -> run.autoSignals++;
+      case MISTAKE -> run.watchMissed++;
       case SIM_WRONG -> run.simWrong++;
       case SIM_MISSED -> run.simMissed++;
       default -> {}
@@ -171,7 +187,7 @@ final class StationMasterExams implements StationMasterExaminer {
         default -> {}
       }
     }
-    if (run.drill == Drill.NONE && event == Event.SIGNAL && run.signals >= run.drillAfter) {
+    if (run.drill == Drill.NONE && event == Event.COMPLETED && run.signals >= run.drillAfter) {
       run.drill = Drill.DUE;
     }
     Optional<LicenseClass> license = licenses.config().find(run.classId);
@@ -181,10 +197,10 @@ final class StationMasterExams implements StationMasterExaminer {
     }
     String key =
         switch (event) {
-          case SIGNAL -> "drive.license.exam.station-master.progress";
-          case AUTO_SIGNAL -> "drive.license.exam.station-master.deduct-auto";
-          case WATCH_MISSED -> "drive.license.exam.station-master.deduct-watch";
-          case SIM_WRONG, SIM_MISSED -> "drive.license.exam.station-master.deduct-sim";
+          case COMPLETED -> "drive.license.exam." + role + ".progress";
+          case INCOMPLETE -> "drive.license.exam." + role + ".deduct-auto";
+          case MISTAKE -> "drive.license.exam." + role + ".deduct-watch";
+          case SIM_WRONG, SIM_MISSED -> "drive.license.exam." + role + ".deduct-sim";
           default -> null;
         };
     if (key != null) {
@@ -196,7 +212,7 @@ final class StationMasterExams implements StationMasterExaminer {
       }
       return;
     }
-    StationMasterExam.judge(
+    SiteExam.judge(
             license.get(),
             run.signals,
             run.autoSignals,
@@ -208,7 +224,7 @@ final class StationMasterExams implements StationMasterExaminer {
   }
 
   @Override
-  public void onDutyEnded(UUID id, StationMasterShift.EndReason reason) {
+  public void onDutyEnded(UUID id) {
     Run run = runs.get(id);
     if (run == null || !run.onDuty) {
       return;
@@ -228,7 +244,7 @@ final class StationMasterExams implements StationMasterExaminer {
       finishPractice(id, player, run, license.get());
       return;
     }
-    finishExam(id, player, run, license.get(), StationMasterExam.ended());
+    finishExam(id, player, run, license.get(), SiteExam.ended());
   }
 
   // ---- 由操作许可证服务调用 ----
@@ -250,12 +266,11 @@ final class StationMasterExams implements StationMasterExaminer {
         .config()
         .find(run.classId)
         .ifPresent(
-            license ->
-                finishExam(id, Bukkit.getPlayer(id), run, license, StationMasterExam.expired()));
+            license -> finishExam(id, Bukkit.getPlayer(id), run, license, SiteExam.expired()));
     return true;
   }
 
-  /** 正在值守站长考试或练习的这一班（放弃前要先下岗）。 */
+  /** 正在值守岗位考试或练习的这一班（放弃前要先下岗）。 */
   boolean onExamDuty(UUID id) {
     Run run = runs.get(id);
     return run != null && run.onDuty;
@@ -266,17 +281,22 @@ final class StationMasterExams implements StationMasterExaminer {
     runs.remove(id);
   }
 
-  /** 每隔一会儿：该来模拟事件时请站长服务出一道（身旁没有合适的车就等）。 */
+  /** 每隔一会儿：该来模拟事件时请岗位服务出一道（作业忙时等下一次）。 */
   void tick() {
+    if (runs.isEmpty()) {
+      return;
+    }
     for (Map.Entry<UUID, Run> entry : new ArrayList<>(runs.entrySet())) {
       Run run = entry.getValue();
       if (run.finished || !run.onDuty || run.drill != Drill.DUE) {
         continue;
       }
-      if (plugin
-          .getStationMasterService()
-          .map(service -> service.drill(entry.getKey()))
-          .orElse(false)) {
+      if (inspector
+          ? plugin.getInspectorService().map(service -> service.drill(entry.getKey())).orElse(false)
+          : plugin
+              .getStationMasterService()
+              .map(service -> service.drill(entry.getKey()))
+              .orElse(false)) {
         run.drill = Drill.OUT;
       }
     }
@@ -291,8 +311,7 @@ final class StationMasterExams implements StationMasterExaminer {
     Map<String, String> values = progress(license, run);
     values.putAll(result.values());
     values.putAll(licenses.passValues(license, values.getOrDefault("points", "")));
-    licenses.settleExam(
-        id, player, license, result, "drive.license.exam.station-master", false, values);
+    licenses.settleExam(id, player, license, result, "drive.license.exam." + role, false, values);
     if (!run.onDuty) {
       licenses.closeExam(id);
       return;
@@ -315,8 +334,8 @@ final class StationMasterExams implements StationMasterExaminer {
       licenses.tell(
           player,
           done
-              ? "drive.license.practice.station-master.review.done"
-              : "drive.license.practice.station-master.review.unfinished",
+              ? "drive.license.practice." + role + ".review.done"
+              : "drive.license.practice." + role + ".review.unfinished",
           values);
     }
     if (!run.onDuty) {
@@ -337,10 +356,16 @@ final class StationMasterExams implements StationMasterExaminer {
               }
               boolean ended =
                   run.onDuty
-                      && plugin
-                          .getStationMasterService()
-                          .map(service -> service.endDuty(id, StationMasterShift.EndReason.EXAM))
-                          .orElse(false);
+                      && (inspector
+                          ? plugin
+                              .getInspectorService()
+                              .map(service -> service.endDuty(id, InspectorShift.EndReason.EXAM))
+                              .orElse(false)
+                          : plugin
+                              .getStationMasterService()
+                              .map(
+                                  service -> service.endDuty(id, StationMasterShift.EndReason.EXAM))
+                              .orElse(false));
               if (!ended && runs.get(id) == run) {
                 licenses.closeExam(id);
               }
@@ -355,8 +380,7 @@ final class StationMasterExams implements StationMasterExaminer {
     values.put(
         "points",
         String.valueOf(
-            StationMasterExam.points(
-                run.autoSignals, run.watchMissed, run.simWrong, run.simMissed)));
+            SiteExam.points(run.autoSignals, run.watchMissed, run.simWrong, run.simMissed)));
     values.put("min", String.valueOf(license.minPoints()));
     return values;
   }

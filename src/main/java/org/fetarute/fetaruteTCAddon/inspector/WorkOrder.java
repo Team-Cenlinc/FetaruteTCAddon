@@ -1,0 +1,327 @@
+package org.fetarute.fetaruteTCAddon.inspector;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.random.RandomGenerator;
+
+/**
+ * 一列车的作业单：抽出来的检查点，每点的毛病、敲过没有、怎么处置的。毛病只生成在单上的点。本类不依赖服务器对象。
+ *
+ * <p>判断由人来下：敲完不告诉好坏，撤防护时才按 {@link #tally} 结算。
+ */
+final class WorkOrder {
+
+  /** 处置。 */
+  enum Treatment {
+    /** 没有处置。 */
+    NONE,
+    /** 就地处理。 */
+    LOCAL,
+    /** 扣修。 */
+    REPAIR
+  }
+
+  /** 单上的一个点。 */
+  static final class Entry {
+    private final InspectionPoint point;
+    private final Optional<Fault> fault;
+    private boolean knocked;
+    private Treatment treatment = Treatment.NONE;
+
+    private Entry(InspectionPoint point, Optional<Fault> fault) {
+      this.point = point;
+      this.fault = fault;
+    }
+
+    InspectionPoint point() {
+      return point;
+    }
+
+    Optional<Fault> fault() {
+      return fault;
+    }
+
+    boolean knocked() {
+      return knocked;
+    }
+
+    Treatment treatment() {
+      return treatment;
+    }
+
+    /** 敲起来是什么声音。 */
+    KnockSound sound() {
+      return fault.map(Fault::sound).orElse(KnockSound.NORMAL);
+    }
+  }
+
+  /** 一个点在复盘里的结果。 */
+  enum Verdict {
+    /** 判对：好点没处置，或毛病处置对了。 */
+    RIGHT,
+    /** 漏判：有毛病却放过、没敲，或一般毛病只就地处理。 */
+    MISSED_FAULT,
+    /** 误判：好点做了处置，或轻微毛病送了扣修。 */
+    FALSE_CALL,
+    /** 没敲的好点；防护超时代撤时没敲的点也算这一类（不计分）。 */
+    SKIPPED
+  }
+
+  /**
+   * 结算结果。
+   *
+   * @param knocked 敲过的点
+   * @param handled 处置对了的毛病
+   * @param missedPoints 漏检
+   * @param missedFaults 漏判
+   * @param falseCalls 误判
+   */
+  record Tally(int knocked, int handled, int missedPoints, int missedFaults, int falseCalls) {}
+
+  private final List<Entry> entries;
+
+  private WorkOrder(List<Entry> entries) {
+    this.entries = List.copyOf(entries);
+  }
+
+  /**
+   * 抽一张作业单：两侧都有点，这样必须绕车一圈；单太小或只有一侧时能抽多少抽多少。
+   *
+   * @param pool 点池
+   * @param count 要抽几个点
+   * @param faultRate 这张单有一处毛病的概率
+   * @param generalRatio 有毛病时是一般毛病的比例
+   * @param random 随机数
+   */
+  static WorkOrder draw(
+      List<InspectionPoint> pool,
+      int count,
+      double faultRate,
+      double generalRatio,
+      RandomGenerator random) {
+    List<InspectionPoint> left = new ArrayList<>();
+    List<InspectionPoint> right = new ArrayList<>();
+    for (InspectionPoint point : pool) {
+      (point.left() ? left : right).add(point);
+    }
+    Collections.shuffle(left, randomOf(random));
+    Collections.shuffle(right, randomOf(random));
+    int wanted = Math.min(count, pool.size());
+    int fromLeft = Math.min(left.size(), Math.max(wanted - right.size(), wanted / 2));
+    List<InspectionPoint> chosen = new ArrayList<>(left.subList(0, fromLeft));
+    chosen.addAll(right.subList(0, Math.min(right.size(), wanted - fromLeft)));
+    Optional<Pick> pick =
+        random.nextDouble() < faultRate
+            ? pickFault(chosen, random.nextDouble() < generalRatio, random)
+            : Optional.empty();
+    List<Entry> entries = new ArrayList<>(chosen.size());
+    for (int i = 0; i < chosen.size(); i++) {
+      int index = i;
+      entries.add(
+          new Entry(chosen.get(i), pick.filter(found -> found.index() == index).map(Pick::fault)));
+    }
+    return new WorkOrder(entries);
+  }
+
+  /** 按给定的点与毛病造一张单（测试用）。 */
+  static WorkOrder of(List<InspectionPoint> points, List<Optional<Fault>> faults) {
+    List<Entry> entries = new ArrayList<>(points.size());
+    for (int i = 0; i < points.size(); i++) {
+      entries.add(new Entry(points.get(i), faults.get(i)));
+    }
+    return new WorkOrder(entries);
+  }
+
+  private record Pick(int index, Fault fault) {}
+
+  /** 在单上挑一个放得下这种轻重毛病的点；要一般毛病却都放不下时退成轻微。 */
+  private static Optional<Pick> pickFault(
+      List<InspectionPoint> chosen, boolean general, RandomGenerator random) {
+    Fault.Severity[] order =
+        general
+            ? new Fault.Severity[] {Fault.Severity.GENERAL, Fault.Severity.MINOR}
+            : new Fault.Severity[] {Fault.Severity.MINOR};
+    for (Fault.Severity severity : order) {
+      List<Pick> candidates = new ArrayList<>();
+      for (int i = 0; i < chosen.size(); i++) {
+        for (Fault fault : Fault.of(severity, chosen.get(i).kind())) {
+          candidates.add(new Pick(i, fault));
+        }
+      }
+      if (!candidates.isEmpty()) {
+        return Optional.of(candidates.get(random.nextInt(candidates.size())));
+      }
+    }
+    return Optional.empty();
+  }
+
+  private static java.util.Random randomOf(RandomGenerator random) {
+    return new java.util.Random(random.nextLong());
+  }
+
+  List<Entry> entries() {
+    return entries;
+  }
+
+  int size() {
+    return entries.size();
+  }
+
+  int knockedCount() {
+    return (int) entries.stream().filter(Entry::knocked).count();
+  }
+
+  /** 敲完一个点。 */
+  void knock(int index) {
+    entries.get(index).knocked = true;
+  }
+
+  /** 处置一个点。没敲过的不能处置，已处置过的不能再改。 */
+  boolean treat(int index, Treatment treatment) {
+    Entry entry = entries.get(index);
+    if (!entry.knocked || entry.treatment != Treatment.NONE || treatment == Treatment.NONE) {
+      return false;
+    }
+    entry.treatment = treatment;
+    return true;
+  }
+
+  /**
+   * 结算。
+   *
+   * @param timedOut 防护超时、由系统代撤：没敲的点不记漏检，也不算漏判
+   */
+  Tally tally(boolean timedOut) {
+    int knocked = 0;
+    int handled = 0;
+    int missedPoints = 0;
+    int missedFaults = 0;
+    int falseCalls = 0;
+    for (Entry entry : entries) {
+      if (entry.knocked) {
+        knocked++;
+      } else if (timedOut) {
+        continue;
+      } else {
+        missedPoints++;
+      }
+      Optional<Fault> fault = entry.fault;
+      switch (entry.treatment) {
+        case NONE -> {
+          if (fault.isPresent()) {
+            missedFaults++;
+          }
+        }
+        case LOCAL -> {
+          if (fault.isEmpty()) {
+            falseCalls++;
+          } else if (fault.get().severity() == Fault.Severity.MINOR) {
+            handled++;
+          } else {
+            missedFaults++;
+          }
+        }
+        case REPAIR -> {
+          if (fault.isPresent() && fault.get().severity() == Fault.Severity.GENERAL) {
+            handled++;
+          } else {
+            falseCalls++;
+          }
+        }
+      }
+    }
+    return new Tally(knocked, handled, missedPoints, missedFaults, falseCalls);
+  }
+
+  /**
+   * 每个点的复盘结果，与 {@link #tally} 同一口径。
+   *
+   * @param timedOut 防护超时、由系统代撤：没敲的点都算 {@link Verdict#SKIPPED}
+   */
+  List<Verdict> verdicts(boolean timedOut) {
+    List<Verdict> out = new ArrayList<>(entries.size());
+    for (Entry entry : entries) {
+      out.add(verdictOf(entry, timedOut));
+    }
+    return List.copyOf(out);
+  }
+
+  private static Verdict verdictOf(Entry entry, boolean timedOut) {
+    Optional<Fault> fault = entry.fault;
+    if (!entry.knocked && (timedOut || fault.isEmpty())) {
+      return Verdict.SKIPPED;
+    }
+    return switch (entry.treatment) {
+      case NONE -> fault.isPresent() ? Verdict.MISSED_FAULT : Verdict.RIGHT;
+      case LOCAL -> fault.isEmpty()
+          ? Verdict.FALSE_CALL
+          : fault.get().severity() == Fault.Severity.MINOR ? Verdict.RIGHT : Verdict.MISSED_FAULT;
+      case REPAIR -> fault.isPresent() && fault.get().severity() == Fault.Severity.GENERAL
+          ? Verdict.RIGHT
+          : Verdict.FALSE_CALL;
+    };
+  }
+
+  /**
+   * 视线对着的点：先看距离再看夹角，取最近的。点到发包的点击范围时不用它，这是点到车厢或空气时的兜底。
+   *
+   * @param eye 眼睛
+   * @param lookX 视线方向（单位向量）
+   * @param lookY 视线方向
+   * @param lookZ 视线方向
+   * @param reachBlocks 最远多少格
+   * @param angleDegrees 视线夹角上限
+   * @return 单上的序号
+   */
+  Optional<Integer> inSight(
+      InspectorWorld.Spot eye,
+      double lookX,
+      double lookY,
+      double lookZ,
+      double reachBlocks,
+      double angleDegrees) {
+    return nearestInSight(
+        entries.stream().map(entry -> entry.point.spot()).toList(),
+        eye,
+        lookX,
+        lookY,
+        lookZ,
+        reachBlocks,
+        angleDegrees);
+  }
+
+  /** 视线对着的点（见 {@link #inSight}），在给定的一组位置里找。 */
+  static Optional<Integer> nearestInSight(
+      List<InspectorWorld.Spot> spots,
+      InspectorWorld.Spot eye,
+      double lookX,
+      double lookY,
+      double lookZ,
+      double reachBlocks,
+      double angleDegrees) {
+    double minCos = Math.cos(Math.toRadians(angleDegrees));
+    int best = -1;
+    double bestDistance = Double.POSITIVE_INFINITY;
+    for (int i = 0; i < spots.size(); i++) {
+      InspectorWorld.Spot spot = spots.get(i);
+      double distance = eye.distance(spot);
+      if (distance > reachBlocks || distance >= bestDistance) {
+        continue;
+      }
+      double cos =
+          distance < 1e-6
+              ? 1.0
+              : ((spot.x() - eye.x()) * lookX
+                      + (spot.y() - eye.y()) * lookY
+                      + (spot.z() - eye.z()) * lookZ)
+                  / distance;
+      if (cos >= minCos) {
+        best = i;
+        bestDistance = distance;
+      }
+    }
+    return best < 0 ? Optional.empty() : Optional.of(best);
+  }
+}

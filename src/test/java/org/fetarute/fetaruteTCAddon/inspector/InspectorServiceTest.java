@@ -1,0 +1,804 @@
+package org.fetarute.fetaruteTCAddon.inspector;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.SplittableRandom;
+import java.util.UUID;
+import java.util.function.Predicate;
+import org.fetarute.fetaruteTCAddon.drive.crew.CallReason;
+import org.fetarute.fetaruteTCAddon.drive.crew.CallResult;
+import org.fetarute.fetaruteTCAddon.drive.crew.CallerRole;
+import org.fetarute.fetaruteTCAddon.drive.crew.CrewDuty;
+import org.fetarute.fetaruteTCAddon.drive.crew.InspectorScore;
+import org.fetarute.fetaruteTCAddon.drive.crew.InspectorShift;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** 列检员：排车、防护的闸、敲击与处置的按住判定、代撤与结算。 */
+class InspectorServiceTest {
+
+  private static final String LWN1 = "SURC:D:LWN:1";
+  private static final String LWN2 = "SURC:D:LWN:2";
+  private static final String TRAIN = "WS-0001";
+
+  private final UUID id = UUID.randomUUID();
+  private Instant now = Instant.parse("2026-11-04T10:00:00Z");
+
+  /** 客户端时钟的读数（毫秒）：按住的判定按它量，与服务器时间分开走。 */
+  private long client = 1_000_000L;
+
+  private InspectorWorld.Spot feet = spot(0.0, 0.0);
+  private boolean alive = true;
+  private final List<UUID> tickets = new ArrayList<>();
+  private InspectorWorld.EarlyOutcome nextOutcome = InspectorWorld.EarlyOutcome.ISSUED;
+  private Instant departure;
+  private String held;
+  private InspectorWorld.Train train;
+  private UUID question;
+  private int requests;
+  private Predicate<String> lastAccepts;
+  private final List<String> messages = new ArrayList<>();
+  private final List<KnockSound> knocks = new ArrayList<>();
+  private final List<InspectorShift> settled = new ArrayList<>();
+  private InspectorConfig config = config(0.0);
+  private InspectorService service;
+
+  private static InspectorWorld.Spot spot(double x, double z) {
+    return new InspectorWorld.Spot("w", x, 64.0, z);
+  }
+
+  private static InspectorConfig config(double faultRate) {
+    return config(faultRate, InspectorConfig.defaults().minPoints());
+  }
+
+  private static InspectorConfig config(double faultRate, int minPoints) {
+    InspectorConfig base = InspectorConfig.defaults();
+    return new InspectorConfig(
+        true,
+        List.of("SURC:D:LWN"),
+        base.depotRangeBlocks(),
+        base.graceSeconds(),
+        base.earlySpawnSeconds(),
+        base.protectionRangeBlocks(),
+        base.protectionOverrunSeconds(),
+        base.pointsPerTrain(),
+        minPoints,
+        base.secondsPerPoint(),
+        base.knockSeconds(),
+        base.localSeconds(),
+        base.repairSeconds(),
+        base.restSeconds(),
+        faultRate,
+        base.generalRatio(),
+        base.sideOffsetBlocks(),
+        base.hitboxWidth(),
+        base.hitboxHeight(),
+        base.leakRangeBlocks(),
+        base.knockParticles(),
+        base.reviewSeconds(),
+        base.knockSounds());
+  }
+
+  private final InspectorWorld world =
+      new InspectorWorld() {
+        @Override
+        public Optional<PlayerSpot> player(UUID player) {
+          return Optional.of(new PlayerSpot("P", feet, feet, 1.0, 0.0, 0.0, alive));
+        }
+
+        @Override
+        public List<Track> depotTracks() {
+          return List.of(
+              new Track(LWN1, 1, spot(0.0, 0.0)),
+              new Track(LWN2, 2, spot(4.0, 0.0)),
+              new Track("SURC:D:HHU:3", 3, spot(500.0, 0.0)));
+        }
+
+        @Override
+        public Early requestEarly(Predicate<String> accepts, Instant at, Duration maxLead) {
+          requests++;
+          lastAccepts = accepts;
+          if (nextOutcome != EarlyOutcome.ISSUED) {
+            return Early.of(nextOutcome);
+          }
+          UUID ticket = UUID.randomUUID();
+          tickets.add(ticket);
+          return new Early(EarlyOutcome.ISSUED, ticket, "W1001", departure, LWN2);
+        }
+
+        @Override
+        public Optional<String> heldTrain(UUID ticket) {
+          return Optional.ofNullable(held);
+        }
+
+        @Override
+        public Optional<Train> train(String trainName) {
+          return Optional.ofNullable(train);
+        }
+      };
+
+  private final InspectorMessenger messenger =
+      new InspectorMessenger() {
+        @Override
+        public void send(UUID player, String key, Map<String, String> values) {
+          messages.add(key);
+        }
+
+        @Override
+        public void alert(UUID player, String key, Map<String, String> values) {
+          messages.add(key);
+        }
+
+        @Override
+        public void cue(UUID player, String key, Map<String, String> values) {
+          messages.add(key);
+        }
+
+        @Override
+        public void quiz(UUID player, UUID token, KnockSound sound, InspectorWorld.Spot at) {
+          question = token;
+          knocks.add(sound);
+        }
+
+        @Override
+        public void knock(UUID player, InspectorWorld.Spot at, KnockSound sound) {
+          knocks.add(sound);
+        }
+
+        @Override
+        public void leak(UUID player, InspectorWorld.Spot at) {
+          messages.add("leak");
+        }
+      };
+
+  private static InspectorWorld.Train threeCars() {
+    List<InspectorWorld.Car> cars = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      double x = -10.0 * i;
+      cars.add(new InspectorWorld.Car(spot(x, 0.0), spot(x + 3.85, 0.0), spot(x - 3.85, 0.0)));
+    }
+    return new InspectorWorld.Train("W1001", spot(5.0, 0.0), 1.0, 0.0, cars);
+  }
+
+  @BeforeEach
+  void setUp() {
+    departure = now.plusSeconds(240);
+    train = threeCars();
+    service = newService();
+    service.setSettlement(settled::add);
+  }
+
+  private InspectorService newService() {
+    InspectorService created =
+        new InspectorService(world, () -> config, () -> now, messenger, new SplittableRandom(7));
+    created.setClientClock(player -> client);
+    return created;
+  }
+
+  private void on() {
+    assertEquals(InspectorService.DutyStart.STARTED, service.startDuty(id, "P", true));
+  }
+
+  private void assignTrain() {
+    on();
+    service.tick();
+    held = TRAIN;
+    service.tick();
+  }
+
+  private void protect() {
+    assignTrain();
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    assertTrue(service.protecting(TRAIN));
+  }
+
+  /** 服务器时间与客户端时钟一起走。 */
+  private void advance(long millis) {
+    now = now.plusMillis(millis);
+    client += millis;
+  }
+
+  /** 按住一个工具 {@code seconds} 秒：每 200 毫秒一个右键包、一次采样。 */
+  private void hold(InspectorService.Tool tool, int point, double seconds) {
+    long steps = Math.round(seconds * 5.0);
+    for (long i = 0; i <= steps; i++) {
+      service.use(id, tool, OptionalInt.of(point), client);
+      service.sample();
+      advance(200L);
+    }
+  }
+
+  /** 松手：隔够久再采样一次。 */
+  private void release() {
+    advance(InspectorService.RELEASE_GAP_MILLIS + 50L);
+    service.sample();
+  }
+
+  private void knockAll() {
+    int total = service.snapshot(id).orElseThrow().current().orElseThrow().total();
+    for (int i = 0; i < total; i++) {
+      hold(InspectorService.Tool.HAMMER, i, 3.2);
+      release();
+    }
+  }
+
+  @Test
+  void onlyStartsInAConfiguredDepotNearby() {
+    feet = spot(500.0, 0.0);
+    assertEquals(InspectorService.DutyStart.NOT_AT_DEPOT, service.startDuty(id, "P", true));
+    feet = spot(0.0, 0.0);
+    assertEquals(InspectorService.DutyStart.NO_PERMISSION, service.startDuty(id, "P", false));
+    on();
+    assertEquals(InspectorService.DutyStart.ALREADY_ON_DUTY, service.startDuty(id, "P", true));
+    assertEquals("SURC:D:LWN", service.status().get(0).depot());
+  }
+
+  @Test
+  void otherRolesBlockStarting() {
+    service.setCrewBusy(player -> Optional.of(CrewDuty.Role.STATION_MASTER));
+    assertEquals(InspectorService.DutyStart.BUSY_STATION_MASTER, service.startDuty(id, "P", true));
+  }
+
+  @Test
+  void requestsOnlyForThisDepotsTracks() {
+    on();
+    service.tick();
+    assertEquals(1, requests);
+    assertTrue(lastAccepts.test(LWN2));
+    assertFalse(lastAccepts.test("SURC:D:HHU:3"));
+  }
+
+  @Test
+  void quizRejectsStaleClicksAndLateAnswers() {
+    on();
+    assertTrue(service.drill(id));
+    String first = question.toString();
+    service.answer(id, first, knocks.get(0).key());
+    assertTrue(messages.contains("inspector.quiz.right"));
+    assertTrue(service.drill(id));
+    service.answer(id, first, knocks.get(0).key());
+    assertFalse(service.drill(id));
+    advance(15000);
+    service.answer(id, question.toString(), knocks.get(1).key());
+    assertTrue(messages.contains("inspector.quiz.wrong"));
+  }
+
+  @Test
+  void skippedInspectionEarnsNoTrain() {
+    protect();
+    service.pressProtection(id);
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertEquals(0, settled.get(0).counts().trains());
+    assertEquals(1, settled.get(0).counts().incomplete());
+  }
+
+  @Test
+  void awayDuringGraceCannotRequestATrain() {
+    on();
+    feet = spot(500.0, 0.0);
+    service.tick();
+    assertEquals(0, requests);
+  }
+
+  @Test
+  void idleColleaguesShareOneDepotLookup() {
+    nextOutcome = InspectorWorld.EarlyOutcome.TOO_EARLY;
+    on();
+    assertEquals(
+        InspectorService.DutyStart.STARTED, service.startDuty(UUID.randomUUID(), "Q", true));
+    service.tick();
+    assertEquals(1, requests);
+  }
+
+  @Test
+  void idleRequestsAreThrottled() {
+    nextOutcome = InspectorWorld.EarlyOutcome.TOO_EARLY;
+    on();
+    service.tick();
+    advance(1000L);
+    service.tick();
+    assertEquals(1, requests);
+    advance(InspectorService.REQUEST_RETRY.toMillis());
+    service.tick();
+    assertEquals(2, requests);
+  }
+
+  @Test
+  void protectionNeedsToBeAtTheHead() {
+    assignTrain();
+    feet = spot(-20.0, 0.0);
+    service.pressProtection(id);
+    assertFalse(service.protecting(TRAIN));
+    assertTrue(messages.contains("inspector.cue.go-head"));
+    feet = spot(5.0, 2.0);
+    service.pressProtection(id);
+    assertTrue(service.protecting(TRAIN));
+    assertEquals(8, service.marks(id).orElseThrow().points().size());
+  }
+
+  @Test
+  void pointsOnlyLightAfterProtection() {
+    assignTrain();
+    assertTrue(service.marks(id).orElseThrow().points().isEmpty());
+    assertTrue(service.marks(id).orElseThrow().flashing());
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
+    assertTrue(messages.contains("inspector.cue.need-protection"));
+    assertTrue(knocks.isEmpty());
+  }
+
+  @Test
+  void holdingKnocksThreeTimesThenMarksThePoint() {
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 3.2);
+    assertEquals(3, knocks.size());
+    assertEquals(1, service.snapshot(id).orElseThrow().current().orElseThrow().knocked());
+    // 接着按住不再响
+    hold(InspectorService.Tool.HAMMER, 0, 1.0);
+    assertEquals(3, knocks.size());
+  }
+
+  @Test
+  void bunchedPacketsUnderLagDoNotBreakTheHold() {
+    protect();
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
+    // 弱网：服务器这边一秒多没收到包，客户端时钟（tick 结束包同样晚到）也没往前走
+    for (int i = 0; i < 6; i++) {
+      now = now.plusMillis(200L);
+      service.sample();
+    }
+    // 包成堆到达：客户端上是每 4 tick 一个
+    for (int i = 0; i < 15; i++) {
+      client += 200L;
+      service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
+      service.sample();
+    }
+    assertEquals(
+        1,
+        service.snapshot(id).orElseThrow().current().orElseThrow().knocked(),
+        "客户端上一直按着：算敲完，不因服务器上的空档判成松手");
+  }
+
+  @Test
+  void aGapOfMoreThanSixClientTicksIsARelease() {
+    protect();
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
+    client += 200L;
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
+    client += InspectorService.RELEASE_GAP_MILLIS + 50L;
+    service.sample();
+    client += 3_000L;
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
+    service.sample();
+    assertEquals(
+        0,
+        service.snapshot(id).orElseThrow().current().orElseThrow().knocked(),
+        "中间松过手：重新算，不接着上一次");
+  }
+
+  @Test
+  void releasingEarlyDoesNotMarkThePoint() {
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 1.0);
+    release();
+    assertEquals(0, service.snapshot(id).orElseThrow().current().orElseThrow().knocked());
+  }
+
+  @Test
+  void releaseDetectionDoesNotCompleteAnEarlyKnock() {
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 2.8);
+    service.sample(); // 最后一个按住包在 2.8 秒，这一拍虽已到 3 秒，松手仍待判定
+    release();
+    assertEquals(0, service.snapshot(id).orElseThrow().current().orElseThrow().knocked());
+  }
+
+  @Test
+  void treatmentNeedsAKnockFirst() {
+    protect();
+    service.use(id, InspectorService.Tool.TREAT, OptionalInt.of(0), client);
+    assertTrue(messages.contains("inspector.cue.knock-first"));
+  }
+
+  @Test
+  void releaseAfterLocalSecondsIsLocalAndHoldingOnIsRepair() {
+    config = config(1.0);
+    service = newService();
+    service.setSettlement(settled::add);
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 3.2);
+    release();
+    hold(InspectorService.Tool.TREAT, 0, 3.2);
+    release();
+    assertTrue(messages.contains("inspector.cue.treated"));
+
+    hold(InspectorService.Tool.HAMMER, 1, 3.2);
+    release();
+    hold(InspectorService.Tool.TREAT, 1, 15.4);
+    assertTrue(messages.contains("inspector.cue.repaired"));
+    release();
+    assertEquals(
+        InspectorDisplay.PointState.TREATED,
+        service.marks(id).orElseThrow().points().get(1).state());
+  }
+
+  @Test
+  void shortTreatmentDoesNothing() {
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 3.2);
+    release();
+    hold(InspectorService.Tool.TREAT, 0, 1.0);
+    release();
+    assertEquals(
+        InspectorDisplay.PointState.KNOCKED,
+        service.marks(id).orElseThrow().points().get(0).state());
+  }
+
+  @Test
+  void releaseDetectionDoesNotPromoteLocalTreatmentToRepair() {
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 3.0);
+    release();
+    hold(InspectorService.Tool.TREAT, 0, 14.8);
+    service.sample();
+    assertFalse(messages.contains("inspector.cue.repaired"));
+    release();
+    assertTrue(messages.contains("inspector.cue.treated"));
+  }
+
+  @Test
+  void newPressSettlesThePreviousReleaseBeforeTheNextSample() {
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 3.0);
+    release();
+    hold(InspectorService.Tool.TREAT, 0, 3.0);
+    advance(200L);
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(1), client);
+    assertEquals(
+        InspectorDisplay.PointState.TREATED,
+        service.marks(id).orElseThrow().points().get(0).state());
+  }
+
+  @Test
+  void withdrawingSettlesAndRests() {
+    protect();
+    knockAll();
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    assertFalse(service.protecting(TRAIN));
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    assertTrue(service.snapshot(id).orElseThrow().restSeconds() > 0L);
+    assertEquals(1, service.snapshot(id).orElseThrow().trains());
+
+    int before = requests;
+    service.tick();
+    assertEquals(before, requests, "休息时不排下一列");
+    service.next(id);
+    service.tick();
+    assertEquals(before + 1, requests, "可以自己结束休息");
+  }
+
+  @Test
+  void withdrawingShowsAReviewThatExpires() {
+    config = config(1.0);
+    service = newService();
+    service.setSettlement(settled::add);
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 3.2);
+    release();
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+
+    List<InspectorDisplay.PointMark> review = service.reviewMarks(id).orElseThrow();
+    assertEquals(8, review.size());
+    assertTrue(service.marks(id).isEmpty(), "车头标线与车身罩子不再画");
+    long missed =
+        review.stream().filter(mark -> mark.state() == InspectorDisplay.PointState.MISSED).count();
+    assertEquals(1, missed, "一处毛病没处置就是漏判，标红");
+    assertTrue(service.snapshot(id).orElseThrow().reviewSeconds() > 0);
+    assertTrue(
+        InspectorDisplay.bar(service.snapshot(id).orElseThrow(), 240).key().endsWith(".review"));
+
+    now = now.plusSeconds(10);
+    service.tick();
+    assertTrue(service.reviewMarks(id).isEmpty(), "亮够秒数就撤");
+    assertEquals(0L, service.snapshot(id).orElseThrow().reviewSeconds());
+  }
+
+  @Test
+  void tappingAReviewedPointReplaysItsRealSoundOnce() {
+    config = config(1.0);
+    service = newService();
+    protect();
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    List<InspectorDisplay.PointMark> review = service.reviewMarks(id).orElseThrow();
+    int faulty = -1;
+    for (int i = 0; i < review.size(); i++) {
+      if (review.get(i).state() == InspectorDisplay.PointState.MISSED) {
+        faulty = i;
+      }
+    }
+    knocks.clear();
+
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(faulty), client);
+    for (int i = 0; i < 5; i++) {
+      advance(200L);
+      service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(faulty), client);
+    }
+    assertEquals(1, knocks.size(), "按住不连响");
+    assertTrue(knocks.get(0) != KnockSound.NORMAL, "放的是这个点真实的声音");
+    advance(1_000L);
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(faulty), client);
+    assertEquals(2, knocks.size(), "松手再点又响");
+
+    service.use(id, InspectorService.Tool.TREAT, OptionalInt.of(faulty), client);
+    assertTrue(messages.contains("inspector.cue.reviewing"), "复盘时不能处置");
+  }
+
+  @Test
+  void timedOutReviewShowsUnknockedAsSkipped() {
+    config = config(1.0);
+    service = newService();
+    protect();
+    now = departure.plusSeconds(30);
+    service.tick();
+    assertTrue(
+        service.reviewMarks(id).orElseThrow().stream()
+            .allMatch(mark -> mark.state() == InspectorDisplay.PointState.SKIPPED),
+        "代撤时没敲的点不计分，复盘也不标漏判");
+  }
+
+  @Test
+  void reviewClearsWhenTheNextTrainArrives() {
+    protect();
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    assertTrue(service.reviewMarks(id).isPresent());
+    service.next(id);
+    service.tick();
+    service.tick();
+    assertTrue(service.reviewMarks(id).isEmpty());
+    assertTrue(service.marks(id).isPresent());
+  }
+
+  @Test
+  void zeroReviewSecondsMeansNoReview() {
+    InspectorConfig base = config(0.0);
+    config =
+        new InspectorConfig(
+            base.enabled(),
+            base.depots(),
+            base.depotRangeBlocks(),
+            base.graceSeconds(),
+            base.earlySpawnSeconds(),
+            base.protectionRangeBlocks(),
+            base.protectionOverrunSeconds(),
+            base.pointsPerTrain(),
+            base.minPoints(),
+            base.secondsPerPoint(),
+            base.knockSeconds(),
+            base.localSeconds(),
+            base.repairSeconds(),
+            base.restSeconds(),
+            base.faultRate(),
+            base.generalRatio(),
+            base.sideOffsetBlocks(),
+            base.hitboxWidth(),
+            base.hitboxHeight(),
+            base.leakRangeBlocks(),
+            base.knockParticles(),
+            0,
+            base.knockSounds());
+    service = newService();
+    protect();
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    assertTrue(service.reviewMarks(id).isEmpty());
+  }
+
+  @Test
+  void overrunIsRemovedBySystemAndUnknockedIsNotMissed() {
+    protect();
+    now = departure.plusSeconds(29);
+    service.tick();
+    assertTrue(service.protecting(TRAIN), "时限内接着扣");
+    now = departure.plusSeconds(30);
+    service.tick();
+    assertFalse(service.protecting(TRAIN));
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    InspectorShift.Counts counts = settled.get(0).counts();
+    assertEquals(1, counts.protectionTimeouts());
+    assertEquals(0, counts.missedPoints());
+    assertEquals(0, counts.trains());
+    assertEquals(95, InspectorScore.evaluate(counts).points());
+  }
+
+  @Test
+  void departureGateExpiresBeforeTheNextTickAndLateWithdrawalCountsAsTimeout() {
+    protect();
+    now = departure.plusSeconds(config.protectionOverrunSeconds());
+    assertFalse(service.protecting(TRAIN));
+    service.pressProtection(id);
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    InspectorShift.Counts counts = settled.get(0).counts();
+    assertEquals(1, counts.protectionTimeouts());
+    assertEquals(0, counts.trains());
+  }
+
+  @Test
+  void holdCannotCompleteAfterProtectionExpiresBetweenTicks() {
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 2.8);
+    now = departure.plusSeconds(config.protectionOverrunSeconds());
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
+    service.sample();
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    InspectorShift.Counts counts = settled.get(0).counts();
+    assertEquals(0, counts.knocked());
+    assertEquals(1, counts.protectionTimeouts());
+  }
+
+  @Test
+  void notProtectingByDepartureLetsTheTrainGoAndCounts() {
+    assignTrain();
+    nextOutcome = InspectorWorld.EarlyOutcome.TOO_EARLY;
+    now = departure;
+    service.tick();
+    assertFalse(service.protecting(TRAIN));
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertEquals(1, settled.get(0).counts().missedTrains());
+  }
+
+  @Test
+  void trainLeavingVoidsTheJobWithoutScore() {
+    protect();
+    InspectorWorld.Train moved =
+        new InspectorWorld.Train("W1001", spot(100.0, 0.0), 1.0, 0.0, train.cars());
+    train = moved;
+    service.tick();
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertEquals(0, settled.get(0).trainsHandled());
+  }
+
+  @Test
+  void trainVanishingVoidsTheJob() {
+    protect();
+    train = null;
+    service.tick();
+    assertFalse(service.protecting(TRAIN));
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+  }
+
+  @Test
+  void trainCreepingAwayIsMeasuredFromTheOriginalHeadPosition() {
+    assignTrain();
+    train = new InspectorWorld.Train("W1001", spot(10.0, 0.0), 1.0, 0.0, train.cars());
+    service.tick();
+    assertTrue(service.snapshot(id).orElseThrow().current().isPresent());
+    train = new InspectorWorld.Train("W1001", spot(15.0, 0.0), 1.0, 0.0, train.cars());
+    service.tick();
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+  }
+
+  @Test
+  void withdrawingBetweenTicksDoesNotCountADeletedTrain() {
+    protect();
+    train = null;
+    service.pressProtection(id);
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertEquals(0, settled.get(0).counts().trains());
+    assertTrue(messages.contains("inspector.job.gone"));
+  }
+
+  @Test
+  void tooLittleLeadIsExempt() {
+    departure = now.plusSeconds(30);
+    on();
+    service.tick();
+    held = TRAIN;
+    service.tick();
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty(), "不足 3 个点免检");
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertEquals(0, settled.get(0).trainsHandled());
+  }
+
+  @Test
+  void lessLeadDrawsFewerPoints() {
+    departure = now.plusSeconds(50);
+    on();
+    service.tick();
+    held = TRAIN;
+    service.tick();
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    assertEquals(4, service.marks(id).orElseThrow().points().size());
+  }
+
+  @Test
+  void trainWithFewerAvailablePointsThanTheMinimumIsExempt() {
+    config = config(0.0, 7);
+    train = new InspectorWorld.Train("W1001", train.head(), 1.0, 0.0, List.of(train.cars().get(0)));
+    assignTrain();
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertEquals(0, settled.get(0).counts().missedTrains());
+  }
+
+  @Test
+  void leavingTheDepotEndsTheShiftAfterGrace() {
+    on();
+    feet = spot(500.0, 0.0);
+    service.tick();
+    assertTrue(service.onDuty(id));
+    now = now.plusSeconds(30);
+    service.tick();
+    assertFalse(service.onDuty(id));
+    assertEquals(InspectorShift.EndReason.LEFT_DEPOT, settled.get(0).endReason());
+  }
+
+  @Test
+  void endingDutyReleasesProtection() {
+    protect();
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertFalse(service.protecting(TRAIN));
+  }
+
+  @Test
+  void callDialogCannotSubmitForACompletedTrain() {
+    List<String> calls = new ArrayList<>();
+    service.setSignallerLink(
+        (player, role, trainName, reason) -> {
+          assertEquals(CallerRole.INSPECTOR, role);
+          calls.add(trainName);
+          return CallResult.of(CallResult.Status.CALLED);
+        });
+    protect();
+    String dialogTrain = service.callTarget(id).orElseThrow();
+    service.call(id, "older-train", CallReason.GENERAL);
+    service.call(id, dialogTrain, CallReason.GENERAL);
+    service.pressProtection(id);
+    advance(11_000L);
+    service.call(id, dialogTrain, CallReason.GENERAL);
+    assertEquals(List.of(TRAIN), calls);
+    assertEquals("inspector.call.no-train", messages.getLast());
+  }
+
+  @Test
+  void offNeedsTwoPresses() {
+    on();
+    service.pressOff(id);
+    assertTrue(service.onDuty(id));
+    service.pressOff(id);
+    assertFalse(service.onDuty(id));
+  }
+
+  @Test
+  void sightFallbackFindsAPointWhenNoHitbox() {
+    protect();
+    InspectorWorld.Spot target = service.marks(id).orElseThrow().points().get(0).spot();
+    feet = new InspectorWorld.Spot(target.world(), target.x() - 1.0, target.y(), target.z());
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.empty(), client);
+    assertEquals(1, knocks.size(), "视线前方 1 格有点");
+  }
+
+  @Test
+  void sightFallbackTellsToAimWhenNothingInSight() {
+    protect();
+    feet = spot(500.0, 500.0);
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.empty(), client);
+    assertTrue(messages.contains("inspector.cue.aim"));
+  }
+}

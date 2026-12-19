@@ -385,6 +385,18 @@ license:
       min-points: 70
       grants:
         - fetarute.stationmaster
+    inspector:
+      name: "列检员"
+      description: "在车库设防护、沿车敲检并处置故障"
+      enabled: true
+      requires: []
+      exam: inspector
+      training-runs: 1
+      # 全部点敲完并亲手撤防护才计列数，另有一道听音题
+      exam-trains: 3
+      min-points: 70
+      grants:
+        - fetarute.inspector
 
 # 驾驶奖励：驾驶调度列车的任务（领任务或接管时刻表车次）按驾驶距离与停站数给经验与服务器钱币。
 # 开到终点站全额；中途结束、被收回按已开的部分；卡住被收回、超过任务时限、越站交还不发；路考与练习不发。
@@ -420,6 +432,8 @@ rewards:
   signaller-per-train-ratio: 1.0
   # 站长按班次结算：每亲手发一次发车信号（超时由系统代发的不计）按驾驶员人工停站单价的几倍发，模拟事件处置正确一次折半次，再乘班次评级的系数
   station-master-per-train-ratio: 0.5
+  # 列检员按班次结算：每亲手检完一列车（亲手撤防护，系统代撤的不计）按驾驶员人工停站单价的几倍发，再乘班次评级的系数
+  inspector-per-train-ratio: 0.5
 
 # 车掌：坐车尾驾驶室，停站时开关门、下站台监视，门全关后回座确认出站信号、按发车铃；驾驶员（或 ATO）收到发车信号才起步。
 # 有车掌时车门归车掌。各步时限按秒；发车铃那一步只累计出站放行着的时间（闭塞、按表扣车时不计）。

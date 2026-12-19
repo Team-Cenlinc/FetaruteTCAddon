@@ -10,7 +10,7 @@
 
 - `/fta stationmaster on`（简写 `/fta sm on`）：在附近最近的车站上岗（`TaskBoardSource#nearestStation`，与驾驶员任务板同一口径）。车站的股道取自调度图上该站的车站节点（`OP:S:站码:股道`），调度图里没有时不能上岗。
 - `off` 下岗；离开车站（离所辖车站任一股道的车站牌子超过 `station-range-blocks`）超过 `grace-seconds` 秒、下线、死亡、换游戏模式、站长功能关闭、插件重载也下岗。
-- `tasks`：站长任务板（`StationMasterBoard`），各站一格，写明股道数与在岗站长数，没人值守的排前面；点击在这一站上岗，人不在站上时只告诉去哪（与驾驶员任务板一样不传送）。
+- `tasks`：站长任务板（`drive/inventory/SiteBoard`），各站一格，写明股道数与在岗站长数，没人值守的排前面；点击在这一站上岗，人不在站上时只告诉去哪（与驾驶员任务板一样不传送）。
 - `status`（站长或驾驶管理权限）：各站长的车站、所辖股道与发车信号、代发、扣车次数。
 - 权限 `fetarute.stationmaster`（默认 OP，含在 `fetarute.drive.player` 打包节点里）。一名玩家同一时间只担任一个角色：`CrewDuty.Role.STATION_MASTER`，与驾驶员、车掌、信号员互斥。
 
@@ -105,7 +105,7 @@
 ## 操作许可证（站长资格）
 
 - 第四个岗位：`LicenseClass.Exam.STATION_MASTER`、`Post.STATION_MASTER`，默认资格 `station-master`（不要求别的资格，先练习 1 次，考试亲手发车 5 列、70 分及格，考过给 `fetarute.stationmaster`）。`drive.yml` 的 `license.classes.station-master`（`exam-trains`）。
-- 报名（`/fta license exam station-master`）后在时限内到车站上岗；考官（`drive/license/StationMasterExams`，站长服务经 `StationMasterExaminer` 报事件）亲手发满列数、处置完那一道模拟事件（亲手发到第 1–N 列之间随机安排）后按扣分判定（`StationMasterExam`：超时代发、监视不合格、模拟事件处置不当或没按时处置每次 10 分，低于及格线当场不及格）。考试中下岗不计成绩。考官的那一道题只在当前这一列没有等发车信号时出。判定落地（发证、冷却、报结果）与信号员共用 `LicenseService#settleExam`。
+- 报名（`/fta license exam station-master`）后在时限内到车站上岗；考官（`drive/license/SiteExams`，站长服务经 `drive/crew/SiteExaminer` 报事件）亲手发满列数、处置完那一道模拟事件（亲手发到第 1–N 列之间随机安排）后按扣分判定（`SiteExam`：超时代发、监视不合格、模拟事件处置不当或没按时处置每次 10 分，低于及格线当场不及格）。考试中下岗不计成绩。考官的那一道题只在当前这一列没有等发车信号时出。判定落地（发证、冷却、报结果）与信号员共用 `LicenseService#settleExam`。
 - 练习（`/fta license practice station-master`）与考试同一做法，不发证、不冷却；做满列数并处置对模拟事件（错了再来一次）计一次练习。
 - 《FTCA 站长手册》（`/fta handbook station-master`，报名时没有就发一本）。证面第一页增加站长一栏；四个岗位都取得时第一页放不下取得日期，日期另印第二页（证面版式升到 3）。
 
@@ -139,10 +139,10 @@
 - `stationmaster/StationMasterService`：值守、分股道、发车信号、扣车、催关、每秒巡检；`StationMasterWorld` 隔开服务器对象，测试用假实现。
 - `stationmaster/TrackWorkload`、`TrackSplitter`：分股道。
 - `stationmaster/StationMasterModule`：建服务、每秒巡检、监听下线、死亡与换游戏模式；`FetaruteTCAddon#initStationMaster` 接到在岗登记与调度。
-- `stationmaster/StationMasterHotbar`（`CrewHotbar` 实现）、`StationMasterMenu`（F 菜单）、`StationMasterBoard`（任务板）、`StationMasterDisplay`（快捷栏样子、Boss 栏与侧边栏内容）、`PassengerClearing`（清客的站）。
+- `stationmaster/StationMasterHotbar`（`CrewHotbar` 实现）、`StationMasterMenu`（F 菜单）、`drive/inventory/SiteBoard`（任务板）、`StationMasterDisplay`（快捷栏样子、Boss 栏与侧边栏内容）、`PassengerClearing`（清客的站）。
 - `drive/hud/CrewMarks`：只画给本人的站位标线与车厢罩子。
 - `command/FtaStationMasterCommand`：命令。
-- `drive/crew/StationMasterShift`、`StationMasterScore`、`StationMasterRecordCodec`；`drive/session/StationMasterSettlement`；`drive/license/StationMasterExam`、`StationMasterExams`。
+- `drive/crew/StationMasterShift`、`StationMasterScore`、`StationMasterRecordCodec`；`drive/session/StationMasterSettlement`；`drive/license/SiteExam`、`SiteExams`。
 
 ## 当班体力
 

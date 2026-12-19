@@ -25,6 +25,7 @@ import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
  * @param crewBonus 同车加成：驾驶员人工驾驶、车上同时有车掌在岗的那段（停站与里程），驾驶员与车掌的奖励都多发这个比例（0.5 即 +50%）；0 表示不加
  * @param signallerTrainRatio 信号员每经手一列车（超时代排的不计）的奖励是驾驶员人工停站单价的几倍
  * @param stationMasterTrainRatio 站长每亲手发一次发车信号的奖励是驾驶员人工停站单价的几倍
+ * @param inspectorTrainRatio 列检员每亲手检完一列车的奖励是驾驶员人工停站单价的几倍
  */
 public record DriveRewardConfig(
     boolean enabled,
@@ -39,7 +40,8 @@ public record DriveRewardConfig(
     int awayAfterTimeouts,
     double crewBonus,
     double signallerTrainRatio,
-    double stationMasterTrainRatio) {
+    double stationMasterTrainRatio,
+    double inspectorTrainRatio) {
 
   public DriveRewardConfig {
     experiencePerKm = Math.max(0.0, experiencePerKm);
@@ -61,6 +63,42 @@ public record DriveRewardConfig(
         Double.isFinite(stationMasterTrainRatio)
             ? Math.max(0.0, stationMasterTrainRatio)
             : DEFAULT_STATION_MASTER_TRAIN_RATIO;
+    inspectorTrainRatio =
+        Double.isFinite(inspectorTrainRatio)
+            ? Math.max(0.0, inspectorTrainRatio)
+            : DEFAULT_INSPECTOR_TRAIN_RATIO;
+  }
+
+  /** 不写列检员单价比例时按默认值（0.5 倍）。 */
+  public DriveRewardConfig(
+      boolean enabled,
+      double experiencePerKm,
+      double experiencePerStop,
+      double moneyPerKm,
+      double moneyPerStop,
+      double atoMultiplier,
+      Map<ScoreRules.Grade, Double> gradeMultipliers,
+      String moneyCommand,
+      String currencyName,
+      int awayAfterTimeouts,
+      double crewBonus,
+      double signallerTrainRatio,
+      double stationMasterTrainRatio) {
+    this(
+        enabled,
+        experiencePerKm,
+        experiencePerStop,
+        moneyPerKm,
+        moneyPerStop,
+        atoMultiplier,
+        gradeMultipliers,
+        moneyCommand,
+        currencyName,
+        awayAfterTimeouts,
+        crewBonus,
+        signallerTrainRatio,
+        stationMasterTrainRatio,
+        DEFAULT_INSPECTOR_TRAIN_RATIO);
   }
 
   /** 不写信号员、站长单价比例时按默认值（1 倍、0.5 倍）。 */
@@ -89,7 +127,8 @@ public record DriveRewardConfig(
         awayAfterTimeouts,
         crewBonus,
         DEFAULT_SIGNALLER_TRAIN_RATIO,
-        DEFAULT_STATION_MASTER_TRAIN_RATIO);
+        DEFAULT_STATION_MASTER_TRAIN_RATIO,
+        DEFAULT_INSPECTOR_TRAIN_RATIO);
   }
 
   /** 默认的钱币名称。 */
@@ -100,6 +139,9 @@ public record DriveRewardConfig(
 
   /** 站长每次发车信号单价比例的默认值：站长一次只办一列车在站台上的一段，比信号员排一条进路轻。 */
   static final double DEFAULT_STATION_MASTER_TRAIN_RATIO = 0.5;
+
+  /** 列检员每亲手检完一列车的奖励比例默认值。 */
+  static final double DEFAULT_INSPECTOR_TRAIN_RATIO = 0.5;
 
   /** 内置默认值。 */
   public static DriveRewardConfig defaults() {
@@ -122,7 +164,8 @@ public record DriveRewardConfig(
         3,
         0.5,
         DEFAULT_SIGNALLER_TRAIN_RATIO,
-        DEFAULT_STATION_MASTER_TRAIN_RATIO);
+        DEFAULT_STATION_MASTER_TRAIN_RATIO,
+        DEFAULT_INSPECTOR_TRAIN_RATIO);
   }
 
   /** 这个评级乘的系数；没写的按 1。 */
@@ -174,7 +217,8 @@ public record DriveRewardConfig(
         (int) Math.round(nonNegative(section, "away-after-timeouts", d.awayAfterTimeouts, sink)),
         nonNegative(section, "crew-bonus", d.crewBonus, sink),
         nonNegative(section, "signaller-per-train-ratio", d.signallerTrainRatio, sink),
-        nonNegative(section, "station-master-per-train-ratio", d.stationMasterTrainRatio, sink));
+        nonNegative(section, "station-master-per-train-ratio", d.stationMasterTrainRatio, sink),
+        nonNegative(section, "inspector-per-train-ratio", d.inspectorTrainRatio, sink));
   }
 
   private static double nonNegative(

@@ -123,9 +123,16 @@ public final class FtaLicenseCommand {
         manager
             .commandBuilder("fta")
             .literal("handbook")
+            .literal("inspector")
+            .permission(player)
+            .handler(ctx -> handleSiteHandbook(ctx.sender(), true)));
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("handbook")
             .literal("station-master")
             .permission(player)
-            .handler(ctx -> handleStationMasterHandbook(ctx.sender())));
+            .handler(ctx -> handleSiteHandbook(ctx.sender(), false)));
     manager.command(
         manager
             .commandBuilder("fta")
@@ -239,7 +246,7 @@ public final class FtaLicenseCommand {
       held.put(record.classId(), record);
     }
     Optional<LicenseService.Exam> examining = licenses.exam(id);
-    // 三个岗位并列：先列驾驶的阶梯，再列车掌、信号员（各按配置先后）。
+    // 先列驾驶的阶梯，再列其他岗位（各按配置先后）。
     for (boolean graded : new boolean[] {true, false}) {
       for (LicenseClass license : licenses.config().classes()) {
         if (license.graded() != graded) {
@@ -263,10 +270,11 @@ public final class FtaLicenseCommand {
       Optional<LicenseService.Exam> examining) {
     String prefix =
         license.graded() ? "drive.license.info.level-" : "drive.license.info.endorsement.";
-    // 信号员、站长不跟车：练习与报名的说法另写
+    // 信号员、站长、列检员不跟车：练习与报名的说法另写
     String onSite =
         switch (license.exam()) {
           case SIGNALLER -> "drive.license.info.signaller.";
+          case INSPECTOR -> "drive.license.info.inspector.";
           case STATION_MASTER -> "drive.license.info.station-master.";
           default -> null;
         };
@@ -360,15 +368,22 @@ public final class FtaLicenseCommand {
     sender.sendMessage(plugin.getLocaleManager().component("drive.handbook.signaller.given"));
   }
 
-  /** 领一本《FTCA 站长手册》。 */
-  private void handleStationMasterHandbook(CommandSender sender) {
+  /** 领取站长或列检员手册。 */
+  private void handleSiteHandbook(CommandSender sender, boolean inspector) {
     Player player = requirePlayer(sender);
     LicenseService licenses = requireService(sender);
     if (player == null || licenses == null) {
       return;
     }
-    licenses.stationMasterHandbook().give(player, plugin.getLocaleManager(), false);
-    sender.sendMessage(plugin.getLocaleManager().component("drive.handbook.station-master.given"));
+    (inspector ? licenses.inspectorHandbook() : licenses.stationMasterHandbook())
+        .give(player, plugin.getLocaleManager(), false);
+    sender.sendMessage(
+        plugin
+            .getLocaleManager()
+            .component(
+                inspector
+                    ? "drive.handbook.inspector.given"
+                    : "drive.handbook.station-master.given"));
   }
 
   private void handleAbandon(CommandSender sender) {

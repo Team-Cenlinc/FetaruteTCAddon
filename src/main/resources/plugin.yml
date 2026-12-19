@@ -61,6 +61,7 @@ permissions:
       fetarute.drive.player: true
       fetarute.signal.signaller: true
       fetarute.stationmaster: true
+      fetarute.inspector: true
       fetarute.license: true
       fetarute.license.admin: true
       fetarute.template: true
@@ -114,6 +115,7 @@ permissions:
       fetarute.drive.guard: true
       fetarute.signal.signaller: true
       fetarute.stationmaster: true
+      fetarute.inspector: true
   fetarute.drive:
     description: 驾驶的基本命令（/fta drive on|off|status|reverser|cab|call）；子节点含驾驶非调度列车与新手教程
     default: op
@@ -166,6 +168,9 @@ permissions:
     default: op
   fetarute.stationmaster:
     description: 当站长（/fta stationmaster on|off|status|signal|hold|release|close）：在车站上岗，给所辖股道的列车发车信号、站台扣车、催乘务员关门
+    default: op
+  fetarute.inspector:
+    description: 当列检员（/fta inspector tasks|on|off|next|status|depots|stats）：在可作业的车库上岗，出库前沿车检查、就地处理或扣修
     default: op
   fetarute.license:
     description: 操作许可证：查看自己的许可证、报名考试与练习、补发（/fta license）；考过后插件按许可证替玩家挂上驾驶、车掌、信号员的权限

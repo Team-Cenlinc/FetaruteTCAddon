@@ -179,6 +179,9 @@ public final class SimpleTicketAssigner implements TicketAssigner {
   /** 发车门控 180 秒兜底失效：提前出车扣得更久时，隔这么久重挂一次。 */
   private static final Duration EARLY_SPAWN_GATE_REARM = Duration.ofSeconds(60);
 
+  /** 车库防护扣过计划时刻时，健康检查的按表扣车记录每拍往后续这么久。 */
+  private static final Duration DEPOT_PROTECTION_HOLD_MARGIN = Duration.ofSeconds(30);
+
   /**
    * 手动提前出车、在车库等计划时刻的车。
    *
@@ -187,13 +190,15 @@ public final class SimpleTicketAssigner implements TicketAssigner {
    * @param releaseAt 计划发车时刻，到点放行
    * @param ours 门控是不是本类挂的（驾驶员接车的门控由驾驶侧放）
    * @param armedAt 本类最近一次挂门控的时刻
+   * @param ticketId 出这列车的票；重启后按标签找回的车为 {@code null}
    */
   private record EarlySpawnHold(
       RuntimeTrainHandle train,
       String trainName,
       Instant releaseAt,
       boolean ours,
-      Instant armedAt) {}
+      Instant armedAt,
+      UUID ticketId) {}
 
   /** 只在服务器主线程读写。 */
   private final Map<String, EarlySpawnHold> earlySpawnHolds = new LinkedHashMap<>();
@@ -248,6 +253,8 @@ public final class SimpleTicketAssigner implements TicketAssigner {
   }
 
   private volatile EarlySpawnBinding earlySpawnBinding = EarlySpawnBinding.NONE;
+
+  private volatile java.util.function.Predicate<String> depotProtection = trainName -> false;
 
   /** 出库去联挂的主干：要挂的回程支线车已经停在联挂站、占着出库要走的资源时，只有那辆车不挡它出库，出车后扣在车库股道上等联挂进站。 默认没有。 */
   public interface DepotTrunkHook {
@@ -3280,6 +3287,26 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     this.earlySpawnBinding = binding == null ? EarlySpawnBinding.NONE : binding;
   }
 
+  /**
+   * 注册车库防护（列检员）：提前出的车到了计划时刻，这里返回 true 时接着扣；返回 false 或判定出错时按原样放行。时限由登记方负责。传入 {@code null} 恢复"不扣"。
+   */
+  public void setDepotProtection(java.util.function.Predicate<String> protection) {
+    this.depotProtection = protection == null ? trainName -> false : protection;
+  }
+
+  /** 这张票提前出的车：已出车、在车库等候时为列车名。只在主线程调用。 */
+  public Optional<String> earlySpawnTrainOf(UUID ticketId) {
+    if (ticketId == null) {
+      return Optional.empty();
+    }
+    for (EarlySpawnHold hold : earlySpawnHolds.values()) {
+      if (ticketId.equals(hold.ticketId())) {
+        return Optional.of(hold.trainName());
+      }
+    }
+    return Optional.empty();
+  }
+
   /** 注册已加载列车的来源，用于重启后找回在车库等候的提前出车。传入 {@code null} 恢复"没有"。 */
   public void setLiveTrainSource(
       java.util.function.Supplier<? extends java.util.Collection<RuntimeTrainHandle>> source) {
@@ -3339,7 +3366,8 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     if (ours) {
       runtimeDispatchService.acquireDepartureGate(trainName, EARLY_SPAWN_GATE, "early_spawn");
     }
-    earlySpawnHolds.put(trainName, new EarlySpawnHold(train, trainName, ticket.dueAt(), ours, now));
+    earlySpawnHolds.put(
+        trainName, new EarlySpawnHold(train, trainName, ticket.dueAt(), ours, now, ticket.id()));
     markScheduledDepotHold(trainName, ticket.dueAt());
     Optional<String> token = Optional.empty();
     try {
@@ -3362,6 +3390,15 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     StationStopCoordinator stationStops = runtimeDispatchService.stationStops();
     if (stationStops != null) {
       stationStops.holdAtDepotUntil(trainName, until);
+    }
+  }
+
+  private boolean depotProtected(String trainName) {
+    try {
+      return depotProtection.test(trainName);
+    } catch (RuntimeException failure) {
+      debugLogger.accept("车库防护判定异常，放行: train=" + trainName + " error=" + failure.getMessage());
+      return false;
     }
   }
 
@@ -3392,7 +3429,11 @@ public final class SimpleTicketAssigner implements TicketAssigner {
           continue;
         }
       }
-      if (!now.isBefore(hold.releaseAt())) {
+      boolean due = !now.isBefore(hold.releaseAt());
+      if (due && depotProtected(hold.trainName())) {
+        // 防护还没撤：过了计划时刻接着扣，健康检查同样当作按表扣车。时限由列检一侧负责。
+        markScheduledDepotHold(hold.trainName(), now.plus(DEPOT_PROTECTION_HOLD_MARGIN));
+      } else if (due) {
         holds.remove();
         clearEarlySpawnHoldTag(train);
         // 按会话号放行：留着的旧门控（同名车回滚后重出）同样放掉，驾驶员接车的门控会话号不同、不受影响。
@@ -3410,9 +3451,12 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       if (rearm) {
         runtimeDispatchService.acquireDepartureGate(
             hold.trainName(), EARLY_SPAWN_GATE, "early_spawn");
-        markScheduledDepotHold(hold.trainName(), hold.releaseAt());
+        markScheduledDepotHold(
+            hold.trainName(), due ? now.plus(DEPOT_PROTECTION_HOLD_MARGIN) : hold.releaseAt());
         holds.remove();
-        rearmed.add(new EarlySpawnHold(train, hold.trainName(), hold.releaseAt(), true, now));
+        rearmed.add(
+            new EarlySpawnHold(
+                train, hold.trainName(), hold.releaseAt(), true, now, hold.ticketId()));
       }
     }
     for (EarlySpawnHold hold : rearmed) {
@@ -3479,7 +3523,8 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       if (ours) {
         runtimeDispatchService.acquireDepartureGate(trainName, EARLY_SPAWN_GATE, "early_spawn");
       }
-      earlySpawnHolds.put(trainName, new EarlySpawnHold(train, trainName, releaseAt, ours, now));
+      earlySpawnHolds.put(
+          trainName, new EarlySpawnHold(train, trainName, releaseAt, ours, now, null));
       markScheduledDepotHold(trainName, releaseAt);
       boolean bound = false;
       if (tag.get().token().isPresent()) {

@@ -1,0 +1,1314 @@
+package org.fetarute.fetaruteTCAddon.inspector;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Supplier;
+import java.util.function.ToLongFunction;
+import java.util.random.RandomGenerator;
+import org.fetarute.fetaruteTCAddon.drive.crew.CallReason;
+import org.fetarute.fetaruteTCAddon.drive.crew.CallResult;
+import org.fetarute.fetaruteTCAddon.drive.crew.CallerRole;
+import org.fetarute.fetaruteTCAddon.drive.crew.CrewDuty;
+import org.fetarute.fetaruteTCAddon.drive.crew.InspectorScore;
+import org.fetarute.fetaruteTCAddon.drive.crew.InspectorShift;
+import org.fetarute.fetaruteTCAddon.drive.crew.SignallerLink;
+import org.fetarute.fetaruteTCAddon.drive.crew.SiteExaminer;
+import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
+import org.fetarute.fetaruteTCAddon.drive.inventory.ClientClock;
+
+/**
+ * 列检员：守车库，在列车出库前沿车检查。一次只办一列，由系统排给空闲的人；没人值守时一切照旧。
+ *
+ * <p>流程：提前出库 → 走到车头设防护 → 检查点亮起，逐个按住敲、听声音、自己判断、就地处置 → 回车头撤防护并结算。列检员只能把“放行”变成“暂不放行”：
+ * 过了计划时刻防护还没撤，由系统代撤。一切只在内存里，重启与重载即下岗，车按原样出库。只在主线程调用。
+ */
+public final class InspectorService {
+
+  /** 上岗权限。 */
+  public static final String PERMISSION = "fetarute.inspector";
+
+  /**
+   * 按住动作的右键包隔多久没来算松手：按住时客户端每 4 tick 重发，隔 6 tick 没来算松开（与车掌的发车铃同一门槛）。时刻一律按 {@link ClientClock}
+   * 的读数，网络抖动、丢包重传让包挤在一起到，也不会把按住拆成松手。
+   */
+  static final long RELEASE_GAP_MILLIS = 6L * ClientClock.MILLIS_PER_TICK;
+
+  /** 手上没车时多久问一次下一班：查时刻表不便宜，每秒问太勤。 */
+  static final Duration REQUEST_RETRY = Duration.ofSeconds(5);
+
+  /** 车头离记下的位置超过这么多格，算这列车已开走。 */
+  static final double TRAIN_LEFT_BLOCKS = 8.0;
+
+  /** 视线兜底：点到车厢或空气时，最远认多少格、视线夹角多少度以内的点。 */
+  static final double SIGHT_REACH_BLOCKS = 3.5;
+
+  static final double SIGHT_ANGLE_DEGREES = 30.0;
+
+  /** 风管漏风的提示隔多久一次。 */
+  static final Duration LEAK_PERIOD = Duration.ofSeconds(2);
+
+  /** 下岗要在这么久内按两次，免得误按。 */
+  static final Duration OFF_CONFIRM = Duration.ofSeconds(3);
+
+  /** 两次呼叫信号员的最短间隔。 */
+  static final Duration CALL_COOLDOWN = Duration.ofSeconds(10);
+
+  /** 上岗的结果。 */
+  public enum DutyStart {
+    STARTED,
+    DISABLED,
+    NO_PERMISSION,
+    ALREADY_ON_DUTY,
+    BUSY_DRIVER,
+    BUSY_GUARD,
+    BUSY_SIGNALLER,
+    BUSY_STATION_MASTER,
+    NOT_AT_DEPOT;
+
+    String key() {
+      return name().toLowerCase(Locale.ROOT).replace('_', '-');
+    }
+  }
+
+  /** 手里拿的工具。 */
+  enum Tool {
+    HAMMER,
+    TREAT
+  }
+
+  /** 上岗与下岗的通知：快捷栏、侧边栏、标记由模块外壳收拾。 */
+  interface DutyListener {
+    DutyListener NONE =
+        new DutyListener() {
+          @Override
+          public void started(UUID player) {}
+
+          @Override
+          public void ended(UUID player) {}
+        };
+
+    void started(UUID player);
+
+    void ended(UUID player);
+  }
+
+  /**
+   * 给 {@code /fta inspector status} 的一行。
+   *
+   * @param player 玩家名
+   * @param depot 车库代码
+   * @param trains 亲手检完的车
+   * @param train 当前这一列的车次；没有时为空串
+   */
+  public record DutyStatus(String player, String depot, int trains, String train) {}
+
+  /**
+   * 给 {@code /fta inspector depots} 的一行。
+   *
+   * @param depot 车库代码
+   * @param tracks 可作业的股道号
+   * @param inspectors 在岗人数
+   */
+  public record DepotStatus(String depot, List<Integer> tracks, int inspectors) {
+    public DepotStatus {
+      tracks = tracks == null ? List.of() : List.copyOf(tracks);
+    }
+  }
+
+  private enum Stage {
+    /** 票已出，车还没出来。 */
+    REQUESTED,
+    /** 车已到，等列检员设防护。 */
+    ASSIGNED,
+    /** 防护设着。 */
+    PROTECTED
+  }
+
+  private static final class Job {
+    final UUID ticket;
+    final String tripCode;
+    final String track;
+    final Instant departure;
+    Stage stage = Stage.REQUESTED;
+    String trainName;
+    InspectorWorld.Train train;
+    InspectorWorld.Spot assignedHead;
+    WorkOrder order;
+
+    Job(UUID ticket, String tripCode, String track, Instant departure) {
+      this.ticket = ticket;
+      this.tripCode = tripCode;
+      this.track = track;
+      this.departure = departure;
+    }
+  }
+
+  private static final class Hold {
+    final Tool tool;
+    final int index;
+
+    /** 按下与最近一个右键包的时刻：客户端时钟的读数（毫秒）。 */
+    final long startedAt;
+
+    long lastSeen;
+    int beats;
+    boolean done;
+
+    Hold(Tool tool, int index, long now) {
+      this.tool = tool;
+      this.index = index;
+      this.startedAt = now;
+      this.lastSeen = now;
+    }
+  }
+
+  /**
+   * 撤防护后的复盘：检查点按结果亮一阵，用检车锤点一下可以再听这个点真实的声音。
+   *
+   * @param spots 检查点位置
+   * @param verdicts 每个点的结果
+   * @param sounds 每个点真实的敲击声
+   * @param until 亮到几点
+   */
+  private record Review(
+      List<InspectorWorld.Spot> spots,
+      List<WorkOrder.Verdict> verdicts,
+      List<KnockSound> sounds,
+      Instant until) {}
+
+  /** 听音题编号随题更换，旧聊天按钮不能提交下一题。 */
+  private record Quiz(UUID id, KnockSound sound, Instant deadline) {}
+
+  private static final class Duty {
+    final UUID player;
+    final String name;
+    final String depot;
+    final List<InspectorWorld.Track> tracks;
+
+    /** 班次内股道固定，提前建立忽略大小写的索引，避免逐车扫描全部股道。 */
+    final Set<String> nodes = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+
+    final Instant since;
+    Instant awaySince;
+    Instant restUntil;
+    Instant nextQuizAt;
+    Quiz quiz;
+    int incomplete;
+    int faults;
+    int detected;
+    Instant nextLeakAt;
+    Job job;
+    Hold hold;
+    Review review;
+
+    /** 复盘时最近一个右键包的时刻（客户端时钟）；没有时为 -1。 */
+    long replayLastSeen = -1L;
+
+    int replayIndex = -1;
+    int trains;
+    int knocked;
+    int faultsHandled;
+    int missedPoints;
+    int missedFaults;
+    int falseCalls;
+    int protectionTimeouts;
+    int missedTrains;
+
+    Duty(UUID player, String name, String depot, List<InspectorWorld.Track> tracks, Instant since) {
+      this.player = player;
+      this.name = name;
+      this.depot = depot;
+      this.tracks = List.copyOf(tracks);
+      tracks.forEach(track -> nodes.add(track.node()));
+      this.since = since;
+      this.nextQuizAt = since.plusSeconds(60);
+    }
+
+    InspectorShift.Counts counts() {
+      return new InspectorShift.Counts(
+          trains,
+          knocked,
+          faultsHandled,
+          missedPoints,
+          missedFaults,
+          falseCalls,
+          protectionTimeouts,
+          missedTrains,
+          incomplete,
+          faults,
+          detected);
+    }
+  }
+
+  private final InspectorWorld world;
+  private final Supplier<InspectorConfig> config;
+  private final Supplier<Instant> clock;
+  private final InspectorMessenger messenger;
+  private final RandomGenerator random;
+  private SiteExaminer examiner = SiteExaminer.NONE;
+  private final Map<String, Instant> nextRequest = new HashMap<>();
+
+  /** 列检是否开启且至少配置了一处作业地点。 */
+  public boolean available() {
+    InspectorConfig settings = config.get();
+    return settings.enabled() && !settings.depots().isEmpty();
+  }
+
+  /** 与站长共用考官接口，由许可证服务管理临时授权和考试到期。 */
+  public void setExaminer(SiteExaminer next) {
+    examiner = next == null ? SiteExaminer.NONE : next;
+  }
+
+  private final Map<UUID, Duty> duties = new LinkedHashMap<>();
+  private final Map<UUID, Instant> offPressed = new HashMap<>();
+  private final Map<UUID, Instant> lastCall = new HashMap<>();
+  private Function<UUID, Optional<CrewDuty.Role>> crewBusy = player -> Optional.empty();
+  private InspectorShift.Settlement settlement = InspectorShift.Settlement.NONE;
+  private SignallerLink signallerLink = SignallerLink.NONE;
+  private DutyListener dutyListener = DutyListener.NONE;
+  private ToLongFunction<UUID> clientClock;
+
+  InspectorService(
+      InspectorWorld world,
+      Supplier<InspectorConfig> config,
+      Supplier<Instant> clock,
+      InspectorMessenger messenger,
+      RandomGenerator random) {
+    this.world = Objects.requireNonNull(world, "world");
+    this.config = Objects.requireNonNull(config, "config");
+    this.clock = Objects.requireNonNull(clock, "clock");
+    this.messenger = Objects.requireNonNull(messenger, "messenger");
+    this.random = Objects.requireNonNull(random, "random");
+    this.clientClock = player -> this.clock.get().toEpochMilli();
+  }
+
+  /** 接上客户端时钟（{@link ClientClock#now}）：按住动作的时长与松手都按它量。不接时按服务器时间。 */
+  void setClientClock(ToLongFunction<UUID> next) {
+    this.clientClock = next == null ? player -> clock.get().toEpochMilli() : next;
+  }
+
+  /** 接上在岗登记：别的岗位在岗时不能上岗。 */
+  public void setCrewBusy(Function<UUID, Optional<CrewDuty.Role>> busy) {
+    this.crewBusy = busy == null ? player -> Optional.empty() : busy;
+  }
+
+  /** 接上下岗结算；{@code null} 表示不结算。 */
+  public void setSettlement(InspectorShift.Settlement next) {
+    this.settlement = next == null ? InspectorShift.Settlement.NONE : next;
+  }
+
+  /** 接上信号员；{@code null} 表示没有信号员模块。 */
+  public void setSignallerLink(SignallerLink link) {
+    this.signallerLink = link == null ? SignallerLink.NONE : link;
+  }
+
+  void setDutyListener(DutyListener listener) {
+    this.dutyListener = listener == null ? DutyListener.NONE : listener;
+  }
+
+  // ---- 对外查询 ----
+
+  /** 玩家是否在当列检员。 */
+  public boolean onDuty(UUID player) {
+    return player != null && duties.containsKey(player);
+  }
+
+  /** 无人当班时跳过高频采样与显示刷新。 */
+  boolean hasDuties() {
+    return !duties.isEmpty();
+  }
+
+  /** 在岗的玩家。 */
+  public Set<UUID> onDutyPlayers() {
+    return Set.copyOf(duties.keySet());
+  }
+
+  /**
+   * 这列车此刻是否仍受防护。车库出车侧据此扣车；到达防护时限即放行，独立于下次巡检何时结算。
+   *
+   * @param trainName 列车名（大小写不敏感）
+   * @return 未到时限且已设防护时返回 true
+   */
+  public boolean protecting(String trainName) {
+    if (trainName == null) {
+      return false;
+    }
+    Instant now = clock.get();
+    InspectorConfig settings = config.get();
+    for (Duty duty : duties.values()) {
+      if (duty.job != null
+          && duty.job.stage == Stage.PROTECTED
+          && trainName.equalsIgnoreCase(duty.job.trainName)
+          && now.isBefore(protectionDeadline(duty.job, settings))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 各列检员的概况。 */
+  public List<DutyStatus> status() {
+    List<DutyStatus> out = new ArrayList<>();
+    for (Duty duty : duties.values()) {
+      out.add(
+          new DutyStatus(
+              duty.name, duty.depot, duty.trains, duty.job == null ? "" : duty.job.tripCode));
+    }
+    return out;
+  }
+
+  /** 当前配置下可作业的车库。 */
+  public List<DepotStatus> depots() {
+    Map<String, List<Integer>> tracks = new LinkedHashMap<>();
+    InspectorConfig settings = config.get();
+    for (InspectorWorld.Track track : world.depotTracks()) {
+      if (settings.accepts(track.node())) {
+        tracks.computeIfAbsent(depotOf(track.node()), key -> new ArrayList<>()).add(track.number());
+      }
+    }
+    List<DepotStatus> out = new ArrayList<>();
+    tracks.forEach(
+        (depot, numbers) -> {
+          numbers.sort(Comparator.naturalOrder());
+          long inspectors = duties.values().stream().filter(d -> d.depot.equals(depot)).count();
+          out.add(new DepotStatus(depot, numbers, (int) inspectors));
+        });
+    return out;
+  }
+
+  /** 节点写法去掉股道号，就是车库代码。 */
+  static String depotOf(String node) {
+    int colon = node.lastIndexOf(':');
+    return colon <= 0 ? node : node.substring(0, colon);
+  }
+
+  // ---- 上岗与下岗 ----
+
+  /** 在玩家附近的可作业车库上岗；结果直接告诉玩家。 */
+  public DutyStart startDuty(UUID player, String name, boolean permitted) {
+    return startAt(player, name, permitted, Optional.empty());
+  }
+
+  /** 指定车库时仅允许在该车库范围内上岗。 */
+  DutyStart startAt(UUID player, String name, boolean permitted, Optional<String> target) {
+    DutyStart result = tryStart(player, name, permitted, target);
+    if (result != DutyStart.STARTED) {
+      messenger.send(player, "inspector.duty.start." + result.key(), Map.of());
+    }
+    return result;
+  }
+
+  private DutyStart tryStart(UUID player, String name, boolean permitted, Optional<String> target) {
+    InspectorConfig settings = config.get();
+    if (!settings.enabled()) {
+      return DutyStart.DISABLED;
+    }
+    if (!permitted) {
+      return DutyStart.NO_PERMISSION;
+    }
+    if (duties.containsKey(player)) {
+      return DutyStart.ALREADY_ON_DUTY;
+    }
+    Optional<CrewDuty.Role> busy = crewBusy.apply(player);
+    if (busy.isPresent()) {
+      return switch (busy.get()) {
+        case DRIVER -> DutyStart.BUSY_DRIVER;
+        case GUARD -> DutyStart.BUSY_GUARD;
+        case SIGNALLER -> DutyStart.BUSY_SIGNALLER;
+        default -> DutyStart.BUSY_STATION_MASTER;
+      };
+    }
+    Optional<InspectorWorld.PlayerSpot> spot = world.player(player);
+    if (spot.isEmpty()) {
+      return DutyStart.NOT_AT_DEPOT;
+    }
+    List<InspectorWorld.Track> availableTracks = world.depotTracks();
+    Optional<InspectorWorld.Track> nearest =
+        availableTracks.stream()
+            .filter(track -> target.isEmpty() || target.get().equals(depotOf(track.node())))
+            .filter(track -> settings.accepts(track.node()))
+            .filter(
+                track -> track.spot().distance(spot.get().feet()) <= settings.depotRangeBlocks())
+            .min(Comparator.comparingDouble(track -> track.spot().distance(spot.get().feet())));
+    if (nearest.isEmpty()) {
+      return DutyStart.NOT_AT_DEPOT;
+    }
+    String depot = depotOf(nearest.get().node());
+    List<InspectorWorld.Track> tracks =
+        availableTracks.stream()
+            .filter(track -> settings.accepts(track.node()) && depotOf(track.node()).equals(depot))
+            .toList();
+    Duty duty = new Duty(player, name, depot, tracks, clock.get());
+    duties.put(player, duty);
+    examiner.onDutyStarted(player, depot, duty.since);
+    dutyListener.started(player);
+    messenger.tip(player, InspectorMessenger.Tip.ON_DUTY);
+    messenger.alert(player, "inspector.duty.started", Map.of("depot", depot));
+    return DutyStart.STARTED;
+  }
+
+  /** 下岗；不在岗时返回 false。手上的这一列不结算，车按原样出库。 */
+  public boolean endDuty(UUID player, InspectorShift.EndReason reason) {
+    Duty duty = duties.remove(player);
+    if (duty == null) {
+      return false;
+    }
+    offPressed.remove(player);
+    lastCall.remove(player);
+    dutyListener.ended(player);
+    messenger.send(
+        player,
+        "inspector.duty.ended." + reason.name().toLowerCase(Locale.ROOT).replace('_', '-'),
+        Map.of());
+    settlement.settle(
+        new InspectorShift(
+            duty.player,
+            duty.name,
+            duty.depot,
+            duty.since,
+            clock.get(),
+            duty.counts(),
+            reason,
+            examiner.examining(player),
+            examiner.practicing(player)));
+    examiner.onDutyEnded(player);
+    return true;
+  }
+
+  /** 下岗键：按一次等确认，{@link #OFF_CONFIRM} 内再按一次才下岗。 */
+  public void pressOff(UUID player) {
+    if (!duties.containsKey(player)) {
+      return;
+    }
+    Instant now = clock.get();
+    Instant until = offPressed.get(player);
+    if (until != null && now.isBefore(until)) {
+      endDuty(player, InspectorShift.EndReason.OFF_DUTY);
+      return;
+    }
+    offPressed.put(player, now.plus(OFF_CONFIRM));
+  }
+
+  /** 菜单上的下岗键此刻是否在等确认。 */
+  boolean offConfirming(UUID player) {
+    Instant until = offPressed.get(player);
+    return until != null && clock.get().isBefore(until);
+  }
+
+  public void playerQuit(UUID player) {
+    endDuty(player, InspectorShift.EndReason.QUIT);
+  }
+
+  public void playerIncapacitated(UUID player) {
+    endDuty(player, InspectorShift.EndReason.INCAPACITATED);
+  }
+
+  /** 所有列检员下岗。 */
+  public void shutdown() {
+    for (UUID player : List.copyOf(duties.keySet())) {
+      endDuty(player, InspectorShift.EndReason.SHUTDOWN);
+    }
+  }
+
+  /** 提前结束休息，下一拍就排下一列。 */
+  public void next(UUID player) {
+    Duty duty = duties.get(player);
+    if (duty == null) {
+      messenger.send(player, "inspector.command.not-on-duty", Map.of());
+      return;
+    }
+    if (duty.job != null) {
+      messenger.cue(player, "inspector.cue.has-train", Map.of());
+      return;
+    }
+    // 只有刚结算、确实在休息的人可以提前请求一次，连续按键不能绕开同库节流。
+    if (duty.restUntil != null && clock.get().isBefore(duty.restUntil)) {
+      nextRequest.remove(duty.depot);
+    }
+    duty.restUntil = null;
+    messenger.cue(player, "inspector.cue.next", Map.of());
+  }
+
+  // ---- 巡检（每秒） ----
+
+  /** 每秒一次：离岗判定、推进手上的这一列、给空闲的人排下一列。 */
+  public void tick() {
+    if (duties.isEmpty()) {
+      return;
+    }
+    Instant now = clock.get();
+    InspectorConfig settings = config.get();
+    if (!settings.enabled()) {
+      shutdown();
+      return;
+    }
+    for (Duty duty : List.copyOf(duties.values())) {
+      if (!checkPresence(duty, settings, now)) {
+        continue;
+      }
+      if (duty.review != null && !now.isBefore(duty.review.until())) {
+        duty.review = null;
+      }
+      if (duty.job != null) {
+        advanceJob(duty, settings, now);
+        // 本轮已处理过列车，即使它消失或免检也等下一轮再派。
+        continue;
+      }
+      if (duty.quiz != null && !now.isBefore(duty.quiz.deadline())) {
+        finishQuiz(duty, SiteExaminer.Event.SIM_MISSED, now);
+      }
+      if (duty.job == null && duty.awaySince == null && duty.quiz == null) {
+        requestNext(duty, settings, now);
+        if (duty.job == null
+            && duty.review == null
+            && !examiner.examining(duty.player)
+            && !now.isBefore(duty.nextQuizAt)) {
+          drill(duty.player);
+        }
+      }
+    }
+  }
+
+  /** 人还在车库吗；离开过久就下岗并返回 false。 */
+  private boolean checkPresence(Duty duty, InspectorConfig settings, Instant now) {
+    Optional<InspectorWorld.PlayerSpot> spot = world.player(duty.player);
+    if (spot.isEmpty()) {
+      endDuty(duty.player, InspectorShift.EndReason.QUIT);
+      return false;
+    }
+    if (!spot.get().alive()) {
+      endDuty(duty.player, InspectorShift.EndReason.INCAPACITATED);
+      return false;
+    }
+    boolean here =
+        duty.tracks.stream()
+            .anyMatch(
+                track -> track.spot().distance(spot.get().feet()) <= settings.depotRangeBlocks());
+    if (here) {
+      if (duty.awaySince != null) {
+        duty.awaySince = null;
+        messenger.cue(duty.player, "inspector.duty.back", Map.of());
+      }
+      return true;
+    }
+    if (duty.awaySince == null) {
+      duty.awaySince = now;
+      messenger.alert(
+          duty.player,
+          "inspector.duty.away",
+          Map.of("grace", String.valueOf(settings.graceSeconds())));
+    } else if (Duration.between(duty.awaySince, now).toSeconds() >= settings.graceSeconds()) {
+      endDuty(duty.player, InspectorShift.EndReason.LEFT_DEPOT);
+      return false;
+    }
+    return true;
+  }
+
+  private void advanceJob(Duty duty, InspectorConfig settings, Instant now) {
+    Job job = duty.job;
+    switch (job.stage) {
+      case REQUESTED -> {
+        Optional<String> train = world.heldTrain(job.ticket);
+        if (train.isPresent()) {
+          assign(duty, job, train.get(), settings, now);
+        } else if (!now.isBefore(job.departure)) {
+          // 票出了，车一直没出来（闭塞、车队上限）：这一列不用办了
+          dropJob(duty);
+        }
+      }
+      case ASSIGNED -> {
+        if (refreshJobTrain(duty, job) && !now.isBefore(job.departure)) {
+          duty.missedTrains++;
+          examiner.onEvent(duty.player, SiteExaminer.Event.INCOMPLETE);
+          dropJob(duty);
+          messenger.alert(duty.player, "inspector.job.missed", Map.of("train", job.tripCode));
+        }
+      }
+      case PROTECTED -> {
+        if (!expireProtection(duty, job, settings, now)) {
+          refreshJobTrain(duty, job);
+        }
+      }
+    }
+  }
+
+  /** 读取当前车头，按初次接车的位置判断列车是否仍在股道上。列车消失或移出时作废工单，释放防护且不计分。 */
+  private boolean refreshJobTrain(Duty duty, Job job) {
+    Optional<InspectorWorld.Train> current = world.train(job.trainName);
+    if (current.isPresent()
+        && job.assignedHead.distance(current.get().head()) <= TRAIN_LEFT_BLOCKS) {
+      job.train = current.get();
+      return true;
+    }
+    dropJob(duty);
+    if (job.stage == Stage.PROTECTED) {
+      messenger.alert(duty.player, "inspector.job.gone", Map.of("train", job.tripCode));
+    }
+    return false;
+  }
+
+  private static Instant protectionDeadline(Job job, InspectorConfig settings) {
+    return job.departure.plusSeconds(settings.protectionOverrunSeconds());
+  }
+
+  /** 到时限时结束工单；车还在股道上才按系统代撤计分。巡检、采样与按键共用。 */
+  private boolean expireProtection(Duty duty, Job job, InspectorConfig settings, Instant now) {
+    if (now.isBefore(protectionDeadline(job, settings))) {
+      return false;
+    }
+    if (refreshJobTrain(duty, job)) {
+      duty.protectionTimeouts++;
+      settle(duty, job, true, settings, now);
+      messenger.alert(duty.player, "inspector.job.timed-out", Map.of("train", job.tripCode));
+    }
+    return true;
+  }
+
+  private void assign(Duty duty, Job job, String trainName, InspectorConfig settings, Instant now) {
+    Optional<InspectorWorld.Train> train = world.train(trainName);
+    if (train.isEmpty()
+        || settings.pointsFor(secondsUntil(job.departure, now)) <= 0
+        || InspectionPoint.layout(train.get(), settings.sideOffsetBlocks()).size()
+            < settings.minPoints()) {
+      dropJob(duty);
+      return;
+    }
+    job.trainName = trainName;
+    job.train = train.get();
+    job.assignedHead = job.train.head();
+    job.stage = Stage.ASSIGNED;
+    duty.review = null;
+    messenger.tip(duty.player, InspectorMessenger.Tip.PROTECT);
+    messenger.alert(
+        duty.player,
+        "inspector.job.assigned",
+        Map.of("train", job.tripCode, "track", trackNumber(job.track)));
+  }
+
+  private void dropJob(Duty duty) {
+    duty.job = null;
+    duty.hold = null;
+  }
+
+  private void requestNext(Duty duty, InspectorConfig settings, Instant now) {
+    if (duty.restUntil != null && now.isBefore(duty.restUntil)) {
+      return;
+    }
+    Instant retry = nextRequest.get(duty.depot);
+    if (retry != null && now.isBefore(retry)) {
+      return;
+    }
+    nextRequest.put(duty.depot, now.plus(REQUEST_RETRY));
+    InspectorWorld.Early early =
+        world.requestEarly(
+            duty.nodes::contains, now, Duration.ofSeconds(settings.earlySpawnSeconds()));
+    if (early.outcome() == InspectorWorld.EarlyOutcome.ISSUED && early.ticket() != null) {
+      duty.job = new Job(early.ticket(), early.tripCode(), early.track(), early.departure());
+    }
+  }
+
+  // ---- 采样（按住的动作） ----
+
+  /** 每 2 tick 一次：按住的动作走进度、发声；松手结算；近处的漏风提示。 */
+  public void sample() {
+    if (duties.isEmpty()) {
+      return;
+    }
+    Instant now = clock.get();
+    InspectorConfig settings = config.get();
+    for (Duty duty : duties.values()) {
+      Job job = duty.job;
+      if (job != null
+          && job.stage == Stage.PROTECTED
+          && expireProtection(duty, job, settings, now)) {
+        continue;
+      }
+      if (duty.hold != null) {
+        advanceHold(duty, settings, clientClock.applyAsLong(duty.player));
+      }
+      leakCue(duty, settings, now);
+    }
+  }
+
+  private void advanceHold(Duty duty, InspectorConfig settings, long now) {
+    Hold hold = duty.hold;
+    Job job = duty.job;
+    if (job == null || job.order == null) {
+      duty.hold = null;
+      return;
+    }
+    WorkOrder.Entry entry = job.order.entries().get(hold.index);
+    boolean released = now - hold.lastSeen > RELEASE_GAP_MILLIS;
+    // 松手没有单独的包；等重发超时只用来判定结束，不能算成实际按住的时长。
+    long heldMillis = hold.lastSeen - hold.startedAt;
+    if (hold.tool == Tool.HAMMER) {
+      if (!hold.done) {
+        int beat = (int) Math.min(settings.knockSeconds() - 1L, (now - hold.startedAt) / 1000L);
+        while (!released && hold.beats <= beat) {
+          hold.beats++;
+          messenger.knock(duty.player, entry.point().spot(), entry.sound());
+        }
+        if (heldMillis >= settings.knockSeconds() * 1000L) {
+          hold.done = true;
+          if (!entry.knocked()) {
+            job.order.knock(hold.index);
+            messenger.cue(
+                duty.player,
+                "inspector.cue.knocked",
+                Map.of(
+                    "knocked",
+                    String.valueOf(job.order.knockedCount()),
+                    "total",
+                    String.valueOf(job.order.size())));
+          }
+        }
+      }
+    } else if (!hold.done && heldMillis >= settings.repairSeconds() * 1000L) {
+      hold.done = true;
+      job.order.treat(hold.index, WorkOrder.Treatment.REPAIR);
+      messenger.cue(duty.player, "inspector.cue.repaired", Map.of());
+    } else if (!hold.done && released && heldMillis >= settings.localSeconds() * 1000L) {
+      hold.done = true;
+      job.order.treat(hold.index, WorkOrder.Treatment.LOCAL);
+      messenger.cue(duty.player, "inspector.cue.treated", Map.of());
+    }
+    if (released) {
+      duty.hold = null;
+    }
+  }
+
+  private void leakCue(Duty duty, InspectorConfig settings, Instant now) {
+    Job job = duty.job;
+    if (job == null || job.order == null || settings.leakRangeBlocks() <= 0.0) {
+      return;
+    }
+    if (duty.nextLeakAt != null && now.isBefore(duty.nextLeakAt)) {
+      return;
+    }
+    duty.nextLeakAt = now.plus(LEAK_PERIOD);
+    Optional<InspectorWorld.PlayerSpot> spot = world.player(duty.player);
+    if (spot.isEmpty()) {
+      return;
+    }
+    for (WorkOrder.Entry entry : job.order.entries()) {
+      if (entry.fault().filter(fault -> fault == Fault.AIR_LEAK).isPresent()
+          && entry.treatment() == WorkOrder.Treatment.NONE
+          && entry.point().spot().distance(spot.get().feet()) <= settings.leakRangeBlocks()) {
+        messenger.leak(duty.player, entry.point().spot());
+      }
+    }
+  }
+
+  // ---- 按键 ----
+
+  /** 防护键：在车头附近设、撤防护。 */
+  public void pressProtection(UUID player) {
+    Duty duty = duties.get(player);
+    if (duty == null) {
+      return;
+    }
+    Job job = duty.job;
+    if (job == null || job.stage == Stage.REQUESTED) {
+      messenger.cue(player, "inspector.cue.no-train", Map.of());
+      return;
+    }
+    InspectorConfig settings = config.get();
+    Instant now = clock.get();
+    if ((job.stage == Stage.PROTECTED && expireProtection(duty, job, settings, now))
+        || !refreshJobTrain(duty, job)) {
+      return;
+    }
+    Optional<InspectorWorld.PlayerSpot> spot = world.player(player);
+    double distance =
+        spot.map(found -> job.train.head().distance(found.feet())).orElse(Double.POSITIVE_INFINITY);
+    if (distance > settings.protectionRangeBlocks()) {
+      messenger.cue(
+          player,
+          "inspector.cue.go-head",
+          Map.of("blocks", String.valueOf(Math.round(Math.min(distance, 9999.0)))));
+      return;
+    }
+    if (job.stage == Stage.ASSIGNED) {
+      setProtection(duty, job, settings, now);
+    } else {
+      settle(duty, job, false, settings, now);
+    }
+  }
+
+  private void setProtection(Duty duty, Job job, InspectorConfig settings, Instant now) {
+    List<InspectionPoint> pool = InspectionPoint.layout(job.train, settings.sideOffsetBlocks());
+    if (pool.size() < settings.minPoints()) {
+      dropJob(duty);
+      return;
+    }
+    int points = settings.pointsFor(secondsUntil(job.departure, now));
+    if (points <= 0) {
+      // 走到车头时已来不及检查：这一列放行，算没赶上
+      duty.missedTrains++;
+      examiner.onEvent(duty.player, SiteExaminer.Event.INCOMPLETE);
+      dropJob(duty);
+      messenger.alert(duty.player, "inspector.job.too-late", Map.of("train", job.tripCode));
+      return;
+    }
+    job.order = WorkOrder.draw(pool, points, settings.faultRate(), settings.generalRatio(), random);
+    job.stage = Stage.PROTECTED;
+    messenger.tip(duty.player, InspectorMessenger.Tip.KNOCK);
+    messenger.cue(
+        duty.player, "inspector.cue.protected", Map.of("total", String.valueOf(job.order.size())));
+  }
+
+  /** 撤防护：结算这一列，开始休息。车按原样出库。 */
+  private void settle(Duty duty, Job job, boolean timedOut, InspectorConfig settings, Instant now) {
+    WorkOrder.Tally tally = job.order.tally(timedOut);
+    if (!timedOut) {
+      if (tally.missedPoints() == 0) {
+        duty.trains++;
+      } else {
+        duty.incomplete++;
+        messenger.send(duty.player, "inspector.job.incomplete", Map.of());
+      }
+    }
+    for (WorkOrder.Entry entry : job.order.entries()) {
+      if (entry.fault().isPresent() && (!timedOut || entry.knocked())) {
+        duty.faults++;
+        if (entry.treatment() != WorkOrder.Treatment.NONE) {
+          duty.detected++;
+        }
+      }
+    }
+    duty.knocked += tally.knocked();
+    duty.faultsHandled += tally.handled();
+    duty.missedPoints += tally.missedPoints();
+    duty.missedFaults += tally.missedFaults();
+    duty.falseCalls += tally.falseCalls();
+    duty.restUntil = now.plusSeconds(settings.restSeconds());
+    if (settings.reviewSeconds() > 0) {
+      List<WorkOrder.Entry> entries = job.order.entries();
+      duty.review =
+          new Review(
+              entries.stream().map(entry -> entry.point().spot()).toList(),
+              job.order.verdicts(timedOut),
+              entries.stream().map(WorkOrder.Entry::sound).toList(),
+              now.plusSeconds(settings.reviewSeconds()));
+      duty.replayLastSeen = -1L;
+      duty.replayIndex = -1;
+      messenger.tip(duty.player, InspectorMessenger.Tip.REVIEW);
+    }
+    dropJob(duty);
+    if (tally.missedFaults() + tally.falseCalls() > 0) {
+      examiner.onEvent(duty.player, SiteExaminer.Event.MISTAKE);
+    }
+    examiner.onEvent(
+        duty.player,
+        timedOut || tally.missedPoints() > 0
+            ? SiteExaminer.Event.INCOMPLETE
+            : SiteExaminer.Event.COMPLETED);
+    messenger.send(
+        duty.player,
+        "inspector.job.settled",
+        Map.of(
+            "train",
+            job.tripCode,
+            "handled",
+            String.valueOf(tally.handled()),
+            "missed-points",
+            String.valueOf(tally.missedPoints()),
+            "missed-faults",
+            String.valueOf(tally.missedFaults()),
+            "false-calls",
+            String.valueOf(tally.falseCalls())));
+  }
+
+  /**
+   * 右键工具：每收到一个右键包调一次。同一个点、同一个工具连着来算按住，换点或隔久了算新按下。
+   *
+   * @param player 玩家
+   * @param tool 工具
+   * @param point 点到的发包点击范围对应单上的序号；点到车厢或空气时为空，改按视线找
+   * @param at 收到这个右键包时客户端时钟的读数（毫秒）
+   */
+  void use(UUID player, Tool tool, OptionalInt point, long at) {
+    Duty duty = duties.get(player);
+    if (duty == null) {
+      return;
+    }
+    Job job = duty.job;
+    if ((job == null || job.order == null) && reviewing(duty)) {
+      replay(duty, tool, point, at);
+      return;
+    }
+    if (job == null || job.order == null) {
+      messenger.cue(player, "inspector.cue.need-protection", Map.of());
+      return;
+    }
+    InspectorConfig settings = config.get();
+    if (expireProtection(duty, job, settings, clock.get())) {
+      return;
+    }
+    long now = at;
+    if (duty.hold != null && now - duty.hold.lastSeen > RELEASE_GAP_MILLIS) {
+      advanceHold(duty, settings, now);
+    }
+    Hold hold = duty.hold;
+    boolean live = hold != null && hold.tool == tool;
+    OptionalInt target = point;
+    if (target.isEmpty()) {
+      if (live) {
+        // 同一次右键既报了点到实体又报了用物品；按住时准星略偏也不算换点
+        target = OptionalInt.of(hold.index);
+      } else {
+        target =
+            sightTarget(duty, job.order.entries().stream().map(e -> e.point().spot()).toList());
+      }
+    }
+    if (target.isEmpty()) {
+      messenger.cue(player, "inspector.cue.aim", Map.of());
+      return;
+    }
+    int index = target.getAsInt();
+    if (index < 0 || index >= job.order.size()) {
+      return;
+    }
+    if (live && hold.index == index) {
+      hold.lastSeen = Math.max(hold.lastSeen, now);
+      return;
+    }
+    WorkOrder.Entry entry = job.order.entries().get(index);
+    if (tool == Tool.TREAT && !entry.knocked()) {
+      messenger.cue(player, "inspector.cue.knock-first", Map.of());
+      return;
+    }
+    if (tool == Tool.TREAT && entry.treatment() != WorkOrder.Treatment.NONE) {
+      messenger.cue(player, "inspector.cue.already-treated", Map.of());
+      return;
+    }
+    duty.hold = new Hold(tool, index, now);
+    if (tool == Tool.HAMMER) {
+      sampleFirstBeat(duty, entry);
+    }
+  }
+
+  /** 按下就响第一下，不等下一次采样。 */
+  private void sampleFirstBeat(Duty duty, WorkOrder.Entry entry) {
+    duty.hold.beats = 1;
+    messenger.knock(duty.player, entry.point().spot(), entry.sound());
+  }
+
+  private boolean reviewing(Duty duty) {
+    return duty.review != null && clock.get().isBefore(duty.review.until());
+  }
+
+  /** 复盘时用检车锤点一下：再听一次这个点真实的声音。按住不连响，松手再点才响。 */
+  private void replay(Duty duty, Tool tool, OptionalInt point, long now) {
+    if (tool != Tool.HAMMER) {
+      messenger.cue(duty.player, "inspector.cue.reviewing", Map.of());
+      return;
+    }
+    Review review = duty.review;
+    boolean live =
+        duty.replayLastSeen >= 0L
+            && duty.replayIndex >= 0
+            && now - duty.replayLastSeen <= RELEASE_GAP_MILLIS;
+    OptionalInt target = point;
+    if (target.isEmpty()) {
+      target = live ? OptionalInt.of(duty.replayIndex) : sightTarget(duty, review.spots());
+    }
+    if (target.isEmpty()) {
+      messenger.cue(duty.player, "inspector.cue.aim", Map.of());
+      return;
+    }
+    int index = target.getAsInt();
+    if (index < 0 || index >= review.spots().size()) {
+      return;
+    }
+    duty.replayLastSeen = now;
+    if (live && index == duty.replayIndex) {
+      return;
+    }
+    duty.replayIndex = index;
+    messenger.knock(duty.player, review.spots().get(index), review.sounds().get(index));
+  }
+
+  private OptionalInt sightTarget(Duty duty, List<InspectorWorld.Spot> spots) {
+    Optional<InspectorWorld.PlayerSpot> spot = world.player(duty.player);
+    if (spot.isEmpty()) {
+      return OptionalInt.empty();
+    }
+    InspectorWorld.PlayerSpot found = spot.get();
+    return WorkOrder.nearestInSight(
+            spots,
+            found.eye(),
+            found.lookX(),
+            found.lookY(),
+            found.lookZ(),
+            SIGHT_REACH_BLOCKS,
+            SIGHT_ANGLE_DEGREES)
+        .map(OptionalInt::of)
+        .orElseGet(OptionalInt::empty);
+  }
+
+  /** 空闲时出一道限时听音题。考试从考官发起，普通值守首次等一分钟，往后每五分钟一次。 */
+  public boolean drill(UUID player) {
+    Duty duty = duties.get(player);
+    if (duty == null
+        || duty.awaySince != null
+        || duty.job != null
+        || duty.quiz != null
+        || reviewing(duty)) {
+      return false;
+    }
+    Optional<InspectorWorld.PlayerSpot> spot = world.player(player);
+    if (spot.isEmpty()) {
+      return false;
+    }
+    KnockSound[] sounds = KnockSound.values();
+    KnockSound sound = sounds[random.nextInt(sounds.length)];
+    UUID id = UUID.randomUUID();
+    duty.quiz = new Quiz(id, sound, clock.get().plusSeconds(15));
+    messenger.quiz(player, id, sound, spot.get().feet());
+    return true;
+  }
+
+  /** 只接受当前题的首次回答；到期后点击按超时处理。 */
+  public void answer(UUID player, String question, String answer) {
+    Duty duty = duties.get(player);
+    if (duty == null || duty.quiz == null || !duty.quiz.id().toString().equals(question)) {
+      return;
+    }
+    Instant now = clock.get();
+    SiteExaminer.Event result =
+        duty.quiz.sound().key().equals(answer)
+            ? SiteExaminer.Event.SIM_RIGHT
+            : SiteExaminer.Event.SIM_WRONG;
+    finishQuiz(
+        duty, now.isBefore(duty.quiz.deadline()) ? result : SiteExaminer.Event.SIM_MISSED, now);
+  }
+
+  private void finishQuiz(Duty duty, SiteExaminer.Event result, Instant now) {
+    KnockSound correct = duty.quiz.sound();
+    duty.quiz = null;
+    duty.nextQuizAt = now.plusSeconds(300);
+    messenger.send(
+        duty.player,
+        result == SiteExaminer.Event.SIM_RIGHT ? "inspector.quiz.right" : "inspector.quiz.wrong",
+        Map.of());
+    messenger.send(duty.player, "inspector.quiz." + correct.key(), Map.of());
+    examiner.onEvent(duty.player, result);
+  }
+
+  // ---- 呼叫信号员 ----
+
+  /** 能就哪列车呼叫：手上这一列。 */
+  public Optional<String> callTarget(UUID player) {
+    Duty duty = duties.get(player);
+    return duty == null || duty.job == null
+        ? Optional.empty()
+        : Optional.ofNullable(duty.job.trainName);
+  }
+
+  /** 列检员所在的车库（呼叫对话框标题用）。 */
+  public Optional<String> depotName(UUID player) {
+    return Optional.ofNullable(duties.get(player)).map(duty -> duty.depot);
+  }
+
+  /**
+   * 就当前工单呼叫信号员。选原因期间列车可能已出库，提交时重新核对，以免把呼叫送给上一列车。
+   *
+   * @param player 呼叫者
+   * @param trainName 打开呼叫对话框时的列车名
+   * @param reason 呼叫原因
+   */
+  public void call(UUID player, String trainName, CallReason reason) {
+    Duty duty = duties.get(player);
+    if (duty == null) {
+      messenger.send(player, "inspector.command.not-on-duty", Map.of());
+      return;
+    }
+    Job job = duty.job;
+    if (job == null || job.trainName == null || !job.trainName.equalsIgnoreCase(trainName)) {
+      messenger.send(player, "inspector.call.no-train", Map.of());
+      return;
+    }
+    Instant now = clock.get();
+    Instant last = lastCall.get(player);
+    if (last != null && now.isBefore(last.plus(CALL_COOLDOWN))) {
+      messenger.send(player, "inspector.call.cooldown", Map.of());
+      return;
+    }
+    lastCall.put(player, now);
+    CallResult result = signallerLink.call(player, CallerRole.INSPECTOR, job.trainName, reason);
+    Map<String, String> values = new HashMap<>(result.values());
+    values.put("train", job.tripCode);
+    messenger.send(player, result.key("inspector.call"), values);
+  }
+
+  // ---- 显示 ----
+
+  /** 快捷栏此刻的样子；不在岗时为空。 */
+  Optional<InspectorDisplay.View> view(UUID player) {
+    Duty duty = duties.get(player);
+    if (duty == null) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new InspectorDisplay.View(duty.job != null && duty.job.stage == Stage.PROTECTED));
+  }
+
+  /** 侧边栏与 Boss 栏的内容；不在岗时为空。 */
+  Optional<InspectorDisplay.Snapshot> snapshot(UUID player) {
+    Duty duty = duties.get(player);
+    if (duty == null) {
+      return Optional.empty();
+    }
+    Instant now = clock.get();
+    InspectorConfig settings = config.get();
+    Optional<InspectorDisplay.TrainRow> current = Optional.empty();
+    if (duty.job != null) {
+      Job job = duty.job;
+      current =
+          Optional.of(
+              new InspectorDisplay.TrainRow(
+                  job.tripCode,
+                  trackNumber(job.track),
+                  stateOf(job),
+                  secondsUntil(job.departure, now),
+                  job.order == null ? 0 : job.order.knockedCount(),
+                  job.order == null ? 0 : job.order.size()));
+    }
+    long rest =
+        duty.restUntil == null || !now.isBefore(duty.restUntil)
+            ? 0L
+            : Math.max(1L, secondsUntil(duty.restUntil, now));
+    ScoreRules.Result score = InspectorScore.evaluate(duty.counts());
+    return Optional.of(
+        new InspectorDisplay.Snapshot(
+            duty.depot,
+            current,
+            holdingOf(duty, settings, clientClock.applyAsLong(player)),
+            rest,
+            settings.restSeconds(),
+            duty.trains,
+            score.points(),
+            score.grade().name(),
+            reviewing(duty) ? Math.max(1L, secondsUntil(duty.review.until(), now)) : 0L));
+  }
+
+  private static InspectorDisplay.State stateOf(Job job) {
+    return switch (job.stage) {
+      case REQUESTED -> InspectorDisplay.State.WAITING_TRAIN;
+      case ASSIGNED -> InspectorDisplay.State.GO_PROTECT;
+      case PROTECTED -> job.order.knockedCount() >= job.order.size()
+          ? InspectorDisplay.State.GO_WITHDRAW
+          : InspectorDisplay.State.INSPECTING;
+    };
+  }
+
+  private static Optional<InspectorDisplay.Holding> holdingOf(
+      Duty duty, InspectorConfig settings, long now) {
+    Hold hold = duty.hold;
+    if (hold == null || hold.done) {
+      return Optional.empty();
+    }
+    long millis = now - hold.startedAt;
+    if (hold.tool == Tool.HAMMER) {
+      return Optional.of(
+          new InspectorDisplay.Holding("knock", fraction(millis, settings.knockSeconds() * 1000L)));
+    }
+    return Optional.of(
+        new InspectorDisplay.Holding(
+            millis >= settings.localSeconds() * 1000L ? "treat-local" : "treat",
+            fraction(millis, settings.repairSeconds() * 1000L)));
+  }
+
+  private static float fraction(long value, long total) {
+    return total <= 0L ? 1.0f : Math.max(0.0f, Math.min(1.0f, value / (float) total));
+  }
+
+  /** 复盘时要画的检查点；不在复盘时为空。手上已排到下一列的车时不再复盘。 */
+  Optional<List<InspectorDisplay.PointMark>> reviewMarks(UUID player) {
+    Duty duty = duties.get(player);
+    if (duty == null || !reviewing(duty) || (duty.job != null && duty.job.train != null)) {
+      return Optional.empty();
+    }
+    Review review = duty.review;
+    List<InspectorDisplay.PointMark> points = new ArrayList<>(review.spots().size());
+    for (int i = 0; i < review.spots().size(); i++) {
+      points.add(
+          new InspectorDisplay.PointMark(
+              i, review.spots().get(i), reviewState(review.verdicts().get(i))));
+    }
+    return Optional.of(points);
+  }
+
+  private static InspectorDisplay.PointState reviewState(WorkOrder.Verdict verdict) {
+    return switch (verdict) {
+      case RIGHT -> InspectorDisplay.PointState.RIGHT;
+      case MISSED_FAULT -> InspectorDisplay.PointState.MISSED;
+      case FALSE_CALL -> InspectorDisplay.PointState.FALSE_CALL;
+      case SKIPPED -> InspectorDisplay.PointState.SKIPPED;
+    };
+  }
+
+  /** 要画的标记；手上没车时为空。 */
+  Optional<InspectorDisplay.Marks> marks(UUID player) {
+    Duty duty = duties.get(player);
+    if (duty == null || duty.job == null || duty.job.train == null) {
+      return Optional.empty();
+    }
+    Job job = duty.job;
+    List<InspectorDisplay.PointMark> points = new ArrayList<>();
+    if (job.order != null) {
+      List<WorkOrder.Entry> entries = job.order.entries();
+      for (int i = 0; i < entries.size(); i++) {
+        points.add(
+            new InspectorDisplay.PointMark(
+                i, entries.get(i).point().spot(), pointState(duty, entries.get(i), i)));
+      }
+    }
+    InspectorWorld.Train train = job.train;
+    return Optional.of(
+        new InspectorDisplay.Marks(
+            job.trainName,
+            train.head(),
+            train.forwardX(),
+            train.forwardZ(),
+            job.stage == Stage.ASSIGNED,
+            points));
+  }
+
+  private InspectorDisplay.PointState pointState(Duty duty, WorkOrder.Entry entry, int index) {
+    Hold hold = duty.hold;
+    if (hold != null && hold.index == index && hold.tool == Tool.TREAT && !hold.done) {
+      return InspectorDisplay.PointState.REPAIRING;
+    }
+    if (entry.treatment() != WorkOrder.Treatment.NONE) {
+      return InspectorDisplay.PointState.TREATED;
+    }
+    return entry.knocked()
+        ? InspectorDisplay.PointState.KNOCKED
+        : InspectorDisplay.PointState.PENDING;
+  }
+
+  private static long secondsUntil(Instant when, Instant now) {
+    return Duration.between(now, when).toSeconds();
+  }
+
+  /** 节点写法的末段（股道号）。 */
+  private static String trackNumber(String node) {
+    int colon = node == null ? -1 : node.lastIndexOf(':');
+    return colon < 0 ? String.valueOf(node) : node.substring(colon + 1);
+  }
+}

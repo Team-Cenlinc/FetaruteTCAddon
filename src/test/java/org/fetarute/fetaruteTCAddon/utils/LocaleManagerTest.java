@@ -336,6 +336,26 @@ public final class LocaleManagerTest {
     assertEquals(stationMasterKeys(zh), stationMasterKeys(en));
   }
 
+  @Test
+  void inspectorSidebarValuesStayNarrow() throws Exception {
+    for (String locale : List.of("zh_CN", "en_US")) {
+      var values = builtIn(locale).getConfigurationSection("inspector.sidebar.value");
+      assertNotNull(values);
+      for (String key : values.getKeys(false)) {
+        String plain = String.valueOf(values.getString(key)).replaceAll("<[^>]*>", "");
+        assertTrue(plain.length() <= 12, locale + " " + key + " 太宽：" + plain);
+      }
+    }
+  }
+
+  @Test
+  void bothLocalesHaveTheSameInspectorKeys() throws Exception {
+    YamlConfiguration zh = builtIn("zh_CN");
+    YamlConfiguration en = builtIn("en_US");
+
+    assertEquals(inspectorKeys(zh), inspectorKeys(en));
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"zh_CN", "en_US"})
   void boardNamesEveryCallerRole(String locale) throws Exception {
@@ -345,6 +365,12 @@ public final class LocaleManagerTest {
       String key = role.name().toLowerCase(Locale.ROOT).replace('_', '-');
       assertTrue(lang.contains("pids.board.signalbox.caller." + key), key);
     }
+  }
+
+  private static Set<String> inspectorKeys(YamlConfiguration lang) {
+    Set<String> keys = new java.util.TreeSet<>(lang.getKeys(true));
+    keys.removeIf(key -> !key.startsWith("inspector."));
+    return keys;
   }
 
   private static Set<String> stationMasterKeys(YamlConfiguration lang) {

@@ -16,6 +16,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TerminalKeyResolver;
@@ -521,15 +522,18 @@ public final class TimetableSpawnManager
    * @param plannedDeparture 下一班计划从车库发车的时刻；没找到下一班时为空
    * @param depotNode 出库的股道（仅 {@link EarlySpawnOutcome#ISSUED}）
    * @param blocker 选不出股道的原因（仅 {@link EarlySpawnOutcome#BLOCKED}）
+   * @param ticket 出的票（仅 {@link EarlySpawnOutcome#ISSUED}）
    */
   public record EarlySpawn(
       EarlySpawnOutcome outcome,
       String tripCode,
       Optional<Instant> plannedDeparture,
       Optional<String> depotNode,
-      Optional<EarlySpawnYard.Blocker> blocker) {
+      Optional<EarlySpawnYard.Blocker> blocker,
+      Optional<UUID> ticket) {
     private static EarlySpawn of(EarlySpawnOutcome outcome) {
-      return new EarlySpawn(outcome, "", Optional.empty(), Optional.empty(), Optional.empty());
+      return new EarlySpawn(
+          outcome, "", Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
     }
 
     private static EarlySpawn about(EarlySpawnOutcome outcome, EarlyTarget target) {
@@ -537,6 +541,7 @@ public final class TimetableSpawnManager
           outcome,
           target.tripCode(),
           Optional.of(target.departure()),
+          Optional.empty(),
           Optional.empty(),
           Optional.empty());
     }
@@ -574,11 +579,107 @@ public final class TimetableSpawnManager
         || !managedRoutes().contains(routeId)) {
       return EarlySpawn.of(EarlySpawnOutcome.NOT_TIMETABLED);
     }
-    Optional<EarlyTarget> next = nextDepotDeparture(routeId, depotNodeId, now, now.plus(horizon));
+    Optional<EarlyTarget> next =
+        nextDepotDeparture(
+            routeId,
+            planned -> planned.isEmpty() || sameDepot(planned, depotNodeId),
+            now,
+            now.plus(horizon));
     if (next.isEmpty()) {
       return EarlySpawn.of(EarlySpawnOutcome.NONE_UPCOMING);
     }
-    EarlyTarget target = next.get();
+    return issueEarly(next.get(), depotNodeId, now, maxLead, chooser);
+  }
+
+  /**
+   * 从这些股道开出的下一班（不分线路）现在就出票：列检员值守时用，车在股道上等到计划时刻，中间就是检查时间。其余与 {@link #issueEarly(UUID, String,
+   * Instant, Duration, Duration, EarlySpawnPlan.TrackChooser)} 相同。
+   *
+   * @param acceptsTrack 计划出库的股道（节点写法）算不算在这里；只认计划写明股道的班次
+   * @param now 当前时刻
+   * @param horizon 往后找下一班找多远
+   * @param maxLead 最多提前多久
+   * @param chooser 挑股道
+   */
+  public EarlySpawn issueEarlyFromTracks(
+      Predicate<String> acceptsTrack,
+      Instant now,
+      Duration horizon,
+      Duration maxLead,
+      EarlySpawnPlan.TrackChooser chooser) {
+    if (timetableService == null
+        || acceptsTrack == null
+        || now == null
+        || horizon == null
+        || maxLead == null
+        || chooser == null) {
+      return EarlySpawn.of(EarlySpawnOutcome.NOT_TIMETABLED);
+    }
+    Optional<EarlyTarget> next =
+        nextDepotDeparture(
+            null,
+            planned -> !planned.isEmpty() && acceptsTrack.test(planned),
+            now,
+            now.plus(horizon));
+    if (next.isEmpty()) {
+      return EarlySpawn.of(EarlySpawnOutcome.NONE_UPCOMING);
+    }
+    return issueEarly(next.get(), plannedTrackOf(next.get()), now, maxLead, chooser);
+  }
+
+  /** 任务板按股道汇总一小时内计划出库的车次，不出票、不挑股道。 */
+  public record DepotForecast(Instant next, int count) {
+    /** 合并同一股道或车库的时刻与工作量。 */
+    public DepotForecast merge(DepotForecast other) {
+      return new DepotForecast(next.isBefore(other.next) ? next : other.next, count + other.count);
+    }
+  }
+
+  /** 所有车库共用一次时刻表遍历；只在主线程打开任务板时调用。 */
+  public Map<String, DepotForecast> depotForecast(Instant now) {
+    if (timetableService == null) {
+      return Map.of();
+    }
+    Instant end = now.plus(Duration.ofHours(1));
+    Map<String, DepotForecast> forecasts = new HashMap<>();
+    for (TimetableService.DueLeg leg : timetableService.legsBetween(now, end)) {
+      String track = leg.duty().startDepotNodeId();
+      if (leg.kind() == RouteOperationType.CREATE && !track.isBlank()) {
+        forecasts.merge(
+            track.toUpperCase(java.util.Locale.ROOT),
+            new DepotForecast(leg.departure(), 1),
+            DepotForecast::merge);
+      }
+    }
+    for (TimetableService.DueTrip trip : timetableService.tripsBetween(now, end)) {
+      if (!cancelledFromOrigin(trip) && intentOf(trip).isPresent()) {
+        depotStartOf(trip)
+            .ifPresent(
+                track ->
+                    forecasts.merge(
+                        track.toUpperCase(java.util.Locale.ROOT),
+                        new DepotForecast(trip.departure(), 1),
+                        DepotForecast::merge));
+      }
+    }
+    return Map.copyOf(forecasts);
+  }
+
+  /** 计划从哪条股道出库。 */
+  private String plannedTrackOf(EarlyTarget target) {
+    return target
+        .leg()
+        .map(leg -> leg.duty().startDepotNodeId())
+        .or(() -> target.trip().flatMap(this::depotStartOf))
+        .orElse("");
+  }
+
+  private EarlySpawn issueEarly(
+      EarlyTarget target,
+      String depotNodeId,
+      Instant now,
+      Duration maxLead,
+      EarlySpawnPlan.TrackChooser chooser) {
     if (alreadyIssued(target.intent())) {
       return EarlySpawn.about(EarlySpawnOutcome.ALREADY_OUT, target);
     }
@@ -631,7 +732,8 @@ public final class TimetableSpawnManager
           target.tripCode(),
           Optional.of(target.departure()),
           Optional.empty(),
-          decision.blocker());
+          decision.blocker(),
+          Optional.empty());
     }
     String track = decision.track().orElseThrow();
     // DYNAMIC 出库点保留写法：发车侧每次出车前按它重新挑股道（见 SimpleTicketAssigner#prepareDepotSpawn）。
@@ -671,7 +773,8 @@ public final class TimetableSpawnManager
         target.tripCode(),
         Optional.of(target.departure()),
         Optional.of(track),
-        Optional.empty());
+        Optional.empty(),
+        Optional.of(early.id()));
   }
 
   /**
@@ -691,29 +794,32 @@ public final class TimetableSpawnManager
       String tripCode) {}
 
   /**
-   * 这条线路从这个车库开出的下一班：已出票、已有车在跑的也算（交给调用方判断），整趟取消的不算。计划时刻已过、票还在等出库的那一班 仍是下一班（往回看
-   * assign-tolerance，过了它票就作废了）。
+   * 这条线路（{@code routeId} 为空时不分线路）从这些股道开出的下一班：已出票、已有车在跑的也算（交给调用方判断），整趟取消的不算。计划时刻已过、票还在等出库的那一班
+   * 仍是下一班（往回看 assign-tolerance，过了它票就作废了）。
+   *
+   * @param acceptsPlanned 计划出库的股道算不算；交路没写明股道时传入空串
    */
   private Optional<EarlyTarget> nextDepotDeparture(
-      UUID routeId, String depotNodeId, Instant now, Instant to) {
+      UUID routeId, Predicate<String> acceptsPlanned, Instant now, Instant to) {
     Instant from = now.minus(timetableService.settings().assignTolerance());
     TimetableService.DueLeg nextLeg = null;
     for (TimetableService.DueLeg leg : timetableService.legsBetween(from, to)) {
       String plannedDepot = leg.duty().startDepotNodeId();
       if (leg.kind() == RouteOperationType.CREATE
           && (leg.departure().isAfter(now) || hasPendingTicket(legIntent(leg)))
-          && (routeId.equals(leg.routeId()) || routeId.equals(firstTripRouteOf(leg)))
-          && (plannedDepot.isEmpty() || sameDepot(plannedDepot, depotNodeId))
+          && (routeId == null
+              || routeId.equals(leg.routeId())
+              || routeId.equals(firstTripRouteOf(leg)))
+          && acceptsPlanned.test(plannedDepot)
           && (nextLeg == null || leg.departure().isBefore(nextLeg.departure()))) {
         nextLeg = leg;
       }
     }
     TimetableService.DueTrip nextTrip = null;
     for (TimetableService.DueTrip trip : timetableService.tripsBetween(from, to)) {
-      boolean fromThisDepot =
-          depotStartOf(trip).filter(depot -> sameDepot(depot, depotNodeId)).isPresent();
+      boolean fromThisDepot = depotStartOf(trip).filter(acceptsPlanned).isPresent();
       if (fromThisDepot
-          && routeId.equals(trip.trip().routeId())
+          && (routeId == null || routeId.equals(trip.trip().routeId()))
           && !cancelledFromOrigin(trip)
           && intentOf(trip).isPresent()
           && (trip.departure().isAfter(now)

@@ -54,6 +54,9 @@ public record DriveTaskRecord(
   /** 站长班次的记录：与信号员同一写法，交路代码一栏是站码（见 {@code StationMasterRecordCodec}）。 */
   public static final String MODE_STATION_MASTER = "STATION_MASTER";
 
+  /** 列检员班次的记录：与站长同一写法，交路代码一栏是车库代码（见 {@code InspectorRecordCodec}）。 */
+  public static final String MODE_INSPECTOR = "INSPECTOR";
+
   public DriveTaskRecord {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(playerId, "playerId");

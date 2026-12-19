@@ -145,6 +145,22 @@ class DriveSidebarRowsTest {
         row(DriveSidebarRows.build(session, 0, true), "signaller").valueKey());
   }
 
+  /** 列检员在这列车上设着防护：信号一行下面写明为什么不能发车；没设时不出这一行。 */
+  @Test
+  void inspectorProtectionExplainsWhyTheTrainIsHeld() {
+    DriveSession session = session(CabSystems.disabled());
+    DriverLink link = new DriverLink(UUID.randomUUID(), "T1", null, () -> 0.0, () -> 0L);
+    session.attachDriverLink(link);
+
+    assertTrue(
+        DriveSidebarRows.build(session, 0, false, false).stream()
+            .noneMatch(row -> row.labelKey().equals("drive.sidebar.label.inspector")));
+    List<DriveSidebarRows.Row> rows = DriveSidebarRows.build(session, 0, false, true);
+    assertEquals("drive.sidebar.value.inspector.protecting", row(rows, "inspector").valueKey());
+    assertEquals(
+        rows.indexOf(row(rows, "signal")) + 1, rows.indexOf(row(rows, "inspector")), "紧跟信号一行");
+  }
+
   /** 信号楼令越站：调度命令一行一直显示到过了那一站（越站令撤销或过站后显示层不再给站名）。 */
   @Test
   void aSkipOrderShowsAsADispatchOrderUntilTheStationIsPassed() {

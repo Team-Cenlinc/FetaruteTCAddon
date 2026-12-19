@@ -27,13 +27,13 @@
 }
 ```
 
-插件用到的原版物品：`tripwire_hook`；`cyan_dye`、`gray_dye`、`light_blue_dye`、`lime_dye`、`orange_dye`、`purple_dye`、`red_dye`、`yellow_dye`；`gray_stained_glass_pane`、`lime_stained_glass_pane`、`red_stained_glass_pane`、`yellow_stained_glass_pane`。同一个标记会随状态落在不同的原版物品上（例如车门开着是绿色染料、关着是灰色），所以每个文件都列全部标记最省事。
+插件用到的原版物品：`tripwire_hook`、`iron_pickaxe`；`cyan_dye`、`gray_dye`、`green_dye`、`light_blue_dye`、`light_gray_dye`、`lime_dye`、`orange_dye`、`purple_dye`、`red_dye`、`yellow_dye`；`gray_stained_glass_pane`、`lime_stained_glass_pane`、`red_stained_glass_pane`、`yellow_stained_glass_pane`。同一个标记会随状态落在不同的原版物品上（例如车门开着是绿色染料、关着是灰色），所以每个文件都列全部标记最省事。
 
 和别的材质包一起用时：两个包改写同一种原版物品，只有排在上面的那个生效，需要把两边的 `cases` 合进一个文件。
 
 ## 从旧写法迁移（`scripts/resourcepack-items-to-cmd.py`）
 
-旧写法是插件写 `item_model`，材质包每个键一份定义 `assets/fetarute/items/<键>.json`。脚本把这些定义里的 `model` 原样搬进上面那 13 个原版物品的文件（模型在哪个命名空间、怎么写都不用改）：
+旧写法是插件写 `item_model`，材质包每个键一份定义 `assets/fetarute/items/<键>.json`。脚本把这些定义里的 `model` 原样搬进上面那 16 个原版物品的文件（模型在哪个命名空间、怎么写都不用改）：
 
 ```bash
 python3 scripts/resourcepack-items-to-cmd.py <材质包源目录>
@@ -55,5 +55,6 @@ python3 scripts/resourcepack-items-to-cmd.py <材质包源目录>
 | 驾驶台压力表、故障指示 | 彩色玻璃板 | 见 `GaugeView#modelKey`（`drive/panel/gauge_<表>_on|fault`，耐久条当指针）、`FaultPanelView#modelKey` |
 | 车掌快捷栏与菜单 | 各色染料 | 车门沿用 `drive/panel/door_l_*`、`door_r_*`；其余 `fetarute:drive/guard/<键>`（`door_close[_on]`、`report[_used]`、`confirm_stop|go|done`、`buzzer[_on]`、`emergency[_on]`、`seat`），结束值乘沿用 `drive/panel/end|end_confirm` |
 | 站长快捷栏与菜单 | 绿／黄绿（发车信号）、灰／橙（扣车）、黄（催关）、淡蓝（呼叫）色染料 | `fetarute:station/<键>`：`signal[_on]`、`hold[_on]`、`close`、`call`（`_on` 为亮起：当前这一列在等发车信号、扣着车）；紧急停车沿用 `drive/guard/emergency[_on]`，下岗沿用 `drive/panel/end|end_confirm`；`signal[_on]` 按显示位置分两个模型（`display_context`）：快捷栏里是按钮图标，拿在手上是手持信号（`signal[_on]_held`，别的玩家也看得到） |
+| 列检员快捷栏与菜单 | 铁镐（检车锤）、绿色染料（处理）、淡蓝／青色染料（防护未设／已设）；试听为黄绿／黄／红色染料 | `fetarute:inspector/<键>`：`hammer`、`treat`、`protect[_on]`（`_on` 为防护已设）、`listen_normal|loose|damaged`；呼叫沿用 `station/call`，下岗沿用 `drive/panel/end|end_confirm`；`hammer`、`treat` 与站长的 `signal` 一样按显示位置分两个模型（`display_context`）：快捷栏里是按钮图标，拿在手上是工具（检车锤 `hammer_held`、扳手 `treat_held`，父模型 `minecraft:item/handheld`，别的玩家也看得到） |
 
-各物品对应的原版物品见 `WrenchItem`、`HotbarItems#materialOf`、`DriveMenuItems#materialOf`、`DriveGaugeItems`、`GuardHotbar#materialOf`、`GuardMenu#materialOf`、`StationMasterHotbar#materialOf`、`StationMasterMenu`；加了新的原版物品要同步脚本里的 `MATERIALS`。任务卡用原版书本，不写标记。
+各物品对应的原版物品见 `WrenchItem`、`HotbarItems#materialOf`、`DriveMenuItems#materialOf`、`DriveGaugeItems`、`GuardHotbar#materialOf`、`GuardMenu#materialOf`、`StationMasterHotbar#materialOf`、`StationMasterMenu`、`InspectorHotbar#materialOf`、`InspectorMenu`；加了新的原版物品要同步脚本里的 `MATERIALS`。任务卡用原版书本，不写标记。

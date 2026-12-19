@@ -32,6 +32,11 @@ public final class DriverHandbook {
   /** 站长手册页数。 */
   public static final int STATION_MASTER_PAGES = 6;
 
+  /** 列检员手册：上岗、防护、辨音、处置、考核。 */
+  public static DriverHandbook inspector(Plugin plugin) {
+    return new DriverHandbook(plugin, "inspector_handbook", "drive.handbook.inspector", 5);
+  }
+
   private final NamespacedKey markKey;
   private final String prefix;
   private final int pages;

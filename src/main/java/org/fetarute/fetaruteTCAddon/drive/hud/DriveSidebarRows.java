@@ -68,6 +68,17 @@ public final class DriveSidebarRows {
    * @param signallerWaiting 列车正停在人工控制的控制区入口等信号员排列进路：信号一行下面提示怎么呼叫信号员（车上有车掌时两短铃呼叫的是车掌，只能用命令）
    */
   public static List<Row> build(DriveSession session, long nowTick, boolean signallerWaiting) {
+    return build(session, nowTick, signallerWaiting, false);
+  }
+
+  /**
+   * 构建侧边栏全部行。
+   *
+   * @param signallerWaiting 见 {@link #build(DriveSession, long, boolean)}
+   * @param inspectorProtecting 列检员在这列车上设着防护：车在车库股道上扣着，撤防护前不能发车，信号一行下面写明原因
+   */
+  public static List<Row> build(
+      DriveSession session, long nowTick, boolean signallerWaiting, boolean inspectorProtecting) {
     Objects.requireNonNull(session, "session");
     List<Row> rows = new ArrayList<>();
     DriverLink link = session.driverLink();
@@ -90,6 +101,13 @@ public final class DriveSidebarRows {
                           "drive.sidebar.label.dispatch-order",
                           "drive.sidebar.value.dispatch-order.skip",
                           Map.of("station", station))));
+      if (inspectorProtecting) {
+        rows.add(
+            new Row(
+                "drive.sidebar.label.inspector",
+                "drive.sidebar.value.inspector.protecting",
+                Map.of()));
+      }
       if (signallerWaiting) {
         rows.add(
             new Row(

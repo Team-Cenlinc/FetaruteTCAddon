@@ -37,6 +37,7 @@ public final class GuardTasks {
     SIGNALLER_ON_DUTY,
     /** 正在当站长：先下岗再领。 */
     STATION_MASTER_ON_DUTY,
+    INSPECTOR_ON_DUTY,
     /** 已有未结束的车掌任务。 */
     ALREADY_HAS_TASK,
     /** 这一班的车掌已被别人领走。 */

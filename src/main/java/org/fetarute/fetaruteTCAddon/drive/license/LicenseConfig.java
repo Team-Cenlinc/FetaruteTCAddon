@@ -115,7 +115,21 @@ public record LicenseConfig(
                 false,
                 false,
                 1,
-                List.of(StationMasterService.PERMISSION))),
+                List.of(StationMasterService.PERMISSION)),
+            new LicenseClass(
+                "inspector",
+                "列检员",
+                "在车库设防护、沿车敲检并处置故障",
+                true,
+                List.of(),
+                LicenseClass.Exam.INSPECTOR,
+                3,
+                70,
+                false,
+                false,
+                false,
+                1,
+                List.of(org.fetarute.fetaruteTCAddon.inspector.InspectorService.PERMISSION))),
         TrainingConfig.defaults());
   }
 
@@ -172,7 +186,7 @@ public record LicenseConfig(
           sink.accept(
               "drive.yml 的 license.classes."
                   + key
-                  + ".exam 只能是 tutorial、road-test、guard、signaller 或 station-master，已跳过这一项");
+                  + ".exam 只能是 tutorial、road-test、guard、signaller 、station-master 或 inspector，已跳过这一项");
           continue;
         }
         classes.add(
@@ -183,8 +197,10 @@ public record LicenseConfig(
                 entry.getBoolean("enabled", true),
                 entry.getStringList("requires"),
                 exam,
-                exam == LicenseClass.Exam.SIGNALLER || exam == LicenseClass.Exam.STATION_MASTER
-                    ? entry.getInt("exam-trains", 5)
+                exam == LicenseClass.Exam.SIGNALLER
+                        || exam == LicenseClass.Exam.STATION_MASTER
+                        || exam == LicenseClass.Exam.INSPECTOR
+                    ? entry.getInt("exam-trains", exam == LicenseClass.Exam.INSPECTOR ? 3 : 5)
                     : entry.getInt("exam-stops", 3),
                 entry.getInt("min-points", 70),
                 entry.getBoolean("allow-emergency", false),

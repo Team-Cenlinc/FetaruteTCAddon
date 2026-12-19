@@ -9,7 +9,9 @@ public enum CallerRole {
   /** 车掌。 */
   GUARD,
   /** 站长（在站台上，呼叫停在或开过所辖股道的列车所在的信号楼）。 */
-  STATION_MASTER;
+  STATION_MASTER,
+  /** 列检员（在车库，呼叫进出车库的进路所在的信号楼）。 */
+  INSPECTOR;
 
   /** 语言键里的写法。 */
   public String key() {

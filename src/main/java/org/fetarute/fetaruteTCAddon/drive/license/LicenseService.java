@@ -42,6 +42,7 @@ import org.fetarute.fetaruteTCAddon.api.timetable.TimetableApi;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
 import org.fetarute.fetaruteTCAddon.drive.crew.CrewDuty;
+import org.fetarute.fetaruteTCAddon.drive.crew.SiteExaminer;
 import org.fetarute.fetaruteTCAddon.drive.driver.DrivingMode;
 import org.fetarute.fetaruteTCAddon.drive.driver.task.DriverTask;
 import org.fetarute.fetaruteTCAddon.drive.driver.task.DriverTaskManager;
@@ -60,7 +61,6 @@ import org.fetarute.fetaruteTCAddon.drive.seat.SeatLocator;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
 import org.fetarute.fetaruteTCAddon.drive.tutorial.DriveTutorials;
 import org.fetarute.fetaruteTCAddon.signaller.SignallerExaminer;
-import org.fetarute.fetaruteTCAddon.stationmaster.StationMasterExaminer;
 import org.fetarute.fetaruteTCAddon.storage.StorageManager;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
@@ -170,7 +170,9 @@ public final class LicenseService implements Listener, GuardExaminer {
   private final TrainingCoach coach;
   private final SignallerExams signallerExams;
   private final DriverHandbook stationMasterHandbook;
-  private final StationMasterExams stationMasterExams;
+  private final SiteExams stationMasterExams;
+  private final SiteExams inspectorExams;
+  private final DriverHandbook inspectorHandbook;
   private BukkitTask expiryTask;
   private BukkitTask monitorTask;
 
@@ -185,7 +187,11 @@ public final class LicenseService implements Listener, GuardExaminer {
     this.coach = new TrainingCoach(plugin::getLocaleManager, () -> this.config, drive);
     this.signallerExams = new SignallerExams(plugin, this);
     this.stationMasterHandbook = DriverHandbook.stationMaster(plugin);
-    this.stationMasterExams = new StationMasterExams(plugin, this);
+    this.stationMasterExams =
+        new SiteExams(plugin, this, LicenseClass.Exam.STATION_MASTER, stationMasterHandbook);
+    this.inspectorHandbook = DriverHandbook.inspector(plugin);
+    this.inspectorExams =
+        new SiteExams(plugin, this, LicenseClass.Exam.INSPECTOR, inspectorHandbook);
     this.config = config == null ? LicenseConfig.defaults() : config;
   }
 
@@ -261,8 +267,18 @@ public final class LicenseService implements Listener, GuardExaminer {
     return stationMasterHandbook;
   }
 
+  /** 列检员手册，报名与手动领取共用。 */
+  public DriverHandbook inspectorHandbook() {
+    return inspectorHandbook;
+  }
+
+  /** 列检考官独立登记，站长上岗不会触发列检考试。 */
+  public SiteExaminer inspectorExaminer() {
+    return inspectorExams;
+  }
+
   /** 站长考官：站长服务把考试与练习的这一班报给它。 */
-  public StationMasterExaminer stationMasterExaminer() {
+  public SiteExaminer stationMasterExaminer() {
     return stationMasterExams;
   }
 
@@ -386,6 +402,7 @@ public final class LicenseService implements Listener, GuardExaminer {
           switch (license.exam()) {
             case GUARD -> "drive.license.exam.need-training-guard";
             case SIGNALLER -> "drive.license.exam.need-training-signaller";
+            case INSPECTOR -> "drive.license.exam.need-training-inspector";
             case STATION_MASTER -> "drive.license.exam.need-training-station-master";
             default -> "drive.license.exam.need-training";
           },
@@ -404,13 +421,12 @@ public final class LicenseService implements Listener, GuardExaminer {
       case ROAD_TEST -> startRoadTest(player, license, stationArg, now);
       case GUARD -> startGuardExam(player, license, stationArg, now);
       case SIGNALLER -> startSignaller(player, license, false, now);
-      case STATION_MASTER -> startStationMaster(player, license, false, now);
+      case STATION_MASTER, INSPECTOR -> startSiteExam(player, license, false, now);
     };
   }
 
-  /** 站长考试或练习：不能在担任别的角色（在岗登记里有就挡），其余交给 {@link StationMasterExams}。 */
-  private Reply startStationMaster(
-      Player player, LicenseClass license, boolean practice, Instant now) {
+  /** 站长或列检员考试与练习：不能在担任别的角色（在岗登记里有就挡），其余交给 {@link SiteExams}。 */
+  private Reply startSiteExam(Player player, LicenseClass license, boolean practice, Instant now) {
     DriveSessionManager manager = drive.get();
     if (manager != null) {
       Reply busy = crewBusy(manager, player.getUniqueId());
@@ -418,7 +434,8 @@ public final class LicenseService implements Listener, GuardExaminer {
         return busy;
       }
     }
-    return stationMasterExams.start(player, license, practice, now);
+    return (license.exam() == LicenseClass.Exam.INSPECTOR ? inspectorExams : stationMasterExams)
+        .start(player, license, practice, now);
   }
 
   /** 信号员考试或练习：不能在担任别的角色（在岗登记里有就挡），其余交给 {@link SignallerExams}。 */
@@ -472,8 +489,9 @@ public final class LicenseService implements Listener, GuardExaminer {
     if (license.exam() == LicenseClass.Exam.SIGNALLER) {
       return startSignaller(player, license, true, Instant.now());
     }
-    if (license.exam() == LicenseClass.Exam.STATION_MASTER) {
-      return startStationMaster(player, license, true, Instant.now());
+    if (license.exam() == LicenseClass.Exam.STATION_MASTER
+        || license.exam() == LicenseClass.Exam.INSPECTOR) {
+      return startSiteExam(player, license, true, Instant.now());
     }
     DriveSessionManager manager = drive.get();
     if (manager == null) {
@@ -654,6 +672,7 @@ public final class LicenseService implements Listener, GuardExaminer {
           : "drive.license.exam.has-guard-task";
       case SIGNALLER -> "drive.license.exam.signaller-on-duty";
       case STATION_MASTER -> "drive.license.exam.station-master-on-duty";
+      case INSPECTOR -> "drive.license.exam.inspector-on-duty";
     };
   }
 
@@ -1264,6 +1283,9 @@ public final class LicenseService implements Listener, GuardExaminer {
           case SIGNALLER -> running.training()
               ? "drive.license.practice.signaller.in-progress"
               : "drive.license.exam.in-progress-signaller";
+          case INSPECTOR -> running.training()
+              ? "drive.license.practice.inspector.in-progress"
+              : "drive.license.exam.in-progress-inspector";
           case STATION_MASTER -> running.training()
               ? "drive.license.practice.station-master.in-progress"
               : "drive.license.exam.in-progress-station-master";
@@ -1555,6 +1577,7 @@ public final class LicenseService implements Listener, GuardExaminer {
   private void monitorExams() {
     signallerExams.tick(Instant.now());
     stationMasterExams.tick();
+    inspectorExams.tick();
     DriveSessionManager manager = drive.get();
     if (manager == null) {
       return;
@@ -1713,12 +1736,16 @@ public final class LicenseService implements Listener, GuardExaminer {
       return Reply.of("drive.license.abandon.none");
     }
     if (running.kind() != LicenseClass.Exam.SIGNALLER
-        && running.kind() != LicenseClass.Exam.STATION_MASTER) {
+        && running.kind() != LicenseClass.Exam.STATION_MASTER
+        && running.kind() != LicenseClass.Exam.INSPECTOR) {
       return inProgress(running);
     }
     Map<String, String> values = Map.of("name", nameOf(running.classId()));
     if (signallerExams.onExamDuty(id)) {
       return new Reply("drive.license.abandon.signaller-on-duty", values);
+    }
+    if (inspectorExams.onExamDuty(id)) {
+      return new Reply("drive.license.abandon.inspector-on-duty", values);
     }
     if (stationMasterExams.onExamDuty(id)) {
       return new Reply("drive.license.abandon.station-master-on-duty", values);
@@ -1733,6 +1760,7 @@ public final class LicenseService implements Listener, GuardExaminer {
   private Optional<TrainingCoach.DrillOutcome> endExam(UUID playerId) {
     signallerExams.forget(playerId);
     stationMasterExams.forget(playerId);
+    inspectorExams.forget(playerId);
     exams.remove(playerId);
     examStopsDone.remove(playerId);
     guardExamStops.remove(playerId);
@@ -1850,6 +1878,9 @@ public final class LicenseService implements Listener, GuardExaminer {
         // 正在值守：考试按作废了结这一班，练习练到下岗为止。
         continue;
       }
+      if (exam.kind() == LicenseClass.Exam.INSPECTOR && inspectorExams.expire(id)) {
+        continue;
+      }
       if (exam.kind() == LicenseClass.Exam.STATION_MASTER && stationMasterExams.expire(id)) {
         continue;
       }
@@ -1867,7 +1898,9 @@ public final class LicenseService implements Listener, GuardExaminer {
                             ? "drive.license.practice.signaller.expired"
                             : exam.kind() == LicenseClass.Exam.STATION_MASTER
                                 ? "drive.license.practice.station-master.expired"
-                                : "drive.license.practice.expired",
+                                : exam.kind() == LicenseClass.Exam.INSPECTOR
+                                    ? "drive.license.practice.inspector.expired"
+                                    : "drive.license.practice.expired",
                     Map.of("name", nameOf(exam.classId()))));
       }
     }

@@ -1,5 +1,5 @@
 # 配置版本，由插件维护，请勿修改
-config-version: 55
+config-version: 56
 
 # 界面语言，对应 lang/ 目录下的文件名（如 zh_CN、en_US）
 locale: zh_CN
@@ -483,6 +483,73 @@ station-master:
     min-gap-seconds: 90
     # 出题后该秒数内没处置算漏处置
     answer-seconds: 15
+
+inspector:
+  # 列检员：有权限（fetarute.inspector）的玩家在可作业的车库上岗（/fta inspector on）。一次只办一列，由系统排给空闲的人：
+  # 列车提前出库，走到车头设防护，敲作业单上的点、听声音、自己判断并就地处置，回车头撤防护并结算。
+  # 没人值守时一切照旧。一切只在内存里，重启与重载即下岗，车按原样出库
+  enabled: true
+  # 可作业的车库：写车库代码（SURC:D:LWN）表示这个车库的所有股道，写到股道号（SURC:D:LWN:2）表示只有那一条。
+  # 存车线式的车库不要列入。留空表示哪里都不能上岗
+  depots: []
+  # 离所辖车库任一股道的车库牌子该格数以内算在车库
+  depot-range-blocks: 64
+  # 离开车库后该秒数内未返回即下岗
+  grace-seconds: 30
+  # 下一班出库前最多提前该秒数出库；只提前到不挡下一次用这条股道的车为止
+  early-spawn-seconds: 240
+  # 防护
+  protection:
+    # 离车头该格数以内才能设、撤防护
+    range-blocks: 6
+    # 过计划时刻该秒数防护还没撤，由系统代撤并记一次防护超时
+    overrun-seconds: 30
+  # 作业单：从车上的点池（车厢两侧分开算）抽点，两侧都有，必须绕车一圈
+  work-order:
+    # 每列抽几个点
+    points-per-train: 8
+    # 少于该点数本列免检
+    min-points: 3
+    # 可检时间按每点该秒数折算点数
+    seconds-per-point: 12
+  # 敲一个点要按住该秒数，每秒响一下
+  knock-seconds: 3
+  # 处置：同一个键，按住到 local-seconds 算就地处理，继续按到 repair-seconds 算扣修
+  treat:
+    local-seconds: 3
+    repair-seconds: 15
+  # 排车：办完一列后至少歇该秒数才排下一列
+  job:
+    rest-seconds: 30
+  # 毛病：只在有人要检时生成在作业单的点上，只放内存
+  faults:
+    # 一列车有一处毛病的概率
+    rate: 0.35
+    # 有毛病时是一般毛病的比例，其余是轻微毛病
+    general-ratio: 0.25
+    # 风管漏风该格数以内听得到嘶嘶声、看得到白汽
+    leak-range-blocks: 8
+  # 检查点的发光方块与点击范围（只发给本人）
+  marks:
+    # 离轨道中心线的格数：车体外缘再往外一点
+    side-offset-blocks: 1.7
+    hitbox-width: 1.0
+    hitbox-height: 1.5
+  # 敲击时是否带弱粒子，照顾关声音玩的人
+  knock-particles: true
+  # 撤防护（或系统代撤）后检查点按结果亮该秒数：绿判对、红漏判、黄误判、灰没敲；其间用检车锤点一下可再听这个点真实的声音。0 表示不复盘
+  review-seconds: 10
+  # 三种敲击声，每行一层：声音键 音量 音高 [晚几 tick]。靠余音区分：正常有长余音，松动有碎响，损伤戛然而止
+  knock-sounds:
+    normal:
+      - "block.anvil.land 0.25 2.0"
+      - "block.note_block.bell 0.4 1.8"
+    loose:
+      - "block.anvil.land 0.25 2.0"
+      - "block.chain.hit 1.0 0.8 2"
+    damaged:
+      - "block.anvil.land 0.15 1.2"
+      - "block.heavy_core.place 1.0 0.6"
 
 train:
   # 默认车种（metro / emu / dmu / diesel_push_pull / electric_loco）：未打车种标签的列车按它控车，

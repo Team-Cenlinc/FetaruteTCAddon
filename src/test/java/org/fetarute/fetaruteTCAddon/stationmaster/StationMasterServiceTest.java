@@ -15,6 +15,7 @@ import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
 import org.fetarute.fetaruteTCAddon.drive.crew.CrewDuty;
+import org.fetarute.fetaruteTCAddon.drive.crew.SiteExaminer;
 import org.fetarute.fetaruteTCAddon.drive.crew.StationMasterShift;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -841,7 +842,7 @@ class StationMasterServiceTest {
 
   private void practising() {
     service.setExaminer(
-        new StationMasterExaminer() {
+        new SiteExaminer() {
           @Override
           public boolean practicing(UUID player) {
             return true;
@@ -990,9 +991,9 @@ class StationMasterServiceTest {
 
   @Test
   void aWrongOrLateAnswerCounts() {
-    List<StationMasterExaminer.Event> events = new ArrayList<>();
+    List<SiteExaminer.Event> events = new ArrayList<>();
     service.setExaminer(
-        new StationMasterExaminer() {
+        new SiteExaminer() {
           @Override
           public void onEvent(UUID player, Event event) {
             events.add(event);
@@ -1002,13 +1003,13 @@ class StationMasterServiceTest {
     stopped("T-1", T1, 2.0, 0.0, false);
     assertTrue(service.drill(alice));
     service.emergency(alice);
-    assertEquals(List.of(StationMasterExaminer.Event.SIM_WRONG), events);
+    assertEquals(List.of(SiteExaminer.Event.SIM_WRONG), events);
     assertTrue(world.braked.isEmpty(), "答题的这一按不真的紧急停车");
 
     assertTrue(service.drill(alice));
     now = now.plusSeconds(15);
     service.tick();
-    assertEquals(StationMasterExaminer.Event.SIM_MISSED, events.get(events.size() - 1));
+    assertEquals(SiteExaminer.Event.SIM_MISSED, events.get(events.size() - 1));
   }
 
   @Test
@@ -1037,7 +1038,7 @@ class StationMasterServiceTest {
     List<StationMasterShift> settled = new ArrayList<>();
     service.setSettlement(settled::add);
     service.setExaminer(
-        new StationMasterExaminer() {
+        new SiteExaminer() {
           @Override
           public boolean examining(UUID player) {
             return true;
