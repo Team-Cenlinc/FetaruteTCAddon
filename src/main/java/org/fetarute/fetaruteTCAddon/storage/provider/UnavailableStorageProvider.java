@@ -21,6 +21,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeReposito
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailInterlockingSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailPendingRebuildCellRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.plan.TimetablePlanRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.repository.TimetableRepository;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.repository.PidsBulletinRepository;
@@ -116,6 +117,16 @@ public final class UnavailableStorageProvider implements StorageProvider {
   @Override
   public RailNodeRepository railNodes() {
     return unsupported(RailNodeRepository.class);
+  }
+
+  @Override
+  public RailNodeRepository railSnapshotNodes() {
+    return unsupported(RailNodeRepository.class);
+  }
+
+  @Override
+  public RailPendingRebuildCellRepository railPendingRebuildCells() {
+    return unsupported(RailPendingRebuildCellRepository.class);
   }
 
   @Override

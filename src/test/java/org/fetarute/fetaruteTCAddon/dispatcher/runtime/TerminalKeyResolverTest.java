@@ -71,9 +71,17 @@ class TerminalKeyResolverTest {
   }
 
   @Test
-  void matches_stationThroat() {
-    // Station throat（5段，第二段为 S）应该被解析为站点匹配
-    assertTrue(TerminalKeyResolver.matches("op:s:central:1:entrance", "op:s:central:2:exit"));
+  void matches_throatTargetRequiresExactThroat() {
+    // 目标首站是咽喉（折返点）：同站别的咽喉、库线本体都不算，只认同一个咽喉
+    assertFalse(TerminalKeyResolver.matches("op:s:central:1:entrance", "op:s:central:2:exit"));
+    assertFalse(TerminalKeyResolver.matches("SURC:D:OFL:1", "SURC:D:OFL:6:001"));
+    assertTrue(TerminalKeyResolver.matches("surc:d:ofl:6:001", "SURC:D:OFL:6:001"));
+  }
+
+  @Test
+  void matches_layoverAtThroatStillMatchesStationTarget() {
+    // 停在折返咽喉的车接首站为同车库库线的交路（例如回库）照旧按站点匹配
+    assertTrue(TerminalKeyResolver.matches("surc:d:ofl:6:001", "SURC:D:OFL:1"));
   }
 
   @Test

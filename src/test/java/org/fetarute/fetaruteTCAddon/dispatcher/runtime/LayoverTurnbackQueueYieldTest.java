@@ -55,9 +55,12 @@ class LayoverTurnbackQueueYieldTest {
   private static final NodeId APPROACH = NodeId.of("SURC:TERM:APPROACH:1");
   private static final NodeId TERMINAL = NodeId.of("SURC:S:TERM:1");
   private static final NodeId THROAT = NodeId.of("SWITCHER:TEST:TERM-THROAT");
+  private static final NodeId THROAT_2 = NodeId.of("SWITCHER:TEST:TERM-FAN");
   private static final NodeId CLEAR = NodeId.of("SURC:TERM:NEXT:1:001");
   private static final OccupancyResource THROAT_SWITCH =
       OccupancyResource.forConflict("switcher:" + THROAT.value());
+  private static final OccupancyResource FAN_SWITCH =
+      OccupancyResource.forConflict("switcher:" + THROAT_2.value());
   private static final OccupancyResource REAR_GUARD = OccupancyResource.forNode(APPROACH);
   private static final int FOLLOWER_PRIORITY = 50;
 
@@ -74,6 +77,18 @@ class LayoverTurnbackQueueYieldTest {
     assertTrue(
         scene.debug.stream().anyMatch(line -> line.startsWith("SMART_QUEUE_POSITION_YIELDED ")),
         () -> String.join("\n  ", scene.debug));
+  }
+
+  /** B 在折返要过的两组道岔上都排着队：两条排队位一起割，只割一条 A 照样出不去、B 下一拍又排回来。 */
+  @Test
+  void allQueuePositionsOfTheProvenOwnerAreCutTogether() {
+    Scene scene = new Scene(true, true);
+
+    LayoverDispatchResult result = scene.dispatch();
+
+    assertTrue(
+        result.dispatched(), () -> result.reason() + "\n  " + String.join("\n  ", scene.debug));
+    assertFalse(scene.followerQueued(), "B 的两条排队位都已割掉");
   }
 
   /** 不成环：B 被别的车挡着，它排队是正当的 —— 不割，A 照旧被挡。 */
@@ -105,21 +120,41 @@ class LayoverTurnbackQueueYieldTest {
      * @param followerBlockedByTurning B 是否正被 A 身后的占用挡着（成环）；否则挡它的是别的车
      */
     Scene(boolean followerBlockedByTurning) {
+      this(followerBlockedByTurning, false);
+    }
+
+    /**
+     * @param followerBlockedByTurning B 是否正被 A 身后的占用挡着（成环）；否则挡它的是别的车
+     * @param fanSwitch 折返路上再加一组道岔，B 在两组道岔上都排着队
+     */
+    Scene(boolean followerBlockedByTurning, boolean fanSwitch) {
       RailEdge approach = edge(APPROACH, TERMINAL);
       RailEdge throat = edge(TERMINAL, THROAT);
-      RailEdge clear = edge(THROAT, CLEAR);
-      RailGraph graph =
-          new SimpleRailGraph(
+      NodeId beforeClear = fanSwitch ? THROAT_2 : THROAT;
+      RailEdge fan = edge(THROAT, THROAT_2);
+      RailEdge clear = edge(beforeClear, CLEAR);
+      Map<NodeId, org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode> nodes =
+          new java.util.HashMap<>(
               Map.of(
                   APPROACH, new RailNodeTest(APPROACH),
                   TERMINAL, new RailNodeTest(TERMINAL),
                   THROAT, new RailNodeTest(THROAT, NodeType.SWITCHER, Optional.empty()),
-                  CLEAR, new RailNodeTest(CLEAR)),
-              Map.of(approach.id(), approach, throat.id(), throat, clear.id(), clear),
-              Set.of());
+                  CLEAR, new RailNodeTest(CLEAR)));
+      Map<EdgeId, RailEdge> edges =
+          new java.util.HashMap<>(
+              Map.of(approach.id(), approach, throat.id(), throat, clear.id(), clear));
+      if (fanSwitch) {
+        nodes.put(THROAT_2, new RailNodeTest(THROAT_2, NodeType.SWITCHER, Optional.empty()));
+        edges.put(fan.id(), fan);
+      }
+      RailGraph graph = new SimpleRailGraph(nodes, edges, Set.of());
       RouteDefinition turnback =
           new RouteDefinition(
-              RouteId.of("turnback"), List.of(TERMINAL, THROAT, CLEAR), Optional.empty());
+              RouteId.of("turnback"),
+              fanSwitch
+                  ? List.of(TERMINAL, THROAT, THROAT_2, CLEAR)
+                  : List.of(TERMINAL, THROAT, CLEAR),
+              Optional.empty());
 
       // A 占着站台与身后的进站节点
       assertTrue(
@@ -143,7 +178,7 @@ class LayoverTurnbackQueueYieldTest {
                       "passing-train",
                       Optional.empty(),
                       Instant.now(),
-                      List.of(THROAT_SWITCH),
+                      fanSwitch ? List.of(THROAT_SWITCH, FAN_SWITCH) : List.of(THROAT_SWITCH),
                       Map.of()))
               .allowed());
       // B 的排队优先级高于折返票：只靠仲裁先后，A 排不到它前面
@@ -154,7 +189,7 @@ class LayoverTurnbackQueueYieldTest {
                       FOLLOWER,
                       Optional.empty(),
                       Instant.now(),
-                      List.of(THROAT_SWITCH),
+                      fanSwitch ? List.of(THROAT_SWITCH, FAN_SWITCH) : List.of(THROAT_SWITCH),
                       Map.of(),
                       FOLLOWER_PRIORITY))
               .allowed());

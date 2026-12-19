@@ -43,12 +43,13 @@ public final class RearGuardWindow {
   }
 
   /**
-   * 车头经过这种中间图节点（不在交路定义里的）时，运行时会把它记作"最后经过的图节点"，尾部保护改从它往回量：路径点与道岔。 车站、车库等其它节点不记——不在交路里的车站牌子运行时直接跳过。
+   * 车头经过这种中间图节点（不在交路定义里的）时，运行时会把它记作"最后经过的图节点"，尾部保护改从它往回量：路径点、道岔与自动闭塞点。
+   * 车站、车库等其它节点不记——不在交路里的车站牌子运行时直接跳过。
    *
    * @param type 节点类型
    */
   public static boolean tracksIntermediateNode(NodeType type) {
-    return type == NodeType.WAYPOINT || type == NodeType.SWITCHER;
+    return type == NodeType.WAYPOINT || type == NodeType.SWITCHER || type == NodeType.AUTO_BLOCK;
   }
 
   private static long saturatingAdd(long left, int right) {

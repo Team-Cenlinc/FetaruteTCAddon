@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
@@ -900,6 +901,37 @@ class TimetableBuilderTest {
       assertEquals(serial.droppedTrips(), parallel.droppedTrips());
       assertEquals(serial, parallel);
     }
+  }
+
+  /** 软余量的两档在单线程下依次编：先编的加缓冲那档遇上编表取消，就不再编不加缓冲的那档，结果只有一份——取消要原样抛出来，不能被取第二份的越界盖掉。 */
+  @Test
+  void aCancelledSoftMarginBuildRethrowsTheCancellation() {
+    TimetableBuildProgress progress = TimetableBuildProgress.untracked();
+    progress.cancel();
+    TimetableBuildOptions options =
+        options(600)
+            .withFollowing(
+                new TimetableBuildOptions.Following(1.0D, 20.0D, 1, 1.0D, Map.of())
+                    .withSoftMargin(5));
+    Fixture fixture = twoRouteFixture(1, 1);
+    assertThrows(
+        TimetableBuildProgress.Cancelled.class,
+        () ->
+            new TimetableBuilder(progress, 1)
+                .build(
+                    new TimetableBuilder.BuildInput(
+                        TIMETABLE,
+                        COMPANY,
+                        OPERATOR,
+                        LINE,
+                        "TT1",
+                        "测试表",
+                        fixture.routes(),
+                        fixture.graph(),
+                        TimetableTestFixtures.perEdgeSpeedModel(),
+                        Optional.empty()),
+                    options,
+                    BUILT_AT));
   }
 
   private static TimetableBuildResult build(Fixture fixture, TimetableBuildOptions options) {

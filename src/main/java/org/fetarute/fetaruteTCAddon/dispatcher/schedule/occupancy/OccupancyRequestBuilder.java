@@ -1231,13 +1231,18 @@ public final class OccupancyRequestBuilder {
         .orElse(false);
   }
 
+  /** 出联锁区后可以作为原子进路终点的普通区间节点：路径点、destination 与自动闭塞点。 */
   private boolean isInterlockingClearanceNode(NodeId nodeId) {
     if (nodeId == null) {
       return false;
     }
     return graph
         .findNode(nodeId)
-        .map(node -> node.type() == NodeType.WAYPOINT || node.type() == NodeType.DESTINATION)
+        .map(
+            node ->
+                node.type() == NodeType.WAYPOINT
+                    || node.type() == NodeType.DESTINATION
+                    || node.type() == NodeType.AUTO_BLOCK)
         .orElse(false);
   }
 
@@ -2187,6 +2192,30 @@ public final class OccupancyRequestBuilder {
     }
     logTurnbackSplit(debugLogger, trainName, route, purpose, split.get());
     return split.get().segment();
+  }
+
+  /**
+   * 交路在这个下标原路折返：进来的最后一条区间就是出去的第一条。
+   *
+   * <p>路径点之间可以隔着没列进交路的区间点，所以按展开后的路径判断，不比路径点本身。
+   *
+   * @param nodes 交路节点序列
+   * @param index 要判断的下标；首尾节点不算折返
+   */
+  public boolean reversesAt(List<NodeId> nodes, int index) {
+    if (nodes == null || index <= 0 || index + 1 >= nodes.size()) {
+      return false;
+    }
+    NodeId previous = nodes.get(index - 1);
+    NodeId current = nodes.get(index);
+    NodeId next = nodes.get(index + 1);
+    if (previous == null || current == null || next == null) {
+      return false;
+    }
+    return planFor(List.of(previous, current, next))
+        .split()
+        .filter(split -> split.boundary().equals(current))
+        .isPresent();
   }
 
   /**

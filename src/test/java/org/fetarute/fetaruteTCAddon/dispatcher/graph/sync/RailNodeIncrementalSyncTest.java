@@ -1,29 +1,47 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.sync;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.entity.Player;
+import org.bukkit.event.player.PlayerCommandPreprocessEvent;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphSignature;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailGraphSnapshotRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailPendingRebuildCellRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.RailNodeIncrementalSync.TrackEditOutcome;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
+import org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackCommandGuard;
 import org.fetarute.fetaruteTCAddon.storage.StorageManager;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
@@ -34,6 +52,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 final class RailNodeIncrementalSyncTest {
+
+  private final RailPendingRebuildCellRepository pendingCells =
+      mock(RailPendingRebuildCellRepository.class);
 
   /** 插件日志：用字段持有，否则 Logger 只被弱引用，挂上的 Handler 可能随它一起被回收。 */
   private static final java.util.logging.Logger PLUGIN_LOGGER =
@@ -97,6 +118,7 @@ final class RailNodeIncrementalSyncTest {
     StorageProvider provider = mock(StorageProvider.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
     when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
+    when(provider.railPendingRebuildCells()).thenReturn(pendingCells);
     when(provider.transactionManager()).thenReturn(directTransactionManager());
 
     StorageManager storageManager = mock(StorageManager.class);
@@ -109,7 +131,8 @@ final class RailNodeIncrementalSyncTest {
 
     sync.upsert(block, definition);
 
-    verify(nodeRepo).deleteByPosition(worldId, 1, 64, 2);
+    // 同一位置原本没有节点：不删任何行，直接写入。
+    verify(nodeRepo, never()).delete(any(), any());
     ArgumentCaptor<RailNodeRecord> recordCaptor = ArgumentCaptor.forClass(RailNodeRecord.class);
     verify(nodeRepo).upsert(recordCaptor.capture());
     assertEquals(definition.nodeId(), recordCaptor.getValue().nodeId());
@@ -121,6 +144,69 @@ final class RailNodeIncrementalSyncTest {
     assertEquals("deadbeef", stale.snapshotSignature());
     assertEquals(currentSignature, stale.currentSignature());
     verify(railGraphService, never()).reloadFromStorage(any(), any(), any(), any());
+  }
+
+  @Test
+  void upsertKeepsAutoBlockRowAtSamePositionAndReplacesSignRowById() {
+    UUID worldId = UUID.randomUUID();
+    World world = mock(World.class);
+    when(world.getUID()).thenReturn(worldId);
+
+    Block block = mockBlock(world, 1, 64, 2);
+    SignNodeDefinition definition =
+        new SignNodeDefinition(
+            NodeId.of("SURN:PTK:GPT:1:01"),
+            NodeType.WAYPOINT,
+            Optional.of("SURN:PTK:GPT:1:01"),
+            Optional.empty());
+    // 自动闭塞点的锚点方块与新牌子所在的轨道方块重合，另有一块旧牌子被顶掉。
+    RailNodeRecord autoBlock =
+        new RailNodeRecord(
+            worldId,
+            NodeId.of("AUTO:world:1:64:2"),
+            NodeType.AUTO_BLOCK,
+            1,
+            64,
+            2,
+            Optional.empty(),
+            Optional.empty());
+    RailNodeRecord oldSign =
+        new RailNodeRecord(
+            worldId,
+            NodeId.of("SURN:PTK:GPT:1:00"),
+            NodeType.WAYPOINT,
+            1,
+            64,
+            2,
+            Optional.of("SURN:PTK:GPT:1:00"),
+            Optional.empty());
+
+    RailNodeRepository nodeRepo = mock(RailNodeRepository.class);
+    when(nodeRepo.listByPosition(worldId, 1, 64, 2)).thenReturn(List.of(autoBlock, oldSign));
+    when(nodeRepo.listByWorld(worldId)).thenReturn(List.of(autoBlock));
+
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    when(snapshotRepo.findByWorld(worldId)).thenReturn(Optional.empty());
+
+    StorageProvider provider = mock(StorageProvider.class);
+    when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
+    when(provider.railPendingRebuildCells()).thenReturn(pendingCells);
+    when(provider.transactionManager()).thenReturn(directTransactionManager());
+
+    StorageManager storageManager = mock(StorageManager.class);
+    when(storageManager.isReady()).thenReturn(true);
+    when(storageManager.provider()).thenReturn(Optional.of(provider));
+
+    RailNodeIncrementalSync sync =
+        new RailNodeIncrementalSync(storageManager, mock(RailGraphService.class), null);
+
+    sync.upsert(block, definition);
+
+    verify(nodeRepo).delete(worldId, oldSign.nodeId());
+    verify(nodeRepo, never()).delete(worldId, autoBlock.nodeId());
+    verify(nodeRepo, never()).deleteByPosition(any(), anyInt(), anyInt(), anyInt());
+    verify(nodeRepo).upsert(any(RailNodeRecord.class));
   }
 
   @Test
@@ -162,6 +248,7 @@ final class RailNodeIncrementalSyncTest {
     StorageProvider provider = mock(StorageProvider.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
     when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
+    when(provider.railPendingRebuildCells()).thenReturn(pendingCells);
     when(provider.transactionManager()).thenReturn(directTransactionManager());
 
     StorageManager storageManager = mock(StorageManager.class);
@@ -180,7 +267,7 @@ final class RailNodeIncrementalSyncTest {
 
     sync.upsert(block, definition);
 
-    verify(nodeRepo).deleteByPosition(worldId, 1, 64, 2);
+    verify(nodeRepo, never()).delete(any(), any());
     verify(nodeRepo).upsert(any(RailNodeRecord.class));
     verify(railGraphService).reloadFromStorage(eq(provider), eq(world), any(), any());
     verify(railGraphService, never()).markStale(any(), any());
@@ -225,6 +312,7 @@ final class RailNodeIncrementalSyncTest {
     StorageProvider provider = mock(StorageProvider.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
     when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
+    when(provider.railPendingRebuildCells()).thenReturn(pendingCells);
     when(provider.transactionManager()).thenReturn(directTransactionManager());
 
     StorageManager storageManager = mock(StorageManager.class);
@@ -334,6 +422,7 @@ final class RailNodeIncrementalSyncTest {
     StorageProvider provider = mock(StorageProvider.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
     when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
+    when(provider.railPendingRebuildCells()).thenReturn(pendingCells);
     when(provider.transactionManager()).thenReturn(directTransactionManager());
     StorageManager storageManager = mock(StorageManager.class);
     when(storageManager.isReady()).thenReturn(true);
@@ -1051,6 +1140,7 @@ final class RailNodeIncrementalSyncTest {
     StorageProvider provider = mock(StorageProvider.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
     when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
+    when(provider.railPendingRebuildCells()).thenReturn(pendingCells);
     when(provider.transactionManager()).thenReturn(switchable);
     StorageManager storageManager = mock(StorageManager.class);
     when(storageManager.isReady()).thenReturn(true);
@@ -1080,22 +1170,366 @@ final class RailNodeIncrementalSyncTest {
     return world;
   }
 
-  /** 真实的图服务，内存里供着一张只有这些节点的图。 */
+  @Test
+  void locatedTrackEditBlocksOnlyThoseEdgesAndPersistsTheCellsOnce() {
+    World world = trackEditWorld();
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH);
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    GraphStaleListener listener = mock(GraphStaleListener.class);
+    RailNodeIncrementalSync sync = trackEditSync(world, service, snapshotRepo, listener);
+    RailFootprintCell edited = new RailFootprintCell(5, 64, 0);
+
+    assertEquals(TrackEditOutcome.BLOCKED, sync.markTrackEdited(world, Set.of(edited)));
+
+    assertTrue(service.isServingRetainedStaleSnapshot(world.getUID()), "封锁受影响区间、旧图继续用");
+    verify(pendingCells).replaceWorld(world.getUID(), Set.of(PendingRebuildCell.trackEdit(edited)));
+    // 待重建的位置写进了库，重启后只封锁这一段：不再把整张图标为未同步。
+    verify(snapshotRepo, never()).save(any());
+    verify(listener)
+        .onTrackEdited(
+            eq(world),
+            eq(1),
+            eq(GraphStaleListener.Level.NONE),
+            eq(GraphStaleListener.Level.RETAINED));
+
+    sync.markTrackEdited(world, Set.of(edited));
+
+    verify(pendingCells, times(1)).replaceWorld(any(), any());
+  }
+
+  @Test
+  void trackEditOffTheGraphIsIgnored() {
+    World world = trackEditWorld();
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH);
+    GraphStaleListener listener = mock(GraphStaleListener.class);
+    RailNodeIncrementalSync sync =
+        trackEditSync(world, service, mock(RailGraphSnapshotRepository.class), listener);
+
+    assertEquals(
+        TrackEditOutcome.IGNORED,
+        sync.markTrackEdited(world, Set.of(new RailFootprintCell(500, 64, 0))));
+
+    assertTrue(service.getStaleState(world).isEmpty());
+    verify(listener, never()).onTrackEdited(any(), anyInt(), any(), any());
+    verifyNoInteractions(pendingCells);
+  }
+
+  @Test
+  void trackEditThatMayTouchAnUnindexedEdgeEvictsAndPersistsTheStaleMarker() {
+    World world = trackEditWorld();
+    RailGraphService service = servedService(world, NodeId.of("A"));
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    GraphStaleListener listener = mock(GraphStaleListener.class);
+    RailNodeIncrementalSync sync = trackEditSync(world, service, snapshotRepo, listener);
+
+    assertEquals(
+        TrackEditOutcome.EVICTED,
+        sync.markTrackEdited(world, Set.of(new RailFootprintCell(1, 64, 2))));
+
+    assertTrue(service.getSnapshot(world).isEmpty(), "判不了位置：旧图移出内存");
+    verify(snapshotRepo)
+        .save(
+            argThat(
+                record ->
+                    RailNodeIncrementalSync.UNSYNCED_SIGNATURE.equals(record.nodeSignature())));
+    verify(listener)
+        .onTrackEdited(
+            eq(world),
+            eq(0),
+            eq(GraphStaleListener.Level.NONE),
+            eq(GraphStaleListener.Level.EVICTED));
+  }
+
+  @Test
+  void trackEditOnAnEvictedWorldPersistsTheStaleMarker() {
+    World world = trackEditWorld();
+    RailGraphService service = servedService(world);
+    service.markStale(world, staleState());
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    GraphStaleListener listener = mock(GraphStaleListener.class);
+    RailNodeIncrementalSync sync = trackEditSync(world, service, snapshotRepo, listener);
+
+    assertEquals(
+        TrackEditOutcome.IGNORED,
+        sync.markTrackEdited(world, Set.of(new RailFootprintCell(1, 64, 2))));
+
+    // 图已移出，判不了改动在不在图里：写下未同步，免得图因牌子恢复原样重新载入时漏掉这次改轨。
+    verify(snapshotRepo)
+        .save(
+            argThat(
+                record ->
+                    RailNodeIncrementalSync.UNSYNCED_SIGNATURE.equals(record.nodeSignature())));
+    verify(listener, never()).onTrackEdited(any(), anyInt(), any(), any());
+  }
+
+  @Test
+  void trackEditWithoutAnyGraphIsIgnored() {
+    World world = trackEditWorld();
+    GraphStaleListener listener = mock(GraphStaleListener.class);
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    RailNodeIncrementalSync sync =
+        trackEditSync(world, new RailGraphService(), snapshotRepo, listener);
+
+    assertEquals(
+        TrackEditOutcome.IGNORED,
+        sync.markTrackEdited(world, Set.of(new RailFootprintCell(1, 64, 0))));
+
+    verify(listener, never()).onTrackEdited(any(), anyInt(), any(), any());
+    verify(snapshotRepo, never()).save(any());
+  }
+
+  @Test
+  void unknownTrackSourceChangeEvictsAndPersistsEvenAcrossRepeatedCommands() {
+    World world = trackEditWorld();
+    RailGraphService service = servedService(world);
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    RailNodeIncrementalSync sync =
+        trackEditSync(world, service, snapshotRepo, mock(GraphStaleListener.class));
+    var source = service.captureTrackSource(world.getUID());
+
+    sync.invalidateTrackSource(world);
+    sync.invalidateTrackSource(world);
+
+    assertTrue(service.getSnapshot(world).isEmpty());
+    assertThrows(
+        RailGraphService.TrackSourceChangedException.class,
+        () -> service.validateTrackSource(world.getUID(), source));
+    verify(snapshotRepo, times(1))
+        .save(
+            argThat(
+                record ->
+                    RailNodeIncrementalSync.UNSYNCED_SIGNATURE.equals(record.nodeSignature())));
+  }
+
+  /** 失效标记没有落库时拒绝命令；存储恢复后的重试必须补写，不能把内存失效当成持久化成功。 */
+  @Test
+  void trackCommandWaitsForDurableInvalidationBeforeItMayRun() {
+    World world = trackEditWorld();
+    RailGraphService service = servedService(world);
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    RailNodeIncrementalSync sync =
+        trackEditSync(world, service, snapshotRepo, mock(GraphStaleListener.class));
+    when(snapshotRepo.save(any()))
+        .thenThrow(new StorageException("写入失败"))
+        .thenAnswer(invocation -> invocation.getArgument(0));
+    var guard =
+        new TccTrackCommandGuard(
+            root -> root.equals("tcc"),
+            sender -> true,
+            () -> false,
+            () -> sync.invalidateTrackSource(world),
+            sender -> {},
+            sender -> {});
+    var player = mock(Player.class);
+    var first = new PlayerCommandPreprocessEvent(player, "/tcc reload", Set.of());
+
+    guard.onPlayerCommand(first);
+
+    assertTrue(first.isCancelled(), "失效标记写入失败时，不能让命令修改轨道");
+    assertTrue(service.getSnapshot(world).isEmpty(), "内存仍应保持失效，不能继续使用旧图");
+    var retry = new PlayerCommandPreprocessEvent(player, "/tcc reload", Set.of());
+    guard.onPlayerCommand(retry);
+    assertFalse(retry.isCancelled(), "补写成功后允许重试");
+    verify(snapshotRepo, times(2)).save(any());
+  }
+
+  /** 存储不可用时连续重试，不能把第一次记录的内存失效状态误认为已经落库。 */
+  @Test
+  void unavailableStorageNeverCountsAsDurableTrackInvalidation() {
+    World world = trackEditWorld();
+    RailGraphService service = servedService(world);
+    StorageManager storage = mock(StorageManager.class);
+    when(storage.isReady()).thenReturn(false);
+    var sync = new RailNodeIncrementalSync(storage, service, null);
+
+    assertFalse(sync.invalidateTrackSource(world));
+    assertFalse(sync.invalidateTrackSource(world));
+    assertTrue(service.getSnapshot(world).isEmpty());
+  }
+
+  @Test
+  void rebuildThatMissedTheEditKeepsItBlockedWithoutRewritingTheCells() {
+    World world = trackEditWorld();
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH);
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    RailNodeIncrementalSync sync =
+        trackEditSync(world, service, snapshotRepo, mock(GraphStaleListener.class));
+    sync.markTrackEdited(world, Set.of(new RailFootprintCell(5, 64, 0)));
+    // 重建换上新图并重写了库里的快照签名，但没有重新走到改动处。
+    service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH.plusSeconds(1));
+    assertTrue(service.getStaleState(world).isEmpty());
+
+    assertEquals(
+        new RailNodeIncrementalSync.PendingRebuildStatus(1, false),
+        sync.settleAfterActivation(world, Optional.empty()));
+
+    assertTrue(service.isServingRetainedStaleSnapshot(world.getUID()), "继续用新图，只封锁改动处");
+    verify(pendingCells, times(1)).replaceWorld(any(), any());
+    verify(snapshotRepo, never()).save(any());
+  }
+
+  @Test
+  void rebuildThatWalkedTheEditUnblocksItAndClearsTheCells() {
+    World world = trackEditWorld();
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH);
+    RailNodeIncrementalSync sync =
+        trackEditSync(
+            world,
+            service,
+            mock(RailGraphSnapshotRepository.class),
+            mock(GraphStaleListener.class));
+    sync.markTrackEdited(world, Set.of(new RailFootprintCell(5, 64, 0)));
+    service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH.plusSeconds(1));
+
+    assertEquals(
+        new RailNodeIncrementalSync.PendingRebuildStatus(0, false),
+        sync.settleAfterActivation(world, Optional.of(indexedGraph(world.getUID()))));
+
+    assertTrue(service.getStaleState(world).isEmpty());
+    verify(pendingCells).replaceWorld(world.getUID(), Set.of());
+  }
+
+  @Test
+  void settleWithoutPendingCellsChangesNothing() {
+    World world = trackEditWorld();
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH);
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    RailNodeIncrementalSync sync =
+        trackEditSync(world, service, snapshotRepo, mock(GraphStaleListener.class));
+
+    assertEquals(
+        new RailNodeIncrementalSync.PendingRebuildStatus(0, false),
+        sync.settleAfterActivation(world, Optional.empty()));
+
+    assertTrue(service.getStaleState(world).isEmpty());
+    verifyNoInteractions(pendingCells);
+    verify(snapshotRepo, never()).save(any());
+  }
+
+  @Test
+  void settleEvictsWhenAPendingCellMayLieOnAnUnindexedEdge() {
+    World world = trackEditWorld();
+    RailGraphService service = new RailGraphService();
+    service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH);
+    RailGraphSnapshotRepository snapshotRepo = mock(RailGraphSnapshotRepository.class);
+    RailNodeIncrementalSync sync =
+        trackEditSync(world, service, snapshotRepo, mock(GraphStaleListener.class));
+    sync.markTrackEdited(world, Set.of(new RailFootprintCell(5, 64, 0)));
+    // 新图里 A–B 的足迹不完整、没进方块索引：改动处还在不在它上面判不了。
+    service.putSnapshot(world, unindexedGraph(), Instant.EPOCH.plusSeconds(1));
+
+    assertEquals(
+        new RailNodeIncrementalSync.PendingRebuildStatus(0, true),
+        sync.settleAfterActivation(world, Optional.empty()));
+
+    assertTrue(service.getSnapshot(world).isEmpty());
+    verify(snapshotRepo)
+        .save(
+            argThat(
+                record ->
+                    RailNodeIncrementalSync.UNSYNCED_SIGNATURE.equals(record.nodeSignature())));
+  }
+
+  /** A(0,64,0)–B(9,64,0) 一条区间，足迹占 x=0..9，进了方块索引。 */
+  private static RailGraph indexedGraph(UUID worldId) {
+    EdgeId ab = EdgeId.undirected(NodeId.of("A"), NodeId.of("B"));
+    Set<RailFootprintCell> cells = new java.util.TreeSet<>();
+    for (int x = 0; x <= 9; x++) {
+      cells.add(new RailFootprintCell(x, 64, 0));
+    }
+    Map<EdgeId, RailEdge> edges =
+        Map.of(ab, new RailEdge(ab, ab.a(), ab.b(), 10, 0.0, true, Optional.empty()));
+    return new SimpleRailGraph(
+        abNodes(),
+        edges,
+        Set.of(),
+        RailInterlockingState.from(
+            worldId,
+            edges.keySet(),
+            Map.of(
+                ab, new RailEdgeFootprint(RailEdgeFootprint.CURRENT_FORMAT_VERSION, true, cells))));
+  }
+
+  /** 同样的 A–B，但没有方块索引（足迹不完整）。 */
+  private static RailGraph unindexedGraph() {
+    EdgeId ab = EdgeId.undirected(NodeId.of("A"), NodeId.of("B"));
+    return new SimpleRailGraph(
+        abNodes(),
+        Map.of(ab, new RailEdge(ab, ab.a(), ab.b(), 10, 0.0, true, Optional.empty())),
+        Set.of());
+  }
+
+  private static Map<NodeId, org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode> abNodes() {
+    Map<NodeId, org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode> nodes = new HashMap<>();
+    nodes.put(NodeId.of("A"), node(NodeId.of("A"), new org.bukkit.util.Vector(0, 64, 0)));
+    nodes.put(NodeId.of("B"), node(NodeId.of("B"), new org.bukkit.util.Vector(9, 64, 0)));
+    return nodes;
+  }
+
+  private static World trackEditWorld() {
+    World world = mock(World.class);
+    when(world.getUID()).thenReturn(UUID.randomUUID());
+    when(world.getName()).thenReturn("world");
+    return world;
+  }
+
+  private RailNodeIncrementalSync trackEditSync(
+      World world,
+      RailGraphService service,
+      RailGraphSnapshotRepository snapshotRepo,
+      GraphStaleListener listener) {
+    // 先取出世界 ID：在另一个 mock 的打桩里调用 mock 会被 Mockito 当成未完成的打桩。
+    UUID worldId = world.getUID();
+    when(snapshotRepo.findByWorld(worldId))
+        .thenReturn(Optional.of(new RailGraphSnapshotRecord(worldId, Instant.EPOCH, 1, 0, "sig")));
+    StorageProvider provider = mock(StorageProvider.class);
+    when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
+    when(provider.railPendingRebuildCells()).thenReturn(pendingCells);
+    when(provider.transactionManager()).thenReturn(directTransactionManager());
+    StorageManager storageManager = mock(StorageManager.class);
+    when(storageManager.isReady()).thenReturn(true);
+    when(storageManager.provider()).thenReturn(Optional.of(provider));
+    return new RailNodeIncrementalSync(storageManager, service, null, listener);
+  }
+
+  /**
+   * 内存里供着一张图：给出的节点都在原点，各有一条连向辅助节点 H1 的区间；另有 H1(0,64,2)–H2(10,64,2)。所有区间都没有方块索引（足迹不完整），
+   * 所以有交路在用的变化都定位不到、按整图失效处理。
+   */
   private static RailGraphService servedService(World world, NodeId... nodes) {
-    java.util.Map<NodeId, org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode> byId =
-        new java.util.HashMap<>();
+    NodeId h1 = NodeId.of("TEST:H1");
+    NodeId h2 = NodeId.of("TEST:H2");
+    Map<NodeId, org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode> byId = new HashMap<>();
+    byId.put(h1, node(h1, new org.bukkit.util.Vector(0, 64, 2)));
+    byId.put(h2, node(h2, new org.bukkit.util.Vector(10, 64, 2)));
+    Map<EdgeId, RailEdge> edges = new HashMap<>();
+    edges.put(unindexedEdge(h1, h2, 10).id(), unindexedEdge(h1, h2, 10));
     for (NodeId id : nodes) {
       byId.put(id, node(id));
+      RailEdge edge = unindexedEdge(id, h1, 64);
+      edges.put(edge.id(), edge);
     }
-    org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph graph =
-        new org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph(
-            byId, java.util.Map.of(), java.util.Set.of());
     RailGraphService service = new RailGraphService();
-    service.putSnapshot(world, graph, Instant.EPOCH);
+    service.putSnapshot(world, new SimpleRailGraph(byId, edges, Set.of()), Instant.EPOCH);
     return service;
   }
 
+  private static RailEdge unindexedEdge(NodeId a, NodeId b, int length) {
+    EdgeId id = EdgeId.undirected(a, b);
+    return new RailEdge(id, id.a(), id.b(), length, 0.0, true, Optional.empty());
+  }
+
   private static org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode node(NodeId id) {
+    return node(id, new org.bukkit.util.Vector(0, 0, 0));
+  }
+
+  private static org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode node(
+      NodeId id, org.bukkit.util.Vector position) {
     return new org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode() {
       @Override
       public NodeId id() {
@@ -1109,7 +1543,7 @@ final class RailNodeIncrementalSyncTest {
 
       @Override
       public org.bukkit.util.Vector worldPosition() {
-        return new org.bukkit.util.Vector(0, 0, 0);
+        return position.clone();
       }
 
       @Override

@@ -200,8 +200,8 @@ public record VehicleDuty(
     /**
      * 在端点等不到下一班：距离下一个能接的班次超过闲置上限，按计划回库。
      *
-     * <p>与运行时 {@code ReclaimManager} 的"待命超过 {@code reclaim.max-idle-seconds} 就派回库票"是同一条规则。
-     * 没有这条时编表会让车在终点干等到下一个时隙，而运行时早已把它收回库， 于是表上那段待命占用是假的，还会把站台判成冲突。
+     * <p>闲置上限默认取 {@code reclaim.max-idle-seconds}，到站后的第一班按发车间隔放宽（{@link
+     * VehicleDutyPlanner.Limits#firstSlotIdleSeconds}）；第一班被别的车接走、还要再等的回库， 不让车在终点干等占着站台。
      */
     IDLE_LIMIT,
 

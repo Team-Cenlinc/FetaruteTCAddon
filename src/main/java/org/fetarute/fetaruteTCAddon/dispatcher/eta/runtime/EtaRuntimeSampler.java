@@ -11,6 +11,7 @@ import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistKey;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
@@ -20,6 +21,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLineChanges;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
@@ -179,7 +181,39 @@ public final class EtaRuntimeSampler {
             sampleMotion(group),
             TrainTagHelper.readTagValue(group.getProperties(), ConsistKey.TRAIN_TAG)
                 .flatMap(ConsistKey::of),
-            samplePosition(group)));
+            samplePosition(group),
+            headLead(
+                previous,
+                lastPassedNodeId,
+                dwellRemainingSec,
+                () -> new TrainCartsRuntimeHandle(group).headToCenterBlocks())));
+  }
+
+  /**
+   * 车头领先里程起点多少格：从停站点出发时车中心对准站牌，车头已在牌子前方半个车长；经过节点后里程按车头算，为 0。
+   *
+   * @param previous 上次快照
+   * @param lastPassedNodeId 最后经过的节点
+   * @param dwellRemainingSec 停站剩余时间；不在停站时为空
+   * @param halfBody 半个车长
+   */
+  static OptionalDouble headLead(
+      TrainRuntimeSnapshot previous,
+      Optional<NodeId> lastPassedNodeId,
+      Optional<Integer> dwellRemainingSec,
+      Supplier<OptionalDouble> halfBody) {
+    boolean samePassedNode =
+        previous != null
+            && lastPassedNodeId != null
+            && lastPassedNodeId.isPresent()
+            && lastPassedNodeId.equals(previous.lastPassedNodeId());
+    OptionalDouble carried = samePassedNode ? previous.headLeadBlocks() : OptionalDouble.empty();
+    if (dwellRemainingSec == null || dwellRemainingSec.isEmpty()) {
+      return carried;
+    }
+    // 停站时每次量：停站中可能挂上或拆开车厢
+    OptionalDouble measured = halfBody.get();
+    return measured.isPresent() ? measured : carried;
   }
 
   /**

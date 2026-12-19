@@ -29,6 +29,11 @@
         <Method name="getPortalLinks"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
+    <!-- 待重建查询命令共享 Bukkit 托管的插件实例，句柄不能复制。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.command.FtaGraphRebuildCommand"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
     <Match>
         <Class name="org.fetarute.fetaruteTCAddon.command.FtaGraphPortalCommand"/>
         <Bug pattern="EI_EXPOSE_REP2"/>
@@ -412,6 +417,10 @@
         <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
     </Match>
     <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcRailPendingRebuildCellRepository"/>
+        <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
+    </Match>
+    <Match>
         <Class name="org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcRailEdgeRepository"/>
         <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
     </Match>
@@ -505,6 +514,16 @@
     <Match>
         <Class name="org.fetarute.fetaruteTCAddon.dispatcher.sign.SwitcherSignDefinitionParserTest"/>
         <Method name="lambda$ignoresTagSignsOnBukkitSign$0"/>
+        <Bug pattern="RV_RETURN_VALUE_IGNORED_NO_SIDE_EFFECT"/>
+    </Match>
+    <!-- doReturn(...).when(mock).getter() 是 Mockito 打桩，不是忽略返回值：SpotBugs 分析到 TC 的 Attachment 后才会误报。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.dispatcher.sign.action.QueuedAnimationsTest"/>
+        <Method name="attachment"/>
+        <Bug pattern="RV_RETURN_VALUE_IGNORED_NO_SIDE_EFFECT"/>
+    </Match>
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.dispatcher.sign.action.TrainCartsAnimationSemanticsTest"/>
         <Bug pattern="RV_RETURN_VALUE_IGNORED_NO_SIDE_EFFECT"/>
     </Match>
 

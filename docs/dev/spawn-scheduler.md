@@ -207,6 +207,12 @@ pending 里到了降级时刻的折返票则原样留在 pending，不重置降�
   但丢掉本次选定的 depot（`SpawnTicket#blockedUntil`），下次重新挑，多 depot 线路的 backoff 才能生效。否则它约 100 秒就会被 `max-attempts` 丢掉：
   表定出库票自己的容差是 300 秒，首班出库票一丢整个交路就没有车（2026-09-27 实服 DS-1F_Full 即如此）。兜底仍在：表定票有自己的到期时刻，
   按间隔发车的票有 `queued-ticket-max-age-seconds`。
+- 交路被封锁挡住（`route-blocked:<起点>-><终点>`）同样只推迟、不增加 `attempts`：出车前在叠加了运维封锁（几何核验、待重建、手动与限时封锁）的运行时路网上，
+  按调度同样的找法把整条交路走一遍（相邻停靠点直接相连算通，否则找最短路）。某一段只有穿过封锁区间才走得通时不出车，控制台每分钟最多提示一次是哪两个停靠点之间不通。
+  从车库出车时与闭塞挡住同样处理：丢掉已选的车库股道并对它记退避，挡住的可能只是这条股道的出口，下次 DYNAMIC 选股道或多车库选择会换一条走得通的；区间生成出车只推迟。
+  开服几何核验未完成时，经过 TCC 区间的交路也会这样暂缓，核验完成后自动恢复。
+  出车把关的其余检查用的路网不叠加封锁，没有这一步时车照样出来，出车后调度找不到路，一步不走地停在第一段，健康监控几分钟后清掉再出替补，如此循环。
+  连穿过封锁也找不到路的段（节点不在图里、DYNAMIC 停靠未选定）不归这一步管。
 - 因 `spawn.max-spawn-per-tick` 超出本 tick 执行容量而延后的票据不算失败，只更新 `notBefore/lastError=spawn-per-tick-limit`，不增加 `attempts`。
 - 当 `SpawnTicket.attempts >= spawn.max-attempts` 时会放弃该票据并释放 backlog，避免无限重试。
 - 队列票据会保留 `firstDueAt`。重试会推进 `dueAt/notBefore` 以避免压住队头，但不会推进 `firstDueAt`；当票据真实年龄超过 `spawn.queued-ticket-max-age-seconds` 时会被丢弃并释放 backlog。
@@ -272,7 +278,7 @@ Route 首站可以是 DYNAMIC 类型（动态选择站台/轨道）：
 
 ## 手动提前出车（按表运行的线路）
 
-`/fta depot spawn <company> <operator> <line> <route> <node>` 对按表运行的线路不直接生成列车，而是把这条线路从该车库开出的下一班提前出票（`TimetableSpawnManager#issueEarly`），照常经发车侧实体化，出库后在车库股道上等到计划时刻再走。不按表运行的线路仍拒绝手动出车。加 `--extra [--at HH:MM]` 是表外加开一班（有表、无表的线路都可以），走叫车的按需票，见 `player-call.md`“加开”。
+`/fta depot spawn <company> <operator> <line> <route> <node>` 对按表运行的线路不直接生成列车，而是把这条线路从该车库开出的下一班提前出票（`TimetableSpawnManager#issueEarly`），照常经发车侧实体化，出库后在车库股道上等到计划时刻再走。不按表运行的线路没有下一班可提前，不写 `--extra` 也按加开处理。加 `--extra [--at HH:MM]` 是表外加开一班（有表、无表的线路都可以），走叫车的按需票，见 `player-call.md`“加开”。
 
 - **只提前下一班**：在未来 60 分钟内（最早提前量更大时取它）找这条线路从该车库开出的最早一班（交路的出库走行，写首班载客线路也认；或首站就是车库的车次，同一车库不同股道都认）；计划时刻已过、票还在车库等出库的那一班也算下一班。这一班已经出票或交路已有车在跑时回复“已安排出车”，不往后找；整趟取消的车次不算。
 - **最早提前量**：离计划发车超过 `spawn.early-spawn-max-lead-minutes`（默认 15 分钟）时不出票，回复最早可提前出车的时刻。

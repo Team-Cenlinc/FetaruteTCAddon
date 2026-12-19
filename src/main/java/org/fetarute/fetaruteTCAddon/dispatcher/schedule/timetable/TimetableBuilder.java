@@ -144,7 +144,7 @@ public final class TimetableBuilder {
       }
     }
     TimetableBuildOptions options = withConsistLengths(input, requested);
-    Built base = buildOnce(input, options, now == null ? Instant.now() : now);
+    Built base = withSoftMargin(input, options, now == null ? Instant.now() : now);
     if (base.chosen().isEmpty()) {
       return collapsed(base.result());
     }
@@ -155,6 +155,429 @@ public final class TimetableBuilder {
     RapidCatchUp.Measure reported = reportedRapids(base, fastRoutes, measure);
     return collapsed(
         RapidCatchUp.annotate(base.result(), reported, routeCodes(base.chosen().get())));
+  }
+
+  /**
+   * 软余量按阶梯试：周期层闭塞格缓冲先取配置值 {@code b}，与不加缓冲（0 档）的那份并行编；{@code b} 档比 0 档差才再编 {@code ⌈b/2⌉} 档 （与 {@code
+   * b} 相同或小于 1 时跳过）。每档都和 0 档逐项比（{@link #softMarginWorse}），取第一个不更差的；都差就用 0 档。
+   *
+   * <p>为什么要整表比：缓冲只加在周期层，但相位与多停一变，派车、出入库走行与首末班的接续都跟着变——多一班取消、多一列车、
+   * 运营车在别处现场多等都可能发生，局部规则担保不了。报告写明采用哪一档，以及每个被退回的档各自因为什么。没配软余量时只编一份。
+   *
+   * <p>加缓冲的档不自己放宽间隔，也不为排开间隔另做提示探测（{@link #buildOnce} 的 {@code bufferedStep}）：放宽由 0 档决定。0 档放宽了间隔、 而
+   * {@code b} 档按目标间隔没排出来时，加缓冲的档都改按 0 档放宽后的各组间隔编——缓冲不会让间隔比 0 档放得更宽，也不为注定被 "组间隔放宽"退回的档做放宽搜索。
+   *
+   * <p>0 档排不出表时没有比较的基准：{@code b} 档排得出就用它（报告单独说明，不算放宽）；{@code b} 档也排不出就照实报 0 档的失败，不再编更小的档。
+   */
+  private Built withSoftMargin(BuildInput input, TimetableBuildOptions options, Instant builtAt) {
+    int margin = options.following().softMargin();
+    if (margin <= 0) {
+      return buildOnce(input, options, builtAt, false);
+    }
+    TimetableBuildOptions none = options.withFollowing(options.following().withSoftMargin(0));
+    List<BuildPool.Evaluated<Built>> first =
+        pool.evaluate(
+            List.of(options, none), variant -> buildOnce(input, variant, builtAt, variant != none));
+    // 先取 b 档：串行池里它抛了异常（例如编表中途被取消）就不再编 0 档，列表只有这一项，要让原异常抛出来。
+    Built full = first.get(0).get();
+    Built plain = first.get(1).get();
+    Map<String, Integer> relaxed = relaxedIntervalsOf(plain.result());
+    Map<Integer, Built> byStep = new HashMap<>();
+    if (relaxed.isEmpty() || full.result().timetable().isPresent()) {
+      byStep.put(margin, full);
+    }
+    SoftMarginChoice choice =
+        chooseSoftMargin(
+            softMarginSteps(margin),
+            plain.result(),
+            step ->
+                byStep
+                    .computeIfAbsent(
+                        step,
+                        s -> buildOnce(input, bufferedOptions(options, s, relaxed), builtAt, true))
+                    .result());
+    if (choice.step() == 0) {
+      if (choice.baselineFailed()) {
+        return plain;
+      }
+      return new Built(
+          plain
+              .result()
+              .withWarnings(
+                  List.of(TimetableBuildReportText.softMarginFallback(margin, choice.rejected()))),
+          plain.prepared(),
+          plain.chosen(),
+          plain.options());
+    }
+    Built adopted = byStep.get(choice.step());
+    String note =
+        choice.baselineFailed()
+            ? TimetableBuildReportText.softMarginWithoutBaseline(margin, choice.step())
+            : TimetableBuildReportText.softMarginNote(
+                margin,
+                choice.step(),
+                choice.rejected(),
+                choice.allowance(),
+                !relaxed.isEmpty() && adopted != full);
+    return new Built(
+        adopted.result().withPhaseNote(note),
+        adopted.prepared(),
+        adopted.chosen(),
+        adopted.options());
+  }
+
+  /** 加缓冲的那一档的选项：软余量换成这一档；0 档放宽了间隔时按 0 档放宽后的各组间隔编。 */
+  private static TimetableBuildOptions bufferedOptions(
+      TimetableBuildOptions options, int step, Map<String, Integer> relaxed) {
+    TimetableBuildOptions out = options.withFollowing(options.following().withSoftMargin(step));
+    return relaxed.isEmpty() ? out : intervalsAt(out, relaxed);
+  }
+
+  /** 0 档放宽了间隔时它实际采用的各组间隔；没放宽或没排出表为空。 */
+  static Map<String, Integer> relaxedIntervalsOf(TimetableBuildResult plain) {
+    if (plain.timetable().isEmpty()) {
+      return Map.of();
+    }
+    Map<String, Integer> out = new TreeMap<>();
+    boolean widened = false;
+    for (TimetableBuildResult.GroupInterval group : plain.groupIntervals()) {
+      out.put(group.group(), group.effectiveSeconds());
+      widened |= group.effectiveSeconds() > group.targetSeconds();
+    }
+    return widened ? out : Map.of();
+  }
+
+  /** 软余量要试的档：{@code b}，再 {@code ⌈b/2⌉}（与 {@code b} 相同或小于 1 时不试）；0 档另编、作比较的基准。 */
+  static List<Integer> softMarginSteps(int margin) {
+    if (margin <= 0) {
+      return List.of();
+    }
+    int half = (margin + 1) / 2;
+    return half >= 1 && half < margin ? List.of(margin, half) : List.of(margin);
+  }
+
+  /**
+   * 阶梯取舍的结果。
+   *
+   * @param step 采用的档（秒）；0 表示没采用任何档、用不加缓冲的表
+   * @param rejected 被退回的档及原因，按试的先后，形如 {@code 5s（高峰多用 1 列车）}
+   * @param allowance 采用的档靠放宽才通过时放宽了什么（{@link #fleetAllowance}）；没有放宽或没采用任何档时为空
+   * @param baselineFailed 0 档排不出表：没有比较的基准，只试了 {@code b} 一档
+   */
+  record SoftMarginChoice(
+      int step, List<String> rejected, Optional<String> allowance, boolean baselineFailed) {
+    SoftMarginChoice {
+      rejected = List.copyOf(rejected);
+      allowance = allowance == null ? Optional.empty() : allowance;
+    }
+  }
+
+  /**
+   * 按档试，取第一个不比 0 档差的；试过的档才编（{@code resultOf} 按需构建）。0 档排不出表时只试 {@code b} 一档：排得出就用、不算放宽， 排不出就到此为止。
+   *
+   * @param steps 要试的档，先大后小（{@link #softMarginSteps}）
+   * @param plain 0 档的结果
+   * @param resultOf 某一档的构建结果
+   */
+  static SoftMarginChoice chooseSoftMargin(
+      List<Integer> steps,
+      TimetableBuildResult plain,
+      java.util.function.IntFunction<TimetableBuildResult> resultOf) {
+    List<String> rejected = new ArrayList<>();
+    if (plain.timetable().isEmpty()) {
+      if (steps.isEmpty()) {
+        return new SoftMarginChoice(0, rejected, Optional.empty(), true);
+      }
+      int step = steps.get(0);
+      if (resultOf.apply(step).timetable().isPresent()) {
+        return new SoftMarginChoice(step, rejected, Optional.empty(), true);
+      }
+      rejected.add(step + "s（排不出表）");
+      return new SoftMarginChoice(0, rejected, Optional.empty(), true);
+    }
+    for (int step : steps) {
+      TimetableBuildResult result = resultOf.apply(step);
+      Optional<String> worse = softMarginWorse(result, plain, step);
+      if (worse.isEmpty()) {
+        return new SoftMarginChoice(step, rejected, fleetAllowance(result, plain), false);
+      }
+      rejected.add(step + "s（" + worse.get() + "）");
+    }
+    return new SoftMarginChoice(0, rejected, Optional.empty(), false);
+  }
+
+  /**
+   * 留软余量的那份比不留的差在哪：排不出表、某组间隔放宽、班次与车队（{@link #fleetWorse}）、多了让不掉的残余、让车总秒数更多、 运营车在可吸收残余里现场多等、某条 route
+   * 的最长班距更长或最短班距更短超过两倍软余量，取第一项；都不差为空。
+   *
+   * <p>班距放宽两倍软余量：一个班距的两头各可能后移至多软余量，是留缓冲的本分；再多就是相位整体变了、班距被打乱。 可吸收的残余只比运营车自己要等的（{@link
+   * #revenueWaitSeconds}）：出入库走行在库外等主线是运营外的等待，不算更差； 运营车被别的车（含走行）挡住要现场等，乘客就在车上等，按它比。
+   *
+   * @param margin 这一档的软余量
+   */
+  static Optional<String> softMarginWorse(
+      TimetableBuildResult soft, TimetableBuildResult plain, int margin) {
+    if (soft.timetable().isEmpty()) {
+      return Optional.of("排不出表");
+    }
+    if (plain.timetable().isEmpty()) {
+      return Optional.empty();
+    }
+    Map<String, Integer> plainIntervals = new HashMap<>();
+    plain
+        .groupIntervals()
+        .forEach(group -> plainIntervals.put(group.group(), group.effectiveSeconds()));
+    for (TimetableBuildResult.GroupInterval group : soft.groupIntervals()) {
+      Integer other = plainIntervals.get(group.group());
+      if (other != null && group.effectiveSeconds() > other) {
+        return Optional.of(
+            "组 " + group.group() + " 间隔放宽到 " + group.effectiveSeconds() + "s（不留时 " + other + "s）");
+      }
+    }
+    Optional<String> fleet = fleetWorse(soft, plain);
+    if (fleet.isPresent()) {
+      return fleet;
+    }
+    if (soft.unabsorbable().size() > plain.unabsorbable().size()) {
+      return Optional.of(
+          "多 " + (soft.unabsorbable().size() - plain.unabsorbable().size()) + " 处让不掉的冲突");
+    }
+    long softYield = soft.yields().stream().mapToLong(TripYield::waitSeconds).sum();
+    long plainYield = plain.yields().stream().mapToLong(TripYield::waitSeconds).sum();
+    if (softYield > plainYield) {
+      return Optional.of("让车多 " + (softYield - plainYield) + " 秒");
+    }
+    long softWait = revenueWaitSeconds(soft);
+    long plainWait = revenueWaitSeconds(plain);
+    if (softWait > plainWait) {
+      return Optional.of("运营车现场多等 " + (softWait - plainWait) + " 秒");
+    }
+    Map<UUID, int[]> softGaps = gapRanges(soft.timetable().get());
+    Map<UUID, int[]> plainGaps = gapRanges(plain.timetable().get());
+    for (Map.Entry<UUID, int[]> entry : softGaps.entrySet()) {
+      int[] other = plainGaps.get(entry.getKey());
+      if (other == null) {
+        continue;
+      }
+      int[] mine = entry.getValue();
+      if (mine[1] > other[1] + 2 * margin || mine[0] < other[0] - 2 * margin) {
+        String code =
+            soft.timetable()
+                .get()
+                .routePlan(entry.getKey())
+                .map(TimetableRoutePlan::routeCode)
+                .orElse(entry.getKey().toString());
+        return Optional.of(
+            code + " 班距 " + mine[0] + "–" + mine[1] + "s（不留时 " + other[0] + "–" + other[1] + "s）");
+      }
+    }
+    return Optional.empty();
+  }
+
+  /** 加缓冲的表最多可比不加的多取消几班首末班边缘的班次（{@link #edgeCancellations}）。 */
+  static final int EXTRA_EDGE_CANCELLATIONS = 1;
+
+  /** 加缓冲的表最多可比不加的多用几条交路；前提是高峰车数不增加。 */
+  static final int EXTRA_DUTIES = 1;
+
+  /**
+   * 车数、取消、交路三项：这三项的取舍放在一处，要改只改这里。
+   *
+   * <p>高峰车数一列都不能多。取消分两种：首末班边缘的（{@link #edgeCancellations}：相位一挪，当天两头哪一班接不上车就会变）至多多 {@link
+   * #EXTRA_EDGE_CANCELLATIONS} 班，其他的（含白天拆交路留下的起点出不了车、终点回不了库）一班都不能多。交路至多多 {@link #EXTRA_DUTIES}
+   * 条（高峰车数已经保证不多）。放宽了哪几项由 {@link #fleetAllowance} 写进报告。
+   */
+  static Optional<String> fleetWorse(TimetableBuildResult soft, TimetableBuildResult plain) {
+    if (soft.peakConcurrentVehicles() > plain.peakConcurrentVehicles()) {
+      return Optional.of(
+          "高峰多用 " + (soft.peakConcurrentVehicles() - plain.peakConcurrentVehicles()) + " 列车");
+    }
+    int softEdge = edgeCancellations(soft).size();
+    int plainEdge = edgeCancellations(plain).size();
+    int softOther = soft.droppedTrips().size() - softEdge;
+    int plainOther = plain.droppedTrips().size() - plainEdge;
+    if (softOther > plainOther) {
+      return Optional.of("多取消 " + (softOther - plainOther) + " 班");
+    }
+    if (softEdge > plainEdge + EXTRA_EDGE_CANCELLATIONS) {
+      return Optional.of("首末班多取消 " + (softEdge - plainEdge) + " 班");
+    }
+    if (soft.dutyCount() > plain.dutyCount() + EXTRA_DUTIES) {
+      return Optional.of("多 " + (soft.dutyCount() - plain.dutyCount()) + " 条交路");
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * 通过了 {@link #fleetWorse} 的那份表用到了哪些放宽：比不加缓冲多取消的首末班、多用的交路。没用到为空。
+   *
+   * <p>多取消的首末班按交路与原因数：相位一挪，各条交路首末班的时刻都会跟着变，按时刻对不上；比不加缓冲时取消得多的那几条交路才列出来， 连同这份表里它们被取消的班次。
+   */
+  static Optional<String> fleetAllowance(TimetableBuildResult soft, TimetableBuildResult plain) {
+    List<String> parts = new ArrayList<>();
+    List<TimetableBuildResult.DroppedTrip> softEdges = edgeCancellations(soft);
+    List<TimetableBuildResult.DroppedTrip> plainEdges = edgeCancellations(plain);
+    if (softEdges.size() > plainEdges.size()) {
+      Map<String, Integer> plainCounts = new HashMap<>();
+      plainEdges.forEach(trip -> plainCounts.merge(edgeKey(trip), 1, Integer::sum));
+      Map<String, List<String>> softTimes = new TreeMap<>();
+      softEdges.forEach(
+          trip ->
+              softTimes
+                  .computeIfAbsent(edgeKey(trip), key -> new ArrayList<>())
+                  .add(trip.departureText()));
+      List<String> grown = new ArrayList<>();
+      softTimes.forEach(
+          (key, times) -> {
+            int before = plainCounts.getOrDefault(key, 0);
+            if (times.size() > before) {
+              grown.add(
+                  key
+                      + " "
+                      + times.size()
+                      + " 班（不加缓冲时 "
+                      + before
+                      + " 班）："
+                      + String.join("、", times));
+            }
+          });
+      parts.add(
+          "首末班多取消 "
+              + (softEdges.size() - plainEdges.size())
+              + " 班"
+              + (grown.isEmpty() ? "" : "——" + String.join("；", grown)));
+    }
+    if (soft.dutyCount() > plain.dutyCount()) {
+      parts.add("多 " + (soft.dutyCount() - plain.dutyCount()) + " 条交路（高峰车数不多）");
+    }
+    return parts.isEmpty() ? Optional.empty() : Optional.of(String.join("；", parts));
+  }
+
+  /**
+   * 首末班边缘的取消：原因是起点出不了车或终点回不了库，并且这一班确实在这条 route 当天的一头——起点出不了车的，表里没有比它早的同 route
+   * 班次；终点回不了库的，表里没有比它晚的。先后按相对运营开始的偏移比（过了零点的班次排在当天最后）。白天拆交路等留下的同类取消不在此列。 没排出表时为空。
+   */
+  static List<TimetableBuildResult.DroppedTrip> edgeCancellations(TimetableBuildResult result) {
+    if (result.timetable().isEmpty()) {
+      return List.of();
+    }
+    Timetable table = result.timetable().get();
+    int start = table.serviceStartSecondOfDay();
+    Map<String, int[]> kept = new HashMap<>();
+    for (TimetableTrip trip : table.trips()) {
+      if (table.isLegTrip(trip)) {
+        continue;
+      }
+      Optional<TimetableRoutePlan> plan = table.routePlan(trip.routeId());
+      if (plan.isEmpty()) {
+        continue;
+      }
+      int offset = offsetFromStart(trip.departureSecondOfDay(), start);
+      kept.merge(
+          plan.get().routeCode(),
+          new int[] {offset, offset},
+          (a, b) -> new int[] {Math.min(a[0], b[0]), Math.max(a[1], b[1])});
+    }
+    List<TimetableBuildResult.DroppedTrip> out = new ArrayList<>();
+    for (TimetableBuildResult.DroppedTrip trip : result.droppedTrips()) {
+      boolean noCreate = trip.reason() == VehicleDutyPlanner.UnassignedReason.NO_CREATE_ACCESS;
+      if (!noCreate && trip.reason() != VehicleDutyPlanner.UnassignedReason.NO_RETURN_ACCESS) {
+        continue;
+      }
+      OptionalInt departure = secondOfDayOf(trip.departureText());
+      if (departure.isEmpty()) {
+        continue;
+      }
+      int offset = offsetFromStart(departure.getAsInt(), start);
+      int[] span = kept.get(trip.routeCode());
+      if (span == null || (noCreate ? offset <= span[0] : offset >= span[1])) {
+        out.add(trip);
+      }
+    }
+    return out;
+  }
+
+  /** 当日秒数相对运营开始的偏移：早于运营开始的属于下一个日历日，排在当天最后。 */
+  private static int offsetFromStart(int secondOfDay, int serviceStartSecondOfDay) {
+    int offset =
+        Math.floorMod(secondOfDay, TimetableTrip.SECONDS_PER_DAY) - serviceStartSecondOfDay;
+    return offset < 0 ? offset + TimetableTrip.SECONDS_PER_DAY : offset;
+  }
+
+  /** 取消班次记下的发车时刻（{@code HH:mm:ss}，跨日带 {@code +天数}）换回当日秒数；读不懂为空。 */
+  private static OptionalInt secondOfDayOf(String text) {
+    try {
+      String clock = text.split("[+-]", 2)[0].trim();
+      return OptionalInt.of(java.time.LocalTime.parse(clock).toSecondOfDay());
+    } catch (RuntimeException unreadable) {
+      return OptionalInt.empty();
+    }
+  }
+
+  /** 首末班取消按交路与原因归类的键，形如 {@code MT-1N_ShortR 起点出不了车}。 */
+  private static String edgeKey(TimetableBuildResult.DroppedTrip trip) {
+    return trip.routeCode()
+        + (trip.reason() == VehicleDutyPlanner.UnassignedReason.NO_CREATE_ACCESS
+            ? " 起点出不了车"
+            : " 终点回不了库");
+  }
+
+  /**
+   * 可吸收残余里运营车自己要现场等的秒数。
+   *
+   * <p>只算后车（{@link ConflictAbsorption.Residual#mover}）是运营班次的残余；后车是出入库走行时，它在库外等主线，是运营外的等待，不算。
+   * 同一对车相遇时占用格与闭塞格、相邻几段各报一条，按车对只取最长的一条。
+   */
+  static long revenueWaitSeconds(TimetableBuildResult result) {
+    Map<String, Integer> longest = new HashMap<>();
+    for (ConflictAbsorption.Residual residual : result.absorbable()) {
+      if (isDepotLegCode(residual.mover())) {
+        continue;
+      }
+      TimetableConflictChecker.Conflict conflict = residual.conflict();
+      longest.merge(conflict.first() + "|" + conflict.second(), residual.waitSeconds(), Math::max);
+    }
+    return longest.values().stream().mapToLong(Integer::longValue).sum();
+  }
+
+  /**
+   * 出入库走行在冲突里的车次号：交路号加 {@code -CREATE} 或 {@code -RETURN}（{@link TimetableOccupancyProjector} 的写法）。
+   */
+  private static boolean isDepotLegCode(String code) {
+    return code.endsWith("-CREATE") || code.endsWith("-RETURN");
+  }
+
+  /**
+   * 各运营 route 相邻两班发车的最短与最长间隔 {@code {最短, 最长}}；不足两班的 route 不列。发车按相对运营开始的偏移排（{@link
+   * #offsetFromStart}），过了零点的班次排在当天最后，跨零点的那个班距照常算。
+   */
+  static Map<UUID, int[]> gapRanges(Timetable table) {
+    int start = table.serviceStartSecondOfDay();
+    Map<UUID, List<Integer>> departures = new HashMap<>();
+    for (TimetableTrip trip : table.trips()) {
+      if (!table.isLegTrip(trip)) {
+        departures
+            .computeIfAbsent(trip.routeId(), id -> new ArrayList<>())
+            .add(offsetFromStart(trip.departureSecondOfDay(), start));
+      }
+    }
+    Map<UUID, int[]> out = new HashMap<>();
+    departures.forEach(
+        (route, times) -> {
+          if (times.size() < 2) {
+            return;
+          }
+          times.sort(Integer::compare);
+          int shortest = Integer.MAX_VALUE;
+          int longest = Integer.MIN_VALUE;
+          for (int i = 1; i < times.size(); i++) {
+            int gap = times.get(i) - times.get(i - 1);
+            shortest = Math.min(shortest, gap);
+            longest = Math.max(longest, gap);
+          }
+          out.put(route, new int[] {shortest, longest});
+        });
+    return out;
   }
 
   /** 快车交路：按基础 route 判定；区分车型时班次挂的是变体，变体随它的基础 route 算快车。 */
@@ -298,8 +721,14 @@ public final class TimetableBuilder {
     }
   }
 
-  /** 构建一次：算时分、周期层定相位与多停、按目标间隔完整排一次；排不开时严格模式取消、非严格模式放宽，汇总。 */
-  private Built buildOnce(BuildInput input, TimetableBuildOptions requested, Instant builtAt) {
+  /**
+   * 构建一次：算时分、周期层定相位与多停、按目标间隔完整排一次；排不开时严格模式取消、非严格模式放宽，汇总。
+   *
+   * @param bufferedStep 这是软余量里加缓冲的一档（{@link #withSoftMargin}）：排不开时不放宽间隔、不做裕量提示探测，直接报失败——
+   *     间隔由不加缓冲的那一档决定，这一档失败了就用那一档
+   */
+  private Built buildOnce(
+      BuildInput input, TimetableBuildOptions requested, Instant builtAt, boolean bufferedStep) {
     // 折返时间不是常数：没有 --turnaround 覆盖时按各 route 终到停靠点的 dwell 算（唯一来源是 route 定义）。
     TimetableBuildOptions options = requested.withTurnaround(resolveTurnarounds(input, requested));
 
@@ -401,7 +830,10 @@ public final class TimetableBuilder {
           reasons.addAll(
               TimetableBuildReportText.describeUnabsorbable(
                   afterCancel.orElse(target).unabsorbable(), options.serviceStartSecondOfDay()));
-          separationHint(prepared, input, options, builtAt).ifPresent(hint -> reasons.add(1, hint));
+          if (!bufferedStep) {
+            separationHint(prepared, input, options, builtAt)
+                .ifPresent(hint -> reasons.add(1, hint));
+          }
           return new Built(
               targetFailure(String.join("\n", reasons), prepared, target),
               Optional.of(prepared),
@@ -419,6 +851,14 @@ public final class TimetableBuilder {
                 + "）：");
         warnings.addAll(describeCancelled(done.cancelled(), prepared, options));
       } else {
+        if (bufferedStep) {
+          // 加缓冲的档不自己放宽：放宽由不加缓冲的那一档决定（见 withSoftMargin）。
+          return new Built(
+              targetFailure(summary + "；加闭塞缓冲的这一档不放宽间隔，由不加缓冲的那一档决定", prepared, target),
+              Optional.of(prepared),
+              Optional.empty(),
+              options);
+        }
         // 运行计划书写了时段时间隔是计划书定的，不放宽：排不开的照实报出来，由调整计划书或 --strict 取消来解决。
         // 只写了定点的计划书不定间隔，照常放宽。
         boolean bandsFixIntervals = !options.schedule().bandsByGroup().isEmpty();
@@ -1309,7 +1749,7 @@ public final class TimetableBuilder {
     }
 
     // 各起点上的名义发车时刻：派车器用它回答"这辆车在终点还要等多久才有下一班"，
-    // 等过头的按 IDLE_LIMIT 回库，与运行时的闲置回收同一条规则。区分车型时另按车型记一份：车等的是自己车型能跑的下一班
+    // 等过头的按 IDLE_LIMIT 回库（到站后的第一班按发车间隔放宽）。区分车型时另按车型记一份：车等的是自己车型能跑的下一班
     // ——列了车型的班次记进这些车型，不分车型的班次谁都能跑，记进每个车型。
     Map<String, NavigableSet<Integer>> nextSlotByOrigin = new HashMap<>();
     List<String> fleetKeys = input.fleet().keys();
@@ -1649,18 +2089,23 @@ public final class TimetableBuilder {
   private static ConflictAbsorption.Recovery recoveryOf(
       TimetableBuildOptions options, BuildInput input) {
     Map<UUID, List<Integer>> switches = new HashMap<>();
+    Set<UUID> depotStarts = new HashSet<>();
     for (RouteInput route : input.routes()) {
       int[] plan =
           org.fetarute.fetaruteTCAddon.dispatcher.route.RouteStopExtraDwell.plan(route.stops());
       if (java.util.Arrays.stream(plan).anyMatch(seconds -> seconds > 0)) {
         switches.put(route.routeId(), java.util.Arrays.stream(plan).boxed().toList());
       }
+      if (startsAtDepot(route.stops())) {
+        depotStarts.add(route.routeId());
+      }
     }
     return new ConflictAbsorption.Recovery(
         options.recoveryMinDwellSeconds(),
         input.runTimeModel().stationStopOverheadSeconds(),
         ConflictAbsorption.Recovery.RUNTIME_DOOR_FLOOR_SECONDS,
-        switches);
+        switches,
+        depotStarts);
   }
 
   /** 名义运营班次、邻表与已选补车共同构成出库压力；每次完整相位试排重新建账。 */
@@ -2433,7 +2878,10 @@ public final class TimetableBuilder {
         neighborCells(input, footprints, options, PeriodicSolver.hyperperiodOf(flows)),
         // 沿用参考相位的制式不整体旋转：转了交界处就接不上上一段。
         preferred.isEmpty() ? options.horizonSeconds() : 0,
-        keepPreferred);
+        keepPreferred,
+        options.dutyLimits().firstSlotIdleSeconds(),
+        // 软余量只加在周期层的闭塞格上；预订表与终判仍按闭塞格 0 秒判冲突。
+        options.following().softMargin());
   }
 
   /**

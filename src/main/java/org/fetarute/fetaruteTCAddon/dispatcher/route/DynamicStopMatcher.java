@@ -379,10 +379,10 @@ public final class DynamicStopMatcher {
       if (nodeId.value() != null && nodeId.value().equalsIgnoreCase(waypointId)) {
         return true;
       }
-      // 支持同站不同轨道的容错匹配（但咽喉 vs 站点本体不允许）
+      // 支持同站不同轨道的容错匹配（但咽喉 vs 站点本体不允许）；停车（STOP/TERMINATE）的咽喉是折返点，只认精确节点
       boolean nodeIsThroat = isThroatFormat(nodeId.value());
       boolean stopIsThroat = isThroatFormat(waypointId);
-      if (nodeIsThroat != stopIsThroat) {
+      if (nodeIsThroat != stopIsThroat || (stopIsThroat && stop.stops())) {
         // 咽喉 vs 站点本体：不允许容错匹配
         // 继续检查 DYNAMIC
       } else {

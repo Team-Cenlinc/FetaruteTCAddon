@@ -198,6 +198,54 @@ final class EdgeOverrideListerTest {
     assertEquals("C", orphanId.b().value());
   }
 
+  @Test
+  void overrideOnANamedSpanIsNotAnOrphan() {
+    NodeId a = NodeId.of("A");
+    NodeId b = NodeId.of("B");
+    NodeId auto = NodeId.of("AUTO:world:1:64:0");
+    EdgeId first = EdgeId.undirected(a, auto);
+    EdgeId second = EdgeId.undirected(auto, b);
+    RailGraph graph =
+        new SimpleRailGraph(
+            java.util.Map.of(
+                a, node(a, NodeType.WAYPOINT),
+                b, node(b, NodeType.WAYPOINT),
+                auto, node(auto, NodeType.AUTO_BLOCK)),
+            java.util.Map.of(
+                first,
+                new RailEdge(first, first.a(), first.b(), 100, 0.0, true, Optional.empty()),
+                second,
+                new RailEdge(second, second.a(), second.b(), 100, 0.0, true, Optional.empty())),
+            java.util.Set.of());
+    Instant now = Instant.parse("2026-01-01T00:00:00Z");
+    UUID worldId = UUID.randomUUID();
+    RailEdgeOverrideRecord onSpan = speedOverride(worldId, EdgeId.undirected(a, b), now);
+    RailEdgeOverrideRecord onSubEdge = speedOverride(worldId, first, now);
+    RailEdgeOverrideRecord missing =
+        speedOverride(worldId, EdgeId.undirected(a, NodeId.of("C")), now);
+
+    List<RailEdgeOverrideRecord> orphans =
+        EdgeOverrideLister.orphanOverrides(List.of(onSpan, onSubEdge, missing), graph);
+
+    assertEquals(List.of(missing), orphans);
+  }
+
+  private static RailEdgeOverrideRecord speedOverride(UUID worldId, EdgeId edgeId, Instant now) {
+    return new RailEdgeOverrideRecord(
+        worldId,
+        edgeId,
+        OptionalDouble.of(8.0),
+        OptionalDouble.empty(),
+        Optional.empty(),
+        false,
+        Optional.empty(),
+        now);
+  }
+
+  private static RailNode node(NodeId id, NodeType type) {
+    return new SignRailNode(id, type, new Vector(0, 0, 0), Optional.empty(), Optional.empty());
+  }
+
   private static RailGraph graph(EdgeId edgeId) {
     java.util.Map<NodeId, RailNode> nodesById =
         java.util.Map.of(

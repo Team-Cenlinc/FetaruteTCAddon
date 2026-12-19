@@ -112,6 +112,7 @@ display:
       close: "关闭"
 
 sign:
+  rail-occupied: "<prefix> <red>这个轨道方块上已有节点</red> <white><node></white><red>，一个轨道方块只能挂一个节点牌子</red>"
   created: "<prefix> <dark_aqua>已注册</dark_aqua> <white><type></white> <dark_aqua>节点</dark_aqua> <white><node></white>"
   # AutoStation 牌子第 4 行为空或无法识别：停站不会开门
   autostation-door-missing: "<prefix> <yellow>第 4 行未填写有效的开门方向，列车在此停站时不会开门。</yellow>\n<gray>请填写开门的世界方向（N/E/S/W/NE/NW/SE/SW）或 BOTH；该站台不开门请填写 NONE。</gray>"
@@ -140,6 +141,8 @@ sign:
 graph:
   alert:
     stale: "<prefix> <red>调度图已失效</red> <gray>世界</gray> <white><world></white><gray>：节点牌子移除</gray> <white><removed></white> <gray>处、新增</gray> <white><added></white> <gray>处。重建前该世界的调度无法使用调度图，开启跨世界时经过该世界的交路也受影响。</gray>"
+    retained-blocked: "<prefix> <yellow>调度图与节点牌子不一致</yellow> <gray>世界</gray> <white><world></white><gray>：节点牌子移除</gray> <white><removed></white> <gray>处、新增</gray> <white><added></white> <gray>处。有交路在用的变化处已封锁</gray> <white><count></white> <gray>个区间，重建前列车不会进入；其余线路照常运行。</gray>"
+    blocked-hint: "<gray>请到改动处执行</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click><gray>，重新走过的区间会自动解封；若属误删，按原文字把牌子放回原处也会解封。</gray>"
     retained: "<prefix> <yellow>调度图与节点牌子不一致</yellow> <gray>世界</gray> <white><world></white><gray>：节点牌子移除</gray> <white><removed></white> <gray>处、新增</gray> <white><added></white> <gray>处，均无交路使用，调度继续使用原图。新增的节点要重建后才会纳入调度。</gray>"
     entry: "<gray>  - <action></gray> <white><type></white> <white><node></white> <gray>@ <x>, <y>, <z></gray>"
     entry-used: "<gray>  - <action></gray> <white><type></white> <white><node></white> <gray>@ <x>, <y>, <z></gray> <red>（<usage>）</red>"
@@ -147,11 +150,51 @@ graph:
     action-added: "新增"
     more: "<gray>  …另有</gray> <white><count></white> <gray>处</gray>"
     hint: "<gray>请到该世界执行</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click><gray>；若属误删，在原位置按原文字手动放回牌子也可恢复。</gray>"
+    track-edited: "<prefix> <yellow>TCC 轨道改动触及调度图</yellow> <gray>世界</gray> <white><world></white><gray>：受影响的</gray> <white><count></white> <gray>个区间已封锁，重建前列车不会进入；其余线路照常运行。</gray>"
+    track-edited-evicted: "<prefix> <red>TCC 轨道改动触及调度图</red> <gray>世界</gray> <white><world></white><gray>：当前调度图无法定位受影响的区间，已停止使用调度图。重建前该世界的调度无法使用调度图。</gray>"
+    track-edited-hint: "<gray>改完后请到改动处执行</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click><gray>；本次重新走过的区间会自动解封。</gray>"
     recovered: "<prefix> <green>调度图已恢复</green> <gray>世界</gray> <white><world></white><gray>：节点牌子与快照重新一致，已重新载入调度图。</gray>"
     join-retained: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>的调度图与节点牌子不一致，调度仍在使用原图，建议重建。</yellow>"
     join: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>的调度图处于失效状态，重建前该世界的调度无法使用调度图，开启跨世界时经过该世界的交路也受影响。</yellow>"
+    join-blocked: "<prefix> <yellow>世界</yellow> <white><world></white> <yellow>有</yellow> <white><count></white> <yellow>个区间待重建封锁（TCC 轨道改动或有交路在用的节点牌子变化），重建前列车不会进入；其余线路照常运行。</yellow>"
+  tcc-edit-notice-evicted: "<prefix> <red>这段 TCC 轨道可能在调度图里，但当前调度图无法定位受影响的区间，已停止使用调度图。改完请在附近执行</red> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
+  tcc-edit-notice: "<prefix> <yellow>这段 TCC 轨道在调度图里：改动处的区间已封锁，列车在重建前不会进入。改完请在附近执行</yellow> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
+  tcc-edit-denied-occupied: "<prefix> <red>受影响的 TCC 区间仍有列车占用或行车授权，已拒绝编辑。请先让列车退出并清空该区间的占用，再修改轨道。</red>"
+  tcc-command-denied-occupied: "<prefix> <red>此 TCC 操作无法提供完整的改轨范围，当前仍有列车占用或行车授权，已拒绝操作。请先停止运营并确认列车退出；操作完成后需重建受影响世界的调度图。</red>"
+  tcc-command-denied-persistence: "<prefix> <red>调度图失效标记未能写入存储，此 TCC 操作已取消。请恢复存储后重试，并重新构建调度图。</red>"
 
 command:
+  node:
+    no-tcc: "<prefix> <red>未安装 TCCoasters，此命令不可用</red>"
+    no-selection: "<prefix> <red>请先在 TCC 编辑器中选中节点</red>"
+    one-node-only: "<prefix> <red>节点 ID 不可重复，一次只能设置一个节点</red> <gray>(当前选中 <white><count></white> 个)</gray>"
+    animated: "<prefix> <red>所选节点带有 TCC 动画，暂不支持设置节点牌子</red>"
+    ambiguous: "<prefix> <red>所选节点已有多块同类牌子，请先执行 /fta node clear</red>"
+    unchanged: "<prefix> <gray>牌子内容未变化</gray>"
+    failed: "<prefix> <red>未能写入牌子，原因见上方提示</red>"
+    invalid-door: "<prefix> <red>无效的开门方向：</red><white><door></white> <gray>可用 N/E/S/W/NE/NW/SE/SW/BOTH/NONE</gray>"
+    invalid-stopmark: "<prefix> <red>无效的停车位置标：</red><gray>须写 car:，可选 door:，例如 car:4 door:1</gray>"
+    done: "<prefix> <dark_aqua>已写入 <white><count></white> 个节点</dark_aqua>"
+    no-junction: "<prefix> <red>所选节点均不是分岔节点</red> <gray>道岔牌子只写在连接三条及以上轨道的节点上</gray>"
+    switcher-done: "<prefix> <dark_aqua>已在 <white><count></white> 个分岔节点写入寻路道岔牌子</dark_aqua>"
+    switcher-skipped-plain: "<prefix> <gray>已跳过 <white><count></white> 个非分岔节点</gray>"
+    switcher-skipped-conditional: "<prefix> <yellow>已跳过 <white><count></white> 个带手工配置道岔牌子（写了条件，或牌头不是 [train]、[+train]）的节点，其牌子保持不变</yellow>"
+    rebuild-hint: "<prefix> <yellow>新写入或改动的节点与道岔须重建调度图后才生效：</yellow><white>/fta graph build</white>"
+    cleared: "<prefix> <dark_aqua>已移除 <white><count></white> 个节点上的 FTA 牌子</dark_aqua>"
+    nothing-to-clear: "<prefix> <gray>所选节点上没有 FTA 牌子</gray>"
+    info-node: "<prefix> <dark_aqua>节点</dark_aqua> <white><x> <y> <z></white> <gray>共 <count> 块牌子</gray>"
+    info-sign: "<gray>- <white><lines></white></gray>"
+    info-sign-registered: "<gray>- <white><lines></white></gray> <dark_aqua>(已注册)</dark_aqua>"
+  health:
+    auto-block:
+      status: "<prefix> <dark_aqua>自动闭塞点检测</dark_aqua> <white><status></white> <gray>(世界=<worlds>，锚点=<anchors>，检查=<ticks>，越点=<crossings>)</gray>"
+      running: "运行中"
+      idle: "暂无自动闭塞点"
+      disabled: "版本不兼容，已停用"
+      unavailable: "<prefix> <gray>自动闭塞点检测尚未初始化</gray>"
+      counters: "<gray>路径连续性无法证明=<white><unproven></white>，位置无法唯一投影=<white><unlocated></white>，异常=<white><failures></white>；计数自本次初始化开始，跳过次数不代表漏过的闭塞点数。</gray>"
+      failure: "<yellow>最近异常</yellow> <gray><time> / <scope>：</gray><white><error></white>"
+      geometry: "<gray>轨道几何核验：待核验=<white><waiting></white>，未通过=<yellow><failed></yellow>。点击填入待重建清单命令。</gray>"
   common:
     confirm-required: "<prefix> <red>危险操作需要确认：</red><gray>追加参数</gray> <white>--confirm</white>"
     invalid-boolean: "<prefix> <red>无效布尔值：</red><white><value></white> <gray>（仅支持 true/false）</gray>"
@@ -517,6 +560,22 @@ command:
       compute: "<gray>-</gray> <gray>重算</gray> <white><computes></white> <gray>次，平均</gray> <white><avg_ms></white> <gray>毫秒，最长</gray> <white><max_ms></white> <gray>毫秒</gray>"
       reset: "<prefix> <gray>站牌查询统计已清零</gray>"
   graph:
+    rebuild:
+      empty: "<prefix> <gray>当前没有待重建或待核验的区间</gray>"
+      header: "<prefix> <dark_aqua>待重建与待核验清单</dark_aqua> <gray>(共 <count> 项，第 <page>/<pages> 页)</gray>"
+      entry: "<gray>[<world>]</gray> <white><from> ↔ <to></white> <yellow><reason></yellow>\n<gray>位置：</gray><white><positions></white> <gray>(共 <positions_count> 处，最多显示 3 处)；节点=<cause>；首次记录=<since></gray>"
+      hint: "<gray>请到改动处附近执行 <white>/fta graph build</white>，完整重新探索后才能解封。点击填入命令。</gray>"
+      next: "<dark_aqua>[下一页]</dark_aqua>"
+      unknown-time: "未知（旧记录）"
+      geometry-summary: "<yellow>有 <count> 个子区间正在核验轨道几何或核验未通过，当前保持封锁。点击查看明细。</yellow>"
+      geometry-hint: "<yellow>轨道几何尚未认证，当前保持封锁；点击填入 /fta graph rebuild list 查看原因。</yellow>"
+      reason:
+        track: "TCC 轨道编辑后待重建"
+        sign: "节点牌子变化后待重建"
+        geometry-waiting: "轨道几何待核验"
+        geometry-missing: "缺少完整几何凭据，须重建"
+        geometry-changed: "现场轨道几何与快照不符，须重建"
+        geometry-unreadable: "无法读取轨道几何，须检查依赖并重建"
     portal:
       disabled: "<prefix> <red>跨世界未开启（config.yml 的 graph.cross-world）</red>"
       no-graph: "<prefix> <red>调度图服务尚未就绪</red>"
@@ -561,6 +620,8 @@ command:
       hover-edge-block: "<gray>点击填入：</gray> <white>/fta graph edge block </white>\n<dark_aqua>子命令：</dark_aqua> <white>set/clear/temp/temp-clear/path/path temp/list</white>\n<dark_aqua>TTL:</dark_aqua> <white>90s</white>/<white>1m</white>/<white>1h30m</white>"
       entry-edge-overrides: "<gray>/fta graph edge overrides</gray> <white>-</white> <dark_aqua>overrides 管理（孤儿清理）</dark_aqua>"
       hover-edge-overrides: "<gray>点击填入：</gray> <white>/fta graph edge overrides orphan </white>\n<dark_aqua>子命令：</dark_aqua> <white>list/cleanup</white>\n<dark_aqua>说明：</dark_aqua> <gray>用于清理“库里有 override 但当前图不存在该边”的历史记录</gray>"
+      entry-rebuild: "<gray>/fta graph rebuild list</gray> <white>-</white> <dark_aqua>待重建区间及几何核验明细</dark_aqua>"
+      hover-rebuild: "<gray>点击查看区间、位置、原因及首次记录时间</gray>"
       entry-query: "<gray>/fta graph query</gray> <white>-</white> <dark_aqua>两点可达性/距离/ETA</dark_aqua>"
       hover-query: "<gray>点击填入：</gray> <white>/fta graph query </white>\n<dark_aqua>输出 hops + distance + ETA（估算）</dark_aqua>\n<gray>玩家端：</gray> <white>nodeId 需用引号包裹</white> <gray>（例如 \\\"SURN:A:B:1:00\\\"）</gray>\n<gray>ETA:</gray> <white>按边限速(override/base)</white> <gray>缺失时回退</gray> <white>graph.default-speed-blocks-per-second</white>\n<gray>限速命令：</gray> <white>/fta graph edge speed ...</white>"
       entry-path: "<gray>/fta graph path</gray> <white>-</white> <dark_aqua>最短路径（分页）</dark_aqua>"
@@ -599,14 +660,33 @@ command:
       merged: "<prefix> <dark_aqua>已合并到现有调度图</dark_aqua> <gray>(action=<white><action></white>, removed_edges=<white><removed_edges></white>, total_nodes=<white><total_nodes></white>, total_edges=<white><total_edges></white>)</gray>"
       paused: "<prefix> <yellow>已达到 maxChunks，已保存续跑状态</yellow> <gray>(pending_chunks=<white><pending_chunks></white>)</gray> <dark_aqua>/fta graph continue</dark_aqua>"
       reroute-hint: "<prefix> <gray>建议执行 TrainCarts reroute 以同步寻路缓存：</gray> <click:run_command:'/train reroute'><hover:show_text:'<gray>点击执行：</gray> <white>/train reroute</white>'><dark_aqua>[/train reroute]</dark_aqua></hover></click>"
+      pending-rebuild-evicted: "<prefix> <red>调度图已停止使用</red> <gray>有待重建的位置可能落在足迹不完整的区间上，无法只封锁受影响的区间。请到改动处附近完整重建：</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click>"
+      pending-rebuild-remaining: "<prefix> <yellow>仍有</yellow> <white><count></white> <yellow>个区间待重建封锁</yellow> <gray>本次构建没有完整走过改动处（--all、区块未全部加载或达到 maxChunks 时足迹不完整，解不了封），请到改动处附近执行</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>点击填入</gray>'><white>/fta graph build</white></hover></click><gray>；可用 /fta graph edge block list 查看。</gray>"
       missing-switcher:
-        header: "<prefix> <red>发现 <white><count></white> 处道岔附近缺少 switcher 牌子</red> <gray>(world=<white><world></white>)</gray>"
+        header: "<prefix> <yellow>有 <white><count></white> 处 TCC 分岔未设道岔牌子</yellow> <gray>(world=<white><world></white>；TrainCarts 不会在这些分岔按目的地扳道岔，列车将按当前扳向行驶，可能驶入其他线路。请选中这些节点执行 /fta node set switcher 补设后重建)</gray>"
         entry: "<gray>-</gray> <location>"
-        more: "<gray>… 还有 <white><more></white> 处未显示</gray>"
+        more: "<gray>… 另有 <white><more></white> 处未显示，完整清单见控制台</gray>"
       unterminated:
         header: "<prefix> <yellow>有 <white><count></white> 个探索方向超过上限仍未遇到节点，已按尽头线处理</yellow> <gray>(world=<white><world></white>；另一侧视为无 FTA 节点或施工中。若此处本应为真实区间，请补设节点牌子或截断轨道后重建)</gray>"
         entry: "<gray>-</gray> <white><node></white> <gray>→ 探索止于</gray> <location>"
         more: "<gray>… 另有 <white><more></white> 个方向未显示，完整清单见控制台</gray>"
+      auto-block-shortfall:
+        header: "<prefix> <yellow>有 <white><count></white> 个 TCC 区间未按间隔设足自动闭塞点</yellow> <gray>(world=<white><world></white>；这些区间按较长的闭塞分区运行，与前车相距较远时也可能显示黄灯。请到所列位置核对轨道与牌子后重建)</gray>"
+        entry: "<gray>-</gray> <white><from></white> <gray>↔</gray> <white><to></white> <gray>长 <white><length></white> 格，应设 <white><wanted></white> 个、实设 <white><placed></white> 个；原因：<reasons></gray> <location>"
+        more: "<gray>… 另有 <white><more></white> 个区间未显示，完整清单见控制台</gray>"
+        separator: "、"
+        reason:
+          no_interior_track: "两端节点之间没有其他 TCC 节点"
+          not_tcc: "附近为普通轨道"
+          junction: "附近的 TCC 节点为道岔"
+          signed: "附近的 TCC 节点设有牌子"
+          unstable: "附近的 TCC 节点设有动画或状态无法读取"
+          no_room: "附近已无余地（已设闭塞点，或距相邻闭塞点、区间端点过近）"
+          anchor_ambiguous: "附近的锚点方块均无法按位置反查回本段轨道（可能有平行或交叉轨道穿过，或该处查不到轨道、区块未加载）"
+          path_short: "轨道路径读取不全"
+          tracks_differ: "两个方向探索所得的轨迹不一致"
+          footprint_incomplete: "轨迹未完整取得"
+          anchor_conflict: "闭塞点与其他区间或节点重叠"
       duplicate-node-id:
         header: "<prefix> <red>发现 <white><count></white> 个重复 nodeId</red> <gray>(world=<white><world></white>)</gray>"
         entry: "<gray>-</gray> <white><node></white> <gray>→</gray> <locations>"
@@ -722,6 +802,9 @@ command:
             ttl: "TTL"
             both: "手动+TTL"
           entry: "<gray>-</gray> <white><a></white> <gray>↔</gray> <white><b></white> <gray>(mode=<white><mode></white>, status=<white><status></white>, until=<white><until></white>, remaining=<white><remaining></white>, updatedAt=<white><updated_at></white>)</gray>"
+          pending-rebuild-header: "<prefix> <yellow>待重建封锁</yellow> <gray>(count=<white><count></white>，TCC 轨道改动或有交路在用的节点牌子变化处；重建改动处后自动解除，不能手动清除)</gray>"
+          pending-rebuild-entry: "<gray>-</gray> <white><a></white> <gray>↔</gray> <white><b></white>"
+          pending-rebuild-more: "<gray>… 另有 <white><count></white> 个区间未显示</gray>"
       overrides:
         orphan:
           header: "<prefix> <yellow>孤儿 overrides</yellow> <gray>(world=<white><world></white>, count=<white><count></white>)</gray>"
@@ -736,6 +819,7 @@ command:
           header: "<prefix> <dark_aqua>区间信息</dark_aqua> <gray>(<white><a></white> ↔ <white><b></white>, len=<white><len_blocks></white> blocks, blocked=<white><blocked></white>, effective=<white><effective_speed></white>)</gray>"
           speed: "<gray>-</gray> <dark_aqua>speed</dark_aqua> <gray>(base=<white><base_speed></white>, speed_limit=<white><speed_limit></white>, restrict=<white><restrict_speed></white>, until=<white><restrict_until></white>, remaining=<white><restrict_remaining></white>, effective=<white><effective_speed></white>)</gray>"
           block: "<gray>-</gray> <dark_aqua>block</dark_aqua> <gray>(manual=<white><blocked_manual></white>, until=<white><blocked_until></white>, remaining=<white><blocked_remaining></white>)</gray>"
+          pending-rebuild-blocked: "<gray>-</gray> <yellow>待重建封锁</yellow> <gray>(TCC 轨道或有交路在用的节点牌子改动后尚未重建，重建改动处后自动解除)</gray>"
         adjacent:
           header: "<prefix> <dark_aqua>相邻区间</dark_aqua> <gray>(node=<white><node></white>, edges=<white><count></white>)</gray>"
           page: "<gray>第 <white><page></white>/<white><pages></white> 页</gray>"
@@ -765,6 +849,9 @@ command:
     sign:
       no-target: "<prefix> <red>请对准一个牌子方块再执行该命令</red>"
       not-a-sign: "<prefix> <red>目标方块不是牌子</red>"
+      rejected: "<prefix> <red>建牌未获通过，牌子未改动</red> <gray>（如有原因，见上方提示）</gray>"
+      duplicate: "<prefix> <red>节点 ID</red> <white><id></white> <red>已被</red> <white><location></white> <red>的牌子占用，牌子未改动</red>"
+      not-registered: "<prefix> <yellow>牌子已写入，但这块牌子已登记节点</yellow> <white><registered></white><yellow>（背面或旧记录），</yellow><white><id></white> <yellow>没有登记。请先拆除这块牌子再重新设置。</yellow>"
       waypoint:
         invalid-id: "<prefix> <red>无效的 waypoint 节点 ID：</red><white><id></white>"
         success: "<prefix> <dark_aqua>已设置 waypoint 牌子：</dark_aqua><white><id></white>"
@@ -780,12 +867,25 @@ command:
       name: "<dark_aqua>FTA Debug 棍</dark_aqua>"
       lore-1: "<gray>左键牌子/牌子对应轨道：两次选点，输出 edge/path</gray>"
       lore-2: "<gray>潜行左键：查看该节点信息</gray>"
-      lore-3: "<gray>提示：若点击轨道但无牌子，会提示“无牌子”</gray>"
+      lore-3: "<gray>潜行右键方块：标出附近自动闭塞点；潜行左键其附近方块：查看最近候选</gray>"
       no-sign: "<prefix> <gray>无牌子</gray> <gray>(x=<white><x></white>, y=<white><y></white>, z=<white><z></white>)</gray>"
       select:
         first: "<prefix> <dark_aqua>已选择节点 A：</dark_aqua><white><node></white> <gray>（请再点一次选择 B）</gray>"
       node:
         header: "<prefix> <dark_aqua>节点信息</dark_aqua> <gray>(id=<white><node></white>, type=<white><type></white>, at=<white><x></white> <white><y></white> <white><z></white>, edges=<white><edges></white>, component=<white><component></white>)</gray>"
+      auto-block:
+        preview: "<prefix> <dark_aqua>附近自动闭塞点</dark_aqua> <gray>(半径=<white><radius></white>，显示=<white><shown></white>/<white><total></white>，建图=<white><built_at></white>) 青色=未封锁，红色=有封锁，橙色=无法归属区间；不表示运动授权。下列为最近空间候选。</gray>"
+        point: "<prefix> <dark_aqua>自动点空间候选</dark_aqua> <white><node></white> <gray>锚点方块=(<x>, <y>, <z>)，不是曲线控制点或精确触发面</gray>"
+        span: "<gray>所属有名区间：</gray><white><from></white> <gray>↔</gray> <white><to></white>"
+        unresolved: "<yellow>无法归属有名区间，请检查节点度数与图完整性</yellow>"
+        segment: "<gray>邻接：</gray><white><neighbour></white> <gray>长度=<white><length></white> 格，状态=<white><status></white></gray>"
+        status:
+          open: "未封锁"
+          pending_rebuild: "待重建封锁"
+          geometry_unverified: "轨道几何尚未认证"
+          snapshot_blocked: "快照封锁"
+          manual_blocked: "手动封锁"
+          temporary_blocked: "临时封锁"
     status:
       idle: "<prefix> <gray>当前世界没有进行中的图构建任务</gray>"
       running: "<prefix> <dark_aqua>图构建进行中</dark_aqua> <gray>(phase=<white><phase></white>, nodes=<white><nodes></white>, visited=<white><visited></white>, queue=<white><queue></white>, processed=<white><processed></white>)</gray>"
@@ -808,6 +908,8 @@ command:
       meta: "<gray>-</gray> <dark_aqua>builtAt</dark_aqua>=<white><built_at></white> <dark_aqua>components</dark_aqua>=<white><components></white> <dark_aqua>blocked</dark_aqua>=<white><blocked_edges></white> <dark_aqua>isolated</dark_aqua>=<white><isolated_nodes></white>"
       nodes: "<gray>-</gray> <dark_aqua>nodes</dark_aqua> <gray>(waypoint=<white><waypoint></white>, station=<white><station></white>, depot=<white><depot></white>, destination=<white><destination></white>, switcher=<white><switcher></white>)</gray>"
       switcher: "<gray>-</gray> <dark_aqua>switcher</dark_aqua> <gray>(sign=<white><switcher_sign></white>, auto=<white><switcher_auto></white>)</gray>"
+      pending-rebuild-blocked: "<gray>-</gray> <yellow>待重建封锁</yellow> <gray>(区间=<white><count></white>，TCC 轨道或有交路在用的节点牌子改动处，重建后自动解除)</gray>"
+      auto-block: "<gray>-</gray> <dark_aqua>自动闭塞点</dark_aqua> <gray>(数量=<white><count></white>，所在区间=<white><spans></white>)</gray>"
       interlocking: "<gray>-</gray> <dark_aqua>稀疏物理联锁</dark_aqua> <gray>(catalog=<white><status></white>, covered_edges=<white><captured></white>/<white><expected></white>, zone_cells=<white><cells></white>, multi_zone_cells=<white><shared_cells></white>, exact_zones=<white><zones></white>)</gray>"
       edge-top-header: "<gray>-</gray> <dark_aqua>top edges</dark_aqua> <gray>(by length_blocks)</gray>"
       edge: "<gray>-</gray> <white><a></white> <gray>↔</gray> <white><b></white> <gray>(len=<white><len></white>)</gray>"
@@ -1031,6 +1133,7 @@ command:
       invalid-line: "<prefix> <red>第 <white><line></white> 行无效：</red><gray><text></gray>"
       station-not-found: "<prefix> <red>第 <white><line></white> 行站点不存在：</red><white><station></white>"
       cret-multi: "<prefix> <red>CRET 只能出现一次</red>"
+      auto-block-stop: "<prefix> <red>自动闭塞点不能写入停靠表：</red><white><node></white> <gray>(seq=<white><seq></white>；需要途经点请在该处挂区间点牌子)</gray>"
       cret-not-first: "<prefix> <red>CRET 只能出现在首个停靠点</red> <gray>(seq=<white><seq></white>)</gray>"
       dsty-multi: "<prefix> <red>DSTY 只能出现一次</red>"
       dsty-not-last: "<prefix> <red>DSTY 必须为最后一个停靠点</red> <gray>(seq=<white><seq></white>)</gray>"
@@ -1094,6 +1197,7 @@ command:
     editor:
       append:
         success: "<prefix> <dark_aqua>已添加节点到编辑书末尾：</dark_aqua><white><node></white> <gray>(<type>)</gray>"
+        already-last: "<prefix> <gray>该节点已在编辑书末尾，未重复添加：</gray><white><node></white>"
         no-sign: "<prefix> <gray>该位置附近未找到可解析的节点牌子</gray> <gray>(<x> <y> <z>)</gray>"
       give:
         success: "<prefix> <dark_aqua>已发放运行图编辑书</dark_aqua> <gray>(<line>/<route>)</gray>"
@@ -1456,7 +1560,6 @@ command:
         done: "<prefix> <dark_aqua>已撤下公告 <white><id></white></dark_aqua> <gray>· <title></gray>"
   depot:
     spawn:
-      coordinated-only: "<prefix> <red>手动出车已停用：出车由调度统一管理</red> <gray>请通过发车计划或发车队列出车</gray>"
       early-issued: "<prefix> <dark_aqua>已提前出车</dark_aqua> <white><trip></white> <gray>：计划 <white><time></white> 自股道 <white><node></white> 发车，列车出库后在车库等候至计划时刻</gray>"
       early-none: "<prefix> <yellow>未来 <white><minutes></white> 分钟内没有线路 <white><route></white> 自车库 <white><node></white> 开出的车次</yellow>"
       early-already-out: "<prefix> <yellow>下一班 <white><trip></white>（计划 <white><time></white> 发车）已安排出车；提前出车仅限下一班</yellow>"

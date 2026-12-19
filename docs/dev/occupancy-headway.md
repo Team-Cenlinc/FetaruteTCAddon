@@ -119,9 +119,9 @@
 - `/fta occupancy stats`：查看自愈/出车重试等运行统计。
 - `/fta occupancy heal`：手动触发“孤儿占用/进度/待命”自愈清理。
 - `/fta occupancy debug acquire edge "<from>" "<to>"`：对单条边执行占用。
-- `/fta occupancy debug can edge "<from>" "<to>"`：对单条边执行判定（不占用）。
+- `/fta occupancy debug can edge "<from>" "<to>"`：对单条边执行只读判定（不占用、不排队）。
 - `/fta occupancy debug acquire path "<from>" "<to>"`：对最短路路径执行占用。
-- `/fta occupancy debug can path "<from>" "<to>"`：对最短路路径执行判定（不占用）。
+- `/fta occupancy debug can path "<from>" "<to>"`：对最短路路径执行只读判定（不占用、不排队）。
 
 ## 预留 API
 - `OccupancyManager#getClaim/snapshotClaims` 提供只读查询。

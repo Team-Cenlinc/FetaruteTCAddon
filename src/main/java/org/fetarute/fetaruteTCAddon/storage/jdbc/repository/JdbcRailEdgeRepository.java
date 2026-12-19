@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometryCodec;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeFootprintCodec;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeRepository;
@@ -34,7 +35,7 @@ public final class JdbcRailEdgeRepository extends JdbcRepositorySupport
     Objects.requireNonNull(worldId, "worldId");
     String sql =
         "SELECT world_id, node_a, node_b, length_blocks, base_speed_limit, bidirectional,"
-            + " footprint_json FROM "
+            + " footprint_json, geometry_json FROM "
             + table("rail_edges")
             + " WHERE world_id = ?"
             + " ORDER BY node_a ASC, node_b ASC";
@@ -66,8 +67,8 @@ public final class JdbcRailEdgeRepository extends JdbcRepositorySupport
         "INSERT INTO "
             + table("rail_edges")
             + " (world_id, node_a, node_b, length_blocks, base_speed_limit, bidirectional,"
-            + " footprint_json)"
-            + " VALUES (?, ?, ?, ?, ?, ?, ?)";
+            + " footprint_json, geometry_json)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
 
     try (var connection = openConnection();
         var statement = connection.prepareStatement(insert)) {
@@ -105,6 +106,11 @@ public final class JdbcRailEdgeRepository extends JdbcRepositorySupport
     statement.setDouble(5, edge.baseSpeedLimit());
     statement.setInt(6, edge.bidirectional() ? 1 : 0);
     statement.setString(7, RailEdgeFootprintCodec.encode(edge.footprintCells()));
+    statement.setString(
+        8,
+        edge.trackGeometry().isEmpty()
+            ? null
+            : RailTrackGeometryCodec.encode(edge.trackGeometry()));
   }
 
   private RailEdgeRecord mapRow(ResultSet rs) throws SQLException {
@@ -130,6 +136,7 @@ public final class JdbcRailEdgeRepository extends JdbcRepositorySupport
         lengthBlocks,
         baseSpeedLimit,
         bidirectional != 0,
-        RailEdgeFootprintCodec.decode(rs.getString("footprint_json")));
+        RailEdgeFootprintCodec.decode(rs.getString("footprint_json")),
+        RailTrackGeometryCodec.decode(rs.getString("geometry_json")));
   }
 }

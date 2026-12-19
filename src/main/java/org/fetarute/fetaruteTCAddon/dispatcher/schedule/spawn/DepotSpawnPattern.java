@@ -7,12 +7,15 @@ import java.util.Optional;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.block.Sign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.block.sign.SignSide;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignDefinitionParser;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignRailLookup;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 
 /**
@@ -75,9 +78,9 @@ public final class DepotSpawnPattern {
     if (world == null || !world.isChunkLoaded(info.x() >> 4, info.z() >> 4)) {
       return SignRead.unloaded();
     }
-    return world.getBlockAt(info.x(), info.y(), info.z()).getState() instanceof Sign sign
-        ? SignRead.loaded(fromSign(sign))
-        : SignRead.missing();
+    return signAt(world.getBlockAt(info.x(), info.y(), info.z()), depotId)
+        .map(sign -> SignRead.loaded(sign.pattern()))
+        .orElse(SignRead.missing());
   }
 
   /**
@@ -104,18 +107,62 @@ public final class DepotSpawnPattern {
     if (world == null) {
       return Optional.empty();
     }
-    return world.getBlockAt(info.x(), info.y(), info.z()).getState() instanceof Sign sign
-        ? fromSign(sign)
-        : Optional.empty();
+    return at(world.getBlockAt(info.x(), info.y(), info.z()), depotId);
+  }
+
+  /**
+   * 注册位置上有没有这个车库的牌子。
+   *
+   * @param block 注册表记的位置：真实牌子是牌子方块，TCC 虚拟牌子是轨道方块
+   * @param depotId 车库节点
+   */
+  public static boolean signPresent(Block block, NodeId depotId) {
+    return signAt(block, depotId).isPresent();
+  }
+
+  /**
+   * 注册位置上的车库牌子第 4 行的编组。
+   *
+   * @param block 注册表记的位置：真实牌子是牌子方块，TCC 虚拟牌子是轨道方块
+   * @param depotId 车库节点
+   */
+  public static Optional<String> at(Block block, NodeId depotId) {
+    return signAt(block, depotId).flatMap(DepotSign::pattern);
+  }
+
+  /** 注册位置上的车库牌子；编组可以没写。 */
+  private record DepotSign(Optional<String> pattern) {}
+
+  /** 实体牌子两面都看、按节点 ID 核对，编组取写着这个车库的那一面；写的不是这个车库就不算，再按 TCC 虚拟牌子从轨道上找。 */
+  private static Optional<DepotSign> signAt(Block block, NodeId depotId) {
+    if (block.getState() instanceof Sign sign) {
+      Optional<Side> side = NodeSignDefinitionParser.sideOf(sign, depotId);
+      if (side.isPresent()) {
+        return Optional.of(new DepotSign(fromSide(sign.getSide(side.get()))));
+      }
+    }
+    return NodeSignRailLookup.findVirtualSign(block, depotId)
+        .map(
+            tracked ->
+                new DepotSign(
+                    fromLines(tracked.getLine(0), tracked.getLine(1), tracked.getLine(3))));
   }
 
   private static Optional<String> fromSide(SignSide side) {
-    SignActionHeader header = SignActionHeader.parse(PLAIN_TEXT.serialize(side.line(0)).trim());
+    return fromLines(
+        PLAIN_TEXT.serialize(side.line(0)),
+        PLAIN_TEXT.serialize(side.line(1)),
+        PLAIN_TEXT.serialize(side.line(3)));
+  }
+
+  /** 牌子的第 1、2、4 行：是 {@code [train]/[cart] depot} 牌子时取第 4 行。 */
+  static Optional<String> fromLines(String headerLine, String typeLine, String patternLine) {
+    SignActionHeader header = SignActionHeader.parse(headerLine == null ? "" : headerLine.trim());
     if (header == null || (!header.isTrain() && !header.isCart())) {
       return Optional.empty();
     }
-    String type = PLAIN_TEXT.serialize(side.line(1)).trim().toLowerCase(Locale.ROOT);
-    return "depot".equals(type) ? normalize(PLAIN_TEXT.serialize(side.line(3))) : Optional.empty();
+    String type = typeLine == null ? "" : typeLine.trim().toLowerCase(Locale.ROOT);
+    return "depot".equals(type) ? normalize(patternLine) : Optional.empty();
   }
 
   private static Optional<String> normalize(String raw) {

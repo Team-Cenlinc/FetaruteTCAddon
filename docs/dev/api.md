@@ -88,6 +88,8 @@ FetaruteApi 提供十三个子模块、一个数据版本号 `dataRevision()`（
 
 ## GraphApi - 调度图
 
+长 TCC 区间的匿名自动闭塞点仅供内部调度：公开快照与路径将它们折叠为两端有名节点之间的一条边，路径查询不能以 `AUTO:` 为端点。有名区间拓扑随图实例缓存，封锁状态和可达性每次叠加当前运维覆盖与待重建封锁，TTL 到期后无需重建图即可恢复查询结果。
+
 ### 获取世界图快照
 
 ```java
@@ -194,7 +196,7 @@ api.trains().getTrainSnapshot("train-1").ifPresent(train -> {
     // ETA 信息
     train.eta().ifPresent(eta -> {
         System.out.println("预计到达: " + eta.etaMinutes() + " 分钟");
-        System.out.println("即将到站: " + eta.arriving()); // 距离 <= 2 条边
+        System.out.println("即将到站: " + eta.arriving()); // 距离 <= 2 条边，且车头离站牌不超过 128 格
         System.out.println("延误: " + eta.delayed());
     });
 });
@@ -695,6 +697,8 @@ for (EtaApi.BoardRow row : board.rows()) {
 **行为变更（1.9.0）**：停在本站的列车（`AT_STATION`）也会列出，此前列车一到站就从本站站牌上消失；时刻表预测不再包含已取消的车次，取消信息从 `TimetableApi.Departure#cancelled` 取；动态站台尚未选台时 `platform` 为 `-`，此前给的是 DYNAMIC 范围里的第一条股道（占位股道），列车未必去那里；按交路运行时，开往交路终点、到站后接着开下一趟的车（折返站）列的是下一趟（终点、计划发车、站台），不再是“本站终到”，`routeId` 也是下一趟的交路。
 
 ### 运行时快照（调试）
+
+`currentNode` / `lastPassedNode` 仅暴露有名节点；内部位置或最近经过记录为匿名自动闭塞点时，对应字段为空，不反推上一有名端点。`routeIndex` 仍是最近到达的交路节点下标，内部 ETA 距离计算继续使用精确的自动点进度。
 
 ```java
 api.eta().getRuntimeSnapshot("train-1").ifPresent(snap -> {

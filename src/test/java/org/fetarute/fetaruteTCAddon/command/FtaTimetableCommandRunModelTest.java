@@ -68,7 +68,8 @@ class FtaTimetableCommandRunModelTest {
                     * ConfigManager.TrainConfigSettings.DEFAULT_ATO_BRAKE_FRACTION)),
         text);
     assertTrue(text.contains("常用制动的 75%"), text);
-    assertTrue(text.contains("区间停车点 96 格内"), text);
+    assertTrue(text.contains("车站、区间停车点与车库咽喉刹到停车点"), text);
+    assertTrue(text.contains("进车库 96 格内"), text);
     assertTrue(text.contains("dwell + 1s"), text);
   }
 

@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph.sync;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,15 +15,20 @@ import java.util.logging.Logger;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.RailGraphSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.RailGraphStaleState;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphSignature;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailGraphSnapshotRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeStorageSynchronizer;
 import org.fetarute.fetaruteTCAddon.storage.StorageManager;
@@ -35,8 +41,11 @@ import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
  * org.fetarute.fetaruteTCAddon.dispatcher.sign.SwitcherSignChangeListener}
  * 经此删掉库里的道岔节点。轨道拓扑/边变化仍需运维执行 /fta graph build 或 refresh。
  *
- * <p>失效分两级：变化的节点都没有交路在用（{@link GraphNodeUsage}）时只打标记、旧图继续在用；任何一个在用或判不了， 旧图移出内存。两种都会通知 {@link
- * GraphStaleListener}。
+ * <p>失效时旧图都继续在用，只是程度不同：变化的节点没有交路在用（{@link GraphNodeUsage}）时只打标记；有交路在用时把变化处记为待重建 （{@link
+ * org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell}），只封锁那里的区间；定位不到变化处（相连区间的足迹没进方块索引等）时旧图移出内存。
+ * 都会通知 {@link GraphStaleListener}。牌子按原样放回时，它引起的封锁随之撤销。
+ *
+ * <p>待重建的位置写进库（TCC 改轨的也在这里记），重启后照样只封锁这些地方；载入交路后再由 {@link #reconcileAfterLoad} 补记停服前没来得及记下的。
  *
  * <p>每次增删只做单行读写；签名比对（整表读 + SHA）与在用判定按世界合并到下一 tick 做一次。WorldEdit 一次拆掉 K 块牌子时， 开销是 N log N + K 而不是 K
  * 次整表比对。
@@ -138,11 +147,17 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
                             () -> {
                               List<GraphStaleListener.NodeChange> changes = new ArrayList<>();
                               boolean unchanged = false;
+                              List<RailNodeRecord> replaced = new ArrayList<>();
                               for (RailNodeRecord existing :
                                   provider
                                       .railNodes()
                                       .listByPosition(
                                           worldId, record.x(), record.y(), record.z())) {
+                                if (existing.nodeType() == NodeType.AUTO_BLOCK) {
+                                  // 自动闭塞点的坐标是锚点方块，可能正好与 TCC 节点的轨道方块重合；它不是这块牌子顶掉的，留给重建处理。
+                                  continue;
+                                }
+                                replaced.add(existing);
                                 if (existing.nodeId().equals(record.nodeId())) {
                                   // 同一节点只改了开门方向不算图的变化：照常写库，内存里的节点等下次建图或刷新时换上
                                   unchanged = true;
@@ -154,9 +169,9 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
                               changes.add(
                                   new GraphStaleListener.NodeChange(
                                       definition, record.x(), record.y(), record.z(), false));
-                              provider
-                                  .railNodes()
-                                  .deleteByPosition(worldId, record.x(), record.y(), record.z());
+                              for (RailNodeRecord existing : replaced) {
+                                provider.railNodes().delete(worldId, existing.nodeId());
+                              }
                               provider.railNodes().upsert(record);
                               return new Written(!unchanged || changes.size() > 1, changes);
                             });
@@ -220,6 +235,356 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
     return changes;
   }
 
+  /** TCC 改轨的处理结果，供监听器提示改动的玩家。 */
+  public enum TrackEditOutcome {
+    /** 与调度图无关。 */
+    IGNORED,
+    /** 只封锁了受影响的区间。 */
+    BLOCKED,
+    /** 判不了受影响的区间，整张图失效。 */
+    EVICTED
+  }
+
+  /**
+   * TCC 改轨触及调度图：把改动位置记为待重建（封锁受影响的区间），并把该世界的图标为失效（继续使用）。
+   *
+   * <p>TCC 的轨道改动不经过节点牌子，节点签名不会变，现有的签名比对发现不了；改动处的区间长度、足迹与自动闭塞点从此与现场不符，
+   * 在重建前不能再为它们授权。待重建的位置写进库，重启后照样只封锁这些地方。
+   *
+   * <p>某个位置可能落在足迹没进索引的区间上（判不了）时按在用处理：旧图移出内存，失效写进库，重启后同样失效。图已经移出时无从判断改动在不在图里，
+   * 也把失效写进库：免得之后图因牌子恢复原样而重新载入时，漏掉这次改轨。
+   *
+   * @param cells 改动涉及的足迹方块
+   */
+  public TrackEditOutcome markTrackEdited(World world, Collection<RailFootprintCell> cells) {
+    Objects.requireNonNull(world, "world");
+    Objects.requireNonNull(cells, "cells");
+    UUID worldId = world.getUID();
+    Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
+    Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
+    if (snapshot.isEmpty()) {
+      if (existing.isPresent()) {
+        persistUnsyncedOnce(world, existing);
+      }
+      return TrackEditOutcome.IGNORED;
+    }
+    List<PendingRebuildCell> indexed = new ArrayList<>();
+    boolean locatable = true;
+    for (RailFootprintCell cell : cells) {
+      switch (railGraphService.placementOf(worldId, cell)) {
+        case INDEXED -> indexed.add(PendingRebuildCell.trackEdit(cell));
+        case MAY_TOUCH_UNINDEXED -> locatable = false;
+        case OFF_GRAPH -> {}
+      }
+    }
+    if (locatable && indexed.isEmpty()) {
+      return TrackEditOutcome.IGNORED;
+    }
+    GraphStaleListener.Level before = level(world);
+    if (locatable) {
+      if (railGraphService.markPendingRebuild(worldId, indexed)) {
+        persistPendingRebuild(world);
+      }
+    } else {
+      persistUnsyncedOnce(world, existing);
+    }
+    railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, locatable));
+    int blocked = railGraphService.pendingRebuildBlockedOperatorEdges(worldId).size();
+    GraphStaleListener.Level after = level(world);
+    notifyListener(() -> staleListener.onTrackEdited(world, blocked, before, after));
+    return locatable ? TrackEditOutcome.BLOCKED : TrackEditOutcome.EVICTED;
+  }
+
+  /**
+   * 无法取得逐节点变化范围的 TCC 历史回放或磁盘重载：持久化未同步标记并移出该世界的生效图。
+   *
+   * <p>普通编辑仍通过 {@link #markTrackEdited} 只封锁受影响区间。历史可跨世界，调用方必须对所有可能受影响的世界调用，
+   * 并在允许命令执行前完成占用检查；不能把当前选区误当作历史操作的完整范围。
+   *
+   * @param world 可能被无逐节点事件操作修改的世界
+   * @return 失效标记已持久化或该世界没有图时为 true；存储不可用或写入失败时为 false，调用方必须取消命令
+   */
+  public boolean invalidateTrackSource(World world) {
+    Objects.requireNonNull(world, "world");
+    railGraphService.recordTrackSourceChange(world.getUID());
+    Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
+    Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
+    if (snapshot.isEmpty() && existing.isEmpty()) {
+      return true;
+    }
+    GraphStaleListener.Level before = level(world);
+    boolean persisted = persistUnsyncedOnce(world, existing);
+    railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, false));
+    GraphStaleListener.Level after = level(world);
+    notifyListener(() -> staleListener.onTrackEdited(world, 0, before, after));
+    if (!persisted) {
+      LOGGER.warning("[FTA] 轨道失效标记未能持久化，拒绝执行 TCC 改轨命令: world=" + world.getName());
+    }
+    return persisted;
+  }
+
+  /**
+   * 换上新图之后的待重建状态。
+   *
+   * @param blockedEdges 仍因待重建而封锁的区间数（运维视角）
+   * @param evicted 有位置可能落在足迹没进索引的区间上，整张图已失效
+   */
+  public record PendingRebuildStatus(int blockedEdges, boolean evicted) {}
+
+  /**
+   * 激活新图之后整理待重建的位置：解封本次重新走过的（见 {@link RailGraphService#resolvePendingRebuild}），有变化时写进库；
+   * 仍有封锁时把图重新标为失效（继续使用），判不了时让整张图失效。
+   *
+   * <p>激活会撤掉失效状态、按新图重写库里的快照签名；本次没有重新走到的位置若不重新标出，图就显得已经恢复。
+   *
+   * @param explored 本次重新走过的部分（合并前的探索结果）；没有重新走任何轨道时为空
+   */
+  public PendingRebuildStatus settleAfterActivation(World world, Optional<RailGraph> explored) {
+    Objects.requireNonNull(world, "world");
+    Objects.requireNonNull(explored, "explored");
+    UUID worldId = world.getUID();
+    Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
+    if (snapshot.isEmpty()) {
+      return new PendingRebuildStatus(0, false);
+    }
+    if (railGraphService.resolvePendingRebuild(worldId, explored)) {
+      persistPendingRebuild(world);
+    }
+    Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
+    if (!railGraphService.pendingRebuildLocatable(worldId)) {
+      persistUnsyncedOnce(world, existing);
+      railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, false));
+      return new PendingRebuildStatus(0, true);
+    }
+    int blocked = railGraphService.pendingRebuildBlockedOperatorEdges(worldId).size();
+    if (blocked > 0) {
+      railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, true));
+    }
+    return new PendingRebuildStatus(blocked, false);
+  }
+
+  /**
+   * 载入交路之后核对一次：建图后改过、有交路在用的节点牌子记为待重建（只封锁变化处），判不了的让整张图失效。
+   *
+   * <p>运行时改牌子当场就记下了待重建的位置并写进库；这里补的是记下之前就停服、以及停服期间交路改过而变成在用的那些。 载入图时还判不了交路（交路在图之后载入），
+   * 所以分两步。只核对正在供图的失效世界：没有失效的世界节点与图一致，已移出的没有图可封锁。
+   */
+  public void reconcileAfterLoad(List<World> worlds) {
+    Objects.requireNonNull(worlds, "worlds");
+    provider()
+        .ifPresent(
+            provider -> {
+              for (World world : worlds) {
+                if (world == null || level(world) != GraphStaleListener.Level.RETAINED) {
+                  continue;
+                }
+                try {
+                  reconcile(provider, world);
+                } catch (RuntimeException ex) {
+                  LOGGER.warning(
+                      "[FTA] 载入后核对节点牌子失败，调度图按失效处理: world=" + world.getName() + " error=" + ex);
+                  railGraphService.markStale(
+                      world,
+                      unsyncedStaleState(
+                          railGraphService.getStaleState(world),
+                          railGraphService.getSnapshot(world),
+                          false));
+                }
+              }
+            });
+  }
+
+  private void reconcile(StorageProvider provider, World world) {
+    RailGraph graph = railGraphService.getSnapshot(world).orElseThrow().graph();
+    UUID worldId = world.getUID();
+    Set<PendingRebuildCell> blocks = new HashSet<>();
+    for (GraphStaleListener.NodeChange change :
+        nodeChanges(graph, provider.railNodes().listByWorld(worldId))) {
+      if (usageOf(world, change).isEmpty()) {
+        continue;
+      }
+      Optional<Set<RailFootprintCell>> cells = locate(world, graph, change);
+      if (cells.isEmpty()) {
+        LOGGER.warning(
+            "[FTA] 建图后改过的节点牌子有交路在用、但定位不到受影响的区间，调度图按失效处理: world="
+                + world.getName()
+                + " node="
+                + change.definition().nodeId().value()
+                + "；请执行 /fta graph build");
+        railGraphService.markStale(
+            world,
+            unsyncedStaleState(
+                railGraphService.getStaleState(world), railGraphService.getSnapshot(world), false));
+        return;
+      }
+      NodeId nodeId = change.definition().nodeId();
+      cells.get().forEach(cell -> blocks.add(PendingRebuildCell.signChange(cell, nodeId)));
+    }
+    if (railGraphService.markPendingRebuild(worldId, blocks)) {
+      persistPendingRebuild(world);
+    }
+  }
+
+  /** 图里的节点与当前节点牌子的差异：拆掉的、新放的、换了位置的（报新位置）。 */
+  static List<GraphStaleListener.NodeChange> nodeChanges(
+      RailGraph graph, List<RailNodeRecord> current) {
+    Map<NodeId, RailNodeRecord> byId = new LinkedHashMap<>();
+    current.forEach(record -> byId.put(record.nodeId(), record));
+    List<GraphStaleListener.NodeChange> changes = new ArrayList<>();
+    for (RailNode node : graph.nodes()) {
+      RailNodeRecord record = byId.remove(node.id());
+      Vector position = node.worldPosition();
+      if (record == null) {
+        changes.add(
+            new GraphStaleListener.NodeChange(
+                new SignNodeDefinition(
+                    node.id(), node.type(), node.trainCartsDestination(), node.waypointMetadata()),
+                position.getBlockX(),
+                position.getBlockY(),
+                position.getBlockZ(),
+                true));
+      } else if (record.x() != position.getBlockX()
+          || record.y() != position.getBlockY()
+          || record.z() != position.getBlockZ()) {
+        changes.add(changeOf(record, false));
+      }
+    }
+    byId.values().forEach(record -> changes.add(changeOf(record, false)));
+    return changes;
+  }
+
+  /**
+   * 一处有交路在用的牌子变化要封锁的方块：图里这个节点相连的区间，加上新位置附近的区间。
+   *
+   * @return 判不了时为空
+   */
+  private Optional<Set<RailFootprintCell>> locate(
+      World world, RailGraph graph, GraphStaleListener.NodeChange change) {
+    UUID worldId = world.getUID();
+    Optional<Set<RailFootprintCell>> old =
+        SignChangeLocator.cellsOfGraphNode(
+            railGraphService, worldId, graph, change.definition().nodeId());
+    if (change.removed() || old.isEmpty()) {
+      return old;
+    }
+    Optional<Set<RailFootprintCell>> near =
+        SignChangeLocator.cellsNear(
+            railGraphService, worldId, graph, change.x(), change.y(), change.z());
+    if (near.isEmpty()) {
+      return Optional.empty();
+    }
+    Set<RailFootprintCell> cells = new HashSet<>(old.get());
+    cells.addAll(near.get());
+    return Optional.of(Set.copyOf(cells));
+  }
+
+  /** 变化后这个节点与生效图一致：按原样放回了图里的位置，或拆掉的本就不在图里。 */
+  private static boolean consistentWithGraph(
+      RailGraph graph, GraphStaleListener.NodeChange change) {
+    Optional<RailNode> node = graph.findNode(change.definition().nodeId());
+    if (change.removed()) {
+      return node.isEmpty();
+    }
+    return node.map(RailNode::worldPosition)
+        .filter(
+            position ->
+                position.getBlockX() == change.x()
+                    && position.getBlockY() == change.y()
+                    && position.getBlockZ() == change.z())
+        .isPresent();
+  }
+
+  /**
+   * 这一批里与生效图重新一致的牌子：撤掉它们引起的待重建位置。
+   *
+   * @return 是否撤掉了
+   */
+  private boolean liftRestored(World world, List<GraphStaleListener.NodeChange> changes) {
+    Optional<RailGraph> graph = railGraphService.getSnapshot(world).map(RailGraphSnapshot::graph);
+    if (graph.isEmpty()) {
+      return false;
+    }
+    boolean lifted = false;
+    for (GraphStaleListener.NodeChange change : changes) {
+      if (consistentWithGraph(graph.get(), change)) {
+        lifted |= railGraphService.liftPendingRebuild(world.getUID(), change.definition().nodeId());
+      }
+    }
+    return lifted;
+  }
+
+  /** 把待重建的位置整体写进库。写不进去时退回到"整图失效写进库"：重启后宁可整图失效，也不能按旧几何放行。 */
+  private void persistPendingRebuild(World world) {
+    UUID worldId = world.getUID();
+    provider()
+        .ifPresent(
+            provider -> {
+              try {
+                provider
+                    .transactionManager()
+                    .execute(
+                        () -> {
+                          provider
+                              .railPendingRebuildCells()
+                              .replaceWorld(worldId, railGraphService.pendingRebuildCells(worldId));
+                          return null;
+                        });
+              } catch (RuntimeException failure) {
+                LOGGER.warning(
+                    "[FTA] 待重建的位置写库失败，重启后该世界的调度图将按失效处理: world="
+                        + world.getName()
+                        + " error="
+                        + failure);
+                persistUnsyncedOrRemember(provider, worldId);
+                unsyncedWorlds.add(worldId);
+              }
+            });
+  }
+
+  /**
+   * 把库里的快照标为未同步，同一段失效期内只写一次。
+   *
+   * <p>TCC 拖动节点会连续触发很多次：失效标记写进库一次就够。重建会撤掉失效状态，之后再标要重新写。写不进去时记下，下次签名比对时补写。
+   *
+   * @param existing 标记前的失效状态
+   * @return 失效标记已经持久化时为 true；缺少存储同样视为失败，留待后续重试
+   */
+  private boolean persistUnsyncedOnce(World world, Optional<RailGraphStaleState> existing) {
+    UUID worldId = world.getUID();
+    boolean alreadyPersisted =
+        existing.isPresent()
+            && unsyncedWorlds.contains(worldId)
+            && !unpersistedWorlds.contains(worldId);
+    boolean persisted =
+        alreadyPersisted
+            || provider()
+                .map(provider -> persistUnsyncedOrRemember(provider, worldId))
+                .orElse(false);
+    if (!persisted) {
+      unpersistedWorlds.add(worldId);
+    }
+    unsyncedWorlds.add(worldId);
+    return persisted;
+  }
+
+  /** 把库里的快照标为未同步；写不进去时记下，下次签名比对时补写。 */
+  private boolean persistUnsyncedOrRemember(StorageProvider provider, UUID worldId) {
+    try {
+      provider
+          .transactionManager()
+          .execute(
+              () -> {
+                persistUnsynced(provider, worldId);
+                return null;
+              });
+      unpersistedWorlds.remove(worldId);
+      return true;
+    } catch (RuntimeException persistFailure) {
+      unpersistedWorlds.add(worldId);
+      return false;
+    }
+  }
+
   /**
    * 写库失败：告警，并把该世界的图标为失效。
    *
@@ -246,18 +611,8 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
             + ":"
             + failure.getMessage()
             + "；请执行 /fta graph build 重建调度图");
-    try {
-      provider
-          .transactionManager()
-          .execute(
-              () -> {
-                persistUnsynced(provider, world.getUID());
-                return null;
-              });
-    } catch (RuntimeException persistFailure) {
-      // 库还写不进去：下次签名比对时先补写。
-      unpersistedWorlds.add(world.getUID());
-    }
+    // 库还写不进去时记下：下次签名比对时先补写。
+    persistUnsyncedOrRemember(provider, world.getUID());
     Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
     Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
     if (snapshot.isEmpty() && existing.isEmpty()) {
@@ -415,10 +770,14 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
       return;
     }
     RailGraphSnapshotRecord snapshot = check.snapshot().get();
-    if (unsyncedWorlds.contains(world.getUID())
-        && railGraphService.getStaleState(world).isEmpty()) {
+    UUID worldId = world.getUID();
+    if (unsyncedWorlds.contains(worldId) && railGraphService.getStaleState(world).isEmpty()) {
       // 写库失败标出的失效已被重建图撤掉：重建按世界里的牌子重写了 rail_nodes。
-      unsyncedWorlds.remove(world.getUID());
+      unsyncedWorlds.remove(worldId);
+    }
+    // 先撤掉按原样放回的牌子引起的封锁：这一步与签名一不一致无关（局部重建会把拆掉的牌子写回 rail_nodes，放回时库可能根本没变）。
+    if (liftRestored(world, result.changes())) {
+      persistPendingRebuild(world);
     }
     GraphStaleListener.Level before = level(world);
 
@@ -427,16 +786,34 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
       if (!result.changed() && before != GraphStaleListener.Level.NONE) {
         return;
       }
-      boolean snapshotServed =
-          before != GraphStaleListener.Level.EVICTED
-              && railGraphService.getSnapshot(world).isPresent();
+      Optional<RailGraph> served =
+          before == GraphStaleListener.Level.EVICTED
+              ? Optional.empty()
+              : railGraphService.getSnapshot(world).map(RailGraphSnapshot::graph);
       List<GraphStaleListener.NodeChange> changes = new ArrayList<>();
-      boolean retain = snapshotServed;
+      boolean retain = served.isPresent();
+      Set<PendingRebuildCell> blocks = new HashSet<>();
       for (GraphStaleListener.NodeChange change : result.changes()) {
-        GraphStaleListener.NodeChange judged =
-            snapshotServed ? change.withUsage(usageOf(world, change)) : change;
-        retain &= judged.usage().isEmpty();
+        if (served.isEmpty() || consistentWithGraph(served.get(), change)) {
+          changes.add(change);
+          continue;
+        }
+        GraphStaleListener.NodeChange judged = change.withUsage(usageOf(world, change));
         changes.add(judged);
+        if (judged.usage().isEmpty()) {
+          continue;
+        }
+        // 有交路在用：只封锁变化处；定位不到才让整张图失效。
+        Optional<Set<RailFootprintCell>> cells = locate(world, served.get(), change);
+        if (cells.isEmpty()) {
+          retain = false;
+          continue;
+        }
+        NodeId nodeId = change.definition().nodeId();
+        cells.get().forEach(cell -> blocks.add(PendingRebuildCell.signChange(cell, nodeId)));
+      }
+      if (retain && railGraphService.markPendingRebuild(worldId, blocks)) {
+        persistPendingRebuild(world);
       }
       railGraphService.markStale(
           world,
@@ -455,8 +832,13 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
       return;
     }
 
-    if (unsyncedWorlds.contains(world.getUID())) {
+    if (unsyncedWorlds.contains(worldId)) {
       // 写库失败过：库里签名一致不代表与世界里的牌子一致，失效标记留到重建图为止。
+      return;
+    }
+    if (before == GraphStaleListener.Level.RETAINED
+        && !railGraphService.pendingRebuildCells(worldId).isEmpty()) {
+      // 牌子与快照一致了，但还有待重建的位置（TCC 改轨，或局部重建没走到的牌子变化）：继续封锁那些地方。
       return;
     }
     // 若此前处于 stale 状态，且当前签名已恢复一致：还在供的旧图就是库里那份，撤标记即可；已移出的从库重新加载。
@@ -518,6 +900,10 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
   }
 
   private static GraphStaleListener.NodeChange removalOf(RailNodeRecord record) {
+    return changeOf(record, true);
+  }
+
+  private static GraphStaleListener.NodeChange changeOf(RailNodeRecord record, boolean removed) {
     return new GraphStaleListener.NodeChange(
         new SignNodeDefinition(
             record.nodeId(),
@@ -528,7 +914,7 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
         record.x(),
         record.y(),
         record.z(),
-        true);
+        removed);
   }
 
   /**

@@ -20,6 +20,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeReposito
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailInterlockingSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailPendingRebuildCellRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.plan.TimetablePlanRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.repository.TimetableRepository;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.repository.PidsBulletinRepository;
@@ -56,6 +57,12 @@ public interface StorageProvider extends AutoCloseable {
   RouteStopRepository routeStops();
 
   RailNodeRepository railNodes();
+
+  /** 最近一次建图时的节点（与 rail_nodes 同构）：载入调度图用它，与 {@link #railNodes()} 比对得出建图后改过的牌子。 */
+  RailNodeRepository railSnapshotNodes();
+
+  /** 待重建方块：TCC 改轨与有交路在用的节点牌子变化处。 */
+  RailPendingRebuildCellRepository railPendingRebuildCells();
 
   RailEdgeRepository railEdges();
 

@@ -2,21 +2,26 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph.debug;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
+import org.bukkit.Color;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Particle;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -29,6 +34,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.GraphNodeClickResolver;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.NodeClickRepeats;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPath;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -44,11 +50,21 @@ import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
  * <ul>
  *   <li>左键牌子/牌子对应轨道：两次选点，输出 edge 或最短路 path 摘要
  *   <li>潜行左键：输出该节点的基本信息（不进入两点选择流程）
+ *   <li>潜行右键方块：短暂标出附近自动闭塞点的锚点方块，输出最近空间候选及封锁来源
  * </ul>
  *
- * <p>若点击轨道但附近无法解析到节点牌子，会输出“无牌子”提示。
+ * <p>潜行左键无牌子方块时补充查询 3 格内最近的自动点；空间候选仅用于诊断。其它无节点点击输出“无牌子”提示。
  */
 public final class GraphDebugStickListener implements Listener {
+
+  private static final double AUTO_BLOCK_RADIUS = 64.0;
+  private static final int AUTO_BLOCK_LIMIT = 32;
+  private static final long PREVIEW_COOLDOWN_NANOS = 500_000_000L;
+  private static final Particle.DustOptions OPEN_DUST = new Particle.DustOptions(Color.AQUA, 1.2f);
+  private static final Particle.DustOptions BLOCKED_DUST =
+      new Particle.DustOptions(Color.RED, 1.2f);
+  private static final Particle.DustOptions UNRESOLVED_DUST =
+      new Particle.DustOptions(Color.ORANGE, 1.2f);
 
   private final FetaruteTCAddon plugin;
   private final GraphNodeClickResolver nodeClickResolver;
@@ -58,6 +74,9 @@ public final class GraphDebugStickListener implements Listener {
   private final NamespacedKey debugStickKey;
   private final NamespacedKey selectedNodeKey;
   private final NamespacedKey selectedWorldKey;
+  private final AutoBlockDiagnostics autoBlockDiagnostics;
+  private final Map<UUID, Long> lastPreviews = new HashMap<>();
+  private final NodeClickRepeats clickRepeats;
 
   public GraphDebugStickListener(
       FetaruteTCAddon plugin,
@@ -65,10 +84,22 @@ public final class GraphDebugStickListener implements Listener {
       RailGraphService railGraphService,
       LocaleManager locale,
       Consumer<String> debugLogger) {
+    this(plugin, registry, railGraphService, locale, new NodeClickRepeats(), debugLogger);
+  }
+
+  GraphDebugStickListener(
+      FetaruteTCAddon plugin,
+      SignNodeRegistry registry,
+      RailGraphService railGraphService,
+      LocaleManager locale,
+      NodeClickRepeats clickRepeats,
+      Consumer<String> debugLogger) {
+    this.clickRepeats = Objects.requireNonNull(clickRepeats, "clickRepeats");
     this.plugin = Objects.requireNonNull(plugin, "plugin");
     this.nodeClickResolver =
         new GraphNodeClickResolver(plugin, Objects.requireNonNull(registry, "registry"));
     this.railGraphService = Objects.requireNonNull(railGraphService, "railGraphService");
+    this.autoBlockDiagnostics = new AutoBlockDiagnostics(railGraphService);
     this.locale = Objects.requireNonNull(locale, "locale");
     this.debugLogger = debugLogger != null ? debugLogger : message -> {};
     this.debugStickKey = new NamespacedKey(plugin, "graph_debug_stick");
@@ -94,9 +125,13 @@ public final class GraphDebugStickListener implements Listener {
     return stick;
   }
 
-  @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
+  /** 点空气的事件默认算已取消，所以不能 ignoreCancelled：悬空的 TCC 轨道只有这条事件。 */
+  @EventHandler(priority = EventPriority.NORMAL)
   public void onLeftClick(PlayerInteractEvent event) {
-    if (event.getAction() != Action.LEFT_CLICK_BLOCK) {
+    boolean air = event.getAction() == Action.LEFT_CLICK_AIR;
+    if (!air
+        && (event.getAction() != Action.LEFT_CLICK_BLOCK
+            || event.useInteractedBlock() == Event.Result.DENY)) {
       return;
     }
     if (event.getHand() != org.bukkit.inventory.EquipmentSlot.HAND) {
@@ -104,17 +139,33 @@ public final class GraphDebugStickListener implements Listener {
     }
     Player player = event.getPlayer();
     ItemStack item = player.getInventory().getItemInMainHand();
-    if (!isDebugStick(item)) {
+    if (!isDebugStick(item) || !player.hasPermission("fetarute.graph.query")) {
       return;
     }
 
     Block clicked = event.getClickedBlock();
-    if (clicked == null) {
+    Optional<SignNodeDefinition> sight = nodeClickResolver.alongSight(player, clicked);
+    if (clicked == null && sight.isEmpty()) {
       return;
     }
 
-    Optional<SignNodeDefinition> defOpt = nodeClickResolver.resolveNodeFromBlock(clicked);
+    Optional<SignNodeDefinition> defOpt =
+        sight.or(() -> nodeClickResolver.resolveNodeFromBlock(clicked));
     if (defOpt.isEmpty()) {
+      if (player.isSneaking()) {
+        Optional<AutoBlockDiagnostics.Report> nearby =
+            autoBlockDiagnostics.nearby(
+                clicked.getWorld().getUID(),
+                clicked.getLocation().toVector().add(new org.bukkit.util.Vector(0.5, 0.5, 0.5)),
+                3.0,
+                1,
+                Instant.now());
+        if (nearby.isPresent() && !nearby.get().points().isEmpty()) {
+          showAutoBlock(player, nearby.get().points().get(0));
+          event.setCancelled(true);
+          return;
+        }
+      }
       player.sendMessage(
           locale.component(
               "command.graph.debugstick.no-sign",
@@ -130,6 +181,10 @@ public final class GraphDebugStickListener implements Listener {
     }
 
     NodeId nodeId = defOpt.get().nodeId();
+    if (clickRepeats.repeated(player.getUniqueId(), nodeId)) {
+      event.setCancelled(true);
+      return;
+    }
     if (player.isSneaking()) {
       sendNodeInfo(player, nodeId);
       event.setCancelled(true);
@@ -137,9 +192,12 @@ public final class GraphDebugStickListener implements Listener {
     }
 
     PersistentDataContainer container = player.getPersistentDataContainer();
-    String worldValue = clicked.getWorld().getUID().toString();
+    String worldValue = player.getWorld().getUID().toString();
     String selectedWorld = container.get(selectedWorldKey, PersistentDataType.STRING);
     String selectedNode = container.get(selectedNodeKey, PersistentDataType.STRING);
+    if (air && nodeId.value().equals(selectedNode)) {
+      return;
+    }
     if (selectedWorld == null || selectedNode == null || !selectedWorld.equals(worldValue)) {
       container.set(selectedWorldKey, PersistentDataType.STRING, worldValue);
       container.set(selectedNodeKey, PersistentDataType.STRING, nodeId.value());
@@ -156,6 +214,123 @@ public final class GraphDebugStickListener implements Listener {
     NodeId first = NodeId.of(selectedNode);
     sendEdgeOrPath(player, first, nodeId);
     event.setCancelled(true);
+  }
+
+  /**
+   * 潜行右键方块时，仅为操作者短暂标出附近锚点方块，并输出最近候选的邻接区间。
+   *
+   * <p>不安排周期任务、不加载区块；每次最多 32 个点、每秒最多两次。粒子表示快照锚点范围，既不是轨道控制点，也不表示列车已获运动授权。
+   */
+  @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
+  public void onPreviewAutoBlocks(PlayerInteractEvent event) {
+    if (event.getAction() != Action.RIGHT_CLICK_BLOCK
+        || event.getHand() != org.bukkit.inventory.EquipmentSlot.HAND) {
+      return;
+    }
+    Player player = event.getPlayer();
+    if (!player.isSneaking()
+        || !player.hasPermission("fetarute.graph.query")
+        || !isDebugStick(player.getInventory().getItemInMainHand())) {
+      return;
+    }
+    event.setCancelled(true);
+    long nowNanos = System.nanoTime();
+    Long previous = lastPreviews.get(player.getUniqueId());
+    if (previous != null && nowNanos - previous < PREVIEW_COOLDOWN_NANOS) {
+      return;
+    }
+    lastPreviews.put(player.getUniqueId(), nowNanos);
+    Optional<AutoBlockDiagnostics.Report> report =
+        autoBlockDiagnostics.nearby(
+            player.getWorld().getUID(),
+            player.getLocation().toVector(),
+            AUTO_BLOCK_RADIUS,
+            AUTO_BLOCK_LIMIT,
+            Instant.now());
+    if (report.isEmpty()) {
+      player.sendMessage(locale.component("command.graph.info.missing"));
+      return;
+    }
+    AutoBlockDiagnostics.Report result = report.get();
+    player.sendMessage(
+        locale.component(
+            "command.graph.debugstick.auto-block.preview",
+            Map.of(
+                "shown",
+                String.valueOf(result.points().size()),
+                "total",
+                String.valueOf(result.total()),
+                "radius",
+                "64",
+                "built_at",
+                result.builtAt().toString())));
+    result.points().forEach(point -> markAutoBlock(player, point));
+    result.points().stream().findFirst().ifPresent(point -> showAutoBlock(player, point));
+  }
+
+  /** 玩家退出后清除预览节流记录，不保留离线玩家身份。 */
+  @EventHandler
+  public void onQuit(PlayerQuitEvent event) {
+    lastPreviews.remove(event.getPlayer().getUniqueId());
+  }
+
+  private void showAutoBlock(Player player, AutoBlockDiagnostics.Point point) {
+    player.sendMessage(
+        locale.component(
+            "command.graph.debugstick.auto-block.point",
+            Map.of(
+                "node",
+                point.nodeId().value(),
+                "x",
+                String.valueOf(point.anchor().x()),
+                "y",
+                String.valueOf(point.anchor().y()),
+                "z",
+                String.valueOf(point.anchor().z()))));
+    if (point.namedEdge().isPresent()) {
+      EdgeId named = point.namedEdge().get();
+      player.sendMessage(
+          locale.component(
+              "command.graph.debugstick.auto-block.span",
+              Map.of("from", named.a().value(), "to", named.b().value())));
+    } else {
+      player.sendMessage(locale.component("command.graph.debugstick.auto-block.unresolved"));
+    }
+    for (AutoBlockDiagnostics.Segment segment : point.segments()) {
+      player.sendMessage(
+          locale.component(
+              "command.graph.debugstick.auto-block.segment",
+              Map.of(
+                  "neighbour",
+                  segment.neighbour().value(),
+                  "length",
+                  String.valueOf(segment.lengthBlocks()),
+                  "status",
+                  locale.enumText(
+                      "command.graph.debugstick.auto-block.status", segment.status()))));
+    }
+  }
+
+  private static void markAutoBlock(Player player, AutoBlockDiagnostics.Point point) {
+    Particle.DustOptions color =
+        point.blocked() ? BLOCKED_DUST : point.namedEdge().isEmpty() ? UNRESOLVED_DUST : OPEN_DUST;
+    for (int x = 0; x <= 1; x++) {
+      for (int y = 0; y <= 1; y++) {
+        for (int z = 0; z <= 1; z++) {
+          player.spawnParticle(
+              Particle.DUST,
+              point.anchor().x() + x,
+              point.anchor().y() + y,
+              point.anchor().z() + z,
+              1,
+              0,
+              0,
+              0,
+              0,
+              color);
+        }
+      }
+    }
   }
 
   private boolean isDebugStick(ItemStack item) {

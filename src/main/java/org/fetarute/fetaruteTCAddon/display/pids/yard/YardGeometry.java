@@ -19,6 +19,7 @@ import java.util.function.Function;
 import org.bukkit.block.BlockFace;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -92,6 +93,12 @@ public final class YardGeometry {
 
   /** 上一个节点的里程与垂足错开、本段与脊线平行时往垂足收，但这一步至少要走这么多倍区间长（不挤到上一个节点上）。 */
   static final double MIN_CATCH_UP = 0.2;
+
+  /**
+   * 找进路时每过一条区间多算这么多格。道岔近旁的方块常被几条区间共用，轨道长度的误差按区间累积，重建一次图短区间就能差上好几格；绕经渡线的路（尤其穿过剪式渡线中间的交叉点）
+   * 比股道本身多过几个道岔，路程相近时不该因此比股道更近。自动闭塞点串合成的一条线只算一条：自动点不是道岔，也不和别的区间共用方块。
+   */
+  static final double LINK_COST_BLOCKS = 16.0;
 
   /** 判断走向时略过道岔近旁这么多格（道岔那一格各股共用）。 */
   static final double BRANCH_SKIP_BLOCKS = 2.0;
@@ -477,22 +484,44 @@ public final class YardGeometry {
   /** 节点或出口末端。 */
   private record Spot(String key, double x, double z) {}
 
-  /** 两个 {@link Spot} 之间的一条区间（出口只含站场一侧的那段方块）。按对象身份比较，不拿方块算哈希。 */
+  /**
+   * 一条连线里的一段子区间。
+   *
+   * @param edge 子区间
+   * @param length 长度（格），按它在线上分段
+   */
+  private record Part(EdgeId edge, int length) {}
+
+  /**
+   * 两个 {@link Spot} 之间的一条区间（出口只含站场一侧的那段方块）。按对象身份比较，不拿方块算哈希。
+   *
+   * <p>自动闭塞点串合成的一条线由几段子区间组成（{@link #parts()}，从 {@code a} 排到 {@code b}），{@link #edge()} 取第一段。
+   */
   private static final class Link {
     private final EdgeId edge;
     private final String a;
     private final String b;
     private final Set<RailFootprintCell> cells;
+    private final List<Part> parts;
 
     Link(EdgeId edge, String a, String b, Set<RailFootprintCell> cells) {
+      this(edge, a, b, cells, List.of(new Part(edge, 1)));
+    }
+
+    Link(EdgeId edge, String a, String b, Set<RailFootprintCell> cells, List<Part> parts) {
       this.edge = edge;
       this.a = a;
       this.b = b;
       this.cells = cells;
+      this.parts = List.copyOf(parts);
     }
 
     EdgeId edge() {
       return edge;
+    }
+
+    List<Part> parts() {
+      return parts;
     }
 
     String a() {
@@ -548,9 +577,19 @@ public final class YardGeometry {
     Objects.requireNonNull(footprints, "footprints");
     Objects.requireNonNull(rect, "rect");
     Objects.requireNonNull(stationName, "stationName");
+    // 自动闭塞点串画成两端之间的一条线：自动点不画，子区间不各自成线
+    Set<NodeId> autoBlocks = new HashSet<>();
+    Set<EdgeId> chained = new HashSet<>();
+    for (YardArea.AutoChain chain : area.chains()) {
+      autoBlocks.addAll(chain.autoBlocks());
+      chained.addAll(chain.edges());
+    }
     // 节点坐标是方块角，轨道方块按中心算；节点也取方块中心，否则判道岔走向时会带进半格的偏差
     Map<String, Spot> spots = new LinkedHashMap<>();
     for (NodeId id : area.nodes().stream().sorted().toList()) {
+      if (autoBlocks.contains(id)) {
+        continue;
+      }
       graph
           .findNode(id)
           .map(RailNode::worldPosition)
@@ -564,11 +603,37 @@ public final class YardGeometry {
     List<Link> links = new ArrayList<>();
     boolean partial = false;
     for (EdgeId edge : area.edges().stream().sorted().toList()) {
+      if (chained.contains(edge)) {
+        continue;
+      }
       Set<RailFootprintCell> cells = sortedCells(footprints.getOrDefault(edge, Set.of()));
       partial |= cells.isEmpty();
       if (spots.containsKey(edge.a().value()) && spots.containsKey(edge.b().value())) {
         links.add(new Link(edge, edge.a().value(), edge.b().value(), cells));
       }
+    }
+    for (YardArea.AutoChain chain : area.chains()) {
+      if (!spots.containsKey(chain.from().value()) || !spots.containsKey(chain.to().value())) {
+        partial = true;
+        continue;
+      }
+      Set<RailFootprintCell> cells = new LinkedHashSet<>();
+      List<Part> parts = new ArrayList<>();
+      for (EdgeId edge : chain.edges()) {
+        Set<RailFootprintCell> own = footprints.getOrDefault(edge, Set.of());
+        partial |= own.isEmpty();
+        cells.addAll(own);
+        parts.add(
+            new Part(
+                edge, Math.max(1, graph.findEdge(edge).map(RailEdge::lengthBlocks).orElse(1))));
+      }
+      links.add(
+          new Link(
+              chain.edges().get(0),
+              chain.from().value(),
+              chain.to().value(),
+              sortedCells(cells),
+              parts));
     }
     Map<String, YardArea.Exit> exitOf = new LinkedHashMap<>();
     for (YardArea.Exit exit : area.exits()) {
@@ -643,7 +708,7 @@ public final class YardGeometry {
     Map<String, IntervalMark> intervals = new LinkedHashMap<>();
     for (String key : spots.keySet()) {
       YardArea.Exit exit = exitOf.get(key);
-      NodeId id = exit == null ? NodeId.of(key) : exit.outer();
+      NodeId id = exit == null ? NodeId.of(key) : exit.beyond();
       graph
           .findNode(id)
           .filter(node -> node.type() != NodeType.SWITCHER)
@@ -748,7 +813,6 @@ public final class YardGeometry {
     private final Map<String, String> endOf;
     private final Map<String, IntervalMark> intervals;
     private final Map<Link, Double> lengths = new HashMap<>();
-    private final Map<String, Map<Link, Link>> crossings = new HashMap<>();
     private final Map<String, Junction> junctionOf = new HashMap<>();
     // 各个分叉按找到的先后（遍历分叉一律用它，不用 junctionOf 的值集合）
     private final List<Junction> junctions = new ArrayList<>();
@@ -886,7 +950,7 @@ public final class YardGeometry {
         if (numberOf.size() <= MAX_DEPOT_TRACKS) {
           continue;
         }
-        Set<String> inside = depotInterior(code, numberOf.keySet(), spots.keySet());
+        Set<String> inside = depotInterior(code, numberOf.keySet(), spots.keySet(), true);
         List<String> ends =
             numberOf.keySet().stream()
                 .sorted(Comparator.comparing(numberOf::get, TRACK_ORDER))
@@ -919,7 +983,12 @@ public final class YardGeometry {
         links.removeIf(link -> inside.contains(link.a()) || inside.contains(link.b()));
         for (Link link : boundary) {
           String outside = inside.contains(link.a()) ? link.b() : link.a();
-          links.add(new Link(link.edge(), outside, door, link.cells()));
+          // 子区间从 a 排到 b：换了端点朝向时跟着倒过来
+          List<Part> parts = new ArrayList<>(link.parts());
+          if (!outside.equals(link.a())) {
+            Collections.reverse(parts);
+          }
+          links.add(new Link(link.edge(), outside, door, link.cells(), parts));
         }
         inside.forEach(spots::remove);
         spots.put(door, new Spot(door, x, z));
@@ -973,10 +1042,15 @@ public final class YardGeometry {
     }
 
     /**
-     * 车库内部：库线、紧挨库线的本库咽喉点，再反复加上有两条以上区间连进来的节点（分岔道岔），以及有区间连进来、往外只剩一条的无名节点（梯形道岔：一串道岔各岔一条库线进去，
-     * 每个只有一条连进来）。站台股道、出口末端与别的车库的库线不算；带名字的节点（车站、咽喉、区间点）只按前一条，出入库线因此不会被一路收进面板。
+     * 车库内部：库线、紧挨库线的本库咽喉点，再反复加上有两条以上区间连进来的节点（分岔道岔）。站台股道、出口末端与别的车库的库线不算。
+     *
+     * <p>收成面板时再加两种，留在库外只会拖在面板外或叠在一起：接着库线、往外只剩一条的无名节点（梯形道岔最后一组，一串道岔因此从里到外都有两条连进来），和夹在两个入口之间的节点（见
+     * {@link #betweenEntrances}）。照画库线的车库不加，虚线框的范围和分片只按实地的分岔定。
+     *
+     * @param panel 这座车库要收成面板
      */
-    private Set<String> depotInterior(String code, Set<String> tracks, Set<String> keys) {
+    private Set<String> depotInterior(
+        String code, Set<String> tracks, Set<String> keys, boolean panel) {
       Set<String> platforms = new HashSet<>();
       area.tracks().forEach(track -> platforms.add(track.node().value()));
       Set<String> otherDepots = new HashSet<>();
@@ -992,29 +1066,63 @@ public final class YardGeometry {
           }
         }
       }
+      java.util.function.Predicate<String> outsider =
+          key -> exitKey(key) || platforms.contains(key) || otherDepots.contains(key);
       boolean grew = true;
       while (grew) {
         grew = false;
         for (String key : keys) {
-          if (inside.contains(key)
-              || exitKey(key)
-              || platforms.contains(key)
-              || otherDepots.contains(key)) {
+          if (inside.contains(key) || outsider.test(key)) {
             continue;
           }
-          long into =
-              around.getOrDefault(key, List.of()).stream()
-                  .filter(link -> inside.contains(link.other(key)))
-                  .count();
-          long out = around.getOrDefault(key, List.of()).size() - into;
-          boolean unnamed = !endOf.containsKey(key) && !intervals.containsKey(key);
-          if (into >= 2 || (unnamed && into >= 1 && out <= 1)) {
+          List<Link> mine = around.getOrDefault(key, List.of());
+          long into = mine.stream().filter(link -> inside.contains(link.other(key))).count();
+          boolean lastRung =
+              !endOf.containsKey(key)
+                  && !intervals.containsKey(key)
+                  && mine.size() - into <= 1
+                  && mine.stream().anyMatch(link -> tracks.contains(link.other(key)));
+          if (into >= 2 || (panel && (lastRung || betweenEntrances(key, inside, outsider)))) {
             inside.add(key);
             grew = true;
           }
         }
       }
       return inside;
+    }
+
+    /**
+     * 节点夹在车库两个入口之间：只有一条区间连进库内，从另一头只经只连两条区间的节点，走到另一个有区间直接连进库内的节点。这一段连同汇合的那个节点都算库内（汇合处接着就有两条连进来），库门只留一个入口；
+     * 否则两条入口都连到同一个库门，和入口之间这段在同一行上首尾相叠，看不出车走的是哪个入口。
+     */
+    private boolean betweenEntrances(
+        String key, Set<String> inside, java.util.function.Predicate<String> outsider) {
+      List<Link> mine = around.getOrDefault(key, List.of());
+      if (mine.size() != 2) {
+        return false;
+      }
+      boolean firstInside = inside.contains(mine.get(0).other(key));
+      if (firstInside == inside.contains(mine.get(1).other(key))) {
+        return false;
+      }
+      Link step = firstInside ? mine.get(1) : mine.get(0);
+      String at = key;
+      while (true) {
+        at = step.other(at);
+        List<Link> onward = around.getOrDefault(at, List.of());
+        if (outsider.test(at)) {
+          return false;
+        }
+        for (Link link : onward) {
+          if (link != step && inside.contains(link.other(at))) {
+            return true;
+          }
+        }
+        if (onward.size() != 2) {
+          return false;
+        }
+        step = onward.get(0) == step ? onward.get(1) : onward.get(0);
+      }
     }
 
     /** 区间的轨道方块，从 {@code from} 那头排起。 */
@@ -1759,7 +1867,7 @@ public final class YardGeometry {
       Map<Link, List<Point>> routes = routes(points).routes();
       for (Link link : links) {
         List<Point> route = routes.get(link);
-        paths.add(new Path(link.edge(), segments(route)));
+        paths.addAll(split(link, route));
         placeCells(link, route, drawn.size(), cells, along);
         drawn.add(route);
         for (int i = 0; i + 1 < route.size(); i++) {
@@ -1826,6 +1934,28 @@ public final class YardGeometry {
           paths, platforms, List.copyOf(exits), depots, cells, partial, stubs, nodes, drawn, along);
     }
 
+    /** 一条连线的像素路径：一段子区间时就是整条；自动闭塞点串合成的线按各子区间的长度沿线切开，每段子区间一条，占用与进路照子区间落在线上。 */
+    private static List<Path> split(Link link, List<Point> route) {
+      if (link.parts().size() == 1) {
+        return List.of(new Path(link.edge(), segments(route)));
+      }
+      double total = link.parts().stream().mapToInt(Part::length).sum();
+      double drawnLength = polylineLength(route);
+      List<Path> out = new ArrayList<>();
+      double walked = 0.0;
+      for (Part part : link.parts()) {
+        double from = drawnLength * walked / total;
+        walked += part.length();
+        double to = drawnLength * walked / total;
+        List<Point> piece = new ArrayList<>();
+        piece.add(pointAlong(route, from));
+        piece.addAll(corners(route, from, to));
+        piece.add(pointAlong(route, to));
+        out.add(new Path(part.edge(), segments(piece)));
+      }
+      return out;
+    }
+
     private static boolean near(Point a, Point b) {
       return Math.abs(a.x() - b.x()) <= EXIT_LABEL_REACH
           && Math.abs(a.y() - b.y()) <= EXIT_LABEL_REACH;
@@ -1851,14 +1981,14 @@ public final class YardGeometry {
       }
       exitOf.forEach(
           (key, exit) -> {
-            String outer = "outer:" + exit.outer().value();
+            String outer = "outer:" + exit.beyond().value();
             parent.putIfAbsent(outer, outer);
             if (parent.containsKey(exit.inner().value())) {
               union(parent, exit.inner().value(), outer);
             }
           });
       Map<String, String> out = new HashMap<>();
-      exitOf.forEach((key, exit) -> out.put(key, root(parent, "outer:" + exit.outer().value())));
+      exitOf.forEach((key, exit) -> out.put(key, root(parent, "outer:" + exit.beyond().value())));
       return out;
     }
 
@@ -1876,7 +2006,7 @@ public final class YardGeometry {
       depotTracksByCode(points::containsKey)
           .forEach(
               (code, numberOf) -> {
-                Set<String> inside = depotInterior(code, numberOf.keySet(), points.keySet());
+                Set<String> inside = depotInterior(code, numberOf.keySet(), points.keySet(), false);
                 List<Set<String>> groups = groups(inside);
                 groups.sort(
                     Comparator.comparingInt(
@@ -2524,8 +2654,8 @@ public final class YardGeometry {
     /**
      * 区间点的名字写着区间（运营商:起点:终点）、股道与序号：同一区间相邻两个区间点（序号不必连续：同一股道上下一个有的，或整条区间里下一个有的）之间经过的道岔，按这条区间连成直股。
      * 道岔两股与来路的夹角只差一两度、几何上分不出直股侧股时，正线因此照线路画成直线；同一区间中途换股道（序号接着数、股道号变了）照样接上。
-     * 两两配对时先配同一股道的，再按路程从短到长；进路按行车方向走（不在道岔处折返）、只经道岔一类节点，各条进路不共用节点，经过分叉群或已定下直股的节点的不用。
-     * 出口外端的区间点也算：出口因此接在它进站的那一行上。
+     * 两两配对时先配同一股道的，再按路程从短到长；进路按行车方向走（不在道岔处折返）、路程按 {@link #walk}
+     * 算（多过一条区间多算一段，绕经渡线的路比不过股道本身）、只经道岔一类节点， 各条进路不共用节点，经过分叉群或已定下直股的节点的不用。 出口外端的区间点也算：出口因此接在它进站的那一行上。
      */
     private void followIntervals() {
       record Candidate(
@@ -2629,7 +2759,8 @@ public final class YardGeometry {
 
     /**
      * 道岔群往外只有两处通往区内（其余是出口）时，把两处的各股经群内的道岔两两接起来，接上的进路在途经各节点上定为直股（不按道岔的几何走向）：
-     * 实地往出口一侧是直着走、往区内一侧是拐过去时，正线也照样连成一条链、画成一条直线，出口从旁边岔出。进路按行车方向走（不在道岔处折返）， 两两配对时先取群内路程最短的，各条进路不共用节点。
+     * 实地往出口一侧是直着走、往区内一侧是拐过去时，正线也照样连成一条链、画成一条直线，出口从旁边岔出。进路按行车方向走（不在道岔处折返）， 路程按 {@link #walk}
+     * 算（多过一条区间多算一段）， 两两配对时先取群内路程最短的，各条进路不共用节点。
      * 一股走到另一处某一股的外端时只认最短的那条：经别的股更近（例如这股绕远路汇进来）就不接，那股的道岔交给几何定直股。
      *
      * @param group 群里的节点
@@ -2702,14 +2833,14 @@ public final class YardGeometry {
     /**
      * 走到一个节点的最短路。
      *
-     * @param distance 沿轨道的距离（格）
+     * @param distance 路程（格）：沿轨道的长度，每过一条区间再加 {@value #LINK_COST_BLOCKS} 格
      * @param links 从起点起依次经过的区间
      */
     private record Reach(double distance, List<Link> links) {}
 
     /**
-     * 从 {@code start} 沿轨道按行车方向走（到一个节点后不折返：不沿与进来那条区间朝同一边离开的区间走；走到平交只能直着穿过去，见 {@link #crossing}），
-     * 按距离从近到远记下走到的各节点的最短路。
+     * 从 {@code start} 沿轨道按行车方向走（到一个节点后不折返：不沿与进来那条区间朝同一边离开的区间走），按距离从近到远记下走到的各节点的最短路。距离是轨道长度，每过一条区间再加
+     * {@value #LINK_COST_BLOCKS} 格：路程相近时走过的道岔少的算近；能走的方向只由是否折返决定，四向道岔也能拐弯。
      *
      * @param start 起点
      * @param arrived 进到起点的那条区间（起点各方向都能走时为 null）
@@ -2747,17 +2878,15 @@ public final class YardGeometry {
         if (!at.equals(origin) && !pass.test(at.key())) {
           continue;
         }
-        Map<Link, Link> across = at.via() == null ? Map.of() : crossing(at.key());
         for (Link link : around.getOrDefault(at.key(), List.of())) {
           String next = link.other(at.key());
           if (link == at.via()
               || !enter.test(next)
-              || (at.via() != null && turnsBack(at.key(), at.via(), link))
-              || (!across.isEmpty() && across.get(at.via()) != link)) {
+              || (at.via() != null && turnsBack(at.key(), at.via(), link))) {
             continue;
           }
           State state = new State(next, link);
-          double distance = visit.distance() + length(link);
+          double distance = visit.distance() + length(link) + LINK_COST_BLOCKS;
           if (distance < best.getOrDefault(state, Double.MAX_VALUE)) {
             best.put(state, distance);
             previous.put(state, at);
@@ -2766,41 +2895,6 @@ public final class YardGeometry {
         }
       }
       return reached;
-    }
-
-    /**
-     * 平交：四条区间两两从轨道方块相对的两面接出去、各对朝两边离开，两条线在这里交叉（剪式渡线中间的菱形交叉）。返回每条区间对面的那条，从一条进来只能从对面那条出去，
-     * 不能在交叉处拐到另一条线上——按轨道长度绕经交叉点有时更近，但那不是线路的走向。不是平交时为空。
-     */
-    private Map<Link, Link> crossing(String key) {
-      return crossings.computeIfAbsent(
-          key,
-          ignored -> {
-            List<Link> mine = around.getOrDefault(key, List.of());
-            Spot spot = spots.get(key);
-            if (mine.size() != 4 || spot == null) {
-              return Map.of();
-            }
-            Map<Integer, Link> byFace = new HashMap<>();
-            for (Link link : mine) {
-              int face = face(spot, link);
-              if (face < 0 || byFace.put(face, link) != null) {
-                return Map.of();
-              }
-            }
-            Map<Link, Link> across = new HashMap<>();
-            for (Map.Entry<Integer, Link> entry : byFace.entrySet()) {
-              Link link = entry.getValue();
-              Link opposite = byFace.get(entry.getKey() ^ 1);
-              double[] a = direction(spot, link);
-              double[] b = direction(spot, opposite);
-              if (a[0] * b[0] + a[1] * b[1] >= 0.0) {
-                return Map.of();
-              }
-              across.put(link, opposite);
-            }
-            return Map.copyOf(across);
-          });
     }
 
     /** 从群里的 {@code from} 经 {@code first} 往外按行车方向走（不再进这一群、不在道岔处折返），沿轨道最近的车站、车库或出口。 */
@@ -3081,7 +3175,9 @@ public final class YardGeometry {
       }
       Set<EdgeId> own = new HashSet<>();
       for (String key : List.of(upper, lower)) {
-        around.getOrDefault(key, List.of()).forEach(link -> own.add(link.edge()));
+        around
+            .getOrDefault(key, List.of())
+            .forEach(link -> link.parts().forEach(part -> own.add(part.edge())));
       }
       int dx = to.get().x() - from.get().x();
       int dz = to.get().z() - from.get().z();

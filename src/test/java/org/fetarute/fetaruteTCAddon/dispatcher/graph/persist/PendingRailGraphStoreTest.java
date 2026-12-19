@@ -57,7 +57,22 @@ class PendingRailGraphStoreTest {
                 Optional.of(WaypointMetadata.station("OP", "B", 1))));
     var graph =
         RailGraphService.buildGraphFromRecords(
-            nodes, List.of(new RailEdgeRecord(world, edge, 10, 8.0, true, Set.of(cell))));
+            nodes,
+            List.of(
+                new RailEdgeRecord(
+                    world,
+                    edge,
+                    10,
+                    8.0,
+                    true,
+                    Set.of(cell),
+                    Optional.of(
+                        new org.fetarute
+                            .fetaruteTCAddon
+                            .dispatcher
+                            .graph
+                            .geometry
+                            .RailTrackGeometry(Map.of(cell, "a".repeat(64)))))));
     Instant base = Instant.parse("2026-10-12T00:00:00.123456789Z");
     var result =
         new RailGraphBuildResult(
@@ -68,8 +83,23 @@ class PendingRailGraphStoreTest {
             List.of(),
             List.of());
     new PendingRailGraphStore(directory)
-        .save(world, new PendingRailGraphStore.Candidate(result, Optional.of(base), "old-nodes"));
+        .save(
+            world,
+            new PendingRailGraphStore.Candidate(
+                result,
+                Optional.of(base),
+                "old-nodes",
+                Optional.of(
+                    new org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp(
+                        UUID.randomUUID(), 23L))));
     var restored = new PendingRailGraphStore(directory).load(world).orElseThrow();
+    assertEquals(23L, restored.sourceStamp().orElseThrow().epoch());
+    assertThrows(
+        RailGraphService.TrackSourceChangedException.class,
+        () ->
+            new RailGraphService().validateTrackSource(world, restored.sourceStamp().orElseThrow()),
+        "重启后即使数字 epoch 相等，也不能复用上次来源会话");
+    assertEquals(graph.trackGeometry(), restored.result().graph().trackGeometry());
     assertEquals(nodes, restored.result().nodes());
     assertEquals(result.builtAt(), restored.result().builtAt());
     assertTrue(restored.matchesBase(Optional.of(base), "old-nodes"));

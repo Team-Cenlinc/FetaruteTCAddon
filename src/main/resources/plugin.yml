@@ -219,7 +219,7 @@ permissions:
     description: 发车计划与队列诊断（/fta spawn）
     default: op
   fetarute.graph.sign:
-    description: 快速设置节点牌子内容（/fta graph sign ...）
+    description: 快速设置节点牌子内容（/fta graph sign ...、/fta node ...）
     default: op
   fetarute.graph.alert:
     description: 接收调度图失效告警（节点牌子被拆除或新增导致图快照失效时）

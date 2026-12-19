@@ -7,6 +7,8 @@
 - **运行时采样**：挂到控车 scheduler 的采样阶段（只写快照，不做 ETA 计算）
 - **安全性**：ETA 使用占用“只读预览”接口，避免触发排队与运行时状态变化
 - **Arriving 语义**：Approaching = Arriving
+- **Arriving 判定**：离目标不超过 2 条区间，且车头离站牌不超过 128 格，两个条件取晚的。一般线路进站前有节点，区间数说了算；一条区间很长时靠距离。
+- **车头领先**：从停站点出发时车中心对准站牌，车头已领先半个车长，这一段判 Arriving 时扣掉；经过节点后里程按车头算，不再扣。
 - **未发车 ETA**：`getForTicket(ticketId)` 仅读取“已生成但未发车”的票据队列快照（不读 SpawnPlan）
 - **Layover 修正**：若起点存在待命列车，未发车 ETA 会使用 `readyAt` 修正最早发车时间
 - **站牌预测**：站牌会合并未出票服务的预测结果（基于 SpawnManager 的计划与状态）
@@ -72,8 +74,8 @@ ETA = 行程 + 停站 + 等待。停站的口径与运行时实际怎么停一�
 行程由 `TravelTimeModel` 按途中停车点**拆段**，每段交给 `RunCurveModel`——编表用的同一个模型（见 `timetable.md`「走行」）：
 
 - 第一段从列车当前位置、当前速度出发（边内进度扣掉首边已走的部分）；之后每段从停车点静止起步。
-- 每段以进站规则收尾：车站沿自动运行曲线（车种减速度 × `train.ato-brake-fraction`）刹到站牌节点；车库与区间停车点在
-  `runtime.approach-window-blocks` / `approach-window-edges` 窗口内按 `approach-depot-speed-bps` / `approach-speed-bps` 行驶，
+- 每段以进站规则收尾：车站、区间停车点与车库咽喉沿自动运行曲线（车种减速度 × `train.ato-brake-fraction`）刹到牌子节点；车库本体在
+  `runtime.approach-window-blocks` / `approach-window-edges` 窗口内按 `approach-depot-speed-bps` 行驶，
   触发节点与运行时 `resolveApproachControl` 同一规则（`StopApproach`）。目标不停车（PASS）时不减速。
 - 是否停车只看 `passType`，不看 `dwell` 是否为 0。
 

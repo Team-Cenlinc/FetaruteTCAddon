@@ -131,7 +131,7 @@
 
 ## 加开（表外加开一班）
 
-管理员 `/fta depot spawn <company> <operator> <line> <route> <node> --extra [--at HH:MM]` 加开一班：有表、无表的线路都可以，不要求线路开了叫车。
+管理员 `/fta depot spawn <company> <operator> <line> <route> <node> --extra [--at HH:MM]` 加开一班：有表、无表的线路都可以，不要求线路开了叫车。无表线路不写 `--extra` 也按加开处理；有表线路不写时是提前出下一班。指定时刻仍要写 `--extra --at`。
 
 - 只从车库出车：交路首站须带 CRET，命令里的车库须是这条交路出库的车库（不看股道，DYNAMIC 写法按车库池，`CallService#sameYard`）；股道仍按交路的出库写法选，`--pattern` 不用（按交路车型）。
 - 不写 `--at` 时尽快出车；写了按服务器时区的今天这个时刻，已过就是次日，写的就是此刻这一分钟时按此刻（`ExtraTrips#departAt`）。票的 `notBefore` 就是计划时刻，到点才出车；站台屏照常按票显示这一班。

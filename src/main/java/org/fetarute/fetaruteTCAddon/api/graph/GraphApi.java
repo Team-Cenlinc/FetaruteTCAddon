@@ -45,6 +45,8 @@ public interface GraphApi {
   /**
    * 获取指定世界的调度图快照。
    *
+   * <p>匿名自动闭塞点折叠为两端有名节点之间的区间；封锁状态叠加查询时有效的运维覆盖与待重建保护。
+   *
    * @param worldId 世界 UUID
    * @return 图快照，若该世界无图则返回 empty
    */
@@ -59,6 +61,8 @@ public interface GraphApi {
 
   /**
    * 查询两点间的最短路径。
+   *
+   * <p>仅接受有名节点端点，返回路径隐藏匿名自动点并折叠其子区间；查询遵守当前生效的封锁。
    *
    * @param worldId 世界 UUID
    * @param fromNodeId 起点节点 ID

@@ -21,6 +21,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeReposito
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailInterlockingSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailPendingRebuildCellRepository;
 import org.fetarute.fetaruteTCAddon.storage.StorageManager;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
@@ -53,7 +54,11 @@ final class FtaGraphCommandDeleteGraphFromStorageTest {
 
     StorageTransactionManager txManager = new InlineTransactionManager();
     StorageProvider provider = mock(StorageProvider.class);
+    RailNodeRepository builtNodeRepo = mock(RailNodeRepository.class);
+    RailPendingRebuildCellRepository pendingRepo = mock(RailPendingRebuildCellRepository.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railSnapshotNodes()).thenReturn(builtNodeRepo);
+    when(provider.railPendingRebuildCells()).thenReturn(pendingRepo);
     when(provider.railEdges()).thenReturn(edgeRepo);
     when(provider.railEdgeOverrides()).thenReturn(overrideRepo);
     when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
@@ -75,6 +80,9 @@ final class FtaGraphCommandDeleteGraphFromStorageTest {
     verify(edgeRepo, times(1)).deleteWorld(worldId);
     verify(snapshotRepo, times(1)).delete(worldId);
     verify(interlockingRepo, times(1)).delete(worldId);
+    // 建图时的节点与待重建的位置都属于这张图：图删了它们一并删掉。
+    verify(builtNodeRepo, times(1)).deleteWorld(worldId);
+    verify(pendingRepo, times(1)).deleteWorld(worldId);
     verify(nodeRepo, times(0)).deleteWorld(worldId);
     verify(overrideRepo, times(0)).deleteWorld(worldId);
   }
@@ -100,7 +108,11 @@ final class FtaGraphCommandDeleteGraphFromStorageTest {
 
     StorageTransactionManager txManager = new InlineTransactionManager();
     StorageProvider provider = mock(StorageProvider.class);
+    RailNodeRepository builtNodeRepo = mock(RailNodeRepository.class);
+    RailPendingRebuildCellRepository pendingRepo = mock(RailPendingRebuildCellRepository.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railSnapshotNodes()).thenReturn(builtNodeRepo);
+    when(provider.railPendingRebuildCells()).thenReturn(pendingRepo);
     when(provider.railEdges()).thenReturn(edgeRepo);
     when(provider.railEdgeOverrides()).thenReturn(overrideRepo);
     when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);

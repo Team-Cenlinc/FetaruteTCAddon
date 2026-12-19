@@ -2331,6 +2331,7 @@ stationmaster:
       info: "<gray>Signals <white><signals></white> · auto <white><auto></white> · watch failed <white><missed></white></gray>"
       "off": "<gray>Click twice: go off duty</gray>"
 sign:
+  rail-occupied: "<prefix> <red>This rail block already holds node </red><white><node></white><red>. A rail block can only carry one node sign</red>"
   # AutoStation sign line 4 is blank or unrecognised: the doors will not open at this stop
   autostation-door-missing: "<prefix> <yellow>Line 4 has no valid door direction; trains stopping here will not open their doors.</yellow>\n<gray>Write the world direction of the doors (N/E/S/W/NE/NW/SE/SW) or BOTH; write NONE if this platform has no doors to open.</gray>"
   stopmark:
@@ -2360,8 +2361,50 @@ graph:
     recovered: "<prefix> <green>Rail graph restored</green> <gray>in world</gray> <white><world></white><gray>: node signs match the snapshot again and the graph was reloaded.</gray>"
     join-retained: "<prefix> <yellow>The rail graph of world</yellow> <white><world></white> <yellow>is out of date; dispatch still uses the existing graph. A rebuild is recommended.</yellow>"
     join: "<prefix> <yellow>The rail graph of world</yellow> <white><world></white> <yellow>is invalid; dispatch there, and cross-world routes through it when cross-world is on, cannot use the graph until it is rebuilt.</yellow>"
+    join-blocked: "<prefix> <yellow>World</yellow> <white><world></white> <yellow>has</yellow> <white><count></white> <yellow>section(s) blocked pending a rebuild (TCC track edits, or node sign changes used by routes); trains will not enter them until a rebuild. Other lines run as usual.</yellow>"
+    retained-blocked: "<prefix> <yellow>Rail graph out of date</yellow> <gray>in world</gray> <white><world></white><gray>: <white><removed></white> node sign(s) removed, <white><added></white> added. The</gray> <white><count></white> <gray>section(s) at changes used by routes are blocked and trains will not enter them until a rebuild. Other lines run as usual.</gray>"
+    blocked-hint: "<gray>Run</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <gray>at the change; sections walked again are unblocked automatically. If a sign was removed by mistake, placing it back with the same text at the same spot also unblocks them.</gray>"
+    track-edited: "<prefix> <yellow>A TCC track edit touched the rail graph</yellow> <gray>in world</gray> <white><world></white><gray>: the</gray> <white><count></white> <gray>affected section(s) are blocked and trains will not enter them until a rebuild. Other lines run as usual.</gray>"
+    track-edited-evicted: "<prefix> <red>A TCC track edit touched the rail graph</red> <gray>in world</gray> <white><world></white><gray>: the current graph cannot locate the affected sections, so it is no longer used. Dispatch in this world cannot use the graph until it is rebuilt.</gray>"
+    track-edited-hint: "<gray>When done, run</gray> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <gray>at the edited track; sections walked again by that build are unblocked automatically.</gray>"
+  tcc-edit-notice: "<prefix> <yellow>This TCC track is in the rail graph: the edited sections are blocked and trains will not enter them until a rebuild. When done, run</yellow> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <yellow>nearby</yellow>"
+  tcc-edit-notice-evicted: "<prefix> <red>This TCC track may be in the rail graph, but the current graph cannot locate the affected sections, so it is no longer used. When done, run</red> <click:suggest_command:'/fta graph build'><hover:show_text:'<gray>Click to fill in the command</gray>'><white>/fta graph build</white></hover></click> <red>nearby</red>"
+  tcc-edit-denied-occupied: "<prefix> <red>A train still occupies or holds authority on the affected TCC sections, so the edit was refused. Let the trains leave and clear the occupancy of these sections before changing the track.</red>"
+  tcc-command-denied-occupied: "<prefix> <red>This TCC operation cannot report the full extent of its track changes, and trains still hold occupancy or authority, so it was refused. Stop operation and make sure all trains have left first; rebuild the rail graph of the affected worlds afterwards.</red>"
+  tcc-command-denied-persistence: "<prefix> <red>The rail graph invalidation mark could not be written to storage, so this TCC operation was cancelled. Restore storage and retry, then rebuild the rail graph.</red>"
 
 command:
+  node:
+    no-tcc: "<prefix> <red>TCCoasters is not installed, so this command is unavailable</red>"
+    no-selection: "<prefix> <red>Select a node in the TCC editor first</red>"
+    one-node-only: "<prefix> <red>Node IDs must be unique, so only one node can be set at a time</red> <gray>(<white><count></white> selected)</gray>"
+    animated: "<prefix> <red>The selected node has TCC animations; node signs are not supported on it yet</red>"
+    ambiguous: "<prefix> <red>The selected node already has several signs of this kind. Run /fta node clear first</red>"
+    unchanged: "<prefix> <gray>The sign is already up to date</gray>"
+    failed: "<prefix> <red>Could not write the sign. See the message above for the reason</red>"
+    invalid-door: "<prefix> <red>Invalid door direction: </red><white><door></white> <gray>Use N/E/S/W/NE/NW/SE/SW/BOTH/NONE</gray>"
+    invalid-stopmark: "<prefix> <red>Invalid stop mark: </red><gray>car: is required, door: is optional, e.g. car:4 door:1</gray>"
+    done: "<prefix> <dark_aqua>Updated <white><count></white> node(s)</dark_aqua>"
+    no-junction: "<prefix> <red>None of the selected nodes is a junction</red> <gray>Switcher signs only go on nodes with three or more connections</gray>"
+    switcher-done: "<prefix> <dark_aqua>Wrote path-finding switcher signs on <white><count></white> junction node(s)</dark_aqua>"
+    switcher-skipped-plain: "<prefix> <gray>Skipped <white><count></white> node(s) that are not junctions</gray>"
+    switcher-skipped-conditional: "<prefix> <yellow>Skipped <white><count></white> node(s) with a hand-configured switcher sign (conditions, or a header other than [train] / [+train]); those signs were left unchanged</yellow>"
+    rebuild-hint: "<prefix> <yellow>New or changed nodes and switchers take effect only after the graph is rebuilt: </yellow><white>/fta graph build</white>"
+    cleared: "<prefix> <dark_aqua>Removed FTA signs from <white><count></white> node(s)</dark_aqua>"
+    nothing-to-clear: "<prefix> <gray>The selected nodes have no FTA signs</gray>"
+    info-node: "<prefix> <dark_aqua>Node</dark_aqua> <white><x> <y> <z></white> <gray><count> sign(s)</gray>"
+    info-sign: "<gray>- <white><lines></white></gray>"
+    info-sign-registered: "<gray>- <white><lines></white></gray> <dark_aqua>(registered)</dark_aqua>"
+  health:
+    auto-block:
+      status: "<prefix> <dark_aqua>Automatic block detection</dark_aqua> <white><status></white> <gray>(worlds=<worlds>, anchors=<anchors>, ticks=<ticks>, crossings=<crossings>)</gray>"
+      running: "Running"
+      idle: "No automatic block points"
+      disabled: "Disabled: incompatible version"
+      unavailable: "<prefix> <gray>Automatic block detection has not initialized</gray>"
+      counters: "<gray>Unproven traversals=<white><unproven></white>, ambiguous positions=<white><unlocated></white>, errors=<white><failures></white>. Counts start at initialization; skipped samples are not a count of missed block points.</gray>"
+      failure: "<yellow>Latest error</yellow> <gray><time> / <scope>: </gray><white><error></white>"
+      geometry: "<gray>Track geometry: awaiting verification=<white><waiting></white>, failed=<yellow><failed></yellow>. Click to fill in the rebuild report command.</gray>"
   train:
     attachment:
       player-only: "<prefix> <red>Only a player can mark a driver's seat: sit in the seat and run it</red>"
@@ -2384,6 +2427,55 @@ command:
       save-hint: "<gray>Only this train was changed; save it back to its saved train so trains spawned later carry the mark too</gray> <aqua>[/train save]</aqua>"
       save-hover: "<gray>Click to fill in /train save, then add the saved train name</gray>"
   graph:
+    build:
+      missing-switcher:
+        header: "<prefix> <yellow><white><count></white> TCC junction(s) have no switcher sign</yellow> <gray>(world=<white><world></white>; TrainCarts will not switch these junctions by destination, so trains follow the current setting and may run onto another line. Select these nodes, run /fta node set switcher, then rebuild)</gray>"
+        entry: "<gray>-</gray> <location>"
+        more: "<gray>… <white><more></white> more not shown; see the console for the full list</gray>"
+      auto-block-shortfall:
+        header: "<prefix> <yellow><white><count></white> TCC section(s) did not get enough auto block points for the spacing</yellow> <gray>(world=<white><world></white>; these sections run as longer blocks and may show yellow even when the train ahead is far away. Check the track and signs at the listed positions, then rebuild)</gray>"
+        entry: "<gray>-</gray> <white><from></white> <gray>↔</gray> <white><to></white> <gray>length <white><length></white>, wanted <white><wanted></white>, placed <white><placed></white>; reasons: <reasons></gray> <location>"
+        more: "<gray>… <white><more></white> more section(s) not shown; see the console for the full list</gray>"
+        separator: ", "
+        reason:
+          no_interior_track: "no other TCC node between the two end nodes"
+          not_tcc: "ordinary rails nearby"
+          junction: "the nearby TCC node is a junction"
+          signed: "the nearby TCC node has a sign"
+          unstable: "the nearby TCC node is animated or its state cannot be read"
+          no_room: "no room nearby (already used, or too close to the neighbouring point or a section end)"
+          anchor_ambiguous: "no nearby anchor block resolves back to this track piece (parallel or crossing track, no track found there, or the chunk is not loaded)"
+          path_short: "the track path could not be read in full"
+          tracks_differ: "the two exploration directions found different tracks"
+          footprint_incomplete: "the track footprint was not fully captured"
+          anchor_conflict: "the block point overlaps another section's point or an existing node"
+    debugstick:
+      auto-block:
+        status:
+          geometry_unverified: "Track geometry not verified"
+    help:
+      entry-rebuild: "<gray>/fta graph rebuild list</gray> <white>-</white> <dark_aqua>Rebuild and geometry verification details</dark_aqua>"
+      hover-rebuild: "<gray>Show sections, positions, causes and first recorded times</gray>"
+    rebuild:
+      empty: "<prefix> <gray>No sections are awaiting a rebuild or verification</gray>"
+      header: "<prefix> <dark_aqua>Rebuild and verification report</dark_aqua> <gray>(<count> entries, page <page>/<pages>)</gray>"
+      entry: "<gray>[<world>]</gray> <white><from> ↔ <to></white> <yellow><reason></yellow>\n<gray>Positions: </gray><white><positions></white> <gray>(<positions_count> total, showing up to 3); node=<cause>; first recorded=<since></gray>"
+      hint: "<gray>Run <white>/fta graph build</white> near the changed track. Full exploration is required to lift the block. Click to fill in the command.</gray>"
+      next: "<dark_aqua>[Next page]</dark_aqua>"
+      unknown-time: "Unknown (legacy record)"
+      geometry-summary: "<yellow><count> sub-sections are awaiting or have failed geometry verification and remain blocked. Click for details.</yellow>"
+      geometry-hint: "<yellow>Track geometry is not verified; the section remains blocked. Click to fill in /fta graph rebuild list.</yellow>"
+      reason:
+        track: "Track edit: rebuild required"
+        sign: "Node sign changed: rebuild required"
+        geometry-waiting: "Awaiting track geometry verification"
+        geometry-missing: "Incomplete geometry evidence: rebuild required"
+        geometry-changed: "Track geometry differs from snapshot: rebuild required"
+        geometry-unreadable: "Cannot read track geometry: check dependencies and rebuild"
+    sign:
+      rejected: "<prefix> <red>The sign build was refused; the sign was left unchanged</red> <gray>(see the message above for the reason, if any)</gray>"
+      duplicate: "<prefix> <red>Node ID</red> <white><id></white> <red>is already used by the sign at</red> <white><location></white><red>; the sign was left unchanged</red>"
+      not-registered: "<prefix> <yellow>The sign was written, but this sign is already registered as node</yellow> <white><registered></white> <yellow>(its back side or a stale record), so</yellow> <white><id></white> <yellow>was not registered. Break the sign and set it again.</yellow>"
     portal:
       disabled: "<prefix> <red>Cross-world is disabled (graph.cross-world in config.yml)</red>"
       no-graph: "<prefix> <red>The rail graph service is not ready</red>"

@@ -23,7 +23,6 @@ import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
-import org.bukkit.block.Sign;
 import org.bukkit.command.CommandSender;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
@@ -81,6 +80,8 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
  * spawn_train_pattern} &gt; depot 牌子第 4 行。
  *
  * <p>生成后会清空 TrainCarts 的 destination/route，并写入 trainName 与 FTA_* tags，便于调度/PIDS 识别。
+ *
+ * <p>调度接管出车后不直接生成：有表线路提前出下一班，无表线路按加开，都经正式发车流程。
  */
 public final class FtaDepotCommand {
 
@@ -213,7 +214,7 @@ public final class FtaDepotCommand {
                   String atRaw = ctx.flags().getValue(atFlag, null);
                   // 加开：表外加开一班，有表、无表的线路都可以，从这个车库出车、跑完回库。
                   if (ctx.flags().hasFlag(extraFlag)) {
-                    spawnExtra(sender, locale, resolved, depotId, atRaw, patternGiven);
+                    spawnExtra(sender, locale, resolved.route(), depotId, atRaw, patternGiven);
                     return;
                   }
                   if (atRaw != null) {
@@ -230,11 +231,8 @@ public final class FtaDepotCommand {
                       ctx.flags().getValue(patternFlag, null) != null)) {
                     return;
                   }
-                  if (plugin
-                      .getRuntimeDispatchService()
-                      .map(service -> service.requiresCoordinatedMaterializedSpawn())
-                      .orElse(false)) {
-                    sender.sendMessage(locale.component("command.depot.spawn.coordinated-only"));
+                  if (issueExtraForUntimetabledLine(
+                      sender, locale, resolved.route(), depotId, patternGiven)) {
                     return;
                   }
 
@@ -251,7 +249,7 @@ public final class FtaDepotCommand {
                   int z = depotInfo.z();
                   loadNearbyChunks(world, x, z, 4, plugin, DEPOT_CHUNK_TICKET_TICKS);
                   Block signBlock = world.getBlockAt(x, y, z);
-                  if (!(signBlock.getState() instanceof Sign sign)) {
+                  if (!DepotSpawnPattern.signPresent(signBlock, depotId)) {
                     sender.sendMessage(
                         locale.component(
                             "command.depot.spawn.sign-missing", Map.of("node", depotId.value())));
@@ -285,7 +283,7 @@ public final class FtaDepotCommand {
                                       .flatMap(ResolvedConsistPlan.Member::profile)
                                       .map(ConsistProfile::pattern))
                           .or(() -> DepotSpawnPattern.fromRoute(resolved.route()))
-                          .or(() -> DepotSpawnPattern.fromSign(sign));
+                          .or(() -> DepotSpawnPattern.at(signBlock, depotId));
                   if (patternOpt.isEmpty()) {
                     sender.sendMessage(locale.component("command.depot.spawn.pattern-missing"));
                     return;
@@ -1361,6 +1359,30 @@ public final class FtaDepotCommand {
   private record ResolvedRoute(Company company, Operator operator, Line line, Route route) {}
 
   /**
+   * 线路不按表运行、命令又没写 {@code --extra} 时的去向。
+   *
+   * <p>调度接管出车后，命令不能绕过它直接生成列车；这种线路也没有下一班可提前，所以按加开处理。
+   *
+   * @return 已按加开处理时为 {@code true}；调度未接管出车时为 {@code false}，由调用方直接生成
+   */
+  boolean issueExtraForUntimetabledLine(
+      CommandSender sender,
+      LocaleManager locale,
+      Route route,
+      NodeId depotId,
+      boolean patternGiven) {
+    boolean dispatchOwnsSpawning =
+        plugin
+            .getRuntimeDispatchService()
+            .map(service -> service.requiresCoordinatedMaterializedSpawn())
+            .orElse(false);
+    if (dispatchOwnsSpawning) {
+      spawnExtra(sender, locale, route, depotId, null, patternGiven);
+    }
+    return dispatchOwnsSpawning;
+  }
+
+  /**
    * 加开：表外加开一班，从这个车库出车、跑这条交路的全程，不进时刻表、跑完回库（与叫来的车同一套），站台屏写“加开”。
    *
    * @param atRaw {@code --at HH:MM}；不写时尽快出车
@@ -1368,7 +1390,7 @@ public final class FtaDepotCommand {
   private void spawnExtra(
       CommandSender sender,
       LocaleManager locale,
-      ResolvedRoute resolved,
+      Route target,
       NodeId depotId,
       String atRaw,
       boolean patternGiven) {
@@ -1394,8 +1416,8 @@ public final class FtaDepotCommand {
         sender instanceof org.bukkit.entity.Player player
             ? player.getUniqueId()
             : org.fetarute.fetaruteTCAddon.call.CallService.CONSOLE;
-    var result = calls.get().addExtra(resolved.route().id(), depotId.value(), departAt, issuer);
-    String route = resolved.route().code();
+    var result = calls.get().addExtra(target.id(), depotId.value(), departAt, issuer);
+    String route = target.code();
     switch (result.outcome()) {
       case ISSUED -> {
         String id = result.id().map(java.util.UUID::toString).orElse("");

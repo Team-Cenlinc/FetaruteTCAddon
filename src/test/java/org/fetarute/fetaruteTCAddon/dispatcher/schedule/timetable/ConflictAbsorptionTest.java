@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
@@ -962,6 +963,21 @@ class ConflictAbsorptionTest {
     // 车站始发：B 30 − 4 − 5 = 21，D 14 − 4 − 5 = 5；车库始发少了 B。
     assertEquals(21 + 5, recovery.recoverableSeconds(fromStation));
     assertEquals(5, recovery.recoverableSeconds(fromDepot));
+  }
+
+  /**
+   * 起点是车库股道上的折返点（节点名带 {@code :D:}、首站不是 CRET）：车早停过站，出库后第一站的长开门延迟不适用，B 照常压。 首站 CRET
+   * 的交路档案里不记出库点，靠编表传进来的 route 集合认出来。
+   */
+  @Test
+  void aTurnbackOnADepotTrackIsNotADepotStart() {
+    TimetableRoutePlan turnback = recoveryPlan("RT", "OP:D:DEP:1:001", Optional.empty());
+    ConflictAbsorption.Recovery recovery = new ConflictAbsorption.Recovery(5, 4, 0, Map.of());
+    ConflictAbsorption.Recovery cretRoute =
+        new ConflictAbsorption.Recovery(5, 4, 0, Map.of(), Set.of(turnback.routeId()));
+
+    assertEquals(21 + 5, recovery.recoverableSeconds(turnback));
+    assertEquals(5, cretRoute.recoverableSeconds(turnback));
   }
 
   /** 表定停站里的换模加时运行时不压缩：B 停 30 s 里有 20 s 是换模，只剩 10 s 可压（扣开销 4 s、最短 5 s 后追回 1 s）。 */

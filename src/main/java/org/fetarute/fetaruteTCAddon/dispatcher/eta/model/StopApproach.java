@@ -29,7 +29,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignTextParser;
  * </ul>
  *
  * <p>进站限速区由 {@link #zones} 划定，编表运行曲线与运行时控车调同一个函数：区的起点落在图节点上，列车在区内不超过进站限速， 区外按车型减速度制动至区起点。
- * 只有车库与区间停车点有进站限速（{@link Rule#speedFor}）；车站不限速，列车沿舒适减速度曲线直接刹到停车点。
+ * 只有车库本体按进站限速进场（{@link Rule#speedFor}）；车站、区间停车点与车库咽喉都是精确停车点（{@link Target#curveStop}），不限速，
+ * 列车沿舒适减速度曲线直接刹到停车点，压上牌子后由停车对位接着刹完。
  */
 public final class StopApproach {
 
@@ -94,7 +95,7 @@ public final class StopApproach {
    *
    * @param windowBlocks 到触发节点的距离不超过它时进入进站窗口；0 表示不按距离触发
    * @param windowEdges 到触发节点的边数不超过它时也进入窗口；0 表示不按边数触发
-   * @param waypointSpeedBps 区间停车点的进站限速（{@code runtime.approach-speed-bps}）；0 表示不限速
+   * @param waypointSpeedBps 关闭速度曲线时控车给精确停车点的进站限速（{@code runtime.approach-speed-bps}）；0 表示不限速
    * @param depotSpeedBps 进库限速；0 表示不限速
    */
   public record Rule(
@@ -134,27 +135,23 @@ public final class StopApproach {
     }
 
     /**
-     * 停车点类别对应的进站限速；0 表示不限速。
+     * 停车点对应的进站限速；0 表示不限速。
      *
-     * <p>车站不限速：列车沿舒适减速度曲线直接刹到停车点，不先降到一个进站速度再由 TrainCarts 居中（那样短车最后几格刹得极急）。
-     * 车库牌子不是精确停车点、库线上还停着车，区间停车点由调度层在节点处停车，这两类照旧按进站限速进场。
+     * <p>精确停车点（车站、区间停车点、车库咽喉）不限速：列车沿舒适减速度曲线直接刹到停车点，不先降到一个进站速度再挪进去（那样进站前慢行很久，
+     * 短车最后几格又刹得极急）。车库本体的牌子不是精确停车点、库线上还停着车，照旧按进库限速进场。
      */
-    public double speedFor(Kind kind) {
-      return switch (kind) {
-        case STATION -> 0.0;
-        case DEPOT -> depotSpeedBps;
-        case WAYPOINT -> waypointSpeedBps;
-      };
+    public double speedFor(Target target) {
+      return target.curveStop() ? 0.0 : depotSpeedBps;
     }
   }
 
-  /** 停车点的类别：决定进站限速取哪个值、以及终点是否要停稳。 */
+  /** 停车点的类别：决定触发节点按车站还是车库认。 */
   public enum Kind {
-    /** 车站：沿舒适减速度曲线刹到停车点，压上站牌后由 AutoStation 接着刹完、对准。 */
+    /** 车站：压上站牌后由 AutoStation 接着刹完、对准。 */
     STATION,
-    /** 车库：按进库限速进场。 */
+    /** 车库本体与车库咽喉。 */
     DEPOT,
-    /** 区间停车点：调度层在节点处把车刹停。 */
+    /** 区间停车点：压上牌子后由区间点停车对位接着刹完。 */
     WAYPOINT
   }
 
@@ -173,7 +170,9 @@ public final class StopApproach {
             ? Kind.STATION
             : isDepotLike(graph, stopNode, metadata) ? Kind.DEPOT : Kind.WAYPOINT;
     Optional<Key> key = kind == Kind.WAYPOINT ? Optional.empty() : metadata.flatMap(Key::of);
-    return new Target(stopNode, kind, key);
+    boolean depotThroat =
+        metadata.map(value -> value.kind() == WaypointKind.DEPOT_THROAT).orElse(false);
+    return new Target(stopNode, kind, key, kind != Kind.DEPOT || depotThroat);
   }
 
   /**
@@ -182,8 +181,9 @@ public final class StopApproach {
    * @param node 停车点节点
    * @param kind 类别
    * @param key 站点键；区间停车点或解析不出站点时为空
+   * @param curveStop 精确停车点（车站、区间停车点、车库咽喉）：沿制动曲线刹到牌子之后的停车点，由停车对位接着刹完；车库本体为 false（按进库限速进场）
    */
-  public record Target(NodeId node, Kind kind, Optional<Key> key) {
+  public record Target(NodeId node, Kind kind, Optional<Key> key, boolean curveStop) {
 
     public Target {
       Objects.requireNonNull(node, "node");

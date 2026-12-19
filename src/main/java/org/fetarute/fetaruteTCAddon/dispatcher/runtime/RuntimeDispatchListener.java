@@ -35,6 +35,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.autoblock.AutoBlockSign;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.TrainNameNormalizer;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignDefinitionParser;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
@@ -251,8 +252,25 @@ public final class RuntimeDispatchListener implements Listener {
         && ignoredNode.test(event.getWorld().getUID(), definition.nodeId())) {
       return;
     }
+    // 自动闭塞点按真实里程越点，事件来时车头就在点上；道岔要赶在 TrainCarts 选路之前改好目的地。
+    // 这两种当场处理，这列车前面排着的节点先处理，不能落在后面。
+    if (definition.nodeType() == NodeType.AUTO_BLOCK
+        || definition.nodeType() == NodeType.SWITCHER) {
+      dispatchService.flushNodeArrivals(event);
+    } else if (dispatchService.whenHeadAtNode(
+        event, () -> handleNodeSign(event, action, definition))) {
+      return;
+    }
+    handleNodeSign(event, action, definition);
+  }
+
+  private void handleNodeSign(
+      SignActionEvent event, SignActionType action, SignNodeDefinition definition) {
     // 车头先于编组进入牌子时，已声明的普通经过点必须立即推进；STOP/TERM 与未声明中间点仍等待原有边界。
-    if (action == SignActionType.MEMBER_ENTER && definition.nodeType() == NodeType.WAYPOINT) {
+    // 自动闭塞点只有车头越过时的这一次事件，走同一条路径：不在交路里，只记作最后经过的图节点。
+    if (action == SignActionType.MEMBER_ENTER
+        && (definition.nodeType() == NodeType.WAYPOINT
+            || definition.nodeType() == NodeType.AUTO_BLOCK)) {
       dispatchService.handleWaypointMemberEnter(event, definition);
       return;
     }
@@ -914,6 +932,9 @@ public final class RuntimeDispatchListener implements Listener {
   private Optional<SignNodeDefinition> resolveDefinition(SignActionEvent event) {
     if (event == null) {
       return Optional.empty();
+    }
+    if (event.getTrackedSign() instanceof AutoBlockSign autoBlock) {
+      return Optional.of(autoBlock.definition());
     }
     if (event.getTrackedSign() != null) {
       Optional<SignNodeDefinition> switcher =

@@ -104,6 +104,22 @@ class StopApproachTest {
         StopApproach.Kind.WAYPOINT, StopApproach.targetOf(graph, id("NOT:IN:GRAPH")).kind());
   }
 
+  /** 只有车库本体按进库限速进场；车站、站咽喉、车库咽喉与区间点都是精确停车点，沿制动曲线刹到停车点。 */
+  @Test
+  void onlyDepotBodyKeepsApproachLimit() {
+    RailGraph graph = graph();
+    StopApproach.Rule rule = new StopApproach.Rule(96.0, 0, 10.0, 5.0);
+
+    for (String node : List.of(STATION, THROAT, DEPOT_THROAT, INTERVAL)) {
+      StopApproach.Target target = StopApproach.targetOf(graph, id(node));
+      assertTrue(target.curveStop(), node);
+      assertEquals(0.0, rule.speedFor(target), 1e-9, node);
+    }
+    StopApproach.Target depot = StopApproach.targetOf(graph, id(DEPOT));
+    assertFalse(depot.curveStop());
+    assertEquals(5.0, rule.speedFor(depot), 1e-9);
+  }
+
   /** 车站的触发节点：本体、同股道咽喉、与之直接相连的道岔；另一股道的咽喉、区间点、不相连的道岔都不算。 */
   @Test
   void stationIsTriggeredByItsTrackThroatsAndAdjacentSwitches() {

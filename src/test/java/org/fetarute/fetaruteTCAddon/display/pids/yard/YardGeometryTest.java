@@ -328,6 +328,71 @@ class YardGeometryTest {
     assertEquals((abc + def) / 2.0, waypoint, 2.0, "区间点在两站的正中");
   }
 
+  /** 自动闭塞点串画成两站之间的一条线：自动点不画；按子区间切成首尾相接的几段，各段长短随子区间。 */
+  @Test
+  void autoBlockChainsAreDrawnAsOneLine() {
+    YardGeometry geometry =
+        zone(
+            YardFixtures.autoCorridor(),
+            YardArea.Member.station("ABC"),
+            YardArea.Member.station("DEF"));
+    List<EdgeId> parts =
+        List.of(
+            EdgeId.undirected(P1, YardFixtures.AUTO1),
+            EdgeId.undirected(YardFixtures.AUTO1, YardFixtures.AUTO2),
+            EdgeId.undirected(YardFixtures.AUTO2, YardFixtures.Q1));
+
+    assertTrue(geometry.nodeAt(YardFixtures.AUTO1).isEmpty(), "自动点不画");
+    assertTrue(geometry.nodeAt(YardFixtures.AUTO2).isEmpty(), "自动点不画");
+    int abc = geometry.nodeAt(P1).orElseThrow().x();
+    int def = geometry.nodeAt(YardFixtures.Q1).orElseThrow().x();
+    List<int[]> spans = new ArrayList<>();
+    for (EdgeId edge : parts) {
+      YardGeometry.Path part = path(geometry, edge);
+      int left =
+          part.segments().stream().mapToInt(s -> Math.min(s.x0(), s.x1())).min().orElseThrow();
+      int right =
+          part.segments().stream().mapToInt(s -> Math.max(s.x0(), s.x1())).max().orElseThrow();
+      assertEquals(Math.abs(def - abc) / 3.0, right - left, 2.0, () -> "三段等长: " + edge);
+      spans.add(new int[] {left, right});
+    }
+    spans.sort(Comparator.comparingInt(span -> span[0]));
+    assertEquals(Math.min(abc, def), spans.get(0)[0]);
+    assertEquals(Math.max(abc, def), spans.get(2)[1]);
+    for (int i = 0; i + 1 < spans.size(); i++) {
+      assertEquals(spans.get(i)[1], spans.get(i + 1)[0], "各段首尾相接");
+    }
+    YardGeometry.Point middle = geometry.pointOf(cell(150, 0, false)).orElseThrow();
+    assertEquals(abc + (def - abc) / 2.0, middle.x(), 2.0, "子区间上的车落在线上对应的位置");
+  }
+
+  /** 找进路时自动闭塞点串整串只算一条区间：被切成几段不放大代价，长 TCC 区间不会输给只多过一组道岔的旁线。 */
+  @Test
+  void anAutoBlockChainCountsAsOneLinkWhenFindingTheRoute() {
+    YardGeometry geometry =
+        zone(
+            YardFixtures.autoChainWithBypass(),
+            YardArea.Member.station("ABC"),
+            YardArea.Member.station("DEF"));
+    int row = geometry.nodeAt(YardFixtures.IB).orElseThrow().y();
+
+    assertEquals(row, geometry.nodeAt(YardFixtures.CHAIN_WEST).orElseThrow().y());
+    assertEquals(row, geometry.nodeAt(YardFixtures.CHAIN_EAST).orElseThrow().y());
+    assertEquals(row, geometry.nodeAt(YardFixtures.FORK_STEM).orElseThrow().y());
+    for (YardGeometry.Segment s :
+        path(geometry, EdgeId.undirected(YardFixtures.CHAIN_WEST, YardFixtures.CHAIN_FIRST_AUTO))
+            .segments()) {
+      assertEquals(row, s.y0(), () -> "长区间是直股: " + s);
+      assertEquals(row, s.y1(), () -> "长区间是直股: " + s);
+    }
+    assertTrue(
+        path(geometry, EdgeId.undirected(YardFixtures.CHAIN_WEST, YardFixtures.BYPASS_SWITCH))
+            .segments()
+            .stream()
+            .anyMatch(s -> s.y0() != row || s.y1() != row),
+        "旁线岔出去");
+  }
+
   /** 照画库线的车库：和正线几乎垂直的库线也排在分岔道岔后面；记下库名与各条库线的尽头、车挡。 */
   @Test
   void depotTracksFanOutPastTheirSwitchAndAreLabelled() {
@@ -432,6 +497,63 @@ class YardGeometryTest {
         }
       }
     }
+  }
+
+  /** 出入库线不收进面板：往外还有两条的道岔（接着库线的也一样）、不接着库线的无名节点、接着库线但带名字的区间点都留在图上。 */
+  @Test
+  void theLineIntoADepotStaysOutsideThePanel() {
+    YardGeometry geometry =
+        zone(
+            YardFixtures.ladderDepotWithApproach(5),
+            YardArea.Member.station("ABC"),
+            YardArea.Member.station("XYZ"),
+            YardArea.Member.depot("DEP"));
+
+    assertTrue(geometry.depots().get(0).panel());
+    assertEquals(5, geometry.depots().get(0).tracks().size());
+    assertTrue(geometry.nodeAt(YardFixtures.APPROACH_FORK).isPresent(), "正线道岔留在库外");
+    assertTrue(geometry.nodeAt(YardFixtures.ROAD_FORK).isPresent(), "接着库线、往外还有两条的道岔留在库外");
+    assertTrue(geometry.nodeAt(YardFixtures.APPROACH_POINT).isPresent(), "不接着库线的无名节点留在库外");
+    assertTrue(geometry.nodeAt(YardFixtures.ROAD_WAYPOINT).isPresent(), "带名字的区间点留在库外");
+    assertTrue(geometry.nodeAt(YardFixtures.depotSwitch(5)).isEmpty(), "梯形道岔最后一组收进面板");
+  }
+
+  /** 照画库线的小车库不按梯形道岔圈：虚线框只按实地的分岔定，一串只岔一条库线的道岔不把几条库线并成一个框。 */
+  @Test
+  void aFramedDepotDoesNotGrowAlongALadder() {
+    YardGeometry geometry =
+        zone(
+            YardFixtures.ladderDepot(3),
+            YardArea.Member.station("ABC"),
+            YardArea.Member.depot("DEP"));
+
+    assertEquals(3, geometry.depots().size());
+    assertTrue(geometry.depots().stream().noneMatch(YardGeometry.Depot::panel));
+  }
+
+  /** 车库有两个入口：入口之间那段连同汇合的道岔都算库内，从库外只有一条线画到库门，不与入口之间的线首尾相叠。 */
+  @Test
+  void aDepotWithTwoEntrancesDrawsOneLineToTheDoor() {
+    YardGeometry geometry =
+        zone(
+            YardFixtures.depotWithTwoEntrances(),
+            YardArea.Member.station("ABC"),
+            YardArea.Member.depot("DEP"));
+
+    assertTrue(geometry.depots().get(0).panel());
+    assertEquals(5, geometry.depots().get(0).tracks().size());
+    assertTrue(geometry.nodeAt(YardFixtures.ENTRANCE_THROAT).isEmpty(), "入口之间的咽喉点收进面板");
+    assertTrue(geometry.nodeAt(YardFixtures.ENTRANCE_MERGE).isEmpty(), "汇合的道岔收进面板");
+    assertEquals(
+        1,
+        geometry.paths().stream()
+            .filter(drawn -> drawn.edge().a().equals(P1) || drawn.edge().b().equals(P1))
+            .count(),
+        "库外只有一条线到库门");
+    assertEquals(
+        geometry.paths().stream().map(YardGeometry.Path::edge).distinct().count(),
+        geometry.paths().size(),
+        "每条区间只画一次");
   }
 
   /** 两头都通库外的大车库也收成面板：库门在链中间也照样定位，最后一条库线只朝库内画成短条。 */
@@ -798,7 +920,7 @@ class YardGeometryTest {
     assertEquals(one.y() + two.y(), crossing.y() * 2, () -> "交叉在两股道正中: " + where);
   }
 
-  /** 剪式渡线中间是菱形平交：两条线只能直着穿过去，1 道经平交拐到下游道岔更近也不算 1 道的走向，平交照样画在两股道之间。 */
+  /** 剪式渡线中间的交叉点紧贴 1 道：1 道经交叉点拐到下游道岔短 10 格上下也不算 1 道的走向（多过一个道岔），1 道连成一行，交叉点画在两股道正中。 */
   @Test
   void aDiamondCrossingIsNotPartOfTheTrackThatTurnsThroughIt() {
     YardGeometry geometry =
@@ -809,11 +931,28 @@ class YardGeometryTest {
     YardGeometry.Point one = geometry.nodeAt(P1).orElseThrow();
     YardGeometry.Point two = geometry.nodeAt(P2).orElseThrow();
     YardGeometry.Point diamond = geometry.nodeAt(YardFixtures.DIAMOND).orElseThrow();
-    String where = "1 道 " + one + " 2 道 " + two + " 平交 " + diamond;
+    YardGeometry.Point end = geometry.nodeAt(YardFixtures.Q1).orElseThrow();
+    String where = "1 道 " + one + " 2 道 " + two + " 交叉 " + diamond + " 1 道对端 " + end;
 
-    assertTrue(
-        Math.min(one.y(), two.y()) < diamond.y() && diamond.y() < Math.max(one.y(), two.y()),
-        () -> "平交在两股道之间: " + where);
+    assertEquals(one.y(), end.y(), () -> "1 道连成一行: " + where);
+    assertEquals(one.y() + two.y(), diamond.y() * 2, () -> "交叉在两股道正中: " + where);
+  }
+
+  /** 四向道岔几何上和交叉点一样，但能拐弯：区间点之间只有拐过去这条路时，线路照样在这里接成一行，不被当成只能直穿。 */
+  @Test
+  void aFourWaySwitchStillCarriesTheLineThatTurnsThroughIt() {
+    YardGeometry geometry =
+        zone(
+            YardFixtures.fourWaySwitch(),
+            YardArea.Member.station("ABC"),
+            YardArea.Member.station("DEF"));
+    YardGeometry.Point one = geometry.nodeAt(P1).orElseThrow();
+    YardGeometry.Point fourWay = geometry.nodeAt(YardFixtures.FOUR_WAY).orElseThrow();
+    YardGeometry.Point end = geometry.nodeAt(YardFixtures.Q1).orElseThrow();
+    String where = "1 道 " + one + " 四向道岔 " + fourWay + " 1 道对端 " + end;
+
+    assertEquals(one.y(), fourWay.y(), () -> "四向道岔在 1 道那一行: " + where);
+    assertEquals(one.y(), end.y(), () -> "1 道连成一行: " + where);
   }
 
   /** 只连着正线的侧线紧贴正线：不因下面有横跨全站的长侧线、旁边一层被别的侧线占着，就被往下压到别的侧线那一层。 */

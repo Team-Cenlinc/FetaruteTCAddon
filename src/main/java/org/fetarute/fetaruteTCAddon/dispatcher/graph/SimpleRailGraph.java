@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometry;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
@@ -47,6 +48,7 @@ public final class SimpleRailGraph
   private final Set<EdgeId> blockedEdges;
   private final RailInterlockingState interlockingState;
   private volatile RailGraphComponentIndex componentIndex;
+  private final Map<EdgeId, RailTrackGeometry> trackGeometry;
   private volatile RailGraphConflictIndex conflictIndex;
   private volatile SingleLineSectionIndex sectionIndex;
 
@@ -68,6 +70,16 @@ public final class SimpleRailGraph
       Map<EdgeId, RailEdge> edgesById,
       Set<EdgeId> blockedEdges,
       RailInterlockingState interlockingState) {
+    this(nodesById, edgesById, blockedEdges, interlockingState, Map.of());
+  }
+
+  /** 创建同时携带建图几何凭据的快照，只保留仍在图区间中的凭据。 */
+  public SimpleRailGraph(
+      Map<NodeId, RailNode> nodesById,
+      Map<EdgeId, RailEdge> edgesById,
+      Set<EdgeId> blockedEdges,
+      RailInterlockingState interlockingState,
+      Map<EdgeId, RailTrackGeometry> trackGeometry) {
     Objects.requireNonNull(nodesById, "nodesById");
     Objects.requireNonNull(edgesById, "edgesById");
     Objects.requireNonNull(blockedEdges, "blockedEdges");
@@ -78,6 +90,14 @@ public final class SimpleRailGraph
     this.blockedEdges = Set.copyOf(blockedEdges);
     this.interlockingState = Objects.requireNonNull(interlockingState, "interlockingState");
     this.edgesFrom = buildAdjacency(this.nodesById, this.edgesById);
+    Map<EdgeId, RailTrackGeometry> retained = new HashMap<>(trackGeometry);
+    retained.keySet().retainAll(edgesById.keySet());
+    this.trackGeometry = Map.copyOf(retained);
+  }
+
+  @Override
+  public Map<EdgeId, RailTrackGeometry> trackGeometry() {
+    return trackGeometry;
   }
 
   /**

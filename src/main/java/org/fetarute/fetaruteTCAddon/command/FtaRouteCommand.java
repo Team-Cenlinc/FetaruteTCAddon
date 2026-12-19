@@ -50,6 +50,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistPlanService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPath;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -3620,6 +3621,20 @@ public final class FtaRouteCommand {
       issues.add(
           new RouteValidationIssue(
               "command.route.define.dsty-not-last", Map.of("seq", String.valueOf(dstySeq))));
+    }
+    for (RouteStop stop : stops) {
+      // 自动闭塞点只用于细分闭塞，重建图后可能换位置，不能写进停靠表。
+      if (stop != null
+          && stop.waypointNodeId().map(NodeId::of).filter(AutoBlockIds::isAutoBlock).isPresent()) {
+        issues.add(
+            new RouteValidationIssue(
+                "command.route.define.auto-block-stop",
+                Map.of(
+                    "node",
+                    stop.waypointNodeId().orElseThrow(),
+                    "seq",
+                    String.valueOf(stop.sequence()))));
+      }
     }
     validatePowerDirectives(stops, issues, false);
     for (RouteCouplingDirectives.Issue issue : RouteCouplingDirectives.validateLocal(stops)) {

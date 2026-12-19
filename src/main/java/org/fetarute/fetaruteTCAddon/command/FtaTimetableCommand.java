@@ -564,7 +564,10 @@ public final class FtaTimetableCommand {
                     ? TurnaroundTable.none()
                     : TurnaroundTable.fixed(flags.turnaroundSeconds()),
                 resolveMaxIdleSeconds(flags.maxIdleSeconds()),
-                maxTripsByRoute),
+                maxTripsByRoute,
+                // 没给 --max-idle 时按发车间隔放宽：等下一班的车运行时不会被回收。
+                flags.maxIdleSeconds() == null,
+                0),
             flags.tripCodePrefix() == null ? "" : flags.tripCodePrefix(),
             zone,
             Duration.ofSeconds(flags.separationSeconds()),
@@ -2036,7 +2039,9 @@ public final class FtaTimetableCommand {
     sender.sendMessage(
         configRow(
             "端点闲置上限",
-            idle.seconds() >= NO_IDLE_LIMIT_SECONDS ? "不限" : idle.seconds() + "s",
+            idle.seconds() >= NO_IDLE_LIMIT_SECONDS
+                ? "不限"
+                : idle.seconds() + "s（到站后的第一班放宽到一个半发车间隔）",
             idle.description(),
             CommandUx.suggestAction("[本次覆盖]", buildPrefix + " --max-idle ", "只对这一次构建生效")));
 
@@ -2070,6 +2075,12 @@ public final class FtaTimetableCommand {
             TimetableBuildOptions.DEFAULT_SEPARATION_SECONDS + "s",
             "默认（无持久化位置）",
             CommandUx.suggestAction("[本次覆盖]", buildPrefix + " --separation ", "只对这一次构建生效")));
+    sender.sendMessage(
+        configRow(
+            "软余量",
+            settings.softMarginSeconds() > 0 ? settings.softMarginSeconds() + "s" : "不留",
+            "config.yml 的 timetable.soft-margin-seconds：周期层闭塞缓冲，前后车在同一闭塞分区上隔开的秒数；按它与它的一半降档试，与不加缓冲的表逐项比过才采用（车数不能多；首末班取消至多多 1 班、交路至多多 1 条）",
+            Component.empty()));
     sender.sendMessage(
         configRow(
             "缺省停站",
@@ -2117,31 +2128,6 @@ public final class FtaTimetableCommand {
     maxTripsOverrideWarning(null, groups)
         .ifPresent(
             text -> sender.sendMessage(Component.text("  ! " + text, NamedTextColor.YELLOW)));
-    for (SpawnGroup group : groups) {
-      int interval =
-          intervals
-              .getOrDefault(
-                  group.name(),
-                  new TimetableHeadwayDefaults.Choice(
-                      TimetableBuildOptions.DEFAULT_HEADWAY_SECONDS,
-                      TimetableHeadwayDefaults.Source.DEFAULT,
-                      "默认值"))
-              .seconds();
-      if (interval > idle.seconds()) {
-        sender.sendMessage(
-            Component.text(
-                "  ! 交路组 "
-                    + group.name()
-                    + " 的间隔 "
-                    + interval
-                    + "s 超过端点闲置上限 "
-                    + idle.seconds()
-                    + "s：车等不到下一班就会回库，这个组的交路会整体断掉"
-                    + "（症状是班次被大量取消、报 NO_CREATE_ACCESS）。",
-                NamedTextColor.YELLOW));
-      }
-    }
-
     sender.sendMessage(
         Component.text("  ")
             .append(CommandUx.suggestAction("[按这些参数构建]", buildPrefix, "不带任何覆盖 flag")));
@@ -2980,19 +2966,19 @@ public final class FtaTimetableCommand {
   static String describeRun(RunCurveModel.Settings run) {
     return String.format(
         java.util.Locale.ROOT,
-        "起步 %.2f / 制动 %.2f 格/秒²（常用制动的 %.0f%%），车站刹到停车点，区间停车点 %.0f 格内限 %.1f 格/秒，"
+        "起步 %.2f / 制动 %.2f 格/秒²（常用制动的 %.0f%%），车站、区间停车点与车库咽喉刹到停车点，进车库 %.0f 格内限 %.1f 格/秒，"
             + "车站停站 = dwell + %ds",
         run.motion().accelBps2(),
         run.motion().decelBps2(),
         run.atoBrakeFraction() * 100.0,
         run.approach().windowBlocks(),
-        run.approach().waypointSpeedBps(),
+        run.approach().depotSpeedBps(),
         run.stationStopOverheadSeconds());
   }
 
   /**
    * 编表的跟车规则：与运行时控车读同一组配置，快车被卡按它算闭塞时间。减速度按默认车种（与 {@link #runCurveSettings} 同一来源）。 车长不在配置里，由 build
-   * 按出车编组补上（{@link #trainLengthsOf}）。
+   * 按出车编组补上（{@link #trainLengthsOf}）。软余量取 {@code timetable.soft-margin-seconds}。
    *
    * @param config 当前配置；为空时（插件未加载配置）不按闭塞时间算
    */
@@ -3013,7 +2999,8 @@ public final class FtaTimetableCommand {
         runtime.rearGuardEdges(),
         runtime.dispatchTickIntervalTicks() / 20.0D,
         Math.max(runtime.lookaheadEdges(), runtime.minClearEdges()),
-        Map.of());
+        Map.of(),
+        config.timetableSettings().softMarginSeconds());
   }
 
   /**
@@ -3248,9 +3235,10 @@ public final class FtaTimetableCommand {
   }
 
   /**
-   * 端点闲置上限：不传时取 {@code reclaim.max-idle-seconds}。
+   * 端点闲置上限：不传时取 {@code reclaim.max-idle-seconds}，编表再按发车间隔放宽（{@link
+   * VehicleDutyPlanner.Limits#coveringInterval}）。
    *
-   * <p>编表侧必须和运行时用同一个数——运行时待命超过它就派回库票，编表却让车在端点干等到下一个时隙的话， 表上那段待命占用是假的，还会把站台判成冲突。
+   * <p>运行时回收不收交路还有班次的车（回库闸），这个键只管不按表待命的车；车在端点等本方向下一班， 编表最多让它等到一个半间隔，不因为键配得比间隔短就拆成回库再出库。
    */
   private int resolveMaxIdleSeconds(Integer requested) {
     return resolveMaxIdle(requested).seconds();

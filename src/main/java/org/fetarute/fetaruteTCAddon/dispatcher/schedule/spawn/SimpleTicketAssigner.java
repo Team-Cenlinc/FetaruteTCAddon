@@ -29,6 +29,7 @@ import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.EdgeDeparture;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
@@ -847,6 +848,8 @@ public final class SimpleTicketAssigner implements TicketAssigner {
   /**
    * 区间生成的朝向：车头所在区间点指向下一个节点的方向，加上从身后指向它的方向（车身那一侧），各按图上的路径取紧邻节点， 弯道上也不会把车放反。
    *
+   * <p>图上有区间足迹时改按区间在生成点处的走向（见 {@link #entryHeadingAlongTrack}）：节点连线在超过 180° 的长弧上会指反。
+   *
    * <p>生成点在两个交路节点之间时，要落在入路下标处的节点到下一个节点的最短路上（运行时按这条路认车的位置），否则不生成。
    */
   private Optional<DepotSpawner.EntrySpawn> entrySpawnGeometry(
@@ -875,18 +878,29 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       }
       behindFrom = nodes.get(index);
     }
-    Optional<org.bukkit.util.Vector> ahead =
+    Optional<NodeId> aheadNode =
         finder
             .shortestPath(
                 graph, here, nodes.get(index + 1), RailGraphPathFinder.Options.shortestDistance())
             .filter(path -> path.nodes().size() >= 2)
-            .flatMap(path -> graph.findNode(path.nodes().get(1)))
-            .map(org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode::worldPosition);
-    Optional<org.bukkit.util.Vector> behind =
+            .map(path -> path.nodes().get(1));
+    Optional<NodeId> behindNode =
         finder
             .shortestPath(graph, behindFrom, here, RailGraphPathFinder.Options.shortestDistance())
             .filter(path -> path.nodes().size() >= 2)
-            .flatMap(path -> graph.findNode(path.nodes().get(path.nodes().size() - 2)))
+            .map(path -> path.nodes().get(path.nodes().size() - 2));
+    Optional<double[]> alongTrack = entryHeadingAlongTrack(graph, here, aheadNode, behindNode);
+    if (alongTrack.isPresent()) {
+      return Optional.of(
+          new DepotSpawner.EntrySpawn(index, here, alongTrack.get()[0], alongTrack.get()[1]));
+    }
+    Optional<org.bukkit.util.Vector> ahead =
+        aheadNode
+            .flatMap(graph::findNode)
+            .map(org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode::worldPosition);
+    Optional<org.bukkit.util.Vector> behind =
+        behindNode
+            .flatMap(graph::findNode)
             .map(org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode::worldPosition);
     double x = 0.0;
     double z = 0.0;
@@ -909,6 +923,37 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       return Optional.empty();
     }
     return Optional.of(new DepotSpawner.EntrySpawn(index, here, x, z));
+  }
+
+  /**
+   * 按区间足迹定生成朝向：前方区间在生成点处离开的方向，加上身后区间离开方向的反向（{@link EdgeDeparture}，贴着轨道，超过 180° 的长弧上也不会放反）。
+   * 只要有一边有足迹就只用足迹，不与节点连线混着相加。
+   *
+   * @return 两边都没有足迹、或两边方向正好抵消时为空（照旧按节点连线）
+   */
+  static Optional<double[]> entryHeadingAlongTrack(
+      RailGraph graph, NodeId here, Optional<NodeId> aheadNode, Optional<NodeId> behindNode) {
+    Optional<org.bukkit.util.Vector> ahead =
+        aheadNode.flatMap(node -> EdgeDeparture.direction(graph, here, node));
+    Optional<org.bukkit.util.Vector> behind =
+        behindNode.flatMap(node -> EdgeDeparture.direction(graph, here, node));
+    if (ahead.isEmpty() && behind.isEmpty()) {
+      return Optional.empty();
+    }
+    double x = 0.0;
+    double z = 0.0;
+    if (ahead.isPresent()) {
+      x += ahead.get().getX();
+      z += ahead.get().getZ();
+    }
+    if (behind.isPresent()) {
+      x -= behind.get().getX();
+      z -= behind.get().getZ();
+    }
+    if (Math.abs(x) < 1.0E-6 && Math.abs(z) < 1.0E-6) {
+      return Optional.empty();
+    }
+    return Optional.of(new double[] {x, z});
   }
 
   private static double[] horizontalUnit(double dx, double dz) {
@@ -4178,6 +4223,35 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       requeue(effectiveTicket, now, reasonPrefix + "dynamic-authority-unavailable");
       return Optional.empty();
     }
+    Optional<RouteBlockageCheck.Blocked> blocked =
+        railGraphService
+            .runtimeQueryGraph(worldIdOpt.get(), now)
+            .flatMap(
+                view ->
+                    RouteBlockageCheck.firstBlocked(
+                        view, preparedWaypointsOpt.get(), startIndex, new RailGraphPathFinder()));
+    if (blocked.isPresent()) {
+      runtimeDispatchService.cancelPreparedDepotSpawnDynamicAuthority(trainName);
+      releaseSpawnLease(spawnLease);
+      String segment = blocked.get().from().value() + "->" + blocked.get().to().value();
+      String reason = reasonPrefix + "route-blocked:" + segment;
+      // 车出来也一步走不了，健康监控几分钟后清掉再出替补，如此循环；封锁解除前不出车，也不耗重试预算
+      if (entry.isPresent()) {
+        deferByGate(effectiveTicket, now, reason);
+      } else {
+        // 挡住的可能只是这条股道的出口：丢掉已选股道并记退避，下次换一条走得通的
+        deferBlockedAtDepot(effectiveTicket, now, reason);
+      }
+      warnThrottled(
+          "route-blocked:" + route.id() + ":" + segment,
+          "自动发车暂缓: 交路 "
+              + routeEntity.code()
+              + " 在 "
+              + segment
+              + " 之间不通（区间被封锁，开服几何核验未完成时也是如此），封锁解除前不出车；可用 /fta graph rebuild list"
+              + " 与 /fta graph edge block list 查看封锁");
+      return Optional.empty();
+    }
 
     ConfigManager.RuntimeSettings runtime = configManager.current().runtimeSettings();
     OccupancyRequestBuilder builder =
@@ -4887,7 +4961,9 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     if (error == null) {
       return false;
     }
-    return error.contains("gate-blocked") || error.contains("occupancy");
+    return error.contains("gate-blocked")
+        || error.contains("occupancy")
+        || error.contains("route-blocked");
   }
 
   private void warnThrottled(String key, String message) {

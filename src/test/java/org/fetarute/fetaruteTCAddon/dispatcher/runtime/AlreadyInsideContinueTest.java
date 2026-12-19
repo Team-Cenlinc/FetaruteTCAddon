@@ -2,6 +2,8 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -154,6 +156,89 @@ class AlreadyInsideContinueTest {
     return service.smartDepotAdmissionAllowsSpawn(train, graph, windowed);
   }
 
+  // ---------- 从区外进入普通线路的单线区 ----------
+
+  /** 全线没有道岔、出口是终点车库：窗口只盖三条边也放行，否则车永远出不了库。 */
+  @Test
+  void plainCorridorAdmitsEntryWhenExitIsOutsideTheWindow() {
+    assertTrue(entryAllowed(Set.of(), false, null));
+  }
+
+  /** 区内深处有道岔就不能证明处处可停。紧挨入口的道岔归咽喉原子检查，这里放在第二个节点之后。 */
+  @Test
+  void corridorWithSwitcherInsideStaysClosed() {
+    assertFalse(entryAllowed(Set.of(NodeId.of("OP:W:CHARLIE:1")), false, null));
+  }
+
+  /** 证明只管能否出区，对向列车照样挡住。 */
+  @Test
+  void plainCorridorStillRejectsOppositeTrain() {
+    assertFalse(entryAllowed(Set.of(), true, null));
+  }
+
+  /** 硬窗口盖不到的路段上停着只占节点的车：对向检查看不见，开上去只会僵持。 */
+  @Test
+  void plainCorridorStaysClosedWhileATrainSitsBeyondTheWindow() {
+    assertFalse(entryAllowed(Set.of(), false, NodeId.of("OP:D:ECHO:1")));
+  }
+
+  /** 四条边同属一个单线区，从车库进入，硬授权窗口只盖前三条。 */
+  private static boolean entryAllowed(
+      Set<NodeId> switchers, boolean oppositeTrainInside, NodeId parkedAt) {
+    NodeId depot = NodeId.of("OP:D:ALFA:1");
+    NodeId b = NodeId.of("OP:W:BRAVO:1");
+    NodeId c = NodeId.of("OP:W:CHARLIE:1");
+    NodeId d = NodeId.of("OP:W:DELTA:1");
+    NodeId terminal = NodeId.of("OP:D:ECHO:1");
+    String zoneKey = "single:test:ALFA~ECHO";
+    OccupancyResource conflict = OccupancyResource.forConflict(zoneKey);
+    List<NodeId> nodes = List.of(depot, b, c, d, terminal);
+    List<RailEdge> edges = List.of(edge(depot, b), edge(b, c), edge(c, d), edge(d, terminal));
+    Map<EdgeId, String> conflicts = new LinkedHashMap<>();
+    edges.forEach(edge -> conflicts.put(edge.id(), zoneKey));
+    SingleRegionGraph graph = new SingleRegionGraph(nodes, edges, conflicts);
+    switchers.forEach(graph::markSwitcher);
+
+    SimpleOccupancyManager manager =
+        new SimpleOccupancyManager(
+            (routeId, resource) -> Duration.ZERO, SignalAspectPolicy.defaultPolicy());
+    if (oppositeTrainInside) {
+      OccupancyRequest opposite =
+          new OccupancyRequest(
+              "opposite",
+              Optional.empty(),
+              Instant.parse("2026-01-01T00:00:00Z"),
+              List.of(conflict),
+              Map.of(zoneKey, CorridorDirection.B_TO_A),
+              Map.of(zoneKey, 0),
+              0);
+      assertTrue(manager.acquire(opposite).allowed(), "前置：对向车应当先进入单线区");
+    }
+    if (parkedAt != null) {
+      assertTrue(
+          manager
+              .acquire(
+                  new OccupancyRequest(
+                      "parked",
+                      Optional.empty(),
+                      Instant.parse("2026-01-01T00:00:00Z"),
+                      List.of(OccupancyResource.forNode(parkedAt)),
+                      Map.of()))
+              .allowed(),
+          "前置：车停在窗口外的节点上");
+    }
+    RuntimeDispatchService service =
+        TestServices.minimal(
+            new ArrayList<>(),
+            manager,
+            SmartDispatcherMode.ENFORCE,
+            () -> Instant.parse("2026-01-01T00:00:02Z"));
+    OccupancyRequestContext context = singleRegionContext("depot-train", conflict, nodes, edges);
+    OccupancyRequestContext windowed =
+        new OccupancyRequestContext(context.request(), nodes.subList(0, 4), edges.subList(0, 3));
+    return service.smartDepotAdmissionAllowsSpawn("depot-train", graph, windowed);
+  }
+
   private static RailEdge edge(NodeId from, NodeId to) {
     return new RailEdge(EdgeId.undirected(from, to), from, to, 10, -1.0, true, Optional.empty());
   }
@@ -215,6 +300,14 @@ class AlreadyInsideContinueTest {
         this.edges.put(edge.id(), edge);
       }
       this.conflicts = Map.copyOf(conflicts);
+    }
+
+    private void markSwitcher(NodeId id) {
+      RailNode node = mock(RailNode.class);
+      when(node.id()).thenReturn(id);
+      when(node.type()).thenReturn(NodeType.SWITCHER);
+      when(node.waypointMetadata()).thenReturn(Optional.empty());
+      nodes.put(id, node);
     }
 
     @Override

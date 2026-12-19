@@ -74,6 +74,39 @@ final class NodeSignDefinitionParserTest {
     assertEquals(Optional.empty(), depot.doorDirection());
   }
 
+  /** 按节点 ID 核对实体牌子：两面分别看，正面写的是别的节点也不妨碍背面认出这个节点。 */
+  @Test
+  void sideOfChecksEachSideAgainstTheNodeId() {
+    Sign sign = mock(Sign.class);
+    SignSide front = side("autostation", "SURC:S:PPK:2", "N");
+    SignSide back = side("autostation", "SURC:S:PPK:1", "S");
+    when(sign.getSide(Side.FRONT)).thenReturn(front);
+    when(sign.getSide(Side.BACK)).thenReturn(back);
+
+    SignActionHeader header = trainHeader();
+    try (MockedStatic<SignActionHeader> mocked = mockStatic(SignActionHeader.class)) {
+      mocked.when(() -> SignActionHeader.parse("[train]")).thenReturn(header);
+
+      assertEquals(
+          Optional.of(Side.BACK), NodeSignDefinitionParser.sideOf(sign, NodeId.of("SURC:S:PPK:1")));
+      assertEquals(
+          Optional.of(Side.FRONT),
+          NodeSignDefinitionParser.sideOf(sign, NodeId.of("SURC:S:PPK:2")));
+      assertEquals(
+          Optional.empty(), NodeSignDefinitionParser.sideOf(sign, NodeId.of("SURC:S:PPK:3")));
+      assertEquals(Optional.empty(), NodeSignDefinitionParser.sideOf(null, NodeId.of("X")));
+    }
+  }
+
+  private static SignSide side(String type, String line2, String line3) {
+    SignSide view = mock(SignSide.class);
+    when(view.line(0)).thenReturn(Component.text("[train]"));
+    when(view.line(1)).thenReturn(Component.text(type));
+    when(view.line(2)).thenReturn(Component.text(line2));
+    when(view.line(3)).thenReturn(Component.text(line3));
+    return view;
+  }
+
   private static Optional<SignNodeDefinition> parseBukkit(String type, String line2, String line3) {
     Sign sign = mock(Sign.class);
     SignSide view = mock(SignSide.class);

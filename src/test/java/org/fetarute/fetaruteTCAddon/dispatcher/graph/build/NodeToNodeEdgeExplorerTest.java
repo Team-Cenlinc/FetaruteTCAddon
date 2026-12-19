@@ -8,18 +8,27 @@ import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
+import com.bergerkiller.bukkit.tc.SignActionHeader;
+import com.bergerkiller.bukkit.tc.controller.components.RailJunction;
 import com.bergerkiller.bukkit.tc.controller.components.RailPath;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.controller.components.RailState;
+import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.ExploredRailEdge;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSettings;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfall;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.NodeToNodeEdgeExplorer.WalkerStep;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -191,6 +200,246 @@ final class NodeToNodeEdgeExplorerTest {
         edge.footprint().cells());
     assertTrue(edge.footprint().complete());
     assertEquals(expectedWarnings, warnings.size(), "相邻轨道不告警；真实共享锚点两个方向只告警一次");
+  }
+
+  /** 两个 TCC 节点直连：walker 一步就从起点段出口进了对端段入口，长度全在两头那两段里。 */
+  @Test
+  void directlyConnectedTccNodesMeasureTheWholeConnection() throws Exception {
+    assertEquals(47, measureDirectConnection(ignored -> Optional.empty()));
+  }
+
+  /** 读得到节点坐标时不看方块中心：节点在 x=10，起点段只算 14 格，对端段投影到入口算 0。 */
+  @Test
+  void aReadableNodePositionIsUsedInsteadOfTheBlockCenter() throws Exception {
+    assertEquals(
+        14, measureDirectConnection(ignored -> Optional.of(new Vector(10.0, 0.0625, 0.5))));
+  }
+
+  /** 节点段跨到节点另一侧的部分不算进本区间，否则相邻区间的足迹大段重合，被当成物理冲突。 */
+  @Test
+  void aTccFootprintStopsAtTheNodes() throws Exception {
+    Set<RailFootprintCell> cells =
+        exploreDirectConnection(
+                ignored -> Optional.empty(),
+                RailPath.create(new Vector(-30.0, 0.0625, 0.5), new Vector(24.0, 0.0625, 0.5)),
+                RailPath.create(new Vector(-23.0, 0.0625, 0.5), new Vector(30.0, 0.0625, 0.5)))
+            .footprint()
+            .cells();
+
+    assertTrue(cells.contains(new RailFootprintCell(0, 0, 0)), () -> cells.toString());
+    assertTrue(cells.contains(new RailFootprintCell(47, 0, 0)), () -> cells.toString());
+    assertEquals(48, cells.size(), () -> cells.toString());
+  }
+
+  private static int measureDirectConnection(
+      java.util.function.Function<RailPiece, Optional<Vector>> positions) throws Exception {
+    return exploreDirectConnection(
+            positions,
+            RailPath.create(new Vector(0.5, 0.0625, 0.5), new Vector(24.0, 0.0625, 0.5)),
+            RailPath.create(new Vector(-23.0, 0.0625, 0.5), new Vector(0.5, 0.0625, 0.5)))
+        .lengthBlocks();
+  }
+
+  private static ExploredRailEdge exploreDirectConnection(
+      java.util.function.Function<RailPiece, Optional<Vector>> positions,
+      RailPath startPath,
+      RailPath targetPath)
+      throws Exception {
+    return exploreDirectConnection(positions, startPath, targetPath, AutoBlockSettings.disabled());
+  }
+
+  /** 两个 TCC 节点直连、中间没有别的轨道段：按间隔该切却切不了，少切记录要一路带到区间证据上，并给出核对位置。 */
+  @Test
+  void directlyConnectedTccNodesReportNoInteriorTrack() throws Exception {
+    ExploredRailEdge edge =
+        exploreDirectConnection(
+            ignored -> Optional.empty(),
+            RailPath.create(new Vector(0.5, 0.0625, 0.5), new Vector(24.0, 0.0625, 0.5)),
+            RailPath.create(new Vector(-23.0, 0.0625, 0.5), new Vector(0.5, 0.0625, 0.5)),
+            new AutoBlockSettings(true, AutoBlockSettings.MIN_SPACING_BLOCKS));
+
+    assertTrue(edge.autoBlockSplit().isEmpty());
+    AutoBlockShortfall shortfall = edge.autoBlockShortfall().orElseThrow();
+    assertEquals(1, shortfall.wanted());
+    assertEquals(0, shortfall.placed());
+    assertEquals(Set.of(AutoBlockShortfall.Reason.NO_INTERIOR_TRACK), shortfall.reasons());
+    assertTrue(
+        Set.of(new RailBlockPos(0, 0, 0), new RailBlockPos(47, 0, 0))
+            .contains(shortfall.location().orElseThrow()),
+        () -> "核对位置应是两端节点之一的轨道方块: " + shortfall.location());
+  }
+
+  private static ExploredRailEdge exploreDirectConnection(
+      java.util.function.Function<RailPiece, Optional<Vector>> positions,
+      RailPath startPath,
+      RailPath targetPath,
+      AutoBlockSettings autoBlock)
+      throws Exception {
+    World world = mock(World.class);
+    Block start = mock(Block.class);
+    Block target = mock(Block.class);
+    when(target.getX()).thenReturn(47);
+    when(world.getBlockAt(0, 0, 0)).thenReturn(start);
+    RailPiece piece = mock(RailPiece.class);
+    when(piece.getJunctions()).thenReturn(List.of());
+    // 两个方向的 walker 各有各的状态。两个节点相距 47 格，分界在 24 格处：起点段走到 24，对端段从 24 走到 47。
+    RailState state = mock(RailState.class);
+    RailState reversed = mock(RailState.class);
+    when(state.clone()).thenReturn(reversed);
+    for (RailState each : List.of(state, reversed)) {
+      when(each.position()).thenReturn(new RailPath.Position());
+      when(each.railBlock()).thenReturn(start);
+      when(each.railPiece()).thenReturn(piece);
+      when(each.positionLocation()).thenReturn(new Location(world, 24.0, 0.0625, 0.5));
+    }
+    NodeToNodeEdgeExplorer explorer =
+        new NodeToNodeEdgeExplorer(
+            world,
+            Map.of(new RailBlockPos(47, 0, 0), OTHER),
+            Set.of(),
+            EdgeExploreMode.NODE_TO_NODE_MAX_DISTANCE,
+            ignored -> {},
+            ignored -> {},
+            autoBlock,
+            AutoBlockTrackProbe.NONE);
+    explorer.spansConnections(ignored -> true);
+    explorer.nodePositions(positions);
+    explorer.addNode(START, Set.of(new RailBlockPos(0, 0, 0)));
+
+    try (MockedStatic<RailPiece> pieces = mockStatic(RailPiece.class);
+        MockedStatic<RailState> states = mockStatic(RailState.class);
+        MockedConstruction<TrackWalkingPoint> walkers =
+            mockConstruction(
+                TrackWalkingPoint.class,
+                (walker, context) -> {
+                  var stateField = TrackWalkingPoint.class.getField("state");
+                  assertTrue(stateField.trySetAccessible());
+                  RailState own = (RailState) context.arguments().get(0);
+                  stateField.set(walker, own);
+                  walker.currentRailPath = startPath;
+                  when(walker.moveFull())
+                      .thenAnswer(
+                          ignored -> {
+                            when(own.railBlock()).thenReturn(target);
+                            walker.currentRailPath = targetPath;
+                            return true;
+                          });
+                })) {
+      pieces.when(() -> RailPiece.create(start)).thenReturn(piece);
+      states.when(() -> RailState.getSpawnState(piece)).thenReturn(state);
+      explorer.step(Long.MAX_VALUE, 10);
+    }
+
+    return explorer.getExploredEdges().get(EdgeId.undirected(START, OTHER));
+  }
+
+  /** 走到的 TCC 分岔上一块道岔牌子都没有就记下它的轨道方块；挂了寻路道岔、或不是 TCC 轨道都不记。 */
+  @Test
+  void aTccJunctionWithoutASwitcherSignIsListed() throws Exception {
+    assertEquals(
+        List.of(new RailBlockPos(47, 0, 0)), exploreIntoJunction(true).missingSwitcherJunctions());
+    assertEquals(
+        List.of(), exploreIntoJunction(true, sign("switcher", "")).missingSwitcherJunctions());
+    assertEquals(List.of(), exploreIntoJunction(false).missingSwitcherJunctions());
+  }
+
+  /** 寻路道岔与写了条件或 tag 的道岔都算挂了；节点牌子不扳道岔，不算。 */
+  @Test
+  void onlyASwitcherSignCountsAsSwitchingTheJunction() {
+    assertFalse(NodeToNodeEdgeExplorer.junctionWithoutSwitcher(2, new TrackedSign[0]));
+    assertTrue(NodeToNodeEdgeExplorer.junctionWithoutSwitcher(3, new TrackedSign[0]));
+    assertTrue(NodeToNodeEdgeExplorer.junctionWithoutSwitcher(3, null));
+    assertTrue(
+        NodeToNodeEdgeExplorer.junctionWithoutSwitcher(
+            3, new TrackedSign[] {sign("waypoint", "OP:S:A:1")}));
+    assertFalse(
+        NodeToNodeEdgeExplorer.junctionWithoutSwitcher(
+            3, new TrackedSign[] {sign("switcher", "")}));
+    assertFalse(
+        NodeToNodeEdgeExplorer.junctionWithoutSwitcher(
+            4, new TrackedSign[] {sign("waypoint", "OP:S:A:1"), sign("switcher", "tag")}));
+  }
+
+  private static TrackedSign sign(String action, String thirdLine) {
+    SignActionHeader header = mock(SignActionHeader.class);
+    when(header.isTrain()).thenReturn(true);
+    TrackedSign sign = mock(TrackedSign.class);
+    when(sign.getHeader()).thenReturn(header);
+    when(sign.getLine(1)).thenReturn(action);
+    when(sign.getLine(2)).thenReturn(thirdLine);
+    when(sign.getLine(3)).thenReturn("");
+    return sign;
+  }
+
+  /** 从普通段出发一步走进对端节点：对端是三岔的轨道段，挂着给定的牌子。 */
+  private static NodeToNodeEdgeExplorer exploreIntoJunction(boolean tcc, TrackedSign... signs)
+      throws Exception {
+    World world = mock(World.class);
+    Block start = mock(Block.class);
+    Block target = mock(Block.class);
+    when(target.getX()).thenReturn(47);
+    when(world.getBlockAt(0, 0, 0)).thenReturn(start);
+    RailPiece piece = mock(RailPiece.class);
+    when(piece.getJunctions()).thenReturn(List.of());
+    RailPiece junction = mock(RailPiece.class);
+    when(junction.getJunctions())
+        .thenReturn(
+            List.of(
+                new RailJunction("1", new RailPath.Position()),
+                new RailJunction("2", new RailPath.Position()),
+                new RailJunction("3", new RailPath.Position())));
+    when(junction.signs()).thenReturn(signs);
+    RailState state = mock(RailState.class);
+    RailState reversed = mock(RailState.class);
+    when(state.clone()).thenReturn(reversed);
+    for (RailState each : List.of(state, reversed)) {
+      when(each.position()).thenReturn(new RailPath.Position());
+      when(each.railBlock()).thenReturn(start);
+      when(each.railPiece()).thenReturn(piece);
+      when(each.positionLocation()).thenReturn(new Location(world, 24.0, 0.0625, 0.5));
+    }
+    NodeToNodeEdgeExplorer explorer =
+        new NodeToNodeEdgeExplorer(
+            world,
+            Map.of(new RailBlockPos(47, 0, 0), OTHER),
+            Set.of(),
+            EdgeExploreMode.NODE_TO_NODE_MAX_DISTANCE,
+            ignored -> {},
+            ignored -> {},
+            AutoBlockSettings.disabled(),
+            AutoBlockTrackProbe.NONE);
+    explorer.spansConnections(ignored -> tcc);
+    explorer.nodePositions(ignored -> Optional.empty());
+    explorer.addNode(START, Set.of(new RailBlockPos(0, 0, 0)));
+
+    try (MockedStatic<RailPiece> pieces = mockStatic(RailPiece.class);
+        MockedStatic<RailState> states = mockStatic(RailState.class);
+        MockedConstruction<TrackWalkingPoint> walkers =
+            mockConstruction(
+                TrackWalkingPoint.class,
+                (walker, context) -> {
+                  var stateField = TrackWalkingPoint.class.getField("state");
+                  assertTrue(stateField.trySetAccessible());
+                  RailState own = (RailState) context.arguments().get(0);
+                  stateField.set(walker, own);
+                  walker.currentRailPath =
+                      RailPath.create(new Vector(0.5, 0.0625, 0.5), new Vector(24.0, 0.0625, 0.5));
+                  when(walker.moveFull())
+                      .thenAnswer(
+                          ignored -> {
+                            when(own.railBlock()).thenReturn(target);
+                            when(own.railPiece()).thenReturn(junction);
+                            walker.currentRailPath =
+                                RailPath.create(
+                                    new Vector(-23.0, 0.0625, 0.5), new Vector(0.5, 0.0625, 0.5));
+                            return true;
+                          });
+                })) {
+      pieces.when(() -> RailPiece.create(start)).thenReturn(piece);
+      states.when(() -> RailState.getSpawnState(piece)).thenReturn(state);
+      explorer.step(Long.MAX_VALUE, 10);
+    }
+    return explorer;
   }
 
   /** 步数只在几何距离不足一格时兜底：原版斜线轨道每块只有约 0.707 格，按步数取大值会把斜线区间放大约 41%。 */

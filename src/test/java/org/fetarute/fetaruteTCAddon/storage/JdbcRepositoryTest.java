@@ -41,6 +41,8 @@ import org.fetarute.fetaruteTCAddon.company.repository.RouteStopRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.StationRepository;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometry;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.InterlockingZoneInfo;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingCoverage;
@@ -735,6 +737,33 @@ final class JdbcRepositoryTest {
     assertEquals(14, loaded.lengthBlocks());
     assertEquals(0.0, loaded.baseSpeedLimit(), 1e-9);
     assertTrue(loaded.bidirectional());
+    assertTrue(loaded.trackGeometry().isEmpty(), "旧快照不能从当前轨道伪造几何基线");
+  }
+
+  @Test
+  void shouldPersistGeometryEvidenceAndTheFirstPendingEditTime() {
+    StorageProvider provider = setupProvider(TEST_DB);
+    UUID world = UUID.randomUUID();
+    var cell = new RailFootprintCell(12, 64, -5);
+    var geometry = new RailTrackGeometry(Map.of(cell, "a".repeat(64)));
+    var edge =
+        new RailEdgeRecord(
+            world,
+            EdgeId.undirected(NodeId.of("A"), NodeId.of("B")),
+            50,
+            0,
+            true,
+            Set.of(cell),
+            Optional.of(geometry));
+    provider.railEdges().replaceWorld(world, List.of(edge));
+    assertEquals(
+        Optional.of(geometry), provider.railEdges().listByWorld(world).get(0).trackGeometry());
+    Instant first = Instant.parse("2026-10-26T10:00:00Z");
+    var pending = new PendingRebuildCell(cell, Optional.empty(), Optional.of(first));
+    provider.railPendingRebuildCells().replaceWorld(world, List.of(pending));
+    assertEquals(
+        Optional.of(first),
+        provider.railPendingRebuildCells().listByWorld(world).get(0).firstSeen());
   }
 
   /**
@@ -838,6 +867,63 @@ final class JdbcRepositoryTest {
     assertEquals(24, loaded.lengthBlocks());
     assertEquals(8.5, loaded.baseSpeedLimit(), 1e-9);
     assertTrue(loaded.bidirectional());
+  }
+
+  @Test
+  void shouldKeepBuiltNodesApartFromCurrentNodes() {
+    StorageProvider provider = setupProvider(TEST_DB);
+    UUID worldId = UUID.randomUUID();
+    RailNodeRecord a =
+        new RailNodeRecord(
+            worldId,
+            NodeId.of("A"),
+            NodeType.WAYPOINT,
+            1,
+            64,
+            2,
+            Optional.of("A"),
+            Optional.empty());
+    RailNodeRecord b =
+        new RailNodeRecord(
+            worldId,
+            NodeId.of("B"),
+            NodeType.STATION,
+            9,
+            64,
+            2,
+            Optional.empty(),
+            Optional.empty());
+
+    provider.railSnapshotNodes().replaceWorld(worldId, List.of(a, b));
+    provider.railNodes().replaceWorld(worldId, List.of(a));
+
+    assertEquals(List.of(a, b), provider.railSnapshotNodes().listByWorld(worldId));
+    assertEquals(List.of(a), provider.railNodes().listByWorld(worldId));
+    provider.railSnapshotNodes().deleteWorld(worldId);
+    assertTrue(provider.railSnapshotNodes().listByWorld(worldId).isEmpty());
+    assertEquals(List.of(a), provider.railNodes().listByWorld(worldId));
+  }
+
+  @Test
+  void shouldReplacePendingRebuildCellsPerWorld() {
+    StorageProvider provider = setupProvider(TEST_DB);
+    UUID worldId = UUID.randomUUID();
+    UUID otherWorld = UUID.randomUUID();
+    RailFootprintCell cell = new RailFootprintCell(10, 64, -3);
+    PendingRebuildCell trackEdit = PendingRebuildCell.trackEdit(cell);
+    PendingRebuildCell signChange = PendingRebuildCell.signChange(cell, NodeId.of("SURC:S:PPK:1"));
+
+    provider.railPendingRebuildCells().replaceWorld(worldId, List.of(trackEdit, signChange));
+    provider.railPendingRebuildCells().replaceWorld(otherWorld, List.of(trackEdit));
+
+    assertEquals(
+        Set.of(trackEdit, signChange),
+        Set.copyOf(provider.railPendingRebuildCells().listByWorld(worldId)));
+    provider.railPendingRebuildCells().replaceWorld(worldId, List.of(signChange));
+    assertEquals(List.of(signChange), provider.railPendingRebuildCells().listByWorld(worldId));
+    provider.railPendingRebuildCells().replaceWorld(worldId, List.of());
+    assertTrue(provider.railPendingRebuildCells().listByWorld(worldId).isEmpty());
+    assertEquals(List.of(trackEdit), provider.railPendingRebuildCells().listByWorld(otherWorld));
   }
 
   @Test

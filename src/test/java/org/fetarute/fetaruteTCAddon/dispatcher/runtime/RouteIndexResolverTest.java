@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.List;
 import java.util.OptionalInt;
+import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
@@ -144,5 +145,67 @@ class RouteIndexResolverTest {
         RouteIndexResolver.resolveCurrentIndex(
             route, OptionalInt.empty(), NodeId.of("SURC:S:JBS:2"));
     assertEquals(1, idx2);
+  }
+
+  /** 车库咽喉折返：途经同车库别的股道咽喉不算到达终点咽喉，开到折返咽喉本身才算。 */
+  @Test
+  void stoppingThroatRequiresExactArrival() {
+    NodeId station = NodeId.of("SURC:S:OFL:2");
+    NodeId turnback = NodeId.of("SURC:D:OFL:6:001");
+    RouteDefinition route =
+        new RouteDefinition(
+            RouteId.of("SURC:DS:DS-2F_Short"),
+            List.of(station, turnback),
+            java.util.Optional.empty());
+    List<org.fetarute.fetaruteTCAddon.company.model.RouteStop> stops =
+        List.of(
+            RuntimeDispatchTestFixtures.routeStop(0, station, RouteStopPassType.STOP),
+            RuntimeDispatchTestFixtures.routeStop(1, turnback, RouteStopPassType.TERMINATE));
+
+    assertEquals(
+        -1,
+        RouteIndexResolver.resolveCurrentIndexWithDynamic(
+            route, stops, OptionalInt.of(0), NodeId.of("SURC:D:OFL:2:001")));
+    assertEquals(
+        1,
+        RouteIndexResolver.resolveCurrentIndexWithDynamic(
+            route, stops, OptionalInt.of(0), turnback));
+  }
+
+  /** 途经（PASS）的咽喉照旧允许同站不同股道容错。 */
+  @Test
+  void passingThroatStillMatchesThroatOfAnotherTrack() {
+    NodeId origin = NodeId.of("SURC:S:CSB:1");
+    NodeId throat = NodeId.of("SURC:S:JBS:2:001");
+    RouteDefinition route =
+        new RouteDefinition(RouteId.of("r"), List.of(origin, throat), java.util.Optional.empty());
+    List<org.fetarute.fetaruteTCAddon.company.model.RouteStop> stops =
+        List.of(
+            RuntimeDispatchTestFixtures.routeStop(0, origin, RouteStopPassType.STOP),
+            RuntimeDispatchTestFixtures.routeStop(1, throat, RouteStopPassType.PASS));
+
+    assertEquals(
+        1,
+        RouteIndexResolver.resolveCurrentIndexWithDynamic(
+            route, stops, OptionalInt.of(0), NodeId.of("SURC:S:JBS:3:001")));
+  }
+
+  /** 从车库咽喉出发的交路：首站就是停车咽喉，途经同车库别的咽喉不能反复判"到达首站"、每个点都停一次站。 */
+  @Test
+  void passingOtherThroatsDoesNotReArriveAtStoppingThroatStart() {
+    NodeId start = NodeId.of("SURC:D:OFL:6:001");
+    NodeId next = NodeId.of("SURC:S:OFL:1");
+    RouteDefinition route =
+        new RouteDefinition(
+            RouteId.of("SURC:DS:DS-2N_ShortD"), List.of(start, next), java.util.Optional.empty());
+    List<org.fetarute.fetaruteTCAddon.company.model.RouteStop> stops =
+        List.of(
+            RuntimeDispatchTestFixtures.routeStop(0, start, RouteStopPassType.STOP),
+            RuntimeDispatchTestFixtures.routeStop(1, next, RouteStopPassType.STOP));
+
+    assertEquals(
+        -1,
+        RouteIndexResolver.resolveCurrentIndexWithDynamic(
+            route, stops, OptionalInt.of(0), NodeId.of("SURC:D:OFL:2:002")));
   }
 }

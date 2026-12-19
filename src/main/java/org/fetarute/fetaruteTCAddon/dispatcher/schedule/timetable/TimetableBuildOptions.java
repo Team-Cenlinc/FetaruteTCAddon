@@ -4,12 +4,14 @@ import java.time.Duration;
 import java.time.ZoneId;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.plan.Band;
 
 /**
  * 构建时刻表的参数。
@@ -69,6 +71,10 @@ public record TimetableBuildOptions(
    * @param departureGateEdges 停站发车前要先拿到的前方边数（{@code max(lookahead-edges, min-clear-edges)}），
    *     不足授权余量时继续往前要，不在下一停车点截止；零表示发车只按制动距离加余量要
    * @param trainLengthBlocks 各交路的保守车长（格），按出车编组算，与运行时尾部保护量车身的口径一致；没有的交路车长未知
+   * @param softMarginSeconds 软余量（{@code timetable.soft-margin-seconds}）：周期层里闭塞格放出之后再加的缓冲秒数。
+   *     闭塞时间里已含运行时的全部硬要求，余量为 0 的车对表上不撞，但前车稍一晚点后车就要刹车等信号；缓冲让周期层把前后车在同一闭塞分区上 隔开这么多秒。只加在周期层，预订表与终判仍按 0
+   *     秒判冲突；编表按 b、⌈b/2⌉ 降档试，每档与不加缓冲的表逐项比过才采用（{@code TimetableBuilder#softMarginWorse}：车数、间隔、冲突、
+   *     让车、运营车现场等待与班距不能更差，首末班边缘的取消至多多 1 班、交路至多多 1 条）。0 表示不加
    */
   public record Following(
       double decelBps2,
@@ -76,12 +82,13 @@ public record TimetableBuildOptions(
       int rearGuardEdges,
       double tickSeconds,
       int departureGateEdges,
-      Map<UUID, Long> trainLengthBlocks) {
+      Map<UUID, Long> trainLengthBlocks,
+      int softMarginSeconds) {
 
     /** 不按闭塞时间算。 */
     public static final Following NONE = new Following(0.0D, 0.0D, 0, 0.0D, Map.of());
 
-    /** 发车只按制动距离加余量要（不另设发车门控）。 */
+    /** 发车只按制动距离加余量要（不另设发车门控），不加软余量。 */
     public Following(
         double decelBps2,
         double marginBlocks,
@@ -89,6 +96,24 @@ public record TimetableBuildOptions(
         double tickSeconds,
         Map<UUID, Long> trainLengthBlocks) {
       this(decelBps2, marginBlocks, rearGuardEdges, tickSeconds, 0, trainLengthBlocks);
+    }
+
+    /** 不加软余量。 */
+    public Following(
+        double decelBps2,
+        double marginBlocks,
+        int rearGuardEdges,
+        double tickSeconds,
+        int departureGateEdges,
+        Map<UUID, Long> trainLengthBlocks) {
+      this(
+          decelBps2,
+          marginBlocks,
+          rearGuardEdges,
+          tickSeconds,
+          departureGateEdges,
+          trainLengthBlocks,
+          0);
     }
 
     public Following {
@@ -107,6 +132,8 @@ public record TimetableBuildOptions(
         tickSeconds = 0.0D;
       }
       departureGateEdges = valid ? Math.max(0, departureGateEdges) : 0;
+      // 不按闭塞时间算时没有闭塞格，软余量无处可加。
+      softMarginSeconds = valid ? Math.max(0, softMarginSeconds) : 0;
       Map<UUID, Long> lengths = new HashMap<>();
       if (valid && trainLengthBlocks != null) {
         trainLengthBlocks.forEach(
@@ -133,7 +160,30 @@ public record TimetableBuildOptions(
     /** 换一组车长，其它规则不变。 */
     public Following withTrainLengths(Map<UUID, Long> lengths) {
       return new Following(
-          decelBps2, marginBlocks, rearGuardEdges, tickSeconds, departureGateEdges, lengths);
+          decelBps2,
+          marginBlocks,
+          rearGuardEdges,
+          tickSeconds,
+          departureGateEdges,
+          lengths,
+          softMarginSeconds);
+    }
+
+    /** 换一个软余量，其它规则不变。 */
+    public Following withSoftMargin(int seconds) {
+      return new Following(
+          decelBps2,
+          marginBlocks,
+          rearGuardEdges,
+          tickSeconds,
+          departureGateEdges,
+          trainLengthBlocks,
+          seconds);
+    }
+
+    /** 实际生效的软余量：不按闭塞时间算时为 0。 */
+    public int softMargin() {
+      return enabled() ? softMarginSeconds : 0;
     }
   }
 
@@ -275,11 +325,31 @@ public record TimetableBuildOptions(
           });
     }
     groupIntervals = Collections.unmodifiableMap(intervals);
+    dutyLimits = dutyLimits.withIntervalIdle(intervalIdleSeconds(headway, intervals, schedule));
     repair = repair == null ? Repair.defaults() : repair;
     following = following == null ? Following.NONE : following;
     recoveryMinDwellSeconds = Math.max(0, recoveryMinDwellSeconds);
     maxCancelTrips = maxCancelTrips < 0 ? DEFAULT_MAX_CANCEL_TRIPS : maxCancelTrips;
     holdMaxSeconds = holdMaxSeconds < 0 ? DEFAULT_HOLD_MAX_SECONDS : holdMaxSeconds;
+  }
+
+  /**
+   * 按发车间隔折出的等第一班上限：最长的间隔再加半个（{@link VehicleDutyPlanner.Limits#firstSlotIdleSeconds}）。
+   *
+   * <p>车接本方向下一班最多等一个间隔；让车与均摊会把班次挪后一截，多留半个间隔，免得挪过的那几班又被拆成回库再出库。 间隔取兜底、按组与计划书各时段里最长的一个。
+   */
+  static int intervalIdleSeconds(
+      Duration headway, Map<String, Integer> intervals, ServiceSchedule schedule) {
+    long longest = Math.max(1L, headway.toSeconds());
+    for (int seconds : intervals.values()) {
+      longest = Math.max(longest, seconds);
+    }
+    for (List<Band> bands : schedule.bandsByGroup().values()) {
+      for (Band band : bands) {
+        longest = Math.max(longest, band.intervalSeconds());
+      }
+    }
+    return (int) Math.min(Integer.MAX_VALUE, longest + longest / 2);
   }
 
   /**

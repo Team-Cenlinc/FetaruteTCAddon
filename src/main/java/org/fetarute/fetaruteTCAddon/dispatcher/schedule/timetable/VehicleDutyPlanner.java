@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -10,6 +11,7 @@ import java.util.NavigableSet;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistSelector;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
@@ -245,6 +247,16 @@ public final class VehicleDutyPlanner {
       return new Result(List.of(), List.of(), 0, List.of());
     }
 
+    // 各起点上本车池的实际发车：判"到站后的第一班"用（Limits#firstSlotIdleSeconds）。
+    // 与 closePassedBy 同口径，只记不分车型的班次：列了车型的班次未必是这辆车能跑的，开走了也不算错过。
+    Map<String, NavigableSet<Integer>> departuresByOrigin = new HashMap<>();
+    for (PlannedTrip trip : ordered) {
+      if (!trip.startsAtDepot() && trip.consists().isEmpty()) {
+        departuresByOrigin
+            .computeIfAbsent(poolKey(trip.originNodeId(), trip.pool()), key -> new TreeSet<>())
+            .add(trip.departureSeconds());
+      }
+    }
     // 封口判据要回答"还装不装得下任何一班"，因此需要知道最短的一趟车与最短的回库段有多长。
     int minTripDuration = ordered.stream().mapToInt(PlannedTrip::minDuration).min().orElse(0);
     int minClosingTail = access.minClosingTail(ordered, limits);
@@ -286,7 +298,8 @@ public final class VehicleDutyPlanner {
                 minTripDuration,
                 minClosingTail,
                 feedersByRoute,
-                couplings);
+                couplings,
+                departuresByOrigin);
         host = choice.host();
         if (host == null) {
           Opening opening =
@@ -307,6 +320,10 @@ public final class VehicleDutyPlanner {
           open.add(host);
           dutySequence++;
         }
+      }
+      if (nextSlotByOrigin != null && !nextSlotByOrigin.isEmpty()) {
+        // 与闲置收口同一个开关：不传时隙表时不按闲置收口。
+        closePassedBy(trip, host, open, closed, access, limits, depotSelector);
       }
       host.accept(trip, limits);
       if (!trip.consists().isEmpty() && host.consist.isPresent()) {
@@ -488,7 +505,8 @@ public final class VehicleDutyPlanner {
       int minTripDuration,
       int minClosingTail,
       Map<UUID, Set<UUID>> preferredFeeders,
-      Couplings couplings) {
+      Couplings couplings,
+      Map<String, NavigableSet<Integer>> departuresByOrigin) {
     if (trip.startsAtDepot()) {
       return new HostChoice(null, false);
     }
@@ -507,8 +525,8 @@ public final class VehicleDutyPlanner {
         // readyAt 已经含折返时间，因此这一条同时覆盖了"来不及掉头"。
         continue;
       }
-      if (trip.departureSeconds() - duty.readyAtSeconds > limits.maxIdleSeconds()) {
-        // 这辆车在端点已经等过头了：运行时的闲置回收早把它送回库，编表不能让它凭空等到下一个时隙。
+      if (idleTooLong(duty, trip, limits, departuresByOrigin)) {
+        // 这辆车在端点已经等过头了：该回库，编表不让它等到下一个时隙。
         continue;
       }
       int tripLimit = Math.max(duty.tripLimit(limits), limits.maxTripsFor(trip.routeId()));
@@ -800,7 +818,66 @@ public final class VehicleDutyPlanner {
       return false;
     }
     Integer next = slots.ceiling(duty.readyAtSeconds);
-    return next == null || next - duty.readyAtSeconds > limits.maxIdleSeconds();
+    return next == null || next - duty.readyAtSeconds > limits.firstSlotIdleSeconds();
+  }
+
+  /**
+   * 这一班从眼前开走、又已经等过闲置上限的车：之后哪一班都不再是它到站后的第一班，接不上了，立即按 {@link VehicleDuty.CloseReason#IDLE_LIMIT}
+   * 回库，不拖到窗口末尾才封口。
+   *
+   * <p>只看不分车型的班次：列了车型的班次未必是这辆车能跑的，开走了也不算错过。回不了库的终点照旧留着。
+   */
+  private static void closePassedBy(
+      PlannedTrip trip,
+      OpenDuty host,
+      List<OpenDuty> open,
+      List<OpenDuty> closed,
+      Legs access,
+      Limits limits,
+      DepotLegSelector depotSelector) {
+    if (trip.startsAtDepot() || !trip.consists().isEmpty()) {
+      return;
+    }
+    for (OpenDuty duty : List.copyOf(open)) {
+      if (duty == host
+          || duty.trips.isEmpty()
+          || !duty.lastTerminal.equals(trip.originNodeId())
+          || !duty.pool.equals(trip.pool())
+          || duty.readyAtSeconds > trip.departureSeconds()
+          || trip.departureSeconds() - duty.readyAtSeconds <= limits.maxIdleSeconds()
+          || !access.closable(duty.lastTrip(), duty.consist)) {
+        continue;
+      }
+      duty.seal(VehicleDuty.CloseReason.IDLE_LIMIT, access, limits, depotSelector);
+      closed.add(duty);
+      open.remove(duty);
+    }
+  }
+
+  /**
+   * 接这一班要等得太久：超过闲置上限，且不是到站后的第一班（或第一班也等过了 {@link Limits#firstSlotIdleSeconds}）。
+   *
+   * <p>第一班：就绪到这一班之间，这个起点上本车池没有别的发车。
+   */
+  private static boolean idleTooLong(
+      OpenDuty duty,
+      PlannedTrip trip,
+      Limits limits,
+      Map<String, NavigableSet<Integer>> departuresByOrigin) {
+    int wait = trip.departureSeconds() - duty.readyAtSeconds;
+    if (wait <= limits.maxIdleSeconds()) {
+      return false;
+    }
+    if (wait > limits.firstSlotIdleSeconds()) {
+      return true;
+    }
+    NavigableSet<Integer> departures =
+        departuresByOrigin.getOrDefault(poolKey(trip.originNodeId(), trip.pool()), new TreeSet<>());
+    return !departures.subSet(duty.readyAtSeconds, true, trip.departureSeconds(), false).isEmpty();
+  }
+
+  private static String poolKey(String origin, String pool) {
+    return origin + "#" + pool;
   }
 
   /**
@@ -1650,15 +1727,20 @@ public final class VehicleDutyPlanner {
    * @param maxTripsPerDuty 单个 duty 最多承担多少班次
    * @param maxDutyDurationSeconds 单个 duty 最长在线时间（秒），含出库与回库走行
    * @param turnaround 折返时间表，见 {@link TurnaroundTable}——它不是上限，是从 route 定义算出来的物理量
-   * @param maxIdleSeconds 在端点等下一班的上限，超过就回库；与运行时 {@code reclaim.max-idle-seconds} 同一条规则
+   * @param maxIdleSeconds 在端点等下一班的上限，超过就回库（{@code --max-idle} 或 {@code reclaim.max-idle-seconds}）
    * @param maxTripsByRoute 按组生效的班次上限：route → 它所在交路组的上限；不在其中的 route 用 {@code maxTripsPerDuty}
+   * @param idleCoversInterval 到站后的第一班可以等过闲置上限（至多 {@code intervalIdleSeconds}）：运行时回收不收交路还有班次的车，
+   *     {@code reclaim.max-idle-seconds} 管不到按表待命的车，编表不该因为它把等下一班的车拆成回库再出库
+   * @param intervalIdleSeconds 等第一班的上限，由本次编表最长的发车间隔折出（{@link TimetableBuildOptions} 按间隔填）
    */
   public record Limits(
       int maxTripsPerDuty,
       int maxDutyDurationSeconds,
       TurnaroundTable turnaround,
       int maxIdleSeconds,
-      Map<UUID, Integer> maxTripsByRoute) {
+      Map<UUID, Integer> maxTripsByRoute,
+      boolean idleCoversInterval,
+      int intervalIdleSeconds) {
 
     /** 默认上限：4 趟 / 2 小时在线 / 端点闲置 5 分钟。折返<b>没有</b>默认值——它来自各 route 终到站的 dwell。 */
     public static final int DEFAULT_MAX_TRIPS = 4;
@@ -1684,6 +1766,24 @@ public final class VehicleDutyPlanner {
             });
       }
       maxTripsByRoute = Map.copyOf(byRoute);
+      intervalIdleSeconds = Math.max(0, intervalIdleSeconds);
+    }
+
+    /** 闲置上限只按 {@code maxIdleSeconds}，不随发车间隔放宽。 */
+    public Limits(
+        int maxTripsPerDuty,
+        int maxDutyDurationSeconds,
+        TurnaroundTable turnaround,
+        int maxIdleSeconds,
+        Map<UUID, Integer> maxTripsByRoute) {
+      this(
+          maxTripsPerDuty,
+          maxDutyDurationSeconds,
+          turnaround,
+          maxIdleSeconds,
+          maxTripsByRoute,
+          false,
+          0);
     }
 
     /** 全线同一个班次上限。 */
@@ -1713,7 +1813,47 @@ public final class VehicleDutyPlanner {
     /** 换一份折返表，其余原样带过去。 */
     public Limits withTurnaround(TurnaroundTable table) {
       return new Limits(
-          maxTripsPerDuty, maxDutyDurationSeconds, table, maxIdleSeconds, maxTripsByRoute);
+          maxTripsPerDuty,
+          maxDutyDurationSeconds,
+          table,
+          maxIdleSeconds,
+          maxTripsByRoute,
+          idleCoversInterval,
+          intervalIdleSeconds);
+    }
+
+    /** 到站后的第一班可以等过闲置上限（见 {@link #firstSlotIdleSeconds}），其余原样带过去。 */
+    public Limits coveringInterval() {
+      return new Limits(
+          maxTripsPerDuty,
+          maxDutyDurationSeconds,
+          turnaround,
+          maxIdleSeconds,
+          maxTripsByRoute,
+          true,
+          intervalIdleSeconds);
+    }
+
+    /** 换一个按间隔折出的第一班等待上限，其余原样带过去。 */
+    public Limits withIntervalIdle(int seconds) {
+      return new Limits(
+          maxTripsPerDuty,
+          maxDutyDurationSeconds,
+          turnaround,
+          maxIdleSeconds,
+          maxTripsByRoute,
+          idleCoversInterval,
+          seconds);
+    }
+
+    /**
+     * 车到站后等<b>第一班</b>最多等多久；错过第一班还要再等的，仍按 {@link #maxIdleSeconds} 回库。
+     *
+     * <p>周期一凑不整（一个来回不是发车间隔的整数倍）时，车到站后离下一班可能差将近一个间隔。闲置上限比这短，每班都会拆成回库再出库，
+     * 多出来的空车走行挤在终点咽喉与沿线。只放宽第一班：第一班被别的车接走、还要再等的回库，不在站台上囤车。
+     */
+    public int firstSlotIdleSeconds() {
+      return idleCoversInterval ? Math.max(maxIdleSeconds, intervalIdleSeconds) : maxIdleSeconds;
     }
 
     /** 折返表 + 默认闲置上限。 */

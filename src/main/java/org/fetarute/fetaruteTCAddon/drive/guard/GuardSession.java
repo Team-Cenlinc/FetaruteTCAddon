@@ -111,20 +111,43 @@ public final class GuardSession implements DriveDoors.Cab {
   private java.util.UUID lastWorld;
 
   /**
-   * 进行中的出站监视：起步时车头的位置，走过多远、到哪个 tick 为止，站台在哪个方向，结果记进哪一站。
+   * 进行中的出站监视：走过多远算完、已经走了多远、到哪个 tick 为止，站台在哪个方向，结果记进哪一站。
    *
    * @param work 刚开出的那一站
-   * @param origin 起步时车头的位置
+   * @param lastHead 上次采样时车头的位置（起步时为起步位置）
    * @param blocks 走过这么远算车尾离开站台
    * @param untilTick 最长到这个 tick
    * @param platformSide 站台在哪个方向；两侧开门或判定不出时为 {@code null}
+   * @param travelled 起步以来车头走过的路程（格）
    */
   public record DepartureWatch(
       GuardStopWork work,
-      org.bukkit.util.Vector origin,
+      org.bukkit.util.Vector lastHead,
       double blocks,
       long untilTick,
-      org.bukkit.util.Vector platformSide) {}
+      org.bukkit.util.Vector platformSide,
+      double travelled) {
+
+    /**
+     * 车头走到 {@code head}：把这一段加进走过的路程，并以此处为下次采样的起点。逐次采样累加，弯道上也接近沿轨道的路程；只看起步点到车头的直线距离，
+     * 出站接着弯道时会一直走不够，发卡弯上甚至越走越近。
+     *
+     * @return {@code head} 为空时原样返回
+     */
+    public DepartureWatch movedTo(org.bukkit.util.Vector head) {
+      if (head == null) {
+        return this;
+      }
+      double step = lastHead == null ? 0.0 : lastHead.distance(head);
+      return new DepartureWatch(
+          work,
+          head.clone(),
+          blocks,
+          untilTick,
+          platformSide,
+          travelled + (Double.isFinite(step) ? step : 0.0));
+    }
+  }
 
   public GuardSession(
       UUID playerId,

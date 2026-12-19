@@ -7,6 +7,7 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -20,6 +21,7 @@ import org.fetarute.fetaruteTCAddon.company.model.ControlZoneMember.Kind;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
@@ -38,6 +40,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
  *       只留下把两个不同成员连起来的几片，以及四周全是区内节点、夹在区内两处之间的几片（例如站台与本站咽喉之间的头一个区间点），再把其中走不回区内的支线一段段剪掉。
  *   <li>碰到其余的区间点、别的车站、车库或跨世界节点就停下，这条区间记为出口，只画靠区内的一小段。
  *   <li>节点超过 {@value #MAX_NODES} 个时不再展开。
+ *   <li>自动闭塞点不算一站：展开时穿过一串自动点直接看另一端的有名节点。两端都在区内的一串整个算区内（见 {@link #chains}），只有一端在区内的记为出口，去向按另一端判断。
  * </ul>
  *
  * <p>道岔节点的 ID 只有坐标、不带车站，所以只能这样按拓扑推出来。
@@ -47,13 +50,15 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
  * @param exits 出口：一端在区内的区间
  * @param tracks 成员车站的站台股道
  * @param depotTracks 成员车库的库线（{@link Track#station()} 为车库代码）
+ * @param chains 两端都在区内的自动闭塞点串（自动点与子区间也在 {@code nodes}、{@code edges} 里）
  */
 public record YardArea(
     Set<NodeId> nodes,
     Set<EdgeId> edges,
     List<Exit> exits,
     List<Track> tracks,
-    List<Track> depotTracks) {
+    List<Track> depotTracks,
+    List<AutoChain> chains) {
 
   /** 道岔与无名目的地节点离本站站台或咽喉的最远水平距离（格）。 */
   public static final double MAX_RADIUS_BLOCKS = 256.0;
@@ -61,9 +66,10 @@ public record YardArea(
   /** 区内节点的上限。 */
   public static final int MAX_NODES = 512;
 
-  /** 推到 {@value #MAX_NODES} 个节点就停了：区内可能还有没推进来的部分。 */
+  /** 推到 {@value #MAX_NODES} 个节点就停了：区内可能还有没推进来的部分。自动闭塞点不算展开时的节点。 */
   public boolean truncated() {
-    return nodes.size() >= MAX_NODES;
+    int autoBlocks = chains.stream().mapToInt(chain -> chain.autoBlocks().size()).sum();
+    return nodes.size() - autoBlocks >= MAX_NODES;
   }
 
   public YardArea {
@@ -72,6 +78,7 @@ public record YardArea(
     exits = List.copyOf(exits);
     tracks = List.copyOf(tracks);
     depotTracks = List.copyOf(depotTracks);
+    chains = List.copyOf(chains);
   }
 
   /**
@@ -81,13 +88,38 @@ public record YardArea(
    * @param inner 站场内的一端
    * @param outer 站外的一端
    * @param towards 站外一端所属的车站或车库代码（区间点取不是本站的那一端）；判断不出时为空
+   * @param beyond 站外第一个有名节点：区间直连时就是 {@code outer}，经一串自动闭塞点出区时是那一串另一端的节点（{@code towards} 按它判断）
    */
-  public record Exit(EdgeId edge, NodeId inner, NodeId outer, Optional<String> towards) {
+  public record Exit(
+      EdgeId edge, NodeId inner, NodeId outer, Optional<String> towards, NodeId beyond) {
     public Exit {
       Objects.requireNonNull(edge, "edge");
       Objects.requireNonNull(inner, "inner");
       Objects.requireNonNull(outer, "outer");
       towards = towards == null ? Optional.empty() : towards;
+      beyond = beyond == null ? outer : beyond;
+    }
+
+    /** 直连的出口：站外第一个有名节点就是 {@code outer}。 */
+    public Exit(EdgeId edge, NodeId inner, NodeId outer, Optional<String> towards) {
+      this(edge, inner, outer, towards, outer);
+    }
+  }
+
+  /**
+   * 两端都在区内的一串自动闭塞点。站场图把它当作两端之间的一条线画，自动点不画。
+   *
+   * @param from 一端的有名节点
+   * @param to 另一端的有名节点
+   * @param autoBlocks 从 {@code from} 到 {@code to} 依次经过的自动闭塞点
+   * @param edges 从 {@code from} 到 {@code to} 依次经过的子区间
+   */
+  public record AutoChain(NodeId from, NodeId to, List<NodeId> autoBlocks, List<EdgeId> edges) {
+    public AutoChain {
+      Objects.requireNonNull(from, "from");
+      Objects.requireNonNull(to, "to");
+      autoBlocks = List.copyOf(autoBlocks);
+      edges = List.copyOf(edges);
     }
   }
 
@@ -158,12 +190,14 @@ public record YardArea(
     if (seeds.isEmpty()) {
       return Optional.empty();
     }
+    Hops hops = new Hops(graph);
     Set<NodeId> inner = new LinkedHashSet<>();
     for (RailNode seed : seeds) {
       inner.add(seed.id());
     }
     expand(
         graph,
+        hops,
         inner,
         new ArrayDeque<>(seeds),
         node -> inside(node, operator, stations, depots, seeds));
@@ -175,6 +209,7 @@ public record YardArea(
     Set<NodeId> before = Set.copyOf(inner);
     expand(
         graph,
+        hops,
         inner,
         frontier,
         node ->
@@ -182,25 +217,33 @@ public record YardArea(
                 || touchesMember(node, operator, stations)
                 || (isJunction(node) && nearestSeedDistance(node, seeds) <= MAX_RADIUS_BLOCKS));
     inner.stream().filter(id -> !before.contains(id)).forEach(tentative::add);
-    keepBridges(graph, inner, tentative, definite, seeds, operator, stations, depots);
-    prune(graph, inner, tentative, definite);
+    keepBridges(hops, inner, tentative, definite, seeds, operator, stations, depots);
+    prune(graph, hops, inner, tentative, definite);
+    Set<NodeId> nodes = new LinkedHashSet<>(inner);
     Set<EdgeId> edges = new LinkedHashSet<>();
     List<Exit> exits = new ArrayList<>();
     Set<EdgeId> exitEdges = new LinkedHashSet<>();
+    List<AutoChain> chains = new ArrayList<>();
+    Set<EdgeId> chained = new HashSet<>();
     for (NodeId id : inner) {
-      List<RailEdge> around =
-          graph.edgesFrom(id).stream().sorted(Comparator.comparing(RailEdge::id)).toList();
-      for (RailEdge edge : around) {
-        NodeId otherId = edge.from().equals(id) ? edge.to() : edge.from();
-        if (inner.contains(otherId)) {
-          edges.add(edge.id());
-        } else if (exitEdges.add(edge.id())) {
+      for (Hop hop : hops.of(id)) {
+        EdgeId first = hop.edges().get(0);
+        if (inner.contains(hop.to())) {
+          edges.addAll(hop.edges());
+          // 同一串从两端各看到一次，按子区间只记一次
+          if (!hop.autoBlocks().isEmpty() && !chained.contains(first)) {
+            chained.addAll(hop.edges());
+            nodes.addAll(hop.autoBlocks());
+            chains.add(new AutoChain(id, hop.to(), hop.autoBlocks(), hop.edges()));
+          }
+        } else if (exitEdges.add(first)) {
           exits.add(
               new Exit(
-                  edge.id(),
+                  first,
                   id,
-                  otherId,
-                  graph.findNode(otherId).flatMap(o -> towards(o, stations, depots))));
+                  hop.near(),
+                  graph.findNode(hop.to()).flatMap(o -> towards(o, stations, depots)),
+                  hop.to()));
         }
       }
     }
@@ -227,18 +270,20 @@ public record YardArea(
                             m.originStation().toUpperCase(Locale.ROOT))));
       }
     }
-    return Optional.of(new YardArea(inner, edges, exits, tracks, depotTracks));
+    return Optional.of(new YardArea(nodes, edges, exits, tracks, depotTracks, chains));
   }
 
   /** 从 {@code queue} 里的节点沿区间向外展开，{@code inside} 认可的节点进区内，到 {@value #MAX_NODES} 个为止。 */
   private static void expand(
-      RailGraph graph, Set<NodeId> inner, Deque<RailNode> queue, Predicate<RailNode> inside) {
+      RailGraph graph,
+      Hops hops,
+      Set<NodeId> inner,
+      Deque<RailNode> queue,
+      Predicate<RailNode> inside) {
     while (!queue.isEmpty()) {
       RailNode node = queue.poll();
-      List<RailEdge> around =
-          graph.edgesFrom(node.id()).stream().sorted(Comparator.comparing(RailEdge::id)).toList();
-      for (RailEdge edge : around) {
-        NodeId otherId = edge.from().equals(node.id()) ? edge.to() : edge.from();
+      for (Hop hop : hops.of(node.id())) {
+        NodeId otherId = hop.to();
         if (inner.contains(otherId) || inner.size() >= MAX_NODES) {
           continue;
         }
@@ -256,7 +301,7 @@ public record YardArea(
    * 四周全是第一轮区内节点、碰到两个以上的一片也留下：它夹在区内两处之间（例如站台与本站咽喉之间隔着的区间点），不往区外伸，去掉了站台与咽喉就断开了。
    */
   private static void keepBridges(
-      RailGraph graph,
+      Hops hops,
       Set<NodeId> inner,
       Set<NodeId> tentative,
       Set<NodeId> definite,
@@ -264,7 +309,7 @@ public record YardArea(
       String operator,
       Set<String> stations,
       Set<String> depots) {
-    Map<NodeId, Integer> piece = pieces(graph, definite);
+    Map<NodeId, Integer> piece = pieces(hops, definite);
     Map<Integer, Set<String>> membersOf = new HashMap<>();
     for (RailNode seed : seeds) {
       membersOf
@@ -283,8 +328,8 @@ public record YardArea(
       Deque<NodeId> queue = new ArrayDeque<>(List.of(start));
       while (!queue.isEmpty()) {
         NodeId id = queue.poll();
-        for (RailEdge edge : graph.edgesFrom(id)) {
-          NodeId other = edge.from().equals(id) ? edge.to() : edge.from();
+        for (Hop hop : hops.of(id)) {
+          NodeId other = hop.to();
           if (tentative.contains(other)) {
             if (visited.add(other)) {
               group.add(other);
@@ -306,7 +351,7 @@ public record YardArea(
   }
 
   /** 一组节点按彼此相连分片：节点 → 片号。 */
-  private static Map<NodeId, Integer> pieces(RailGraph graph, Set<NodeId> nodes) {
+  private static Map<NodeId, Integer> pieces(Hops hops, Set<NodeId> nodes) {
     Map<NodeId, Integer> piece = new HashMap<>();
     int next = 0;
     for (NodeId start : nodes) {
@@ -318,8 +363,8 @@ public record YardArea(
       piece.put(start, id);
       while (!queue.isEmpty()) {
         NodeId at = queue.poll();
-        for (RailEdge edge : graph.edgesFrom(at)) {
-          NodeId other = edge.from().equals(at) ? edge.to() : edge.from();
+        for (Hop hop : hops.of(at)) {
+          NodeId other = hop.to();
           if (nodes.contains(other) && !piece.containsKey(other)) {
             piece.put(other, id);
             queue.add(other);
@@ -349,19 +394,22 @@ public record YardArea(
    * 形）的也剪：那是从道岔的一条侧股进、另一条侧股出，车走不通。
    */
   private static void prune(
-      RailGraph graph, Set<NodeId> inner, Set<NodeId> tentative, Set<NodeId> definite) {
+      RailGraph graph, Hops hops, Set<NodeId> inner, Set<NodeId> tentative, Set<NodeId> definite) {
     boolean changed = true;
     while (changed) {
       changed = false;
       for (NodeId id : List.copyOf(tentative)) {
-        List<NodeId> neighbours =
-            graph.edgesFrom(id).stream()
-                .map(edge -> edge.from().equals(id) ? edge.to() : edge.from())
-                .filter(inner::contains)
-                .distinct()
-                .toList();
+        // 走向按紧挨着的节点判断：穿过一串自动点时另一端可能已经拐远了
+        Map<NodeId, NodeId> neighbours = new LinkedHashMap<>();
+        for (Hop hop : hops.of(id)) {
+          if (inner.contains(hop.to())) {
+            neighbours.putIfAbsent(hop.to(), hop.near());
+          }
+        }
         boolean dead =
-            neighbours.size() < 2 || (neighbours.size() == 2 && sameSide(graph, id, neighbours));
+            neighbours.size() < 2
+                || (neighbours.size() == 2
+                    && sameSide(graph, id, List.copyOf(neighbours.values())));
         if (dead && !definite.contains(id)) {
           inner.remove(id);
           tentative.remove(id);
@@ -470,6 +518,68 @@ public record YardArea(
       best = Math.min(best, Math.sqrt(dx * dx + dz * dz));
     }
     return best;
+  }
+
+  /**
+   * 从一个有名节点出发的一步：直连区间走到另一端；进了一串自动闭塞点就一直穿过去，走到另一端的有名节点。
+   *
+   * @param to 走到的有名节点（自动点串认不出时为紧挨着的那个节点）
+   * @param near 紧挨着出发点的节点
+   * @param autoBlocks 依次穿过的自动闭塞点
+   * @param edges 依次经过的区间，第一条从出发点起
+   */
+  private record Hop(NodeId to, NodeId near, List<NodeId> autoBlocks, List<EdgeId> edges) {
+
+    static Hop direct(RailEdge edge, NodeId other) {
+      return new Hop(other, other, List.of(), List.of(edge.id()));
+    }
+  }
+
+  /** 推导站场时看到的邻居：自动闭塞点不算一站。一串里有度数不是 2 的自动点（图被改坏或半截合并）或绕回出发点时认不出，按直连处理，碰到的自动点不算区内。 按节点缓存，每次推导新建一份。 */
+  private static final class Hops {
+    private final RailGraph graph;
+    private final Map<NodeId, List<Hop>> cache = new HashMap<>();
+
+    Hops(RailGraph graph) {
+      this.graph = graph;
+    }
+
+    List<Hop> of(NodeId id) {
+      return cache.computeIfAbsent(id, this::walk);
+    }
+
+    private List<Hop> walk(NodeId id) {
+      List<Hop> out = new ArrayList<>();
+      for (RailEdge edge :
+          graph.edgesFrom(id).stream().sorted(Comparator.comparing(RailEdge::id)).toList()) {
+        out.add(through(id, edge));
+      }
+      return List.copyOf(out);
+    }
+
+    private Hop through(NodeId start, RailEdge first) {
+      NodeId near = first.from().equals(start) ? first.to() : first.from();
+      List<NodeId> autoBlocks = new ArrayList<>();
+      Set<NodeId> seen = new HashSet<>();
+      List<EdgeId> edges = new ArrayList<>(List.of(first.id()));
+      RailEdge edge = first;
+      NodeId at = near;
+      while (AutoBlockSpans.isAutoBlock(graph, at)) {
+        List<RailEdge> around = List.copyOf(graph.edgesFrom(at));
+        if (around.size() != 2 || !seen.add(at)) {
+          return Hop.direct(first, near);
+        }
+        autoBlocks.add(at);
+        RailEdge next = around.get(0).id().equals(edge.id()) ? around.get(1) : around.get(0);
+        edges.add(next.id());
+        at = next.from().equals(at) ? next.to() : next.from();
+        edge = next;
+      }
+      if (autoBlocks.isEmpty() || at.equals(start)) {
+        return Hop.direct(first, near);
+      }
+      return new Hop(at, near, List.copyOf(autoBlocks), List.copyOf(edges));
+    }
   }
 
   /** 区外节点通向哪个车站或车库：区间点取不是成员车站的那一端，其余取节点自己的站码或车库代码。 */

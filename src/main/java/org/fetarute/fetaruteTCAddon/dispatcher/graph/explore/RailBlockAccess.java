@@ -40,6 +40,15 @@ public interface RailBlockAccess {
   }
 
   /**
+   * 这段轨道的路径跨出轨道方块所在区块时，途经的其它区块：每个区块取一个路径经过的方块。
+   *
+   * <p>默认没有：普通轨道一段不出一格。TCC 长连接中段的方块要按位置反查所属轨道段，反查要求区块已加载，沿轨道加载区块的建图据此把途经区块一并加载。 不加载区块。
+   */
+  default Set<RailBlockPos> pathBlocksInOtherChunks(RailBlockPos pos) {
+    return Set.of();
+  }
+
+  /**
    * 返回从 from 移动到 to 的“距离代价”（同一单位内可视作米/方块）。
    *
    * <p>默认实现为单位权重，等价于“每步 1 格”；若底层轨道具有几何长度（如 TCCoasters）， 实现可返回更精确的代价以改善距离与 ETA 计算。

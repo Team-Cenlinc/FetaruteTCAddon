@@ -11,6 +11,7 @@ import java.util.Set;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 
@@ -96,7 +97,7 @@ public final class EdgeOverrideLister {
   /**
    * 返回“孤儿 overrides”：库中存在，但当前图快照中不存在对应边。
    *
-   * <p>用于线路改造/节点改名后清理历史覆盖。
+   * <p>用于线路改造/节点改名后清理历史覆盖。写在有名区间（中间串着自动闭塞点）上的覆盖不是孤儿：它按两端有名节点生效。
    */
   public static List<RailEdgeOverrideRecord> orphanOverrides(
       List<RailEdgeOverrideRecord> records, RailGraph graph) {
@@ -115,6 +116,7 @@ public final class EdgeOverrideLister {
         edgeIds.add(EdgeId.undirected(edge.from(), edge.to()));
       }
     }
+    edgeIds.addAll(AutoBlockSpans.byNamedEdge(graph).keySet());
 
     List<RailEdgeOverrideRecord> results = new ArrayList<>();
     for (RailEdgeOverrideRecord record : records) {

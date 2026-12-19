@@ -32,14 +32,15 @@ final class PinnedSlots {
   private PinnedSlots() {}
 
   /**
-   * 车辆在端点怎么接续，与派车同一套规则。
+   * 车辆在端点怎么接续：按闲置上限配（{@link VehicleDutyPlanner.Limits#maxIdleSeconds}），不按第一班放宽，偏保守——
+   * 等待落在两者之间的端点推不出接续，定点挪动不顺着它传，由派车按第一班接上。
    *
    * @param origin route → 起点节点
    * @param terminal route → 终点节点
    * @param pool route → 车池（不同车池的车不互接）
    * @param turnaround route → 终点折返时间
    * @param swapsAtTerminal 终点能出入库换车的 route（以车库收尾、或终点有回库线路）
-   * @param maxIdle 车在端点等下一班的上限
+   * @param maxIdle 车在端点等下一班的上限（不含第一班放宽）
    */
   record Turns(
       Map<UUID, String> origin,

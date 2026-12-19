@@ -102,7 +102,7 @@ tags:
 - `config_caution` / `component_caution`：当前处于 CAUTION/PROCEED_WITH_CAUTION，目标速度来自配置或连通分量 caution，并非 edge speed 失效。
 - `movement_authority`：前方 blocker/caution 距离不足，移动授权主动压速。
 - `edge_speed_lookahead`：前方存在更低 effective speed 的边，系统提前减速。
-- `approach_curve`：列车正沿自动运行曲线刹向前方停车点（车站）或进站限速区（车库、区间停车点）。
+- `approach_curve`：列车正沿自动运行曲线刹向前方停车点（车站、区间停车点、车库咽喉）或进站限速区（车库本体）。
 - `speed_ceiling_hold`：过节点时的推进放行被速度天花板（停车点、进站限速区或前方慢速边）封顶。
 - `speed_curve`：执行层按真实约束距离做制动曲线；若没有 blocker/caution/STOP waypoint，应检查诊断中的距离字段。
 
@@ -110,13 +110,13 @@ tags:
 
 `approach` 不按“下一节点编码像 Station/Depot”直接触发。运行时会从当前 route index 向前找到下一处 `STOP/TERMINATE` stop，把当前节点到该 stop 的 route 片段按调度图最短路展开，再在展开路径上划出**进站限速区**。
 
-车站没有进站限速：列车沿自动运行曲线从线路速度直接刹到停车点，不先降到一个进站速度再交给 TrainCarts 居中（那样短车最后几格刹得极急、长车在站台上慢慢滑）。车库与区间停车点仍有进站限速：车库牌子不是精确停车点、库线上还停着车；区间停车点由调度层在节点处停车。
+车站、区间停车点与车库咽喉没有进站限速：列车沿自动运行曲线从线路速度直接刹到牌子之后的停车点，压上牌子后由停车对位接着刹完，不先降到一个进站速度慢行再挪进去（那样进站前慢行很久，短车最后几格又刹得极急）。只有车库本体仍有进站限速：车库牌子不是精确停车点、库线上还停着车。
 
 触发点：
 
 - `Station` stop：Station 本体、同 operator/station/track 的 station throat，以及与这些节点立即相邻的 switcher；不限速（只决定 `approach_*` 诊断里的停车点）。
-- `Depot` stop：Depot 本体、同 operator/depot/track 的 depot throat，以及与这些节点立即相邻的 switcher，限速使用 `runtime.approach-depot-speed-bps`。
-- 普通 `Waypoint` stop：只有该 STOP/TERMINATE waypoint 自身，限速使用 `runtime.approach-speed-bps`。
+- `Depot` stop（停在车库本体）：Depot 本体、同 operator/depot/track 的 depot throat，以及与这些节点立即相邻的 switcher，限速使用 `runtime.approach-depot-speed-bps`。停在车库咽喉上（如在咽喉折返）时按精确停车点处理，不限速。
+- 普通 `Waypoint` stop：只有该 STOP/TERMINATE waypoint 自身；不限速（关闭速度曲线时用 `runtime.approach-speed-bps`）。
 - `PASS` 站、普通区间点、未 materialize 的动态占位符不是触发点。
 
 划区规则（`StopApproach.zones`，编表与 ETA 的运行曲线 `RunCurveModel` 用的是同一个函数）：沿展开路径逐节点看，节点到它之后第一个触发点的距离不超过 `runtime.approach-window-blocks`（默认 `96.0`），或边数不超过 `runtime.approach-window-edges`（默认 `0` 即禁用），就从该节点到下一节点整段按进站限速运行；相邻的段合并成一个区。停车点本身也算一个区（运行曲线以进站限速为到站速度）。车站的限速为 0，不划区。

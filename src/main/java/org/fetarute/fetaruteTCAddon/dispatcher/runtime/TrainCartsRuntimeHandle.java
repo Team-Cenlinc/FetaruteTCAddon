@@ -20,7 +20,11 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.DoubleSupplier;
+import java.util.function.Supplier;
 import org.bukkit.Bukkit;
+import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.plugin.Plugin;
@@ -35,6 +39,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopAlignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.TrainCartsPathNodes;
 import org.fetarute.fetaruteTCAddon.utils.LoggerManager;
 
 /**
@@ -49,6 +54,16 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
 
   private static final double TICKS_PER_SECOND = 20.0;
   private static final int PATH_NODE_SEARCH_DISTANCE = 64;
+
+  /** 接口离车这么远（格的平方）才算长段轨道：普通轨道的接口就在脚下，它的方向和车头一致。 */
+  private static final double FAR_JUNCTION_BLOCKS_SQUARED = 16.0;
+
+  /** 本段轨道路径的端点离接口这么近（格的平方）才算同一个出口：离得远说明接口在另一条分支上。 */
+  private static final double SECTION_END_AT_JUNCTION_BLOCKS_SQUARED = 4.0;
+
+  /** 车离轨道方块这么远（格）才算在长段轨道上。 */
+  private static final int FAR_FROM_RAIL_BLOCK_BLOCKS = 2;
+
   private static final int MAX_LIVE_BODY_WALK_STEPS = 256;
   private static final double MAX_LIVE_BODY_WALK_DISTANCE_BLOCKS = 512.0;
   private static final double LIVE_BODY_WALK_EPSILON = 1.0e-6;
@@ -241,8 +256,8 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
    *
    * <p>使用 group rail tracker 的 TrackedRail 链，而不是只采样各车厢中心方块；这样会包含车厢之间的曲线、坡道和中间轨道。整列位于同一条长 TCCoasters
    * 路径时，投影每节车公开的前后轮绝对位置，并按真实 cartLength 补足轮轴到车体端部的余量，只离散完整车体覆盖的局部切片；跨多个路径时保守保留 tracker
-   * 全部路径，并从每节车中心沿正反方向继续行走半车长与方块边界余量。若 TrainCarts 已提供完整、连续且同世界的 {@code TrackedRail} block 链，但自定义轨道的
-   * {@link RailPath} 或 body-walk 无法解析，则退回该链声明的全部实际占用方块；这是更保守的真实现场证据，而非由 route 或实体坐标猜测。任一
+   * 全部路径，并从每节车中心沿正反方向继续行走半车长与方块边界余量。若 TrainCarts 已提供完整、连续且同世界的 {@code TrackedRail} block 链，但切片或
+   * body-walk 无法解析，则退回该链声明的全部实际占用方块，并上已光栅化的整条路径（TCC 的方块链只有节点方块）；这是更保守的真实现场证据，而非由 route 或实体坐标猜测。任一
    * disconnected 段、跨世界、成员覆盖缺失、物理模型矛盾或 tracker 本身缺失时仍返回 empty。
    */
   @Override
@@ -448,24 +463,33 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
       Optional<Set<RailFootprintCell>> resolved =
           RailPathOccupancySliceResolver.resolve(
               sharedPath, sharedRailBlock, relativeWheelPositions, endPaddingBlocks);
+      RailPath slicedPath = sharedPath;
+      RailBlockPos slicedRailBlock = sharedRailBlock;
       return resolved
           .map(LiveRailFootprintObservation::available)
-          .orElseGet(() -> trackedRailBlockFootprint(trackedRailBlocks));
+          .orElseGet(
+              () ->
+                  withTrackedRailBlocks(
+                      RailPathFootprintRasterizer.rasterize(slicedPath, slicedRailBlock),
+                      trackedRailBlocks));
     }
 
     Set<RailFootprintCell> cells = new java.util.TreeSet<>();
+    boolean incompletePath = false;
     for (LiveRailPathSample sample : pathSamples) {
       Set<RailFootprintCell> pathCells =
           RailPathFootprintRasterizer.rasterize(sample.path(), sample.railBlock());
-      if (pathCells.isEmpty()) {
-        return trackedRailBlockFootprint(trackedRailBlocks);
-      }
+      incompletePath |= pathCells.isEmpty();
       cells.addAll(pathCells);
+    }
+    // 任一段光栅化失败也保留其余各段已取得的路径证据。
+    if (incompletePath) {
+      return withTrackedRailBlocks(cells, trackedRailBlocks);
     }
     for (LiveCartGeometry geometry : cartGeometries) {
       if (!rasterizeMemberBodyFromCenter(
           cells, geometry.member(), geometry.centerWalkDistanceBlocks(), expectedWorldId)) {
-        return trackedRailBlockFootprint(trackedRailBlocks);
+        return withTrackedRailBlocks(cells, trackedRailBlocks);
       }
     }
     return cells.isEmpty()
@@ -505,6 +529,23 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
         ? unavailable(
             LiveRailFootprintObservation.FailureReason.FOOTPRINT_EMPTY, "tracked-rail-blocks-empty")
         : LiveRailFootprintObservation.available(cells);
+  }
+
+  /**
+   * 切片或沿车身行走没走通时的退路：已光栅化的整条路径并上方块链。
+   *
+   * <p>普通轨道的路径落在自己的方块里，结果与方块链相同。TCC 上一条路径从前一条连接的中点延伸到后一条连接的中点，方块链却只有节点的轨道方块，
+   * 单用它盖不住停在连接中段的车身；并上整条路径只会多占，不会漏占。方块链本身不可用时照旧返回失败。
+   */
+  static LiveRailFootprintObservation withTrackedRailBlocks(
+      Set<RailFootprintCell> pathCells, java.util.Collection<RailBlockPos> trackedRailBlocks) {
+    LiveRailFootprintObservation tracked = trackedRailBlockFootprint(trackedRailBlocks);
+    if (!tracked.available() || pathCells == null || pathCells.isEmpty()) {
+      return tracked;
+    }
+    Set<RailFootprintCell> cells = new java.util.TreeSet<>(pathCells);
+    cells.addAll(tracked.cells().orElseThrow());
+    return LiveRailFootprintObservation.available(cells);
   }
 
   private static LiveRailFootprintObservation unavailable(
@@ -691,11 +732,114 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
     LoggerManager logger = resolveLoggerManager();
     LaunchDirectionResult directionResult =
         resolveLaunchDirectionByTrainCarts(head, properties, logger);
+    if (!directionResult.routed() && trainCartsRouting(head, properties)) {
+      head.getActions()
+          .addGroupAction(
+              new WaitForRoutingAction(
+                  () -> group.getTrainCarts().getPathProvider().isProcessing(),
+                  () ->
+                      launchAfterRouting(
+                          fallbackDirection, targetBlocksPerTick, accelBlocksPerTickSquared)))
+          .addTag(ACTION_TAG_LAUNCH);
+      if (logger != null) {
+        logger.debug(
+            "发车等待 TrainCarts 寻路: train="
+                + (properties != null ? properties.getTrainName() : "unknown")
+                + " detail="
+                + directionResult.detail());
+      }
+      return true;
+    }
+    return launchToward(
+        head,
+        properties,
+        directionResult,
+        fallbackDirection,
+        targetBlocksPerTick,
+        accelBlocksPerTickSquared,
+        logger);
+  }
+
+  /** TrainCarts 寻路完成后重新定方向再发车。 */
+  private void launchAfterRouting(
+      Optional<BlockFace> fallbackDirection,
+      double targetBlocksPerTick,
+      double accelBlocksPerTickSquared) {
+    MinecartMember<?> head = group.head();
+    if (head == null) {
+      return;
+    }
+    TrainProperties properties = group.getProperties();
+    LoggerManager logger = resolveLoggerManager();
+    launchToward(
+        head,
+        properties,
+        resolveLaunchDirectionByTrainCarts(head, properties, logger),
+        fallbackDirection,
+        targetBlocksPerTick,
+        accelBlocksPerTickSquared,
+        logger);
+  }
+
+  /**
+   * TC 给不出方向时：请它看一眼车下的轨道和目的地（TC 自己的站台动作也这样做），再看它是不是在寻路。
+   *
+   * @return TC 正在寻路，这时查不到路由不代表真的没有路
+   */
+  private boolean trainCartsRouting(MinecartMember<?> head, TrainProperties properties) {
+    if (properties == null) {
+      return false;
+    }
+    String destination = properties.getDestination();
+    if (destination == null || destination.isBlank()) {
+      return false;
+    }
+    try {
+      com.bergerkiller.bukkit.tc.TrainCarts trainCarts = group.getTrainCarts();
+      if (trainCarts == null || trainCarts.getPathProvider() == null) {
+        return false;
+      }
+      com.bergerkiller.bukkit.tc.pathfinding.PathProvider provider = trainCarts.getPathProvider();
+      RailState headState = null;
+      for (RailStateCandidate candidate : collectRailStateCandidates(head)) {
+        RailState state = candidate.state();
+        if (headState == null) {
+          headState = state;
+        }
+        Block rail = state.railBlock();
+        if (rail != null) {
+          TrainCartsPathNodes.discoverOnce(provider, rail);
+        }
+      }
+      if (headState != null) {
+        World world = headState.railWorld();
+        findDestinationNode(headState, destination)
+            .flatMap(
+                info -> TrainCartsPathNodes.railOf(world.getBlockAt(info.x(), info.y(), info.z())))
+            .ifPresent(rail -> TrainCartsPathNodes.discoverOnce(provider, rail));
+      }
+      return provider.isProcessing();
+    } catch (RuntimeException | LinkageError ex) {
+      return false;
+    }
+  }
+
+  private boolean launchToward(
+      MinecartMember<?> head,
+      TrainProperties properties,
+      LaunchDirectionResult directionResult,
+      Optional<BlockFace> fallbackDirection,
+      double targetBlocksPerTick,
+      double accelBlocksPerTickSquared,
+      LoggerManager logger) {
     Optional<BlockFace> directionOpt = directionResult.face();
     String detail = directionResult.detail();
     if (directionOpt.isEmpty() && fallbackDirection != null && fallbackDirection.isPresent()) {
       directionOpt = fallbackDirection;
       detail = detail + " fallback_graph";
+    }
+    if (directionOpt.isPresent() && !directionResult.routed()) {
+      warnGuessedDirection(logger, properties, detail);
     }
     if (logger != null) {
       String trainName = properties != null ? properties.getTrainName() : "unknown";
@@ -732,6 +876,10 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
     LoggerManager logger = resolveLoggerManager();
     LaunchDirectionResult directionResult =
         resolveLaunchDirectionByTrainCarts(head, group.getProperties(), logger);
+    // TC 还在寻路时不凭猜测调头：驾驶员可以自己换端，猜错了反而要多换一次。
+    if (!directionResult.routed() && trainCartsRouting(head, group.getProperties())) {
+      return false;
+    }
     Optional<BlockFace> direction = directionResult.face();
     if (direction.isEmpty() && fallbackDirection != null) {
       direction = fallbackDirection;
@@ -739,6 +887,9 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
     BlockFace facing = head.getDirection();
     if (direction.isEmpty() || facing == null) {
       return false;
+    }
+    if (!directionResult.routed()) {
+      warnGuessedDirection(logger, group.getProperties(), directionResult.detail());
     }
     int dot =
         direction.get().getModX() * facing.getModX() + direction.get().getModZ() * facing.getModZ();
@@ -968,6 +1119,20 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
     }
     // 用轨道方向字段作为“发车/折返”判定依据；模型朝向（orientationForward）可能与轨道前进方向相反，
     // 会导致错误 reverse（例如站台/车库端头直接掉轨）。
+    // 先取车头所在轨道的行进切线（getDirectionTo 就是由它取整到四个正方向的），按十六个水平方位取最近的：
+    // 斜向轨道与 TCC 任意角度的轨道上，只认四个正方向会差出 45°，DYNAMIC 选台比来车方向时会比偏。
+    Optional<BlockFace> alongRail;
+    try {
+      alongRail =
+          head.getRailTracker() == null
+              ? Optional.empty()
+              : nearestHorizontalFace(head.getRailTracker().getMotionVector());
+    } catch (RuntimeException ex) {
+      alongRail = Optional.empty();
+    }
+    if (alongRail.isPresent()) {
+      return alongRail;
+    }
     BlockFace face = head.getDirectionTo();
     if (isCardinalFace(face)) {
       return Optional.of(face);
@@ -990,6 +1155,56 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
       return Optional.empty();
     }
     return Optional.ofNullable(head.getRailTracker().getState());
+  }
+
+  /** 十六个水平方位。 */
+  private static final BlockFace[] HORIZONTAL_FACES = {
+    BlockFace.NORTH,
+    BlockFace.NORTH_NORTH_EAST,
+    BlockFace.NORTH_EAST,
+    BlockFace.EAST_NORTH_EAST,
+    BlockFace.EAST,
+    BlockFace.EAST_SOUTH_EAST,
+    BlockFace.SOUTH_EAST,
+    BlockFace.SOUTH_SOUTH_EAST,
+    BlockFace.SOUTH,
+    BlockFace.SOUTH_SOUTH_WEST,
+    BlockFace.SOUTH_WEST,
+    BlockFace.WEST_SOUTH_WEST,
+    BlockFace.WEST,
+    BlockFace.WEST_NORTH_WEST,
+    BlockFace.NORTH_WEST,
+    BlockFace.NORTH_NORTH_WEST
+  };
+
+  /**
+   * 与行进方向最接近的水平方位（十六个里取）。纯计算。
+   *
+   * @return 方向为空、或几乎竖直（水平分量不到总长的十分之一）时为空
+   */
+  static Optional<BlockFace> nearestHorizontalFace(org.bukkit.util.Vector motion) {
+    if (motion == null) {
+      return Optional.empty();
+    }
+    double x = motion.getX();
+    double z = motion.getZ();
+    double horizontal = Math.sqrt(x * x + z * z);
+    double total = Math.sqrt(horizontal * horizontal + motion.getY() * motion.getY());
+    if (!(horizontal > 1.0e-6) || !(horizontal >= 0.1 * total)) {
+      return Optional.empty();
+    }
+    BlockFace best = null;
+    double bestDot = Double.NEGATIVE_INFINITY;
+    for (BlockFace face : HORIZONTAL_FACES) {
+      double fx = face.getModX();
+      double fz = face.getModZ();
+      double dot = (fx * x + fz * z) / Math.sqrt(fx * fx + fz * fz);
+      if (dot > bestDot) {
+        bestDot = dot;
+        best = face;
+      }
+    }
+    return Optional.ofNullable(best);
   }
 
   private static boolean isCardinalFace(BlockFace face) {
@@ -1104,6 +1319,14 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
         return resolveLaunchDirectionFallback(
             railState, destination, "destination_node_missing", logger);
       }
+      if (currentNode == destinationNode) {
+        // 已在目的地这段轨道上（TCC 的一段从前一连接的中点起），没有路由可查：朝节点走
+        Optional<BlockFace> towardNode = faceTowardNodeOnRail(railState);
+        if (towardNode.isPresent()) {
+          return LaunchDirectionResult.success(
+              towardNode.get(), "on_destination_rail source=" + candidateDebug);
+        }
+      }
       com.bergerkiller.bukkit.tc.pathfinding.PathConnection[] route =
           currentNode.findRoute(destinationNode);
       if (route == null || route.length == 0) {
@@ -1129,6 +1352,11 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
         }
         if (!junction.name().equalsIgnoreCase(junctionName)) {
           continue;
+        }
+        Optional<BlockFace> alongRail = faceAlongRail(railState, junction);
+        if (alongRail.isPresent()) {
+          return LaunchDirectionResult.success(
+              alongRail.get(), "junction=" + junctionName + " along_rail source=" + candidateDebug);
         }
         BlockFace face =
             junction.position() != null ? junction.position().getMotionFaceWithSubCardinal() : null;
@@ -1161,6 +1389,102 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
       }
       return LaunchDirectionResult.failure("exception");
     }
+  }
+
+  /**
+   * 长段轨道上寻路出口对应的车头方向。接口的方向不能直接用：TCC 的接口在连接中点，方向是中点的切线，弯道上可能和车头方向相反，起动校正会把车调头。 这里看出口是本段轨道路径的哪一头（TC
+   * 分配接口名时也这样对应），再取车头朝那头的行进方向。只算本段的内存路径，不查轨道方块。
+   *
+   * @return 不是长段轨道、或出口不在当前路径上时为空，这时接口自己的方向可用
+   */
+  private static Optional<BlockFace> faceAlongRail(RailState state, RailJunction exit) {
+    Block rail = state.railBlock();
+    if (rail == null
+        || exit.position() == null
+        || !junctionFarFromTrain(exit.position().distanceSquaredAtRail(rail, state.position()))) {
+      return Optional.empty();
+    }
+    RailState ahead = state.clone();
+    ahead.initEnterDirection();
+    RailState behind = state.cloneAndInvertMotion();
+    behind.initEnterDirection();
+    BlockFace aheadFace = ahead.position().getMotionFaceWithSubCardinal();
+    BlockFace behindFace = behind.position().getMotionFaceWithSubCardinal();
+    ahead.loadRailLogic().getPath().move(ahead, Double.MAX_VALUE);
+    behind.loadRailLogic().getPath().move(behind, Double.MAX_VALUE);
+    return sectionEndTowardJunction(
+            exit.position().distanceSquaredAtRail(rail, ahead.position()),
+            exit.position().distanceSquaredAtRail(rail, behind.position()),
+            aheadFace,
+            behindFace)
+        .filter(TrainCartsRuntimeHandle::isHorizontalFace);
+  }
+
+  /**
+   * 纯计算，距离都是格的平方。
+   *
+   * @param aheadEndToJunction 沿行进方向走到路径端点后到接口
+   * @param behindEndToJunction 反向走到路径端点后到接口
+   * @return 该走的那头；两头都不是这个接口时为空
+   */
+  static Optional<BlockFace> sectionEndTowardJunction(
+      double aheadEndToJunction,
+      double behindEndToJunction,
+      BlockFace aheadFace,
+      BlockFace behindFace) {
+    if (Math.min(aheadEndToJunction, behindEndToJunction)
+        > SECTION_END_AT_JUNCTION_BLOCKS_SQUARED) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(aheadEndToJunction <= behindEndToJunction ? aheadFace : behindFace);
+  }
+
+  /** 接口离车够远：普通轨道的接口都在脚下，方向和车头一致，不用另算。纯计算。 */
+  static boolean junctionFarFromTrain(double squaredBlocks) {
+    return squaredBlocks > FAR_JUNCTION_BLOCKS_SQUARED;
+  }
+
+  /**
+   * 车已在目的地这段轨道上时朝节点的方向：只在本段内走。
+   *
+   * @return 两头都走不到节点时为空
+   */
+  private static Optional<BlockFace> faceTowardNodeOnRail(RailState state) {
+    Block rail = state.railBlock();
+    if (rail == null) {
+      return Optional.empty();
+    }
+    RailState ahead = state.clone();
+    ahead.initEnterDirection();
+    RailState behind = state.cloneAndInvertMotion();
+    behind.initEnterDirection();
+    return pickWalkedDirection(
+            walkedToNodeOnRail(ahead, rail),
+            walkedToNodeOnRail(behind, rail),
+            ahead.position().getMotionFaceWithSubCardinal(),
+            behind.position().getMotionFaceWithSubCardinal())
+        .filter(TrainCartsRuntimeHandle::isHorizontalFace);
+  }
+
+  private static OptionalDouble walkedToNodeOnRail(RailState start, Block rail) {
+    TrackWalkingPoint walker = new TrackWalkingPoint(start);
+    walker.setLoopFilter(true);
+    return StopAlignment.walkToNodeOnRail(walker, rail)
+        ? OptionalDouble.of(walker.movedTotal)
+        : OptionalDouble.empty();
+  }
+
+  /**
+   * 前后两头走到节点的路程定方向：只有一头走得到就朝那头，两头都到取近的，一样近就不调头。纯计算。
+   *
+   * @return 两头都走不到时为空
+   */
+  static Optional<BlockFace> pickWalkedDirection(
+      OptionalDouble ahead, OptionalDouble behind, BlockFace aheadFace, BlockFace behindFace) {
+    if (ahead.isPresent() && (behind.isEmpty() || ahead.getAsDouble() <= behind.getAsDouble())) {
+      return Optional.ofNullable(aheadFace);
+    }
+    return behind.isPresent() ? Optional.ofNullable(behindFace) : Optional.empty();
   }
 
   private java.util.List<RailStateCandidate> collectRailStateCandidates(MinecartMember<?> head) {
@@ -1209,37 +1533,39 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
     }
     List<SearchedRoute> found = new ArrayList<>();
     for (BlockFace direction : resolveSearchDirections(candidate)) {
-      TrackWalkingPoint walker = new TrackWalkingPoint(start, direction);
+      TrackWalkingPoint walker = searchWalker(candidate, start, positionBlock, direction);
       walker.setLoopFilter(true);
       if (!walker.moveFull()) {
         continue;
       }
-      while (walker.moveFull()) {
-        if (walker.movedTotal > PATH_NODE_SEARCH_DISTANCE) {
-          break;
-        }
-        Block block = walker.state != null ? walker.state.railBlock() : null;
-        com.bergerkiller.bukkit.tc.pathfinding.PathNode node =
-            block == null ? null : pathWorld.getNodeAtRail(block);
-        if (node != null) {
-          com.bergerkiller.bukkit.tc.pathfinding.PathConnection[] route =
-              node == destination
-                  ? new com.bergerkiller.bukkit.tc.pathfinding.PathConnection[0]
-                  : node.findRoute(destination);
-          Optional<Boolean> reverses =
-              route != null && route.length > 0
-                  ? reversesAt(walker.state, route[0].junctionName)
-                  : Optional.of(false);
-          if (reverses.isPresent()) {
-            found.add(
-                new SearchedRoute(
-                    direction,
-                    walker.movedTotal,
-                    routeDistance(node == destination, route),
-                    reverses.get()));
-          }
-          break;
-        }
+      Optional<com.bergerkiller.bukkit.tc.pathfinding.PathNode> reached =
+          firstNodeWithin(
+              PATH_NODE_SEARCH_DISTANCE,
+              walker::moveFull,
+              () -> walker.movedTotal,
+              () -> {
+                Block block = walker.state != null ? walker.state.railBlock() : null;
+                return block == null ? null : pathWorld.getNodeAtRail(block);
+              });
+      if (reached.isEmpty()) {
+        continue;
+      }
+      com.bergerkiller.bukkit.tc.pathfinding.PathNode node = reached.get();
+      com.bergerkiller.bukkit.tc.pathfinding.PathConnection[] route =
+          node == destination
+              ? new com.bergerkiller.bukkit.tc.pathfinding.PathConnection[0]
+              : node.findRoute(destination);
+      Optional<Boolean> reverses =
+          route != null && route.length > 0
+              ? reversesAt(walker.state, route[0].junctionName)
+              : Optional.of(false);
+      if (reverses.isPresent()) {
+        found.add(
+            new SearchedRoute(
+                direction,
+                walker.movedTotal,
+                routeDistance(node == destination, route),
+                reverses.get()));
       }
     }
     String source = " source=" + candidate.describe(railBlock, positionBlock);
@@ -1248,6 +1574,52 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
             direction ->
                 LaunchDirectionResult.success(
                     direction, "track_search " + describe(found) + source));
+  }
+
+  /** 搜索的起点。长段轨道上不能从轨道方块出发：那里的切线和车的方向可能相反，走到的节点会记在反方向的名下。这时从车的实际位置出发，朝这个方向那一头走。 */
+  private static TrackWalkingPoint searchWalker(
+      RailStateCandidate candidate, Block start, Block positionBlock, BlockFace direction) {
+    RailState state = candidate.state();
+    if (state == null
+        || positionBlock == null
+        || !farFromRailBlock(
+            start.getX(), start.getZ(), positionBlock.getX(), positionBlock.getZ())) {
+      return new TrackWalkingPoint(start, direction);
+    }
+    org.bukkit.util.Vector motion = state.motionVector();
+    double along = motion.getX() * direction.getModX() + motion.getZ() * direction.getModZ();
+    RailState toward = along >= 0.0 ? state.clone() : state.cloneAndInvertMotion();
+    toward.initEnterDirection();
+    return new TrackWalkingPoint(toward);
+  }
+
+  /** 车离轨道方块够远：普通轨道一格一段，只有长段轨道才会这样。纯计算。 */
+  static boolean farFromRailBlock(int railX, int railZ, int positionX, int positionZ) {
+    return Math.abs(positionX - railX) > FAR_FROM_RAIL_BLOCK_BLOCKS
+        || Math.abs(positionZ - railZ) > FAR_FROM_RAIL_BLOCK_BLOCKS;
+  }
+
+  /**
+   * 沿轨道走到第一个节点。路程上限判在节点之后：TCC 一段可上百格，走完这一段才超限也算走到了。纯逻辑。
+   *
+   * @param limit 路程上限（格）
+   * @param step 走到下一段轨道；轨道到头时为 false
+   * @param walked 已走的路程（格）
+   * @param nodeHere 现在这段轨道上的节点；没有时为 {@code null}
+   * @return 走不到节点时为空
+   */
+  static <N> Optional<N> firstNodeWithin(
+      double limit, BooleanSupplier step, DoubleSupplier walked, Supplier<N> nodeHere) {
+    while (step.getAsBoolean()) {
+      N node = nodeHere.get();
+      if (node != null) {
+        return Optional.of(node);
+      }
+      if (walked.getAsDouble() > limit) {
+        return Optional.empty();
+      }
+    }
+    return Optional.empty();
   }
 
   /** 节点到目的地的寻路距离；寻不到路时为空。 */
@@ -1276,9 +1648,17 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
       return Optional.empty();
     }
     List<JunctionFace> faces = new ArrayList<>();
+    List<JunctionGap> gaps = new ArrayList<>();
+    Block rail = arrived.railBlock();
     for (RailJunction junction : arrived.railPiece().getJunctions()) {
       if (junction == null || junction.name() == null || junction.position() == null) {
         continue;
+      }
+      if (rail != null) {
+        gaps.add(
+            new JunctionGap(
+                junction.name(),
+                junction.position().distanceSquaredAtRail(rail, arrived.position())));
       }
       BlockFace face = junction.position().getMotionFaceWithSubCardinal();
       if (isHorizontalFace(face)) {
@@ -1289,7 +1669,36 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
       // 寻路的出口不在这段轨道读得出的接口里：判不了
       return Optional.empty();
     }
-    return enteredThrough(faces, motion.getX(), motion.getZ()).map(exitJunction::equalsIgnoreCase);
+    Optional<String> byPosition = enteredByPosition(gaps);
+    return (byPosition.isPresent()
+            ? byPosition
+            : enteredThrough(faces, motion.getX(), motion.getZ()))
+        .map(exitJunction::equalsIgnoreCase);
+  }
+
+  /**
+   * 长段轨道上走进节点经过的接口：看刚走进来时离哪个接口近。接口的方向靠不住：TCC 的接口方向是连接中点的切线，U 形轨道上两头可能朝同一边。纯计算。
+   *
+   * @return 只有一个接口近在身边、其余都够远时才有结果；普通轨道的接口都在脚下，判不了
+   */
+  static Optional<String> enteredByPosition(List<JunctionGap> gaps) {
+    String nearest = null;
+    double lowest = Double.POSITIVE_INFINITY;
+    double second = Double.POSITIVE_INFINITY;
+    for (JunctionGap gap : gaps) {
+      if (gap.squaredBlocks() < lowest) {
+        second = lowest;
+        lowest = gap.squaredBlocks();
+        nearest = gap.name();
+      } else if (gap.squaredBlocks() < second) {
+        second = gap.squaredBlocks();
+      }
+    }
+    return nearest != null
+            && lowest <= SECTION_END_AT_JUNCTION_BLOCKS_SQUARED
+            && second > FAR_JUNCTION_BLOCKS_SQUARED
+        ? Optional.of(nearest)
+        : Optional.empty();
   }
 
   /**
@@ -1327,6 +1736,14 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
    * @param z 朝外方向 Z 分量
    */
   record JunctionFace(String name, double x, double z) {}
+
+  /**
+   * 节点轨道的一个接口离车的距离。
+   *
+   * @param name 接口名
+   * @param squaredBlocks 距离（格的平方）
+   */
+  record JunctionGap(String name, double squaredBlocks) {}
 
   /**
    * 沿轨道朝各方向找到的最近节点定起步方向。纯计算。
@@ -1436,38 +1853,32 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
       RailState railState, String destination, String reason, LoggerManager logger) {
     Optional<BlockFace> fallback = resolveDirectionByRegistry(railState, destination, logger);
     if (fallback.isPresent()) {
-      return LaunchDirectionResult.success(fallback.get(), "fallback_registry reason=" + reason);
+      return LaunchDirectionResult.guess(fallback.get(), "fallback_registry reason=" + reason);
     }
     return LaunchDirectionResult.failure(reason);
   }
 
+  /** 方向不是 TC 寻路给的，而是两点连线（注册表或调度图）猜的。 */
+  private static void warnGuessedDirection(
+      LoggerManager logger, TrainProperties properties, String detail) {
+    if (logger != null) {
+      logger.warn(
+          "TrainCarts 寻路给不出发车方向，按两点连线猜测，轨道绕弯时可能开反: train="
+              + (properties != null ? properties.getTrainName() : "unknown")
+              + " dest="
+              + (properties != null ? properties.getDestination() : "-")
+              + " detail="
+              + detail);
+    }
+  }
+
   private Optional<BlockFace> resolveDirectionByRegistry(
       RailState railState, String destination, LoggerManager logger) {
-    if (railState == null || destination == null || destination.isBlank()) {
-      return Optional.empty();
-    }
-    Plugin plugin;
-    try {
-      plugin = JavaPlugin.getProvidingPlugin(TrainCartsRuntimeHandle.class);
-    } catch (Throwable ignored) {
-      return Optional.empty();
-    }
-    if (!(plugin instanceof FetaruteTCAddon addon)) {
-      return Optional.empty();
-    }
-    SignNodeRegistry registry = addon.getSignNodeRegistry();
-    if (registry == null) {
-      return Optional.empty();
-    }
-    NodeId nodeId = NodeId.of(destination.trim());
-    Optional<SignNodeRegistry.SignNodeInfo> infoOpt = registry.findByNodeId(nodeId, null);
+    Optional<SignNodeRegistry.SignNodeInfo> infoOpt = findDestinationNode(railState, destination);
     if (infoOpt.isEmpty()) {
       return Optional.empty();
     }
     SignNodeRegistry.SignNodeInfo info = infoOpt.get();
-    if (railState.railWorld() != null && !railState.railWorld().getUID().equals(info.worldId())) {
-      return Optional.empty();
-    }
     Block railBlock = railState.railBlock();
     if (railBlock == null) {
       return Optional.empty();
@@ -1495,6 +1906,34 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
     return Optional.of(face);
   }
 
+  /** 注册表里的目的地节点；不在这个世界时为空。 */
+  private Optional<SignNodeRegistry.SignNodeInfo> findDestinationNode(
+      RailState railState, String destination) {
+    if (railState == null || destination == null || destination.isBlank()) {
+      return Optional.empty();
+    }
+    Plugin plugin;
+    try {
+      plugin = JavaPlugin.getProvidingPlugin(TrainCartsRuntimeHandle.class);
+    } catch (Throwable ignored) {
+      return Optional.empty();
+    }
+    if (!(plugin instanceof FetaruteTCAddon addon)) {
+      return Optional.empty();
+    }
+    SignNodeRegistry registry = addon.getSignNodeRegistry();
+    if (registry == null) {
+      return Optional.empty();
+    }
+    NodeId nodeId = NodeId.of(destination.trim());
+    return registry
+        .findByNodeId(nodeId, null)
+        .filter(
+            info ->
+                railState.railWorld() == null
+                    || railState.railWorld().getUID().equals(info.worldId()));
+  }
+
   private static String formatBlock(Block block) {
     if (block == null) {
       return "-";
@@ -1509,13 +1948,22 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
         + ")";
   }
 
-  private record LaunchDirectionResult(Optional<BlockFace> face, String detail) {
+  /**
+   * @param routed 方向来自 TC 的寻路结果，不是猜的
+   */
+  private record LaunchDirectionResult(Optional<BlockFace> face, String detail, boolean routed) {
     static LaunchDirectionResult success(BlockFace face, String detail) {
-      return new LaunchDirectionResult(Optional.ofNullable(face), detail != null ? detail : "-");
+      return new LaunchDirectionResult(
+          Optional.ofNullable(face), detail != null ? detail : "-", true);
+    }
+
+    static LaunchDirectionResult guess(BlockFace face, String detail) {
+      return new LaunchDirectionResult(
+          Optional.ofNullable(face), detail != null ? detail : "-", false);
     }
 
     static LaunchDirectionResult failure(String detail) {
-      return new LaunchDirectionResult(Optional.empty(), detail != null ? detail : "-");
+      return new LaunchDirectionResult(Optional.empty(), detail != null ? detail : "-", false);
     }
 
     String directionText() {

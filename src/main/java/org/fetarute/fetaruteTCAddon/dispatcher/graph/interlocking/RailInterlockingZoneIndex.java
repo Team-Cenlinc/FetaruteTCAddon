@@ -44,13 +44,16 @@ public final class RailInterlockingZoneIndex {
    */
   private final Map<RailFootprintCell, Set<EdgeId>> edgeIdsByCell;
 
+  private final Map<EdgeId, Set<RailFootprintCell>> cellsByEdge;
   private final RailInterlockingCoverage coverage;
 
   private RailInterlockingZoneIndex(
       Map<EdgeId, Set<String>> zoneKeysByEdge,
       Map<String, InterlockingZoneInfo> zoneInfoByKey,
       Map<RailFootprintCell, Set<EdgeId>> edgeIdsByCell,
+      Map<EdgeId, Set<RailFootprintCell>> cellsByEdge,
       RailInterlockingCoverage coverage) {
+    this.cellsByEdge = Map.copyOf(cellsByEdge);
     Map<EdgeId, Set<String>> immutableByEdge = new HashMap<>();
     zoneKeysByEdge.forEach(
         (edge, keys) ->
@@ -108,7 +111,7 @@ public final class RailInterlockingZoneIndex {
     }
     Map<RailFootprintCell, EdgeId> soleEdgeByCell = new HashMap<>();
     Map<RailFootprintCell, Set<EdgeId>> sharedEdgesByCell = new HashMap<>();
-    int participatingEdgeCount = 0;
+    Map<EdgeId, Set<RailFootprintCell>> cellsByEdge = new HashMap<>();
     boolean complete = true;
     for (EdgeId edge : expected) {
       RailEdgeFootprint footprint = canonicalFootprints.get(edge);
@@ -116,7 +119,7 @@ public final class RailInterlockingZoneIndex {
         complete = false;
         continue;
       }
-      participatingEdgeCount++;
+      cellsByEdge.put(edge, footprint.cells());
       for (RailFootprintCell cell : footprint.cells()) {
         addCellEdge(soleEdgeByCell, sharedEdgesByCell, cell, edge);
       }
@@ -161,7 +164,8 @@ public final class RailInterlockingZoneIndex {
         zoneKeysByEdge,
         infoByKey,
         edgeIdsByCell,
-        new RailInterlockingCoverage(expected.size(), participatingEdgeCount, complete));
+        cellsByEdge,
+        new RailInterlockingCoverage(expected.size(), cellsByEdge.size(), complete));
   }
 
   /**
@@ -213,7 +217,7 @@ public final class RailInterlockingZoneIndex {
         });
     // 持久化快照只有 Zone，没有逐边足迹，因此 cell→edge 反向索引在这条路径上必然为空。
     // 调用方必须按"无法判断"fail-closed 处理，见 cellCoverageAvailable()。
-    return new RailInterlockingZoneIndex(keysByEdge, infoByKey, Map.of(), coverage);
+    return new RailInterlockingZoneIndex(keysByEdge, infoByKey, Map.of(), Map.of(), coverage);
   }
 
   /**
@@ -235,30 +239,11 @@ public final class RailInterlockingZoneIndex {
   }
 
   /**
-   * 把 cell→edge 反向索引**反转**回逐边足迹，供持久化写出。
-   *
-   * <p>为什么需要反转而不是留存原始足迹：{@code from(...)} 在建索引时就把 {@code footprintsByEdge} 消费掉了，图对象上不再持有它；而 {@code
-   * RailEdge} 本身也不带足迹。于是写库那一步 （`FtaGraphCommand` 由 `RailEdge` 建 `RailEdgeRecord`）**根本拿不到足迹**，
-   * 逐边足迹就此丢失——下次启动从快照恢复时索引必然为空， {@link #cellCoverageAvailable()} 为假，一切以实测覆盖为放行条件的机制（尾部保护释放 / Phase
-   * 4） 全部 fail-closed 到一个都不放。
-   *
-   * <p>反转是无损的：索引本就是由足迹逐 cell 展开而成，倒回去得到同一组 cell，且不额外占内存。
-   *
-   * <p>只包含**参与联锁计算**的边（{@code participatesInInterlocking()} 为真的那些）； 索引不可用时返回空 Map——调用方必须先用 {@link
-   * #cellCoverageAvailable()} 区分 "确实没有"与"无从判断"，不得把后者当成前者写进库。
+   * 返回参与联锁的逐边足迹。直接复用建图输入中不可变的方块集合，避免每次查询都反转全图索引。 只有联锁区的旧快照返回空映射，写库前仍需检查 {@link
+   * #cellCoverageAvailable()}。
    */
   public Map<EdgeId, Set<RailFootprintCell>> footprintCellsByEdge() {
-    if (edgeIdsByCell.isEmpty()) {
-      return Map.of();
-    }
-    Map<EdgeId, Set<RailFootprintCell>> byEdge = new HashMap<>();
-    edgeIdsByCell.forEach(
-        (cell, edges) ->
-            edges.forEach(
-                edge -> byEdge.computeIfAbsent(edge, ignored -> new TreeSet<>()).add(cell)));
-    Map<EdgeId, Set<RailFootprintCell>> immutable = new HashMap<>();
-    byEdge.forEach((edge, cells) -> immutable.put(edge, Set.copyOf(cells)));
-    return Map.copyOf(immutable);
+    return cellsByEdge;
   }
 
   /** 同一份索引，但 coverage 记为不完整：保留逐边足迹供写库与后续合并，同时让联锁按不完整处理。 */
@@ -270,6 +255,7 @@ public final class RailInterlockingZoneIndex {
         zoneKeysByEdge,
         zoneInfoByKey,
         edgeIdsByCell,
+        cellsByEdge,
         new RailInterlockingCoverage(
             coverage.inputEdgeCount(), coverage.participatingEdgeCount(), false));
   }

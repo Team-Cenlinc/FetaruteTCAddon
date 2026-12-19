@@ -120,6 +120,9 @@ public final class TimetableService implements ScheduledDeparturePlan {
   /** 不按表跑的列车（叫来的车）：不匹配车次、不绑交路、不按表扣车。 */
   private volatile java.util.function.Predicate<String> unscheduledTrain = name -> false;
 
+  /** 交路 → 首站是不是 CRET（在这条交路上从车库出车）：已发布档案不记运营线路的出库点，要查交路本身。默认都不是。 */
+  private volatile Predicate<UUID> routeStartsWithCret = routeId -> false;
+
   private TimetableDutyStore dutyStore;
 
   /** 已发布表由异步任务重载，恢复请求必须对主线程出票可见。 */
@@ -1443,10 +1446,24 @@ public final class TimetableService implements ScheduledDeparturePlan {
     return gap.compareTo(REPLACEMENT_ISSUE_GRACE) > 0 ? gap : REPLACEMENT_ISSUE_GRACE;
   }
 
-  /** 这条运营线路是不是从车库出发（首站 CRET）：它的票自己会出车。 */
-  private static boolean startsAtDepot(TimetableRoutePlan plan) {
-    return plan.depotNodeId().isPresent()
-        || TimetableConflictChecker.groupOf(plan.originNodeId()).contains(":D:");
+  /**
+   * 这条线路是不是从车库出发（出库线路，或首站 CRET 的运营线路）：它的票自己会出车，不用替补去接。
+   *
+   * <p>不按起点节点名判断：车库股道上的折返点也写成 {@code :D:}，从那里发车的班次要靠前一班的车或替补来接。查不到交路时按不是车库出发处理。
+   *
+   * @param plan 线路档案
+   * @return 从车库出发返回 true
+   */
+  public boolean startsAtDepot(TimetableRoutePlan plan) {
+    if (plan.startsAtDepot()) {
+      return true;
+    }
+    try {
+      return routeStartsWithCret.test(plan.baseRouteId());
+    } catch (RuntimeException ex) {
+      // 查不出时按车库起点处理：不派替补、不取消，不在拿不准时做撤不回的事。
+      return true;
+    }
   }
 
   /**
@@ -2134,6 +2151,15 @@ public final class TimetableService implements ScheduledDeparturePlan {
    */
   public void setUnscheduledTrain(java.util.function.Predicate<String> predicate) {
     this.unscheduledTrain = predicate == null ? name -> false : predicate;
+  }
+
+  /**
+   * 接入"交路首站是不是 CRET"的查询，与发车侧是否从车库出车同一个依据。
+   *
+   * @param predicate 交路 ID → 首站带 CRET；查不到交路时应返回 true（按车库起点处理，不派替补、不取消）；null 恢复默认（都不是）
+   */
+  public void setRouteStartsWithCret(Predicate<UUID> predicate) {
+    this.routeStartsWithCret = predicate == null ? routeId -> false : predicate;
   }
 
   private boolean unscheduled(String trainName) {

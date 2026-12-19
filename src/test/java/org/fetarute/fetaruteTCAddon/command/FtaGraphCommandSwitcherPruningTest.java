@@ -40,6 +40,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeReposito
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailInterlockingSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailPendingRebuildCellRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
@@ -74,7 +75,8 @@ final class FtaGraphCommandSwitcherPruningTest {
             emptyExplorer(fixture),
             0,
             System.nanoTime(),
-            fixture.locale());
+            fixture.locale(),
+            fixture.graph().captureTrackSource(fixture.world().getUID()));
 
     @SuppressWarnings("unchecked")
     ArgumentCaptor<Collection<RailNodeRecord>> written = ArgumentCaptor.forClass(Collection.class);
@@ -104,7 +106,8 @@ final class FtaGraphCommandSwitcherPruningTest {
             emptyExplorer(fixture),
             0,
             System.nanoTime(),
-            fixture.locale());
+            fixture.locale(),
+            fixture.graph().captureTrackSource(fixture.world().getUID()));
 
     assertEquals(2, fixture.stored().size());
     assertEquals(before, fixture.graph().getSnapshot(fixture.world()).orElseThrow().graph());
@@ -129,7 +132,8 @@ final class FtaGraphCommandSwitcherPruningTest {
             emptyExplorer(fixture),
             0,
             System.nanoTime(),
-            fixture.locale());
+            fixture.locale(),
+            fixture.graph().captureTrackSource(fixture.world().getUID()));
 
     verify(fixture.nodes(), never()).replaceWorld(any(), any());
     verify(fixture.locale()).component("command.graph.refresh.nodes-changed");
@@ -231,6 +235,9 @@ final class FtaGraphCommandSwitcherPruningTest {
     }
     StorageProvider provider = mock(StorageProvider.class);
     when(provider.railNodes()).thenReturn(nodes);
+    when(provider.railSnapshotNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railPendingRebuildCells())
+        .thenReturn(mock(RailPendingRebuildCellRepository.class));
     when(provider.railEdges()).thenReturn(mock(RailEdgeRepository.class));
     when(provider.railGraphSnapshots()).thenReturn(mock(RailGraphSnapshotRepository.class));
     when(provider.railInterlockingSnapshots())

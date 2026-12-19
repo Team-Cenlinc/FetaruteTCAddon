@@ -45,6 +45,8 @@ import org.fetarute.fetaruteTCAddon.storage.StorageManager;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** refresh/extend 收尾前的核验，以及构建激活失败时的续跑状态处理。 */
 final class FtaGraphCommandIncrementalGuardsTest {
@@ -101,8 +103,10 @@ final class FtaGraphCommandIncrementalGuardsTest {
     assertTrue((boolean) differ.invoke(command, worldId, expected), "存储不可用按不一致处理");
   }
 
-  @Test
-  void failedActivationDropsTheContinuationAndReleasesItsChunkTickets() throws Exception {
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void failedOrObsoleteBuildDropsTheContinuationAndReleasesItsChunkTickets(boolean sourceChanged)
+      throws Exception {
     UUID worldId = UUID.randomUUID();
     World world = mock(World.class);
     when(world.getUID()).thenReturn(worldId);
@@ -114,6 +118,7 @@ final class FtaGraphCommandIncrementalGuardsTest {
     when(plugin.getRailGraphService()).thenReturn(service);
     when(plugin.getStorageManager()).thenReturn(notReady);
     FtaGraphCommand command = new FtaGraphCommand(plugin);
+    var source = service.captureTrackSource(worldId);
 
     Object cacheKey = cacheKey(worldId);
     ConnectedRailNodeDiscoverySession previousSession =
@@ -135,7 +140,8 @@ final class FtaGraphCommandIncrementalGuardsTest {
             World.class,
             cacheKey.getClass(),
             long.class,
-            LocaleManager.class);
+            LocaleManager.class,
+            org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp.class);
     assertTrue(buildFinished.trySetAccessible());
     @SuppressWarnings("unchecked")
     Consumer<RailGraphBuildOutcome> finish =
@@ -146,7 +152,12 @@ final class FtaGraphCommandIncrementalGuardsTest {
                 world,
                 cacheKey,
                 System.nanoTime(),
-                mock(LocaleManager.class));
+                mock(LocaleManager.class),
+                source);
+
+    if (sourceChanged) {
+      service.recordTrackSourceChange(worldId);
+    }
 
     finish.accept(outcome);
 

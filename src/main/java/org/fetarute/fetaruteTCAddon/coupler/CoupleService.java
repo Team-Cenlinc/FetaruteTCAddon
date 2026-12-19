@@ -1851,17 +1851,38 @@ public final class CoupleService {
     }
     return ApproachRules.obstacleOffRoute(
         approach.routeEdges,
-        edgesUnder(interlocking.get(), approach.lead),
-        edgesUnder(interlocking.get(), hit));
+        edgesUnder(interlocking.get(), approach.lead, CarCells.centerOnTcc(approach.lead)),
+        hitEdgesUnder(interlocking.get(), hit));
   }
 
-  /** 车厢此刻压着的轨道方块所在的区间；车厢不在轨道上或方块不在任何区间上时为空。 */
+  /** 碰到的车压着的区间：TCC 上按整个车身查，车身有一格查不到就并上轨道方块的结果（见 {@link CarCells#edgesUnderBody}）。 */
+  private static Set<EdgeId> hitEdgesUnder(
+      RailInterlockingState interlocking, MinecartMember<?> hit) {
+    org.bukkit.block.Block rail = hit == null || hit.isUnloaded() ? null : hit.getBlock();
+    return rail == null
+        ? Set.of()
+        : CarCells.edgesUnderBody(
+            interlocking::edgesForCell,
+            new RailFootprintCell(rail.getX(), rail.getY(), rail.getZ()),
+            CarCells.bodyOnTcc(hit));
+  }
+
+  /**
+   * 车厢此刻压着的区间；车厢不在轨道上或方块不在任何区间上时为空。
+   *
+   * <p>普通轨道按车厢所在的轨道方块查。TCC 的轨道方块整段挂在节点上，停在道岔附近支线上的车会被当成压着道岔所连的各条区间（含进路区间），所以按 {@code
+   * actual}（车厢实际压着的方块）查，查不到时照旧按轨道方块（{@link
+   * CarCells#edgesUnder}）。这里用于推着的车车头，取中心所在的方块，与普通轨道的轨道方块同一个意思； 碰到的车见 {@link #hitEdgesUnder}。
+   */
   private static Set<EdgeId> edgesUnder(
-      RailInterlockingState interlocking, MinecartMember<?> member) {
+      RailInterlockingState interlocking, MinecartMember<?> member, Set<RailFootprintCell> actual) {
     org.bukkit.block.Block rail = member == null || member.isUnloaded() ? null : member.getBlock();
     return rail == null
         ? Set.of()
-        : interlocking.edgesForCell(new RailFootprintCell(rail.getX(), rail.getY(), rail.getZ()));
+        : CarCells.edgesUnder(
+            interlocking::edgesForCell,
+            new RailFootprintCell(rail.getX(), rail.getY(), rail.getZ()),
+            actual);
   }
 
   /** 列车车身长度（格）：各节车长加车钩。 */

@@ -66,6 +66,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.GraphWorker;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.SpeedSettingStickListener;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.debug.GraphDebugStickListener;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometrySources;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometryVerifier;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.portal.PortalLinkRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.GraphStaleNotifier;
@@ -93,6 +95,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPresenceTracker;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopObserverHub;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopCurveAction;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.autoblock.AutoBlockCrossingDetector;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpawnMotionTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
@@ -181,6 +184,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private RoutePathPrewarmer routePathPrewarmer;
   private GraphStaleNotifier graphStaleNotifier;
   private SignNodeStorageSynchronizer signNodeStorageSync = SignNodeStorageSynchronizer.noop();
+
+  /** 节点表增量同步；TCC 改轨也经它封锁区间、标记失效。 */
+  private RailNodeIncrementalSync railNodeSync;
+
   private final PortalLinkRegistry portalLinks = new PortalLinkRegistry();
   private WaypointSignAction waypointSignAction;
   private AutoStationSignAction autoStationSignAction;
@@ -201,6 +208,9 @@ public final class FetaruteTCAddon extends JavaPlugin {
   /** 交路缓存每变一次加一。 */
   private final java.util.concurrent.atomic.AtomicLong routeNodeUsageVersion =
       new java.util.concurrent.atomic.AtomicLong();
+
+  /** 交路首站是不是 CRET，按交路缓存版本整张作废。 */
+  private volatile VersionedCretRoutes cretRoutes;
 
   private volatile StationDirectory stationDirectory;
   private final ControlZoneDirectory controlZoneDirectory = new ControlZoneDirectory();
@@ -225,6 +235,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private volatile org.fetarute.fetaruteTCAddon.call.CallService callService;
   private org.bukkit.scheduler.BukkitTask runtimeMonitorTask;
   private org.bukkit.scheduler.BukkitTask runtimeRecoveryTask;
+  private org.bukkit.scheduler.BukkitTask autoBlockCrossingTask;
+  private AutoBlockCrossingDetector autoBlockCrossingDetector;
+  private org.bukkit.scheduler.BukkitTask trackGeometryTask;
+  private org.bukkit.scheduler.BukkitTask tccTrackEditTask;
 
   /** 连续恢复请求达到该次数时打一条警告（20 tick 退避后约 2 秒一次，这一串已持续 10 秒以上）。 */
   private static final int RECOVERY_STORM_WARNING_THRESHOLD = 10;
@@ -307,6 +321,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     preloadRailGraphFromStorage();
     initOccupancyManager();
     initRouteDefinitionCache();
+    reconcileRailGraphWithRoutes();
     initConsistPlans();
     initRuntimeDispatch();
     initTimetable();
@@ -399,6 +414,15 @@ public final class FetaruteTCAddon extends JavaPlugin {
     if (runtimeRecoveryTask != null) {
       runtimeRecoveryTask.cancel();
       runtimeRecoveryTask = null;
+    }
+    if (autoBlockCrossingTask != null) {
+      autoBlockCrossingTask.cancel();
+      autoBlockCrossingTask = null;
+      autoBlockCrossingDetector = null;
+    }
+    if (tccTrackEditTask != null) {
+      tccTrackEditTask.cancel();
+      tccTrackEditTask = null;
     }
     if (displayService != null) {
       displayService.stop();
@@ -978,9 +1002,20 @@ public final class FetaruteTCAddon extends JavaPlugin {
     return railGraphService;
   }
 
+  /** 自动闭塞点检测器的只读健康快照；调度运行时未初始化时为空。 */
+  public Optional<AutoBlockCrossingDetector.Diagnostics> getAutoBlockDiagnostics() {
+    return Optional.ofNullable(autoBlockCrossingDetector)
+        .map(AutoBlockCrossingDetector::diagnostics);
+  }
+
   /** 节点牌子与 rail_nodes 的增量同步：删改库里的节点经它走，图失效的判定与提示照常。 */
   public SignNodeStorageSynchronizer getSignNodeStorageSync() {
     return signNodeStorageSync;
+  }
+
+  /** 节点牌子增量同步与图失效标记；牌子动作未注册（插件未完成初始化）时为空。 */
+  public Optional<RailNodeIncrementalSync> getRailNodeSync() {
+    return Optional.ofNullable(railNodeSync);
   }
 
   /** 返回调度图失效告警器（若未初始化则为 null）。 */
@@ -1094,9 +1129,6 @@ public final class FetaruteTCAddon extends JavaPlugin {
     storageManager
         .provider()
         .ifPresent(provider -> service.loadFromStorage(provider, getServer().getWorlds()));
-    if (graphStaleNotifier != null) {
-      graphStaleNotifier.logStaleWorlds();
-    }
     storageManager
         .provider()
         .ifPresent(
@@ -1107,6 +1139,16 @@ public final class FetaruteTCAddon extends JavaPlugin {
                 getLogger().warning("读取传送门连接失败: " + ex.getMessage());
               }
             });
+  }
+
+  /** 交路载入之后核对调度图：建图后改过、有交路在用的节点牌子补记为待重建（载入图时交路还没载入，判不了在不在用），再报告失效的世界。 */
+  private void reconcileRailGraphWithRoutes() {
+    if (railNodeSync != null && storageManager != null && storageManager.isReady()) {
+      railNodeSync.reconcileAfterLoad(getServer().getWorlds());
+    }
+    if (graphStaleNotifier != null) {
+      graphStaleNotifier.logStaleWorlds();
+    }
   }
 
   /** 传送门连接（跨世界）。 */
@@ -1139,6 +1181,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     new FtaOccupancyCommand(this).register(commandManager);
     new FtaSpawnCommand(this).register(commandManager);
     new FtaSpeedCommand(this).register(commandManager);
+    new org.fetarute.fetaruteTCAddon.command.FtaNodeCommand(this).register(commandManager);
     new FtaTrainCommand(this).register(commandManager);
     new FtaDriveCommand(this).register(commandManager);
     new FtaGuardCommand(this).register(commandManager);
@@ -1182,12 +1225,25 @@ public final class FetaruteTCAddon extends JavaPlugin {
   }
 
   private void registerSignActions() {
+    if (trackGeometryTask != null) {
+      trackGeometryTask.cancel();
+    }
     this.signNodeRegistry = new SignNodeRegistry(loggerManager::debug);
     ConfigManager.GraphSettings graphSettings =
         configManager != null
             ? configManager.current().graphSettings()
             : ConfigManager.GraphSettings.defaults();
     this.railGraphService = new RailGraphService(loggerManager::debug);
+    railGraphService.requireTrackGeometryVerification();
+    var geometryVerifier =
+        new RailTrackGeometryVerifier(
+            railGraphService,
+            (worldId, cell) -> {
+              org.bukkit.World world = getServer().getWorld(worldId);
+              return world == null ? Optional.empty() : RailTrackGeometrySources.read(world, cell);
+            },
+            loggerManager::warn);
+    trackGeometryTask = getServer().getScheduler().runTaskTimer(this, geometryVerifier, 1L, 1L);
     railGraphService.configureCrossWorld(graphSettings.crossWorld(), portalLinks);
     // 跨世界路网重建、调度图索引预热与交路路径预热放到后台线程；没设执行器时同步，行为同前
     this.graphWorker = GraphWorker.start("FTA-graph-worker", loggerManager::warn);
@@ -1195,7 +1251,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     this.graphStaleNotifier =
         GraphStaleNotifier.forPlugin(this, railGraphService, localeManager, loggerManager);
     getServer().getPluginManager().registerEvents(graphStaleNotifier, this);
-    SignNodeStorageSynchronizer storageSync =
+    RailNodeIncrementalSync storageSync =
         new RailNodeIncrementalSync(
             storageManager,
             railGraphService,
@@ -1204,6 +1260,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
             this::findRouteNodeUsage,
             task -> getServer().getScheduler().runTask(this, task));
     this.signNodeStorageSync = storageSync;
+    this.railNodeSync = storageSync;
     this.waypointSignAction =
         new WaypointSignAction(signNodeRegistry, loggerManager::debug, localeManager, storageSync);
     this.autoStationSignAction =
@@ -1273,7 +1330,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
         new SimpleOccupancyManager(headwayRule, SignalAspectPolicy.defaultPolicy(), signalEventBus);
     if (this.railGraphService != null) {
       this.railGraphService.setSnapshotActivationGuard(
-          () -> this.occupancyManager == null || this.occupancyManager.snapshotClaims().isEmpty());
+          scope ->
+              this.occupancyManager == null
+                  ? Optional.empty()
+                  : org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.GraphSwitchClaims
+                      .blockingTrain(this.occupancyManager.snapshotClaims(), scope));
     }
   }
 
@@ -1352,6 +1413,57 @@ public final class FetaruteTCAddon extends JavaPlugin {
     // 启动时图已从库里载入，监听注册得晚，补一次
     if (routePathPrewarmer != null) {
       routePathPrewarmer.requestPrewarm();
+    }
+  }
+
+  /**
+   * 交路首站是不是 CRET：查交路缓存；缓存未就绪或查不到交路时拿不准，按是处理（不派替补、不取消）。
+   *
+   * <p>查到的结果按交路记下，交路缓存一变就整张作废：替补与空缺的逐班扫描会对同一条交路反复问。拿不准的不记，缓存就绪后重新查。
+   */
+  private boolean routeStartsWithCret(java.util.UUID routeId) {
+    RouteDefinitionCache cache = routeDefinitionCache;
+    if (cache == null || routeId == null) {
+      return true;
+    }
+    long version = routeNodeUsageVersion.get();
+    VersionedCretRoutes current = cretRoutes;
+    if (current == null || current.version != version) {
+      current = new VersionedCretRoutes(version);
+      cretRoutes = current;
+    }
+    VersionedCretRoutes memo = current;
+    Boolean known = memo.byRoute.get(routeId);
+    if (known != null) {
+      return known;
+    }
+    Optional<Boolean> found =
+        cache
+            .findById(routeId)
+            .map(definition -> cache.listStops(definition.id()))
+            .filter(stops -> !stops.isEmpty())
+            .map(
+                stops ->
+                    org.fetarute
+                        .fetaruteTCAddon
+                        .dispatcher
+                        .schedule
+                        .spawn
+                        .SpawnDirectiveParser
+                        .findDirectiveTarget(stops.get(0), "CRET")
+                        .isPresent());
+    found.ifPresent(cret -> memo.byRoute.putIfAbsent(routeId, cret));
+    return found.orElse(true);
+  }
+
+  /** 交路首站是不是 CRET 的查询结果，带查询时的交路缓存版本。 */
+  private static final class VersionedCretRoutes {
+    final long version;
+    final java.util.Map<java.util.UUID, Boolean> byRoute =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
+    VersionedCretRoutes(long version) {
+      this.version = version;
     }
   }
 
@@ -1582,6 +1694,115 @@ public final class FetaruteTCAddon extends JavaPlugin {
                 railGraphService::isOutsideRetainedStaleSnapshot,
                 loggerManager.debugSink()),
             this);
+    if (autoBlockCrossingTask != null) {
+      autoBlockCrossingTask.cancel();
+    }
+    if (tccTrackEditTask != null) {
+      tccTrackEditTask.cancel();
+      tccTrackEditTask = null;
+    }
+    org.bukkit.plugin.Plugin coasters = getServer().getPluginManager().getPlugin("TCCoasters");
+    if (coasters != null && coasters.isEnabled() && railNodeSync != null) {
+      // 已经放好的 TCC 节点牌子不会再走建牌，TC 的寻路表里可能还没有它们
+      getServer()
+          .getScheduler()
+          .runTask(
+              this,
+              () -> {
+                for (org.bukkit.World world : getServer().getWorlds()) {
+                  org.fetarute.fetaruteTCAddon.dispatcher.sign.TrainCartsPathNodes.discover(
+                      TrainCarts.plugin.getPathProvider(),
+                      world,
+                      org.fetarute.fetaruteTCAddon.dispatcher.graph.build.VirtualSignRails.of(
+                          world, loggerManager::warn));
+                }
+              });
+      // 监听器直接引用 TCC 的事件类，只在 TCC 已启用时加载。
+      var trackEdits =
+          new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditListener(
+              railGraphService,
+              railNodeSync::markTrackEdited,
+              new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditGuard(
+                  railGraphService, occupancyManager::snapshotClaims),
+              localeManager,
+              loggerManager::debug);
+      getServer().getPluginManager().registerEvents(trackEdits, this);
+      getServer()
+          .getPluginManager()
+          .registerEvents(
+              new org.fetarute.fetaruteTCAddon.integration.tcc.TccNodeSignListener(
+                  signNodeRegistry,
+                  railNodeSync,
+                  org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignRailLookup::signOnRail,
+                  task -> getServer().getScheduler().runTask(this, task),
+                  loggerManager::debug),
+              this);
+      // TCC 摘停车位置标、删节点不触发 destroy：按节点改动前后的牌子作废停车位置标缓存
+      getServer()
+          .getPluginManager()
+          .registerEvents(
+              new org.fetarute.fetaruteTCAddon.integration.tcc.TccStopMarkSignListener(
+                  () -> {
+                    StopMarkIndex marks = getStopMarkIndex();
+                    if (marks != null) {
+                      marks.invalidate();
+                    }
+                  },
+                  task -> getServer().getScheduler().runTask(this, task)),
+              this);
+      tccTrackEditTask =
+          getServer()
+              .getScheduler()
+              .runTaskTimer(
+                  this,
+                  () ->
+                      trackEdits.reconcileEdits(
+                          (playerId, node) -> {
+                            var player = getServer().getPlayer(playerId);
+                            if (player == null || !coasters.isEnabled()) {
+                              return false;
+                            }
+                            var edit =
+                                ((com.bergerkiller.bukkit.coasters.TCCoasters) coasters)
+                                    .getEditState(player);
+                            return edit.isEditing(node)
+                                && (edit.isHoldingRightClick() || edit.getHeldDownTicks() > 0);
+                          }),
+                  1L,
+                  1L);
+      getServer()
+          .getPluginManager()
+          .registerEvents(
+              new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackCommandGuard(
+                  root ->
+                      getServer().getCommandMap().getCommand(root)
+                              instanceof org.bukkit.command.PluginIdentifiableCommand command
+                          && command.getPlugin() == coasters,
+                  sender ->
+                      ((com.bergerkiller.bukkit.coasters.TCCoasters) coasters)
+                          .hasUsePermission(sender),
+                  () -> !occupancyManager.snapshotClaims().isEmpty(),
+                  () -> {
+                    boolean persisted = true;
+                    for (org.bukkit.World world : getServer().getWorlds()) {
+                      // 不短路：一个世界写入失败时，其余世界仍须撤图并使进行中的构建过期。
+                      persisted &= railNodeSync.invalidateTrackSource(world);
+                    }
+                    return persisted;
+                  },
+                  sender ->
+                      sender.sendMessage(
+                          localeManager.component("graph.tcc-command-denied-occupied")),
+                  sender ->
+                      sender.sendMessage(
+                          localeManager.component("graph.tcc-command-denied-persistence"))),
+              this);
+    }
+    // 自动闭塞点没有牌子，车头越过要逐 tick 判；图里没有闭塞点时每 tick 只比较一下各世界的图。
+    autoBlockCrossingDetector =
+        new AutoBlockCrossingDetector(railGraphService, loggerManager::warn);
+    autoBlockCrossingTask =
+        getServer().getScheduler().runTaskTimer(this, autoBlockCrossingDetector, 1L, 1L);
     initCouplerService();
     initEtaService();
     if (etaService != null) {
@@ -2660,6 +2881,8 @@ public final class FetaruteTCAddon extends JavaPlugin {
           trainName ->
               consistTagOf(trainName)
                   .flatMap(org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistKey::of));
+      // 班次是不是自己从车库出车，与发车侧同一个依据：交路首站带 CRET。替补与取消据此跳过这类班次。
+      timetableService.setRouteStartsWithCret(this::routeStartsWithCret);
     }
     if (etaService != null) {
       etaService.attachTicketSources(spawnManager, spawnTicketAssigner);
@@ -3066,6 +3289,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
   }
 
   private void unregisterSignActions() {
+    if (trackGeometryTask != null) {
+      trackGeometryTask.cancel();
+      trackGeometryTask = null;
+    }
     if (waypointSignAction != null) {
       SignAction.unregister(waypointSignAction);
     }

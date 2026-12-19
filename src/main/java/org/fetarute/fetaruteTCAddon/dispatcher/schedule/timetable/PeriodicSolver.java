@@ -27,7 +27,9 @@ import java.util.UUID;
  * <ul>
  *   <li>超周期 {@code H} 是各流"间隔 × SWRR 一轮的格数"的最小公倍数，太大时退成各间隔的最小公倍数；时间对 {@code H} 取模成环。
  *   <li>一班车的每个足迹格占 {@code [发车 + 进入, 发车 + 离开 + 裕量)}；在途中可多停的车站多停 {@code h} 秒，这一站之后的格整体后移、
- *       这一站的站台格加长，与运行时早到扣留兑现表上加长的停站一致。
+ *       这一站的站台格加长，与运行时早到扣留兑现表上加长的停站一致。裕量与冲突检查同一口径（占用格加最小间隔、闭塞格不加）， 闭塞格在周期层另加缓冲 {@link
+ *       Input#blockingBuffer}：前车放出线路之后再隔这么多秒后车才用，前车晚点几秒后车仍是绿灯。 缓冲只加在周期层——预订表与终判仍按闭塞格 0
+ *       秒判冲突，所以周期层排不开时多出来的那几秒不会变成让车。
  *   <li>端点上的停留（折返、待命）按车辆先到先走配对：到达 + 折返之后最早就绪的车接下一班（正线折返点取最晚就绪，与派车同一规则），
  *       同一辆车从到达到发车占着站台；等不到下一班、又能回库的车在折返后走回库走行离开，没有到达车可接的班次从车库走出库走行来。
  *       出入库走行不算硬冲突（它们在运行时可以让、可以在库里等），只在冲突数、碰邻表数之后作排序依据：能不撞就不撞。
@@ -38,9 +40,13 @@ import java.util.UUID;
  * </ul>
  *
  * <p>搜索：逐流放置，每个相位都沿停靠顺序做"最早可行多停"（哪一格撞上，就把它之前最近那一站的多停加到刚好避开，超上限算冲突），
- * 按（冲突，碰邻表数，乘客受影响的多停秒数，原地折返多等的秒数，碰出入库走行数，合流点合成班距，偏离，相位）字典序排出前几个候选；
- * 先按排第一的贪心走到底，运营与走行都排开即采用，否则在扫描预算（{@link #BACKTRACK_SCAN_FACTOR}）内回溯，按（冲突，走行碰撞，多停）
- * 保留最好的。预算按次数计，不看墙钟，同一份输入永远给出同一个解。
+ * 按（冲突，碰邻表数，乘客受影响的多停秒数，原地折返多等的秒数，等过闲置上限拆成回库再出库的班数，碰出入库走行数，合流点合成班距，偏离，相位）
+ * 字典序排出前几个候选；先按排第一的贪心走到底，运营与走行都排开即采用，否则在扫描预算（{@link #BACKTRACK_SCAN_FACTOR}）内回溯，
+ * 按（冲突，走行碰撞，多停，拆成回库再出库的班数）保留最好的。预算按次数计，不看墙钟，同一份输入永远给出同一个解。
+ *
+ * <p>局部修复：回溯只翻动最后放的几层，先放下的流定了就不再动——而它们往往正是该给后放的流让出空档的那几条。所以回溯之后再逐流重放：
+ * 依次把每条流拿出来，按其余流已放好的位置重新扫一遍相位与多停，叶子按同一个比较键严格更好才换，一轮没有改进或满 {@link #REPAIR_ROUNDS}
+ * 轮就停。只接受严格更好的叶子，结果不会比回溯的差；轮数有上限，同样与墙钟无关。
  *
  * <p>快车：同一份输入按两种放置顺序各解一次——自然顺序（快车跟着别人放，被卡就自己多停）与快车优先（慢车围着快车放，
  * 在有另一股道的车站多停让快车越过，即待避越行）。取冲突更少、其次乘客多停总秒数更少的那份：只有快车少等的秒数多于慢车多停的秒数， 快车优先才会胜出。
@@ -55,6 +61,19 @@ final class PeriodicSolver {
    * 到上限即交回已知最好的解。按次数计，不看墙钟，同一份输入永远给出同一个解。
    */
   static final int BACKTRACK_SCAN_FACTOR = 2;
+
+  /** 局部修复的轮数上限：每轮依次把每条流拿出来重放一次，一轮没有改进就提前停。 */
+  static final int REPAIR_ROUNDS = 6;
+
+  /**
+   * 周期层里一格离开之后还占多久：与冲突检查同一口径（{@link TimetableConflictChecker#marginOf}：占用格加最小间隔、闭塞格不加）， 闭塞格再加缓冲。
+   *
+   * @param buffer 闭塞格缓冲（{@link Input#blockingBuffer}）
+   */
+  static int marginOf(String key, int separation, int buffer) {
+    int base = TimetableConflictChecker.marginOf(key, separation);
+    return TimetableConflictChecker.isBlocking(key) ? base + buffer : base;
+  }
 
   /**
    * 超周期上限：各流"间隔 × SWRR 一轮"的最小公倍数超过它时退成各间隔的最小公倍数（SWRR 一轮按格号取模近似）；各间隔的最小公倍数也超过它时 不解（{@link
@@ -201,6 +220,11 @@ final class PeriodicSolver {
           "");
     }
 
+    /** 从车库始发：起点能出车却没有出库走行（起点就是车库）。 */
+    boolean startsAtDepot() {
+      return suppliedAtOrigin && create.isEmpty();
+    }
+
     /** 首站的配对键：站台组；首站不是站台时取节点本身。 */
     String originGroup() {
       return origin.map(TimetableConflictChecker.Platform::group).orElse(originNode);
@@ -247,6 +271,9 @@ final class PeriodicSolver {
    * @param fixed 邻表的占用（不可移动，按超周期折到环上）
    * @param horizonSeconds 计划窗口长度：环上的解整体转多少落到窗口里（{@link #rotated}）；0 表示不转
    * @param keepPreferred 相位固定为参考相位、不重选的流（分时段编表里间隔没变的组：交界处与上一段连续）
+   * @param firstSlotIdle 车到站后等第一班的上限（{@link VehicleDutyPlanner.Limits#firstSlotIdleSeconds}）： 不小于
+   *     {@code maxIdle}；错过第一班还要再等的仍按 {@code maxIdle}
+   * @param blockingBuffer 闭塞格缓冲（秒）：周期层里闭塞格放出之后再占这么久，前后两车在同一闭塞分区上至少隔开这么多秒； 0 表示不加，与冲突检查同一口径
    */
   record Input(
       List<Flow> flows,
@@ -259,7 +286,9 @@ final class PeriodicSolver {
       int maxTripsPerDuty,
       List<Fixed> fixed,
       int horizonSeconds,
-      Set<String> keepPreferred) {
+      Set<String> keepPreferred,
+      int firstSlotIdle,
+      int blockingBuffer) {
     Input {
       keepPreferred = keepPreferred == null ? Set.of() : Set.copyOf(keepPreferred);
       flows = List.copyOf(flows);
@@ -267,11 +296,89 @@ final class PeriodicSolver {
       Objects.requireNonNull(footprints, "footprints");
       separation = Math.max(0, separation);
       maxIdle = Math.max(0, maxIdle);
+      firstSlotIdle = Math.max(maxIdle, firstSlotIdle);
       holdLimit = Math.max(0, holdLimit);
       preferred = preferred == null ? Map.of() : Map.copyOf(preferred);
       maxTripsPerDuty = Math.max(1, maxTripsPerDuty);
       fixed = fixed == null ? List.of() : List.copyOf(fixed);
       horizonSeconds = Math.max(0, horizonSeconds);
+      blockingBuffer = Math.max(0, blockingBuffer);
+    }
+
+    /** 闭塞格不加缓冲。 */
+    Input(
+        List<Flow> flows,
+        Map<UUID, Shape> shapes,
+        TimetableConflictChecker.Footprints footprints,
+        int separation,
+        int maxIdle,
+        int holdLimit,
+        Map<String, Integer> preferred,
+        int maxTripsPerDuty,
+        List<Fixed> fixed,
+        int horizonSeconds,
+        Set<String> keepPreferred,
+        int firstSlotIdle) {
+      this(
+          flows,
+          shapes,
+          footprints,
+          separation,
+          maxIdle,
+          holdLimit,
+          preferred,
+          maxTripsPerDuty,
+          fixed,
+          horizonSeconds,
+          keepPreferred,
+          firstSlotIdle,
+          0);
+    }
+
+    /** 同一份输入，闭塞格不加缓冲。 */
+    Input withoutBuffer() {
+      return new Input(
+          flows,
+          shapes,
+          footprints,
+          separation,
+          maxIdle,
+          holdLimit,
+          preferred,
+          maxTripsPerDuty,
+          fixed,
+          horizonSeconds,
+          keepPreferred,
+          firstSlotIdle,
+          0);
+    }
+
+    /** 第一班不另放宽。 */
+    Input(
+        List<Flow> flows,
+        Map<UUID, Shape> shapes,
+        TimetableConflictChecker.Footprints footprints,
+        int separation,
+        int maxIdle,
+        int holdLimit,
+        Map<String, Integer> preferred,
+        int maxTripsPerDuty,
+        List<Fixed> fixed,
+        int horizonSeconds,
+        Set<String> keepPreferred) {
+      this(
+          flows,
+          shapes,
+          footprints,
+          separation,
+          maxIdle,
+          holdLimit,
+          preferred,
+          maxTripsPerDuty,
+          fixed,
+          horizonSeconds,
+          keepPreferred,
+          maxIdle);
     }
 
     /** 交路不限班数、没有邻表（合成夹具用）。 */
@@ -303,7 +410,7 @@ final class PeriodicSolver {
    *
    * @param phases 方向键 → 相位
    * @param holds route → 停靠序号 → 多停秒数（只含大于 0 的）
-   * @param conflicts 超周期内仍撞上的格数加上接不上车的班数（0 = 周期层排开）
+   * @param conflicts 超周期内仍撞上的格数加上接不上车的班数（0 = 周期层排开）；只数不加闭塞缓冲也撞的，缓冲造成的重叠另计 {@code bufferOverlaps}
    * @param stranded 其中接不上车的班数（比较时按 {@link #STRANDED_WEIGHT} 加权）
    * @param depotConflicts 出入库走行（软占用）碰上运营占用的格数：冲突数相同时越少越好
    * @param heldSeconds 超周期内乘客受影响的多停秒数之和（按班计）
@@ -311,6 +418,9 @@ final class PeriodicSolver {
    * @param nodes 展开的节点数
    * @param fastFirst 采用的是快车优先的放置顺序
    * @param feeders 跨组接班：被接 route → 喂车 route（交给派车做接续偏好）
+   * @param repairs 局部修复换掉的次数（每次是一条流换到更好的相位或多停）
+   * @param bufferOverlaps 只因闭塞缓冲才重叠的格数（{@link Input#blockingBuffer}）：前后车在闭塞分区上隔不足缓冲，不加缓冲时不撞；
+   *     不算冲突，比较时排在冲突数之后
    */
   record Solution(
       Map<String, Integer> phases,
@@ -322,7 +432,9 @@ final class PeriodicSolver {
       int hyperperiod,
       int nodes,
       boolean fastFirst,
-      Map<UUID, Set<UUID>> feeders) {
+      Map<UUID, Set<UUID>> feeders,
+      int repairs,
+      int bufferOverlaps) {
     Solution {
       phases = Map.copyOf(phases);
       Map<UUID, Map<Integer, Integer>> copy = new LinkedHashMap<>();
@@ -344,14 +456,18 @@ final class PeriodicSolver {
       out.append(
           String.format(
               Locale.ROOT,
-              "周期层求解：超周期 %d s、%d 个方向，%s，展开 %d 个节点；",
+              "周期层求解：超周期 %d s、%d 个方向，%s，展开 %d 个节点%s；",
               hyperperiod,
               phases.size(),
               fastFirst ? "快车优先放置（慢车待避越行）" : "按约束强度放置",
-              nodes));
+              nodes,
+              repairs > 0 ? "、逐流重放调整 " + repairs + " 次" : ""));
       out.append(conflicts == 0 ? "超周期内排开" : "超周期内仍有 " + conflicts + " 处撞上，交给让车与残余判定");
       if (stranded > 0) {
         out.append("（其中 ").append(stranded).append(" 班在端点接不上车）");
+      }
+      if (bufferOverlaps > 0) {
+        out.append("；另有 ").append(bufferOverlaps).append(" 处只差闭塞缓冲（不算冲突，前后车贴着排）");
       }
       long held =
           holds.values().stream()
@@ -368,14 +484,23 @@ final class PeriodicSolver {
   /**
    * 求解：放置顺序（自然、快车优先）× 是否把没有回库线路的终点锚在最短折返，各解一次、各自整体旋转，取最好的那份。
    *
-   * <p>好坏按字典序：环上冲突数，窗口两端落空的班数（{@link #edgeLoss}），出入库走行碰撞数，乘客受影响的多停秒数，最后按尝试的先后。
+   * <p>好坏按字典序：环上冲突数，只差闭塞缓冲的格数，窗口两端落空的班数（{@link #edgeLoss}），出入库走行碰撞数，乘客受影响的多停秒数，最后按尝试的先后。
    * 锚定只是搜索的偏好（候选排序里压短原地折返端的停留），它的用处在窗口两端：停留短，末班到了还有车次把车带走。锚不锚哪个更好由这些
    * 结果说话，而不是写死——锚定会把多停挤到别处。没有原地折返端时锚不锚一样，只解一种。
    */
   static Solution solve(Input input) {
+    return solve(input, true);
+  }
+
+  /**
+   * 同 {@link #solve(Input)}，可关掉局部修复：测试拿它对照局部修复只会更好。
+   *
+   * @param localRepair 回溯没排开时是否做局部修复
+   */
+  static Solution solve(Input input, boolean localRepair) {
     Objects.requireNonNull(input, "input");
     if (input.flows().isEmpty()) {
-      return new Solution(Map.of(), Map.of(), 0, 0, 0, 0L, 0, 0, false, Map.of());
+      return new Solution(Map.of(), Map.of(), 0, 0, 0, 0L, 0, 0, false, Map.of(), 0, 0);
     }
     int hyperperiod = hyperperiodOf(input.flows());
     Map<String, Flow> flows = new TreeMap<>();
@@ -400,7 +525,7 @@ final class PeriodicSolver {
       for (List<Flow> order : orders) {
         Solution solution =
             rotated(
-                new Search(input, hyperperiod, order, order != natural, anchor).run(),
+                new Search(input, hyperperiod, order, order != natural, anchor).run(localRepair),
                 input,
                 hyperperiod);
         int loss = edgeLoss(solution, input, flows, 0);
@@ -417,6 +542,9 @@ final class PeriodicSolver {
     if (a.score() != b.score()) {
       return a.score() < b.score();
     }
+    if (a.bufferOverlaps() != b.bufferOverlaps()) {
+      return a.bufferOverlaps() < b.bufferOverlaps();
+    }
     if (lossA != lossB) {
       return lossA < lossB;
     }
@@ -431,6 +559,7 @@ final class PeriodicSolver {
     private final Solution solution;
     private final Map<String, Flow> flows;
     private final int separation;
+    private final int buffer;
     private final Ring ring;
     private final Map<UUID, Compiled> compiled = new HashMap<>();
     private final Map<UUID, int[]> prefixes = new HashMap<>();
@@ -439,13 +568,14 @@ final class PeriodicSolver {
       this.solution = solution;
       this.flows = flows;
       this.separation = input.separation();
+      this.buffer = input.blockingBuffer();
       this.ring = new Ring(hyperperiod);
       for (Fixed fixed : input.fixed()) {
         TimetableConflictChecker.Slot cell = fixed.cell();
         ring.markFixed(
             ring.idOf(cell),
             fixed.start() + cell.from(),
-            fixed.start() + cell.to() + TimetableConflictChecker.marginOf(cell.key(), separation),
+            fixed.start() + cell.to() + marginOf(cell.key(), separation, buffer),
             cell.direction());
       }
       if (!ring.hasFixed()) {
@@ -457,7 +587,7 @@ final class PeriodicSolver {
           if (shape == null || compiled.containsKey(routeId)) {
             continue;
           }
-          Compiled route = new Compiled(shape, ring, separation);
+          Compiled route = new Compiled(shape, ring, separation, buffer);
           int[] hold = new int[route.holdCount()];
           Map<Integer, Integer> bySequence = solution.holds().getOrDefault(routeId, Map.of());
           for (int j = 0; j < hold.length; j++) {
@@ -559,7 +689,9 @@ final class PeriodicSolver {
         solution.hyperperiod(),
         solution.nodes(),
         solution.fastFirst(),
-        solution.feeders());
+        solution.feeders(),
+        solution.repairs(),
+        solution.bufferOverlaps());
   }
 
   /**
@@ -734,6 +866,7 @@ final class PeriodicSolver {
     private final long scanBudget;
     private long scanned;
     private int nodes;
+    private int repairs;
     private Best best;
 
     /**
@@ -756,7 +889,7 @@ final class PeriodicSolver {
             fixed.start() + cell.from(),
             fixed.start()
                 + cell.to()
-                + TimetableConflictChecker.marginOf(cell.key(), input.separation()),
+                + marginOf(cell.key(), input.separation(), input.blockingBuffer()),
             cell.direction());
       }
       for (Flow flow : order) {
@@ -765,17 +898,22 @@ final class PeriodicSolver {
           if (shape == null) {
             throw new IllegalArgumentException("周期流 " + flow.key() + " 的 route 没有形状: " + routeId);
           }
-          compiled.computeIfAbsent(routeId, id -> new Compiled(shape, ring, input.separation()));
+          compiled.computeIfAbsent(
+              routeId, id -> new Compiled(shape, ring, input.separation(), input.blockingBuffer()));
         }
       }
-      // 只有接不上车会被罚、或停留本身有代价的站台组才需要逐相位配对：两端都有车库的，配不上就出入库，罚分恒为 0。
+      // 接不上车会被罚、停留本身有代价、或等过闲置上限要拆成回库再出库的站台组，才需要逐相位配对。
+      // 拆车只在锚定原地折返端时计（见 candidates），一条交路只跑一班时不配对；以车库收尾的终点不是站台，不算拆车。
+      boolean countsShuttles = anchorIdle && input.maxTripsPerDuty() > 1;
       for (Compiled route : compiled.values()) {
         Shape shape = route.shape;
         if (!shape.originGroup().isEmpty() && !shape.suppliedAtOrigin()) {
           pairingGroups.add(shape.originGroup());
         }
         if (!shape.terminalGroup().isEmpty()
-            && (!shape.returnsAtTerminal() || shape.blocksAtTerminal())) {
+            && (!shape.returnsAtTerminal()
+                || shape.blocksAtTerminal()
+                || (countsShuttles && shape.back().isPresent()))) {
           pairingGroups.add(shape.terminalGroup());
         }
       }
@@ -792,8 +930,11 @@ final class PeriodicSolver {
       return (flow.interval() + step - 1) / step;
     }
 
-    Solution run() {
+    Solution run(boolean localRepair) {
       dfs(0, 0, 0L);
+      if (localRepair && !best.settled()) {
+        repair();
+      }
       Best chosen = best;
       Map<UUID, Map<Integer, Integer>> holds = new TreeMap<>();
       chosen.holds.forEach(
@@ -809,17 +950,144 @@ final class PeriodicSolver {
               holds.put(routeId, bySequence);
             }
           });
+      // 搜索按加了缓冲的环比；报告与放宽间隔看的冲突只数不加缓冲也撞的，缓冲造成的重叠另计。
+      int hard =
+          input.blockingBuffer() > 0 && chosen.conflicts > chosen.stranded
+              ? hardConflicts(chosen)
+              : chosen.conflicts;
       return new Solution(
           chosen.phases,
           holds,
-          chosen.conflicts,
+          hard,
           chosen.stranded,
           chosen.depot,
           chosen.held,
           period,
           nodes,
           fastFirst,
-          chosen.feeders);
+          chosen.feeders,
+          repairs,
+          chosen.conflicts - hard);
+    }
+
+    /** 同一份放置在不加闭塞缓冲的环上重数一遍冲突（含接不上车的班数）。缓冲只会多占，这个数不大于加缓冲时的。 */
+    private int hardConflicts(Best chosen) {
+      Search plain = new Search(input.withoutBuffer(), period, order, fastFirst, anchorIdle);
+      for (Flow flow : order) {
+        plain.apply(flow, plain.candidateOf(flow, chosen.phases, chosen.holds));
+      }
+      return plain.resourceConflicts() + plain.pairingTotals()[0];
+    }
+
+    /**
+     * 局部修复（见类注释）：从回溯留下的最好解出发，依次把每条流拿出来，在其余流都已放好的环上重新排候选，连同它原来的位置一起逐个试成叶子，
+     * 严格更好才换。被重放的流挪到放置顺序的末尾——撤销只能后进先出，重放时它总在最上面。结束时环与端点停留都撤回空环。
+     */
+    private void repair() {
+      Map<Flow, Candidate> chosen = new LinkedHashMap<>();
+      for (Flow flow : order) {
+        chosen.put(flow, candidateOf(flow, best.phases, best.holds));
+      }
+      List<Flow> sequence = new ArrayList<>(order);
+      Leaf current = best.leaf();
+      boolean changed = false;
+      for (int round = 0; round < REPAIR_ROUNDS; round++) {
+        boolean improved = false;
+        for (Flow flow : order) {
+          List<Flow> others = new ArrayList<>(sequence);
+          others.remove(flow);
+          undoAll();
+          long heldOthers = 0L;
+          for (Flow other : others) {
+            Candidate placedCandidate = chosen.get(other);
+            apply(other, placedCandidate);
+            heldOthers += placedCandidate.held;
+          }
+          List<Candidate> options = new ArrayList<>(candidates(flow));
+          options.add(chosen.get(flow));
+          Candidate pick = null;
+          Leaf pickLeaf = null;
+          for (Candidate option : options) {
+            Placed trial = apply(flow, option);
+            Leaf leaf = leafNow(heldOthers + option.held);
+            undo(trial);
+            if (pickLeaf == null || LEAF_ORDER.compare(leaf, pickLeaf) < 0) {
+              pick = option;
+              pickLeaf = leaf;
+            }
+          }
+          if (LEAF_ORDER.compare(pickLeaf, current) < 0) {
+            chosen.put(flow, pick);
+            current = pickLeaf;
+            improved = true;
+            changed = true;
+            repairs++;
+          }
+          others.add(flow);
+          sequence = others;
+        }
+        if (!improved) {
+          break;
+        }
+      }
+      undoAll();
+      if (!changed) {
+        return;
+      }
+      long held = 0L;
+      for (Flow flow : sequence) {
+        Candidate placedCandidate = chosen.get(flow);
+        apply(flow, placedCandidate);
+        held += placedCandidate.held;
+      }
+      int[] pairing = pairingTotals();
+      int stranded = pairing[0];
+      int conflicts = resourceConflicts() + stranded;
+      long score = (long) conflicts - stranded + (long) stranded * STRANDED_WEIGHT;
+      best = snapshot(score, conflicts, stranded, pairing[1], depotConflicts(), held);
+      undoAll();
+    }
+
+    /** 把最好解里一条流的相位与多停还原成候选，供局部修复重放；没有多停的 route 补全零。 */
+    private Candidate candidateOf(Flow flow, Map<String, Integer> phases, Map<UUID, int[]> holds) {
+      Map<UUID, int[]> own = new LinkedHashMap<>();
+      for (UUID routeId : flow.cycle()) {
+        own.computeIfAbsent(
+            routeId,
+            id -> {
+              int[] values = holds.get(id);
+              return values == null ? new int[compiled.get(id).holdCount()] : values.clone();
+            });
+      }
+      return new Candidate(phases.get(flow.key()), own, 0, heldOf(flow, own));
+    }
+
+    /** 一条流在超周期内乘客受影响的多停秒数之和，与 {@link #holdsAt} 同一口径（按班计）。 */
+    private long heldOf(Flow flow, Map<UUID, int[]> holds) {
+      long held = 0L;
+      int slots = period / flow.interval();
+      for (int k = 0; k < slots; k++) {
+        for (int value : holds.get(flow.cycle().get(k % flow.cycle().size()))) {
+          held += value;
+        }
+      }
+      return held;
+    }
+
+    /** 当前环上的完整放置作为叶子的比较键，与 {@link #dfs} 里叶子同一口径。 */
+    private Leaf leafNow(long held) {
+      int[] pairing = pairingTotals();
+      int stranded = pairing[0];
+      int conflicts = resourceConflicts() + stranded;
+      long score = (long) conflicts - stranded + (long) stranded * STRANDED_WEIGHT;
+      return new Leaf(score, pairing[1], depotConflicts(), held);
+    }
+
+    /** 按后进先出撤掉全部已放的流。 */
+    private void undoAll() {
+      while (!placed.isEmpty()) {
+        undo(placed.get(placed.size() - 1));
+      }
     }
 
     /**
@@ -832,15 +1100,15 @@ final class PeriodicSolver {
         return;
       }
       if (level == order.size()) {
-        int stranded = strandedTrips();
+        int[] pairing = pairingTotals();
+        int stranded = pairing[0];
         int conflicts = resourceConflicts() + stranded;
         long exact = (long) conflicts - stranded + (long) stranded * STRANDED_WEIGHT;
         int depot = depotConflicts();
+        int shuttles = pairing[1];
         if (best == null
-            || exact < best.score
-            || (exact == best.score
-                && (depot < best.depot || (depot == best.depot && held < best.held)))) {
-          best = snapshot(exact, conflicts, stranded, depot, held);
+            || LEAF_ORDER.compare(new Leaf(exact, shuttles, depot, held), best.leaf()) < 0) {
+          best = snapshot(exact, conflicts, stranded, shuttles, depot, held);
         }
         return;
       }
@@ -875,7 +1143,7 @@ final class PeriodicSolver {
     }
 
     /**
-     * 整张环重新数一遍：每一格只要碰到超容量的时刻就记一处（撞上的两辆车各记一处）。端点接不上车的班数另由 {@link #strandedTrips} 数。
+     * 整张环重新数一遍：每一格只要碰到超容量的时刻就记一处（撞上的两辆车各记一处）。端点接不上车的班数另由 {@link #pairingTotals} 数。
      * 沿路径累加的数会把同一端点的停留重复计入，只用于剪枝排序，采用的解按这两个数比。
      */
     private int resourceConflicts() {
@@ -897,18 +1165,22 @@ final class PeriodicSolver {
       return count;
     }
 
-    /** 各端点等不到车或接不上车的班数。 */
-    private int strandedTrips() {
-      int count = 0;
+    /** 各端点一次配对数出两样：等不到车或接不上车的班数，被拆成回库再出库的班数（只在锚定时计）。 */
+    private int[] pairingTotals() {
+      int stranded = 0;
+      int shuttles = 0;
       for (String group : staysByGroup.keySet()) {
         if (pairingGroups.contains(group)) {
-          count += staysAt(group, null, false).overIdle;
+          Stays stays = staysAt(group, null, false);
+          stranded += stays.overIdle;
+          shuttles += stays.shuttles;
         }
       }
-      return count;
+      return new int[] {stranded, anchorIdle ? shuttles : 0};
     }
 
-    private Best snapshot(long score, int conflicts, int stranded, int depot, long held) {
+    private Best snapshot(
+        long score, int conflicts, int stranded, int shuttles, int depot, long held) {
       Map<String, Integer> phases = new TreeMap<>();
       Map<UUID, int[]> holds = new TreeMap<>();
       for (Placed p : placed) {
@@ -923,7 +1195,7 @@ final class PeriodicSolver {
                   map.forEach(
                       (fed, from) ->
                           feeders.computeIfAbsent(fed, k -> new TreeSet<>()).addAll(from)));
-      return new Best(phases, holds, score, conflicts, stranded, depot, held, feeders);
+      return new Best(phases, holds, score, conflicts, stranded, shuttles, depot, held, feeders);
     }
 
     private static int[] maxOf(int[] a, int[] b) {
@@ -952,6 +1224,8 @@ final class PeriodicSolver {
         Stays pairing = pairingWith(flow, candidate);
         candidate.stay = pairing.overIdle * STRANDED_WEIGHT;
         candidate.idle = pairing.idle;
+        // 拆车只在锚定原地折返端时计：不锚的那一路正是要看余量放在原地折返端行不行，拆车代价会把余量一律推过去。
+        candidate.shuttles = anchorIdle ? pairing.shuttles : 0;
         minConflicts = Math.min(minConflicts, candidate.total());
         evaluated.add(candidate);
       }
@@ -1098,6 +1372,7 @@ final class PeriodicSolver {
       Placed extra = new Placed(flow, candidate.phase, candidate.holds, List.of());
       int overIdle = 0;
       long idle = 0L;
+      int shuttles = 0;
       for (String group : groupsOf(flow)) {
         if (!pairingGroups.contains(group)) {
           continue;
@@ -1105,8 +1380,9 @@ final class PeriodicSolver {
         Stays stays = staysAt(group, extra, false);
         overIdle += stays.overIdle;
         idle += stays.idle;
+        shuttles += stays.shuttles;
       }
-      return new Stays(List.of(), List.of(), Map.of(), overIdle, idle);
+      return new Stays(List.of(), List.of(), Map.of(), overIdle, idle, shuttles);
     }
 
     private Set<String> groupsOf(Flow flow) {
@@ -1267,11 +1543,14 @@ final class PeriodicSolver {
         departures = merged(departures, extraDepartures, Event.ORDER);
       }
       boolean[] used = new boolean[arrivals.size()];
+      // 有车次从眼前开走了（被先到的车接走）：之后只能按闲置上限等，不再按"第一班"放宽。
+      boolean[] passed = new boolean[arrivals.size()];
       List<Mark> marks = new ArrayList<>();
       List<Mark> soft = new ArrayList<>();
       Map<UUID, Set<UUID>> feeders = new TreeMap<>();
       int overIdle = 0;
       long idle = 0L;
+      int shuttles = 0;
       boolean pairs = input.maxTripsPerDuty() > 1;
       Map<String, java.util.ArrayDeque<Integer>> waiting = new HashMap<>();
       int next = 0;
@@ -1286,15 +1565,20 @@ final class PeriodicSolver {
             next++;
           }
           java.util.ArrayDeque<Integer> queue = waiting.get(departure.shape.pool());
-          // 能回库的车等过闲置上限就回库了，不再等这一班：从队头清掉（发车时刻只增不减，清掉的不会再被要）。
+          // 能回库的车等过头就回库了，不再等这一班：从队头清掉（发车时刻只增不减，清掉的不会再被要）。
           while (queue != null
               && !queue.isEmpty()
               && arrivals.get(queue.peekFirst()).shape.returnsAtTerminal()
-              && departure.time - arrivals.get(queue.peekFirst()).ready > input.maxIdle()) {
+              && idleTooLong(
+                  departure.time - arrivals.get(queue.peekFirst()).ready,
+                  passed[queue.peekFirst()])) {
             queue.pollFirst();
           }
           if (queue != null && !queue.isEmpty()) {
             chosen = departure.shape.latestFirstAtOrigin() ? queue.pollLast() : queue.pollFirst();
+            for (int waiter : queue) {
+              passed[waiter] = true;
+            }
           }
         }
         if (chosen < 0) {
@@ -1323,7 +1607,7 @@ final class PeriodicSolver {
         }
         // 闲置从折返完、车就绪起算，与派车（VehicleDutyPlanner）同一口径。
         if (!arrival.shape.returnsAtTerminal()
-            && departure.time - arrival.ready > input.maxIdle()) {
+            && idleTooLong(departure.time - arrival.ready, passed[chosen])) {
           overIdle++;
         }
         // 原地折返端要锚在最短折返：多等的秒数是代价，余量放到有车库的另一端。正线折返点（车停着挡道）总是锚定；没有回库线路的终点
@@ -1352,12 +1636,25 @@ final class PeriodicSolver {
               .add(arrival.shape.routeId());
         }
       }
+      // 从车库始发的班次不接别的车（派车同一口径），不算"这里有本车池的发车"。
+      Set<String> departingPools = new java.util.HashSet<>();
+      for (Event departure : departures) {
+        if (!departure.shape.startsAtDepot()) {
+          departingPools.add(departure.shape.pool());
+        }
+      }
       for (int i = 0; i < arrivals.size(); i++) {
         Event arrival = arrivals.get(i);
         if (used[i] || arrival.copy != 0) {
           continue;
         }
         if (arrival.shape.returnsAtTerminal()) {
+          // 这里还有本车池的发车，车却没接上：等过头被拆成回库再出库。没有发车的端点回库是结构上的，不算。
+          if (pairs
+              && arrival.shape.back().isPresent()
+              && departingPools.contains(arrival.shape.pool())) {
+            shuttles++;
+          }
           if (!withMarks) {
             continue;
           }
@@ -1371,7 +1668,12 @@ final class PeriodicSolver {
           overIdle++;
         }
       }
-      return new Stays(List.copyOf(marks), List.copyOf(soft), feeders, overIdle, idle);
+      return new Stays(List.copyOf(marks), List.copyOf(soft), feeders, overIdle, idle, shuttles);
+    }
+
+    /** 等这一班等过头了：超过闲置上限，且已有车次从眼前开走、或第一班也等过了 {@link Input#firstSlotIdle}。 */
+    private boolean idleTooLong(int wait, boolean passedBy) {
+      return wait > input.maxIdle() && (passedBy || wait > input.firstSlotIdle());
     }
 
     /** 已放好的流在一个站台组上的到发，排好序。 */
@@ -1457,7 +1759,7 @@ final class PeriodicSolver {
             new int[] {
               ring.idOf(cell),
               cell.from(),
-              cell.to() + TimetableConflictChecker.marginOf(cell.key(), input.separation()),
+              cell.to() + marginOf(cell.key(), input.separation(), input.blockingBuffer()),
               cell.direction()
             });
       }
@@ -1488,15 +1790,33 @@ final class PeriodicSolver {
       long score,
       int conflicts,
       int stranded,
+      int shuttles,
       int depot,
       long held,
       Map<UUID, Set<UUID>> feeders) {
+
+    Leaf leaf() {
+      return new Leaf(score, shuttles, depot, held);
+    }
 
     /** 运营与出入库走行都排开了，不必再找。 */
     boolean settled() {
       return conflicts == 0 && depot == 0;
     }
   }
+
+  /**
+   * 一片叶子（完整放置）的比较键：冲突分，出入库走行碰撞，多停，最后才是被拆成回库再出库的班数。
+   *
+   * <p>拆车只作最后的平手判据：原地折返端锚在最短折返靠的是候选排序（排在拆车前面），叶子之间若让拆车排得更前， 回溯会挑出把余量堆到原地折返端的解。
+   */
+  private record Leaf(long score, int shuttles, int depot, long held) {}
+
+  private static final Comparator<Leaf> LEAF_ORDER =
+      Comparator.comparingLong(Leaf::score)
+          .thenComparingInt(Leaf::depot)
+          .thenComparingLong(Leaf::held)
+          .thenComparingInt(Leaf::shuttles);
 
   private record Mark(int res, int start, int end, int dir) {}
 
@@ -1511,9 +1831,15 @@ final class PeriodicSolver {
    * @param feeders 跨 route 接班：被接 route → 喂车 route
    * @param overIdle 接不上车的班数（无库端点等不到下一班、起点出不了车）
    * @param idle 原地折返端（正线折返点、没有回库线路的终点）上超出折返的停留秒数
+   * @param shuttles 能回库的车等过闲置上限、被拆成回库再出库的班数：每一班都多一趟回库与一趟出库空车走行
    */
   private record Stays(
-      List<Mark> marks, List<Mark> soft, Map<UUID, Set<UUID>> feeders, int overIdle, long idle) {}
+      List<Mark> marks,
+      List<Mark> soft,
+      Map<UUID, Set<UUID>> feeders,
+      int overIdle,
+      long idle,
+      int shuttles) {}
 
   private record Event(int time, int ready, Shape shape, int copy) {
     static final Comparator<Event> ORDER =
@@ -1557,6 +1883,7 @@ final class PeriodicSolver {
             .thenComparingInt(candidate -> candidate.neighbor)
             .thenComparingLong(candidate -> candidate.held)
             .thenComparingLong(candidate -> candidate.idle)
+            .thenComparingInt(candidate -> candidate.shuttles)
             .thenComparingInt(candidate -> candidate.depot)
             .thenComparingLong(candidate -> candidate.merge)
             .thenComparingInt(candidate -> candidate.deviation)
@@ -1570,6 +1897,7 @@ final class PeriodicSolver {
     int deviation;
     int stay;
     long idle;
+    int shuttles;
     int neighbor;
     int depot;
 
@@ -1600,9 +1928,10 @@ final class PeriodicSolver {
     final String terminalGroup;
 
     /**
-     * @param separation 占用格之后的余量；闭塞格不留（{@link TimetableConflictChecker#marginOf}）
+     * @param separation 占用格之后的余量
+     * @param buffer 闭塞格之后的缓冲（{@link Input#blockingBuffer}）
      */
-    Compiled(Shape shape, Ring ring, int separation) {
+    Compiled(Shape shape, Ring ring, int separation, int buffer) {
       this.shape = shape;
       this.originGroup = shape.originGroup();
       this.terminalGroup = shape.terminalGroup();
@@ -1620,7 +1949,7 @@ final class PeriodicSolver {
         res[c] = ring.idOf(cell);
         from[c] = cell.from();
         to[c] = cell.to();
-        margin[c] = TimetableConflictChecker.marginOf(cell.key(), separation);
+        margin[c] = marginOf(cell.key(), separation, buffer);
         dir[c] = cell.direction();
         startAt[c] = holdsAtOrBefore(cell.from());
         endAt[c] = holdsAtOrBefore(cell.to());

@@ -11,6 +11,7 @@ import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.command.CommandSender;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.TrackGeometryStatus;
 import org.fetarute.fetaruteTCAddon.dispatcher.health.HealthAlert;
 import org.fetarute.fetaruteTCAddon.dispatcher.health.HealthMonitor;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService.TrainRuntimeState;
@@ -135,6 +136,7 @@ public final class FtaHealthCommand {
   }
 
   private void handleStatus(CommandSender sender) {
+    sendAutoBlockStatus(sender);
     Optional<HealthMonitor> monitorOpt = plugin.getHealthMonitor();
     if (monitorOpt.isEmpty()) {
       sender.sendMessage(Component.text("健康监控器未初始化", NamedTextColor.RED));
@@ -174,6 +176,78 @@ public final class FtaHealthCommand {
             .append(
                 Component.text(String.valueOf(diag.recentAlerts().size()), NamedTextColor.YELLOW)));
     sender.sendMessage(healthActions());
+  }
+
+  /** 即使一般健康监控器未初始化，也能检查独立运行的闭塞点检测与几何认证。 */
+  private void sendAutoBlockStatus(CommandSender sender) {
+    var locale = plugin.getLocaleManager();
+    plugin
+        .getAutoBlockDiagnostics()
+        .ifPresentOrElse(
+            diag -> {
+              sender.sendMessage(
+                  locale.component(
+                      "command.health.auto-block.status",
+                      java.util.Map.of(
+                          "status",
+                          locale.text(
+                              "command.health.auto-block."
+                                  + (diag.disabled()
+                                      ? "disabled"
+                                      : diag.anchors() == 0 ? "idle" : "running")),
+                          "worlds",
+                          String.valueOf(diag.worlds()),
+                          "anchors",
+                          String.valueOf(diag.anchors()),
+                          "ticks",
+                          String.valueOf(diag.ticks()),
+                          "crossings",
+                          String.valueOf(diag.crossings()))));
+              sender.sendMessage(
+                  locale.component(
+                      "command.health.auto-block.counters",
+                      java.util.Map.of(
+                          "unproven",
+                          String.valueOf(diag.unprovenTraversals()),
+                          "unlocated",
+                          String.valueOf(diag.unlocatedSamples()),
+                          "failures",
+                          String.valueOf(diag.failures()))));
+              diag.lastFailure()
+                  .ifPresent(
+                      failure ->
+                          sender.sendMessage(
+                              locale.component(
+                                  "command.health.auto-block.failure",
+                                  java.util.Map.of(
+                                      "time",
+                                      failure.at().toString(),
+                                      "scope",
+                                      failure.scope(),
+                                      "error",
+                                      failure.message()))));
+            },
+            () -> sender.sendMessage(locale.component("command.health.auto-block.unavailable")));
+    var graphs = plugin.getRailGraphService();
+    if (graphs != null) {
+      long waiting = 0, failed = 0;
+      for (var world : graphs.snapshotAll().keySet()) {
+        for (var issue : graphs.trackGeometryIssues(world).values()) {
+          if (issue.status() == TrackGeometryStatus.WAITING) {
+            waiting++;
+          } else {
+            failed++;
+          }
+        }
+      }
+      sender.sendMessage(
+          locale
+              .component(
+                  "command.health.auto-block.geometry",
+                  java.util.Map.of(
+                      "waiting", String.valueOf(waiting), "failed", String.valueOf(failed)))
+              .clickEvent(ClickEvent.suggestCommand("/fta graph rebuild list ")));
+    }
   }
 
   private void handleAlerts(CommandSender sender, int limit) {

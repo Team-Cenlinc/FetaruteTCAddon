@@ -1968,10 +1968,41 @@ class SimpleTicketAssignerLayoverTest {
       DepotSpawner depotSpawner,
       LayoverRegistry layoverRegistry,
       java.util.function.Consumer<String> debugLogger) {
+    return createDepotGateAssigner(
+        provider,
+        spawnManager,
+        routes,
+        depotNode,
+        graph,
+        blockedResource,
+        depotSpawner,
+        layoverRegistry,
+        debugLogger,
+        null);
+  }
+
+  /**
+   * 同上；{@code queryGraph} 不为空时是叠加了运维覆盖的运行时查询图（{@link RailGraphService#runtimeQueryGraph}），为空时没有覆盖。
+   */
+  private static SimpleTicketAssigner createDepotGateAssigner(
+      StorageProvider provider,
+      SpawnManager spawnManager,
+      Map<UUID, RouteDefinition> routes,
+      NodeId depotNode,
+      SimpleRailGraph graph,
+      OccupancyResource blockedResource,
+      DepotSpawner depotSpawner,
+      LayoverRegistry layoverRegistry,
+      java.util.function.Consumer<String> debugLogger,
+      RailGraph queryGraph) {
     UUID worldId = UUID.randomUUID();
     RailGraphService railGraphService = mock(RailGraphService.class);
     when(railGraphService.getSnapshot(worldId))
         .thenReturn(Optional.of(new RailGraphService.RailGraphSnapshot(graph, Instant.now())));
+    if (queryGraph != null) {
+      when(railGraphService.runtimeQueryGraph(eq(worldId), any(Instant.class)))
+          .thenReturn(Optional.of(queryGraph));
+    }
     SignNodeRegistry signNodeRegistry = registryWithDepot(worldId, depotNode);
 
     PreviewOccupancyManager occupancyManager = mock(PreviewOccupancyManager.class);
@@ -2989,6 +3020,76 @@ class SimpleTicketAssignerLayoverTest {
     assigner.tick(provider, Instant.now());
 
     verify(depotSpawner).spawn(any(), any(), anyString(), any());
+  }
+
+  /** 交路中段的区间被封锁、绕不过去：车出来也一步走不了，只会被健康监控清掉再出替补，所以不出车，票延后。 */
+  @Test
+  void tickDepotSpawnHoldsWhenTheRouteIsBlockedByAnOverride() {
+    UUID routeId = UUID.randomUUID();
+    NodeId depotNode = NodeId.of("SURN:D:DEPOT:1");
+    NodeId endNode = NodeId.of("B");
+    NodeId midTwo = NodeId.of("M2");
+    NodeId midThree = NodeId.of("M3");
+    EdgeId blockedEdge = EdgeId.undirected(midTwo, midThree);
+    SimpleRailGraph graph =
+        graphWithDepotLinearPath(
+            List.of(
+                depotNode,
+                NodeId.of("SURN:D:DEPOT:1:001"),
+                NodeId.of("M1"),
+                midTwo,
+                midThree,
+                endNode));
+    RailGraph withBlock =
+        new org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph(
+            graph,
+            Map.of(
+                blockedEdge,
+                new org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord(
+                    UUID.randomUUID(),
+                    blockedEdge,
+                    java.util.OptionalDouble.empty(),
+                    java.util.OptionalDouble.empty(),
+                    Optional.empty(),
+                    true,
+                    Optional.empty(),
+                    Instant.now())),
+            Instant.now());
+    StorageProvider provider = mockProvider(routeId, true);
+    SpawnManager spawnManager = mock(SpawnManager.class);
+    // 票已选定股道（DYNAMIC 选股道或多车库选择的结果）：推迟时要丢掉，下次重新挑
+    when(spawnManager.pollDueTickets(eq(provider), any()))
+        .thenReturn(List.of(buildTicket(routeId).withSelectedDepot(depotNode.value())));
+    when(spawnManager.snapshotQueue()).thenReturn(List.of());
+    DepotSpawner depotSpawner = mock(DepotSpawner.class);
+    SimpleTicketAssigner assigner =
+        createDepotGateAssigner(
+            provider,
+            spawnManager,
+            Map.of(
+                routeId,
+                new RouteDefinition(
+                    RouteId.of("OP:L1:R1"), List.of(depotNode, endNode), Optional.empty())),
+            depotNode,
+            graph,
+            OccupancyResource.forNode(NodeId.of("unused")),
+            depotSpawner,
+            mock(LayoverRegistry.class),
+            message -> {},
+            withBlock);
+
+    assigner.tick(provider, Instant.now());
+
+    verify(depotSpawner, never()).spawn(any(), any(), any(), any());
+    assertTrue(
+        assigner.snapshotDiagnostics().requeueByError().keySet().stream()
+            .anyMatch(reason -> reason.endsWith("route-blocked:SURN:D:DEPOT:1->B")),
+        () -> assigner.snapshotDiagnostics().requeueByError().toString());
+    ArgumentCaptor<SpawnTicket> requeued = ArgumentCaptor.forClass(SpawnTicket.class);
+    verify(spawnManager).requeue(requeued.capture());
+    assertEquals(0, requeued.getValue().attempts(), "推迟不耗重试预算");
+    assertEquals(
+        Optional.empty(), requeued.getValue().selectedDepotNodeId(), "挡住的可能只是这条股道的出口，下次重新挑股道");
   }
 
   @Test

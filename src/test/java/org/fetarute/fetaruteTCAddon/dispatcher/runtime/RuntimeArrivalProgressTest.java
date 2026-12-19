@@ -481,6 +481,141 @@ class RuntimeArrivalProgressTest {
     assertEquals(PlatformResolution.Reason.ASSIGNED, resolved.get(0).reason());
   }
 
+  /** 交路在车库咽喉折返：从运行时进度触发器驱动，途经同车库 2 道咽喉不能被当成终点 6 道咽喉而提前终到，开到折返咽喉本身才推进。 */
+  @Test
+  void passingAnotherDepotThroatDoesNotArriveAtTheTurnbackThroat() {
+    NodeId station = NodeId.of("SURC:S:OFL:2");
+    NodeId otherThroat = NodeId.of("SURC:D:OFL:2:001");
+    NodeId turnback = NodeId.of("SURC:D:OFL:6:001");
+    RouteDefinition route =
+        new RouteDefinition(
+            RouteId.of("throat-turnback"), List.of(station, turnback), Optional.empty());
+    TagStore tags =
+        new TagStore(
+            "turnback",
+            "FTA_OPERATOR_CODE=op",
+            "FTA_LINE_CODE=l1",
+            "FTA_ROUTE_CODE=throat-turnback",
+            "FTA_ROUTE_INDEX=0");
+    UUID worldId = UUID.randomUUID();
+    ConfigManager config = mock(ConfigManager.class);
+    when(config.current()).thenReturn(testConfigView(20, 20.0));
+    RailGraphService graphs = mock(RailGraphService.class);
+    when(graphs.getSnapshot(worldId))
+        .thenReturn(
+            Optional.of(
+                new RailGraphService.RailGraphSnapshot(
+                    graphWithConflictFreeLinearPath(List.of(station, otherThroat, turnback), 80),
+                    Instant.now())));
+    RouteDefinitionCache routes = mock(RouteDefinitionCache.class);
+    when(routes.findByCodes("op", "l1", "throat-turnback")).thenReturn(Optional.of(route));
+    List<RouteStop> stops =
+        List.of(
+            routeStop(0, station, RouteStopPassType.STOP),
+            routeStop(1, turnback, RouteStopPassType.TERMINATE));
+    when(routes.listStops(route.id())).thenReturn(stops);
+    when(routes.findStop(route.id(), 0)).thenReturn(Optional.of(stops.get(0)));
+    when(routes.findStop(route.id(), 1)).thenReturn(Optional.of(stops.get(1)));
+    RouteProgressRegistry registry = new RouteProgressRegistry();
+    registry.initFromTags("turnback", tags.properties(), route);
+    RuntimeDispatchService service =
+        new RuntimeDispatchService(
+            new SimpleOccupancyManager(
+                (routeId, resource) -> Duration.ZERO, SignalAspectPolicy.defaultPolicy()),
+            graphs,
+            routes,
+            registry,
+            mock(SignNodeRegistry.class),
+            mock(LayoverRegistry.class),
+            new DwellRegistry(),
+            config,
+            null,
+            new TrainConfigResolver(),
+            null);
+    var event = mock(com.bergerkiller.bukkit.tc.events.SignActionEvent.class);
+    var world = mock(org.bukkit.World.class);
+    when(world.getUID()).thenReturn(worldId);
+    when(event.getWorld()).thenReturn(world);
+    when(event.getAction()).thenReturn(SignActionType.MEMBER_ENTER);
+
+    service.handleProgressTrigger(
+        new FakeTrain(worldId, tags.properties(), false),
+        event,
+        new SignNodeDefinition(otherThroat, NodeType.WAYPOINT, Optional.empty(), Optional.empty()));
+
+    assertEquals(0, registry.get("turnback").orElseThrow().currentIndex());
+  }
+
+  /** 区间点终到的到站效果在对位停妥后才做；对位没开始时（不是编组进入、列车句柄无效、无法调度）必须当场做完——否则不登记待命，车停在终点再也不折返。 */
+  @Test
+  void terminateWaypointRegistersLayoverAtOnceWhenAlignmentCannotStart() {
+    NodeId station = NodeId.of("SURC:S:OFL:2");
+    NodeId turnback = NodeId.of("SURC:D:OFL:6:001");
+    RouteDefinition route =
+        new RouteDefinition(
+            RouteId.of("throat-turnback"),
+            List.of(station, turnback),
+            Optional.empty(),
+            org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLifecycleMode.REUSE_AT_TERM);
+    TagStore tags =
+        new TagStore(
+            "turnback",
+            "FTA_OPERATOR_CODE=op",
+            "FTA_LINE_CODE=l1",
+            "FTA_ROUTE_CODE=throat-turnback",
+            "FTA_ROUTE_INDEX=0");
+    UUID worldId = UUID.randomUUID();
+    ConfigManager config = mock(ConfigManager.class);
+    when(config.current()).thenReturn(testConfigView(20, 20.0));
+    RailGraphService graphs = mock(RailGraphService.class);
+    when(graphs.getSnapshot(worldId))
+        .thenReturn(
+            Optional.of(
+                new RailGraphService.RailGraphSnapshot(
+                    graphWithConflictFreeLinearPath(List.of(station, turnback), 80),
+                    Instant.now())));
+    RouteDefinitionCache routes = mock(RouteDefinitionCache.class);
+    when(routes.findByCodes("op", "l1", "throat-turnback")).thenReturn(Optional.of(route));
+    List<RouteStop> stops =
+        List.of(
+            routeStop(0, station, RouteStopPassType.STOP),
+            routeStop(1, turnback, RouteStopPassType.TERMINATE));
+    when(routes.listStops(route.id())).thenReturn(stops);
+    when(routes.findStop(route.id(), 0)).thenReturn(Optional.of(stops.get(0)));
+    when(routes.findStop(route.id(), 1)).thenReturn(Optional.of(stops.get(1)));
+    RouteProgressRegistry registry = new RouteProgressRegistry();
+    registry.initFromTags("turnback", tags.properties(), route);
+    LayoverRegistry layovers = new LayoverRegistry();
+    RuntimeDispatchService service =
+        new RuntimeDispatchService(
+            new SimpleOccupancyManager(
+                (routeId, resource) -> Duration.ZERO, SignalAspectPolicy.defaultPolicy()),
+            graphs,
+            routes,
+            registry,
+            mock(SignNodeRegistry.class),
+            layovers,
+            new DwellRegistry(),
+            config,
+            null,
+            new TrainConfigResolver(),
+            null);
+    var event = mock(com.bergerkiller.bukkit.tc.events.SignActionEvent.class);
+    var world = mock(org.bukkit.World.class);
+    when(world.getUID()).thenReturn(worldId);
+    when(event.getWorld()).thenReturn(world);
+    when(event.getAction()).thenReturn(SignActionType.GROUP_ENTER);
+    when(event.hasGroup()).thenReturn(false);
+
+    service.handleProgressTrigger(
+        new FakeTrain(worldId, tags.properties(), false),
+        event,
+        new SignNodeDefinition(turnback, NodeType.WAYPOINT, Optional.empty(), Optional.empty()));
+
+    assertEquals(1, registry.get("turnback").orElseThrow().currentIndex());
+    assertTrue(layovers.get("turnback").isPresent(), "对位没开始时当场登记待命");
+  }
+
   @Test
   void waypointMemberEnterStopsWhenRouteDefinitionIsUnavailable() {
     assertMissingArrivalRouteStops(PassArrivalFixture::arrive);

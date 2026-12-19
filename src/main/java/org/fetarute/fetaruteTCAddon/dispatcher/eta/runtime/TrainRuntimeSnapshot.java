@@ -64,7 +64,8 @@ public record TrainRuntimeSnapshot(
     Optional<TrainLoad> load,
     Motion motion,
     Optional<String> consist,
-    Optional<Position> position) {
+    Optional<Position> position,
+    OptionalDouble headLeadBlocks) {
 
   /**
    * 车头在世界里的位置与行进方向。
@@ -163,6 +164,55 @@ public record TrainRuntimeSnapshot(
     motion = motion == null ? Motion.NONE : motion;
     consist = consist == null ? Optional.empty() : consist;
     position = position == null ? Optional.empty() : position;
+    headLeadBlocks = headLeadBlocks == null ? OptionalDouble.empty() : headLeadBlocks;
+  }
+
+  /** 兼容调用：不带车头领先距离（进站判断按 0 算）。 */
+  public TrainRuntimeSnapshot(
+      long updatedTick,
+      Instant updatedAt,
+      UUID worldId,
+      UUID routeUuid,
+      RouteId routeId,
+      int routeIndex,
+      Optional<NodeId> currentNodeId,
+      Optional<NodeId> lastPassedNodeId,
+      Optional<Integer> dwellRemainingSec,
+      Optional<SignalAspect> signalAspect,
+      Optional<String> ticketId,
+      OptionalDouble currentSpeedBps,
+      OptionalInt distanceToNextBlocks,
+      OptionalInt edgeLengthBlocks,
+      OptionalDouble traveledSinceLastPassedBlocks,
+      HoldTimeline holdTimeline,
+      Optional<RouteLineChanges.LineRef> lineTag,
+      Optional<TrainLoad> load,
+      Motion motion,
+      Optional<String> consist,
+      Optional<Position> position) {
+    this(
+        updatedTick,
+        updatedAt,
+        worldId,
+        routeUuid,
+        routeId,
+        routeIndex,
+        currentNodeId,
+        lastPassedNodeId,
+        dwellRemainingSec,
+        signalAspect,
+        ticketId,
+        currentSpeedBps,
+        distanceToNextBlocks,
+        edgeLengthBlocks,
+        traveledSinceLastPassedBlocks,
+        holdTimeline,
+        lineTag,
+        load,
+        motion,
+        consist,
+        position,
+        OptionalDouble.empty());
   }
 
   /** 兼容调用：不带车头坐标（GTFS 静态包、站台屏等不读位置）。 */

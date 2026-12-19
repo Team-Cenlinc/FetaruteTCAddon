@@ -98,9 +98,211 @@ class TrainCartsRuntimeHandleTest {
     assertTrue(TrainCartsRuntimeHandle.enteredThrough(straight, 0, 0).isEmpty(), "没有行进方向：读不出");
   }
 
+  /** TCC 的接口在连接中点，方向是中点的切线。LAC 往 LOR 车头朝东北，连接中点却偏南：出口是沿行进方向那头时，要取车头朝东北的方向，否则起动校正把车调头开回来路。 */
+  @Test
+  @DisplayName("长段轨道上取车头朝出口那头的行进方向")
+  void onALongSectionTheHeadsOwnDirectionTowardTheExitIsUsed() {
+    assertEquals(
+        Optional.of(BlockFace.NORTH_EAST),
+        TrainCartsRuntimeHandle.sectionEndTowardJunction(
+            0.0, 40_000.0, BlockFace.NORTH_EAST, BlockFace.SOUTH_WEST));
+  }
+
+  @Test
+  @DisplayName("出口在身后那头时朝反方向")
+  void anExitBehindTheHeadIsReachedByGoingBack() {
+    assertEquals(
+        Optional.of(BlockFace.SOUTH_WEST),
+        TrainCartsRuntimeHandle.sectionEndTowardJunction(
+            40_000.0, 0.0, BlockFace.NORTH_EAST, BlockFace.SOUTH_WEST));
+  }
+
+  /** 分岔的另一条分支：两头都不是这个接口，这里判不了。 */
+  @Test
+  @DisplayName("出口不在当前路径上时判不了")
+  void anExitOnAnotherBranchIsNotDecidedHere() {
+    assertEquals(
+        Optional.empty(),
+        TrainCartsRuntimeHandle.sectionEndTowardJunction(
+            900.0, 900.0, BlockFace.NORTH_EAST, BlockFace.SOUTH_WEST));
+  }
+
+  /** 普通轨道的接口就在脚下：接口的方向和车头一致，保持原样。 */
+  @Test
+  @DisplayName("接口离车够远才另算方向")
+  void onlyAFarJunctionNeedsTheDirectionWorkedOut() {
+    assertFalse(TrainCartsRuntimeHandle.junctionFarFromTrain(1.0));
+    assertFalse(TrainCartsRuntimeHandle.junctionFarFromTrain(16.0));
+    assertTrue(TrainCartsRuntimeHandle.junctionFarFromTrain(16.5));
+  }
+
+  /** U 形轨道上两个接口的方向可能朝同一边，只有位置分得清从哪头进来。 */
+  @Test
+  @DisplayName("长段轨道按刚走进来时的位置判接口")
+  void aLongSectionIsEnteredThroughTheNearbyJunction() {
+    assertEquals(
+        Optional.of("1"),
+        TrainCartsRuntimeHandle.enteredByPosition(
+            List.of(
+                new TrainCartsRuntimeHandle.JunctionGap("1", 0.5),
+                new TrainCartsRuntimeHandle.JunctionGap("2", 10_000.0))));
+    assertEquals(
+        Optional.of("2"),
+        TrainCartsRuntimeHandle.enteredByPosition(
+            List.of(
+                new TrainCartsRuntimeHandle.JunctionGap("1", 10_000.0),
+                new TrainCartsRuntimeHandle.JunctionGap("2", 0.5))));
+  }
+
+  /** 普通轨道的接口都在脚下：位置分不出来，交给方向判断。 */
+  @Test
+  @DisplayName("接口都在脚下时不按位置判")
+  void junctionsUnderTheTrainAreNotDecidedByPosition() {
+    assertEquals(
+        Optional.empty(),
+        TrainCartsRuntimeHandle.enteredByPosition(
+            List.of(
+                new TrainCartsRuntimeHandle.JunctionGap("1", 0.1),
+                new TrainCartsRuntimeHandle.JunctionGap("2", 1.0))));
+  }
+
+  /** 两个接口都离得远：不知道从哪进来的，同样交给方向判断。 */
+  @Test
+  @DisplayName("接口都离得远时不按位置判")
+  void junctionsFarAwayAreNotDecidedByPosition() {
+    assertEquals(
+        Optional.empty(),
+        TrainCartsRuntimeHandle.enteredByPosition(
+            List.of(
+                new TrainCartsRuntimeHandle.JunctionGap("1", 900.0),
+                new TrainCartsRuntimeHandle.JunctionGap("2", 10_000.0))));
+  }
+
+  /** 车已在目的地这段轨道上：过了节点就只有身后那头走得到。 */
+  @Test
+  @DisplayName("只有一头走得到节点就朝那头")
+  void theWayThatReachesTheNodeWins() {
+    assertEquals(
+        Optional.of(BlockFace.SOUTH),
+        TrainCartsRuntimeHandle.pickWalkedDirection(
+            OptionalDouble.empty(), OptionalDouble.of(30.0), BlockFace.NORTH, BlockFace.SOUTH));
+    assertEquals(
+        Optional.of(BlockFace.NORTH),
+        TrainCartsRuntimeHandle.pickWalkedDirection(
+            OptionalDouble.of(30.0), OptionalDouble.empty(), BlockFace.NORTH, BlockFace.SOUTH));
+  }
+
+  @Test
+  @DisplayName("两头都到时取近的，一样近不调头")
+  void theNearerWayWinsAndATieKeepsGoing() {
+    assertEquals(
+        Optional.of(BlockFace.SOUTH),
+        TrainCartsRuntimeHandle.pickWalkedDirection(
+            OptionalDouble.of(90.0), OptionalDouble.of(30.0), BlockFace.NORTH, BlockFace.SOUTH));
+    assertEquals(
+        Optional.of(BlockFace.NORTH),
+        TrainCartsRuntimeHandle.pickWalkedDirection(
+            OptionalDouble.of(30.0), OptionalDouble.of(30.0), BlockFace.NORTH, BlockFace.SOUTH));
+  }
+
+  @Test
+  @DisplayName("两头都走不到时为空")
+  void noWayReachesTheNode() {
+    assertEquals(
+        Optional.empty(),
+        TrainCartsRuntimeHandle.pickWalkedDirection(
+            OptionalDouble.empty(), OptionalDouble.empty(), BlockFace.NORTH, BlockFace.SOUTH));
+  }
+
+  /** 日志里的现场：轨道方块 (144,75)，车头在 (145,67)。 */
+  @Test
+  @DisplayName("车离轨道方块够远才算长段轨道")
+  void aTrainFarFromItsRailBlockIsOnALongSection() {
+    assertTrue(TrainCartsRuntimeHandle.farFromRailBlock(144, 75, 145, 67));
+    assertTrue(TrainCartsRuntimeHandle.farFromRailBlock(144, 75, 150, 75));
+    assertFalse(TrainCartsRuntimeHandle.farFromRailBlock(144, 75, 145, 76));
+    assertFalse(TrainCartsRuntimeHandle.farFromRailBlock(144, 75, 146, 73));
+  }
+
+  /** TCC 一段可上百格：走完这一段才超限，段尾的节点也算走到了。 */
+  @Test
+  @DisplayName("长段轨道走完才超限时仍能走到段尾的节点")
+  void aLongSectionStillReachesTheNodeAtItsEnd() {
+    assertEquals(Optional.of("LOR"), walkToNode(64.0, new double[] {150.0}, "LOR"));
+  }
+
+  @Test
+  @DisplayName("超过上限还没有节点就不再往前走")
+  void theSearchStopsPastTheLimitWithoutANode() {
+    assertEquals(
+        Optional.empty(), walkToNode(64.0, new double[] {30.0, 70.0, 90.0}, null, null, "FAR"));
+  }
+
+  @Test
+  @DisplayName("轨道到头也没有节点时为空")
+  void aTrackThatEndsHasNoNode() {
+    assertEquals(Optional.empty(), walkToNode(64.0, new double[] {10.0, 20.0}, null, null));
+  }
+
+  @Test
+  @DisplayName("取走到的第一个节点")
+  void theFirstNodeReachedWins() {
+    assertEquals(Optional.of("NEAR"), walkToNode(64.0, new double[] {10.0, 20.0}, "NEAR", "FAR"));
+  }
+
+  /**
+   * @param walked 走完每一段后的累计路程
+   * @param nodes 每一段上的节点
+   */
+  private static Optional<String> walkToNode(double limit, double[] walked, String... nodes) {
+    int[] section = {-1};
+    return TrainCartsRuntimeHandle.firstNodeWithin(
+        limit,
+        () -> ++section[0] < walked.length,
+        () -> walked[section[0]],
+        () -> nodes[section[0]]);
+  }
+
   private static TrainCartsRuntimeHandle.SearchedRoute route(
       BlockFace direction, double walked, double routed, boolean reverses) {
     return new TrainCartsRuntimeHandle.SearchedRoute(
         direction, walked, OptionalDouble.of(routed), reverses);
+  }
+
+  @Test
+  @DisplayName("退路并上整条路径：TCC 的方块链只有节点方块，盖不住连接中段的车身")
+  void fallbackAddsTheWholePathToTheTrackedRailBlocks() {
+    LiveRailFootprintObservation observation =
+        TrainCartsRuntimeHandle.withTrackedRailBlocks(
+            Set.of(new RailFootprintCell(10, 64, 0), new RailFootprintCell(20, 64, 0)),
+            List.of(new RailBlockPos(0, 64, 0)));
+
+    assertTrue(observation.available());
+    assertEquals(
+        Set.of(
+            new RailFootprintCell(0, 64, 0),
+            new RailFootprintCell(10, 64, 0),
+            new RailFootprintCell(20, 64, 0)),
+        observation.cells().orElseThrow());
+  }
+
+  @Test
+  @DisplayName("路径没有光栅化结果时退路就是方块链")
+  void fallbackWithoutPathCellsIsTheTrackedRailBlocks() {
+    LiveRailFootprintObservation observation =
+        TrainCartsRuntimeHandle.withTrackedRailBlocks(
+            Set.of(), List.of(new RailBlockPos(0, 64, 0)));
+
+    assertEquals(Set.of(new RailFootprintCell(0, 64, 0)), observation.cells().orElseThrow());
+  }
+
+  @Test
+  @DisplayName("方块链缺失时即使有路径也不给出清空证明")
+  void fallbackStaysFailClosedWithoutTrackedRailBlocks() {
+    LiveRailFootprintObservation observation =
+        TrainCartsRuntimeHandle.withTrackedRailBlocks(
+            Set.of(new RailFootprintCell(10, 64, 0)), List.of());
+
+    assertFalse(observation.available());
   }
 }

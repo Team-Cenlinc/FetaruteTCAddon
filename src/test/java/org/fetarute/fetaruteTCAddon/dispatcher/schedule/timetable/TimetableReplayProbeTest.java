@@ -213,7 +213,11 @@ class TimetableReplayProbeTest {
                 Integer.parseInt(env("FTA_REPLAY_MAX_DUTY_MINUTES", "240")) * 60,
                 TurnaroundTable.none(),
                 maxIdleOf(config),
-                maxTripsByRoute),
+                maxTripsByRoute,
+                // 与编表命令同一口径：没给 --max-idle 时按发车间隔放宽。
+                System.getenv("FTA_REPLAY_MAX_IDLE") == null
+                    || System.getenv("FTA_REPLAY_MAX_IDLE").isBlank(),
+                0),
             "",
             ZoneId.systemDefault(),
             Duration.ofSeconds(
@@ -439,7 +443,8 @@ class TimetableReplayProbeTest {
         runtime.rearGuardEdges(),
         runtime.dispatchTickIntervalTicks() / 20.0D,
         Math.max(runtime.lookaheadEdges(), runtime.minClearEdges()),
-        Map.of());
+        Map.of(),
+        config.timetableSettings().softMarginSeconds());
   }
 
   // ---------------------------------------------------------------- 报告

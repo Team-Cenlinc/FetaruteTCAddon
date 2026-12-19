@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * 构建报告里的文案：冲突摘要与明细、取消班次的归组说明。
@@ -587,6 +588,62 @@ public final class TimetableBuildReportText {
         + "s 完整构建确认，没有让不掉的冲突）；要用就带 --separation "
         + feasibleSeconds
         + " 重排";
+  }
+
+  /**
+   * 采用了某一档软余量时的说明：配置值、采用的档、比它大而被退回的档各自因为什么，以及这一档靠放宽才通过时放宽了什么。
+   *
+   * @param configured 配置的软余量（秒）
+   * @param step 采用的档（秒）
+   * @param rejected 被退回的档及原因（{@code TimetableBuilder#chooseSoftMargin}），没有时为空
+   * @param allowance 放宽了什么（{@code TimetableBuilder#fleetAllowance}）
+   * @param atRelaxedIntervals 这一档是按不加缓冲时放宽后的间隔编的
+   */
+  public static String softMarginNote(
+      int configured,
+      int step,
+      List<String> rejected,
+      Optional<String> allowance,
+      boolean atRelaxedIntervals) {
+    StringBuilder out = new StringBuilder("软余量 ").append(configured).append("s（周期层闭塞缓冲）：");
+    if (!rejected.isEmpty()) {
+      out.append(String.join("、", rejected)).append(" 比不留缓冲的表差、退回；");
+    }
+    out.append("采用 ").append(step).append("s 档");
+    if (atRelaxedIntervals) {
+      out.append("（按不留缓冲时放宽后的间隔编）");
+    }
+    out.append("，与不留缓冲的表逐项比过");
+    if (allowance.isPresent()) {
+      out.append("：按允许的范围放宽了").append(allowance.get()).append("；车数、间隔、让车、运营车现场等待、班距都不更差");
+    } else {
+      out.append("（间隔、取消、交路、车数、让车、运营车现场等待、班距都不更差）");
+    }
+    return out.toString();
+  }
+
+  /**
+   * 不留缓冲的表排不出、加缓冲的那一档排得出时的说明：没有比较的基准，直接采用这一档，不算放宽。
+   *
+   * @param configured 配置的软余量（秒）
+   * @param step 采用的档（秒）
+   */
+  public static String softMarginWithoutBaseline(int configured, int step) {
+    return "软余量 " + configured + "s（周期层闭塞缓冲）：不留缓冲的表排不出，没有可比的基准；采用排得出的 " + step + "s 档（未逐项比较）";
+  }
+
+  /**
+   * 各档都比不留缓冲的表差、改用不留缓冲的表时的提示。
+   *
+   * @param configured 配置的软余量（秒）
+   * @param rejected 各档及原因（{@code TimetableBuilder#chooseSoftMargin}）
+   */
+  public static String softMarginFallback(int configured, List<String> rejected) {
+    return "软余量 "
+        + configured
+        + "s（周期层闭塞缓冲）：各档都比不留缓冲的表差——"
+        + String.join("、", rejected)
+        + "；改用不留缓冲的表（前后车在闭塞分区上照常贴着排，前车稍一晚点后车更容易遇红灯）";
   }
 
   /** 降低间隔裕量也排不开时的提示：冲突不是裕量造成的。 */

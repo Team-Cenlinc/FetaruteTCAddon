@@ -6,6 +6,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphConflictSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.DirectedTraversalContext;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.MovementPlanSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
@@ -18,6 +19,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignTextParser;
  * <p>评估器只读取 {@link MovementPlanSnapshot} 的 canonical expanded path。当前硬授权窗口看不到出口时，会继续在同一快照的 expanded
  * path 内定位所需清出点，但拓扑可见性本身不构成通行许可：只有当前 hard authority 已覆盖清出点才返回可行，否则返回所需授权边数并 fail-closed。规范计划明确终止在
  * single 边界 Station/Depot 时，仅当该行为节点已经位于当前 hard authority 内，才能作为安全停车例外。
+ *
+ * <p>这里只报告硬窗口盖不盖得到出口。入口到出口全是普通线路、到处能停车时，调用方另有 {@code plain-corridor} 证明放行，硬窗口不扩张到整段单线。
  */
 public final class EntryLookaheadEvaluator {
 
@@ -48,7 +51,8 @@ public final class EntryLookaheadEvaluator {
     /**
      * 返回本次入口授权至少需要覆盖的有向边数。
      *
-     * <p>出口仅在 advisory expanded path 中可见时，该值会大于当前 hard window；调用方必须据此重新构建完整硬授权，不能把拓扑可见性直接当成通行许可。
+     * <p>出口仅在 advisory expanded path 中可见时，该值会大于当前 hard
+     * window；不能把拓扑可见性直接当成通行许可：调用方要么据此重建硬授权，要么另有能出区的证明（{@code plain-corridor}）。
      */
     public int requiredHardAuthorityEdgeCount() {
       return Math.max(exitIndexBeforeExtension, exitIndexAfterExtension);
@@ -81,13 +85,29 @@ public final class EntryLookaheadEvaluator {
     }
   }
 
-  /** 在 canonical expanded path 中验证 single zone 出口是否可见。 */
+  /** 在 canonical expanded path 中验证 single zone 出口是否可见；计划终点的咽喉不算区界。 */
   public static Result evaluate(
       MovementPlanSnapshot plan,
       RailGraphConflictSupport support,
       OccupancyResource conflict,
       int currentWindowEdgeCount,
       int maxLookaheadEdges) {
+    return evaluate(plan, support, conflict, currentWindowEdgeCount, maxLookaheadEdges, false);
+  }
+
+  /**
+   * 在 canonical expanded path 中验证 single zone 出口是否可见。
+   *
+   * @param planEndIsStop 计划终点是否为本交路真的停车的停靠点；为真时终点的站咽喉/车库咽喉（折返咽喉）与 Station/Depot 一样算区界。DYNAMIC
+   *     授权边界截在途经点上时必须为假，否则会把途经咽喉当成停车点
+   */
+  public static Result evaluate(
+      MovementPlanSnapshot plan,
+      RailGraphConflictSupport support,
+      OccupancyResource conflict,
+      int currentWindowEdgeCount,
+      int maxLookaheadEdges,
+      boolean planEndIsStop) {
     String zoneId = conflict == null ? "-" : conflict.key();
     if (plan == null || support == null || conflict == null) {
       return new Result(true, 0, zoneId, -1, -1, false, -1, false, "missing-plan");
@@ -113,7 +133,8 @@ public final class EntryLookaheadEvaluator {
           true,
           "exit-visible-before-extension");
     }
-    if (targetIsSingleRegionBoundary(plan, support, zoneId, entryIndex, windowEdges)) {
+    if (targetIsSingleRegionBoundary(
+        plan, support, zoneId, entryIndex, windowEdges, planEndIsStop)) {
       int boundaryIndex = Math.max(0, plan.expandedPathNodes().size() - 1);
       return new Result(
           true,
@@ -140,7 +161,7 @@ public final class EntryLookaheadEvaluator {
           false,
           "exit-visible-outside-hard-authority");
     }
-    if (targetIsSingleRegionBoundary(plan, support, zoneId, entryIndex, maxEdges)) {
+    if (targetIsSingleRegionBoundary(plan, support, zoneId, entryIndex, maxEdges, planEndIsStop)) {
       int boundaryIndex = Math.max(0, plan.expandedPathNodes().size() - 1);
       return new Result(
           true,
@@ -204,14 +225,15 @@ public final class EntryLookaheadEvaluator {
    * 判断本次 route window 是否直接停在 single-region 的边界节点。
    *
    * <p>路线常把单线出口后的第一个 Station/Depot 作为目标节点，而 expanded path 中不会再出现下一条非冲突边。此时若同一逻辑列车已在 single-region
-   * 内，抵达该行为节点就是 drain-out，不应因为“缺少出口后的下一条边”误判为不可证明。
+   * 内，抵达该行为节点就是 drain-out，不应因为“缺少出口后的下一条边”误判为不可证明。交路在站咽喉/车库咽喉折返时同理：车停在折返咽喉原路折回，但只有终点确是本交路的停车点时才算。
    */
   private static boolean targetIsSingleRegionBoundary(
       MovementPlanSnapshot plan,
       RailGraphConflictSupport support,
       String zoneId,
       int entryIndex,
-      int checkedEdges) {
+      int checkedEdges,
+      boolean planEndIsStop) {
     if (plan == null || support == null || zoneId == null || entryIndex < 0) {
       return false;
     }
@@ -226,18 +248,21 @@ public final class EntryLookaheadEvaluator {
         return false;
       }
     }
-    return isStationOrDepotBoundary(nodes.get(nodes.size() - 1));
+    return boundaryKind(nodes.get(nodes.size() - 1))
+        .map(
+            kind ->
+                kind == WaypointKind.STATION
+                    || kind == WaypointKind.DEPOT
+                    || (planEndIsStop && kind.isThroat()))
+        .orElse(false);
   }
 
-  private static boolean isStationOrDepotBoundary(NodeId nodeId) {
+  private static Optional<WaypointKind> boundaryKind(NodeId nodeId) {
     if (nodeId == null || nodeId.value() == null) {
-      return false;
+      return Optional.empty();
     }
     return SignTextParser.parseWaypointLike(nodeId.value(), NodeType.WAYPOINT)
         .flatMap(SignNodeDefinition::waypointMetadata)
-        .map(
-            metadata ->
-                metadata.kind() == WaypointKind.STATION || metadata.kind() == WaypointKind.DEPOT)
-        .orElse(false);
+        .map(WaypointMetadata::kind);
   }
 }

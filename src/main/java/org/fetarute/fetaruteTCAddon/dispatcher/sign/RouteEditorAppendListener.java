@@ -1,10 +1,13 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.sign;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -21,6 +24,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.persistence.PersistentDataContainer;
@@ -29,6 +33,7 @@ import org.bukkit.util.RayTraceResult;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlockAccess;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.GraphNodeClickResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
@@ -45,6 +50,7 @@ public final class RouteEditorAppendListener implements Listener {
   private static final PlainTextComponentSerializer PLAIN_TEXT =
       PlainTextComponentSerializer.plainText();
   private static final int MAX_PAGE_CHARS = 240;
+  private static final long REPEAT_WINDOW_MILLIS = 500L;
 
   private final FetaruteTCAddon plugin;
   private final SignNodeRegistry registry;
@@ -52,6 +58,9 @@ public final class RouteEditorAppendListener implements Listener {
   private final Consumer<String> debugLogger;
   private final NamespacedKey bookEditorMarkerKey;
   private final NamespacedKey bookRouteIdKey;
+
+  /** 各玩家上次点节点的时刻，用来分辨连发与有意再点。 */
+  private final Map<UUID, Long> lastAppendAttempt = new HashMap<>();
 
   public RouteEditorAppendListener(
       FetaruteTCAddon plugin,
@@ -89,19 +98,28 @@ public final class RouteEditorAppendListener implements Listener {
         clicked = ray.getHitBlock();
       }
     }
-    if (clicked == null) {
+    // 悬空的 TCC 节点没有实体方块，准星对着它时要沿视线找，否则点到的是后面的地面。
+    Optional<SignNodeDefinition> sight =
+        GraphNodeClickResolver.alongSight(player, clicked, registry);
+    if (clicked == null && sight.isEmpty()) {
       return;
     }
 
-    List<Block> targets = List.of(clicked, clicked.getRelative(org.bukkit.block.BlockFace.UP));
-    boolean shouldHandle = targets.stream().anyMatch(this::isSignOrRailLike);
+    List<Block> targets =
+        clicked == null
+            ? List.of()
+            : List.of(clicked, clicked.getRelative(org.bukkit.block.BlockFace.UP));
+    boolean shouldHandle = sight.isPresent() || targets.stream().anyMatch(this::isSignOrRailLike);
     if (shouldHandle) {
       denyUse(event);
       closeBookLater(player);
     }
 
-    Optional<SignNodeDefinition> defOpt = Optional.empty();
+    Optional<SignNodeDefinition> defOpt = sight;
     for (Block target : targets) {
+      if (defOpt.isPresent()) {
+        break;
+      }
       if (target == null) {
         continue;
       }
@@ -140,6 +158,21 @@ public final class RouteEditorAppendListener implements Listener {
     if (!(item.getItemMeta() instanceof BookMeta meta)) {
       return;
     }
+    event.setCancelled(true);
+    List<String> pageTexts = new ArrayList<>();
+    for (Component page : meta.pages()) {
+      pageTexts.add(PLAIN_TEXT.serialize(page));
+    }
+    long now = System.currentTimeMillis();
+    Long previous = lastAppendAttempt.put(player.getUniqueId(), now);
+    if (endsWithLine(pageTexts, node.trim())) {
+      if (isDeliberateRepeat(previous, now)) {
+        player.sendMessage(
+            locale.component(
+                "command.route.editor.append.already-last", java.util.Map.of("node", node.trim())));
+      }
+      return;
+    }
     appendLine(meta, node.trim());
     item.setItemMeta(meta);
 
@@ -148,7 +181,16 @@ public final class RouteEditorAppendListener implements Listener {
             "command.route.editor.append.success",
             java.util.Map.of("node", node.trim(), "type", localizedType(definition))));
     debugLogger.accept("追加节点到运行图编辑书: player=" + player.getName() + " node=" + node.trim());
-    event.setCancelled(true);
+  }
+
+  @EventHandler
+  public void onQuit(PlayerQuitEvent event) {
+    lastAppendAttempt.remove(event.getPlayer().getUniqueId());
+  }
+
+  /** 隔了一阵才再点是有意的，要给提示；紧跟着的是连发，不提示免得刷屏。 */
+  static boolean isDeliberateRepeat(Long previousAttempt, long now) {
+    return previousAttempt == null || now - previousAttempt > REPEAT_WINDOW_MILLIS;
   }
 
   private boolean isWritableRouteEditorBook(ItemStack item) {
@@ -161,6 +203,23 @@ public final class RouteEditorAppendListener implements Listener {
     PersistentDataContainer container = meta.getPersistentDataContainer();
     return container.has(bookEditorMarkerKey, PersistentDataType.BYTE)
         || container.has(bookRouteIdKey, PersistentDataType.STRING);
+  }
+
+  /**
+   * 书的最后一行是否已是这个节点。
+   *
+   * <p>TCC 轨道没有实体方块，右键落在“对空气使用”上，按住稍久客户端就会连发。交路里同一节点不会紧挨着出现两次，所以按最后一行去重。
+   */
+  static boolean endsWithLine(List<String> pageTexts, String line) {
+    for (int page = pageTexts.size() - 1; page >= 0; page--) {
+      String[] lines = pageTexts.get(page).split("\n");
+      for (int index = lines.length - 1; index >= 0; index--) {
+        if (!lines[index].isBlank()) {
+          return lines[index].trim().equals(line);
+        }
+      }
+    }
+    return false;
   }
 
   private void appendLine(BookMeta meta, String line) {
@@ -284,7 +343,7 @@ public final class RouteEditorAppendListener implements Listener {
   /**
    * 从轨道方块反推其对应的节点牌子。
    *
-   * <p>策略：以轨道为中心在小范围内扫描牌子，并校验该牌子的“轨道锚点”是否包含该轨道。
+   * <p>策略：以轨道为中心在小范围内扫描牌子，并校验该牌子的“轨道锚点”是否包含该轨道；都对不上时再认这段轨道上的 TCC 虚拟道岔牌子。
    */
   private Optional<SignNodeDefinition> resolveNodeFromRail(Block clicked) {
     if (clicked == null) {
@@ -333,7 +392,8 @@ public final class RouteEditorAppendListener implements Listener {
         }
       }
     }
-    return Optional.ofNullable(best);
+    // 附近没有实体牌子能对上这段轨道时，再看轨道上有没有 TCC 虚拟道岔牌子（道岔节点不进注册表）
+    return Optional.ofNullable(best).or(() -> GraphNodeClickResolver.virtualSwitcherAt(railBlock));
   }
 
   private String localizedType(SignNodeDefinition definition) {

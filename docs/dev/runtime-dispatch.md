@@ -36,11 +36,44 @@
 - 停站期间保留“当前节点 + 尾部保护（车身 + 车尾之后 `runtime.rear-guard-edges` 段边）”的占用，并同步刷新前方冲突队列位次，避免后车在等待窗口内抢占发车顺序。
 - 运行时只要检测到列车仍在 dwell 窗口，就会强制维持 STOP（不依赖当前 index 再次命中 RouteStop），避免”停站后被提前放行”。
 - 信号 tick 中门控等待、dwell 窗口、waypoint 停站三种”保持 STOP”场景统一由 `holdStopAtCurrentNode` 处理，保留当前占用 + 下发 STOP 控车。
-- 对 STOP/TERM waypoint 的进站控车采用 handoff：信号 tick 不强制 STOP，而是把目标速度上限压到 `runtime.approach-speed-bps`（approaching）。
+- 对 STOP/TERM waypoint 的进站控车采用 handoff：信号 tick 不强制 STOP，而是与车站一样沿自动运行曲线刹向牌子之后的停车点（车中心对牌子，约半个车长；`StationStopCoordinator#waypointTailBlocks`），压上牌子后由停车对位接着刹完；车库咽喉上的停车同样如此。关闭速度曲线时按 `runtime.approach-speed-bps` 进站。
 - 仅当存在前方 blocker（红灯/占用阻塞）时，才使用“到 blocker 的距离”触发进一步减速/停车；不使用到下一节点距离，避免提前刹停在牌子前。
-- 停稳判定：连续 `1` tick 未移动即视为停稳；若超过 `400` ticks 未停稳则进入超时兜底。
-- 仅在停稳后才会执行居中、启动 dwell，并通过 `addActionWaitState()` 真正 hold 住列车。
-- Waypoint 居中会强制使用 train-sign 语义调用 `centerTrain()`，确保以整个 `MinecartGroup` 为中心对齐，不退化为单车居中。
+- 停车对位与 AutoStation 共用 `AutoStopAligner`（`dispatcher/runtime/control`）：触牌（`GROUP_ENTER`）时不先停在牌子处，而是沿自动运行制动曲线（`StopCurveAction`）一段刹到列车中心对准牌子，停稳后离停车点还差一个“停准”范围以上时再前移，最多 3 次；列车中心已过牌子时就地停住、不往回开；量不出距离时才交给 TrainCarts 居中。区间点不认停车位置标，也不加 AutoStation 的停车误差。
+- 停妥判定与 AutoStation 同一套（`AutoStopAligner.Settle`）：连续 3 tick 静止且对位动作走完（静止 20 tick 但动作挂着也算），上限 200 tick 加对位预计时长。
+- 与 AutoStation 一样，对位停妥才算停下：停妥后才收窄占用（只留当前节点与尾部保护）、记停车状态并转 STOP、启动 dwell 与 `addActionWaitState()`；TERM 此时才登记 Layover（`readyAt` = 停妥 + dwell）。对位途中照常持有原授权，`WaypointStopState#centering` 让信号 tick 不干预控车；提前登记 Layover 会被待命 tick 的停车当场刹住对位动作，车头停在牌子上、车尾压着身后道岔，折返出车时道岔不再翻动、车又开回原股道。
+- 对位前把限速放到 0.4 格/tick 且不低于此刻车速（触牌前调度可能已把限速压低；TrainCarts 的限速是硬截速）。驾驶员控车时不对位，照常保持 STOP，等驾驶员停稳。
+
+## 自动闭塞点（AUTO_BLOCK）
+
+- 自动闭塞点没有牌子，TCC 的一段轨道在 TrainCarts 眼里又只是一个轨道方块，所以车头在段内走动不会产生事件。`AutoBlockCrossingDetector` 每 tick 比较受管列车车头（`RailTracker` 状态，与建图量距离的口径一致）上一 tick 与本 tick 的位置。
+- 越过判定（`AutoBlockCrossing`）：将车头唯一投影到实际 `RailPath` 的里程。持久化只保存锚点方块，因此取整条路径与该方块相交的全部里程包络；正向走过最后出口、反向走过最早出口才判越过。同一路径多次穿过该方块或发卡弯接近方块时只会延迟，不能提前推进。单 tick 沿轨道距离超过 8 格时跳过，不能用两端直线距离替代。
+- 连续路径证明（`AutoBlockTraversal`）：同轨道段必须保持路径一致；跨段时克隆上一采样的 `RailState`，分别尝试两个走向，只有一个走向能在 8 格、64 段预算内连续到达当前样本时才接受。只走已加载区块，不执行牌子或列车动作；证明失败时不回退为空间接近或最近轨道列表。
+- 只认锚点所属的那段轨道：锚点方块反查必须得到唯一轨道段，并且出现在已经证实经过的路径中。查不到所属段（区块未加载、反查不唯一）时不缓存失败，下次靠近再查。路径投影不唯一时不触发。
+- 按区块找闭塞点时，查询 tick 端点包围盒外扩轨道距离预算后的全部区块，涵盖跨区块边界与弯道中间的锚点；多个越点事件按实际经过距离排序。
+- 每个采样绑定图代次和车头身份；换图、撤图、换车头后重新建立基线。新旧图的位置不会拼成一次越点，锚点里程缓存也不跨代次使用。
+- 越过时用 `AutoBlockSign`（TrainCarts 的 `TrackedFakeSign`）先对车头发 `MEMBER_ENTER`、再对编组发 `GROUP_ENTER`，与真牌子一致（`GROUP_ENTER` 会在进度记录缺失时先按标签补建）：
+  - 事件照常经过 Bukkit 分发；`FTA_BYPASS` 旁路照常生效；牌子文字没有对应的 SignAction，TrainCarts 只分发事件、不执行动作。
+  - `RuntimeDispatchListener` 按 `AutoBlockSign` 类型认出节点，与未声明的中间区间点走同一路径：闭塞点不在交路里，只记作最后经过的图节点（`RearGuardWindow.tracksIntermediateNode` 认 `AUTO_BLOCK`），尾部保护、信号起点与航位推算从它往回量。
+- 原子进路窗口里，闭塞点和路径点一样算作出联锁区后的普通区间节点。
+- 自动点不能缩短车长要求：两组道岔之间容不下整列车时，原子窗口继续穿过下一组道岔；列尾保护按各子区间实际长度覆盖整列车身，车长未知时保留全部可证明的后向路径。
+- 自动点经过记录不写入交路标签。冷启动仅有旧站点索引时，恢复阶段通过完整足迹索引补入车体下的子区间与跨越节点，作为 `HOLD_ONLY` 保护，不从最近锚点伪造经过记录或推进交路。保护随后仅按完整实时足迹收缩；足迹缺失时保留。自动点图无法定位车体区间时保持 `STOP_FIRST`，重新建图或恢复完整现场证据后再重建占用。
+- 对外 ETA 诊断隐藏匿名自动点（对应节点字段为空），内部采样、剩余距离和列尾保护仍使用真实自动点进度。
+- 图里没有闭塞点时，检测器每 tick 只比较一下各世界的生效图，不遍历列车。
+- 出错兜底：单列车出 `RuntimeException` 只跳过这一列，整体出错跳过这一 tick，同类告警 60 秒最多一次；`LinkageError`（与当前 TrainCarts 版本不兼容）则停用检测器并告警一次。停用或漏判时列车越过闭塞点不推进"最后经过的节点"，占用要到下一个有名节点才释放，偏保守。
+
+## TCC 轨道上的牌子
+
+TC 在第一节车厢的前轮进入轨道段时发牌子事件，而 TCC 的一段轨道从前一连接的中点延伸到后一连接的中点，所以事件来时离节点可能还有半条连接。调度按节点算区间，`RuntimeDispatchListener` 和 AutoStation 收到事件后先排着（`NodeArrivalWait`），车头走到节点才处理，进度、时刻表实际时刻和停站都与普通轨道一致。规则：
+
+- 同一列车的事件按到达顺序处理，后到的不插队。
+- 车已经停着时来的事件当场处理（拆挂后重新触发本站牌子）。
+- 自动闭塞点和道岔当场处理：自动闭塞点按真实里程越点；道岔要赶在 TC 选路之前改好目的地。这列车前面排着的事件先处理。
+- 限速放开却停着，停够 5 秒就地处理；被限速压住（信号、全网重建）是在等放行，等够 5 分钟才就地处理。
+- 列车要卸载时排着的事件当场处理：TC 认为这些牌子已经激活过，重新加载后不再发事件。
+
+车头在 TCC 上时，`TrainPositionResolver` 沿轨道向前量到有名节点或自动闭塞点的锚点方块入口。越点按出口判定，入口与出口间的距离取决于曲线，擦角时可能接近零。跨段最多走 256 段、2048 格，且不超过当前区间长度加 2 格，避免把明显绕行的里程当作剩余距离。遇到中间道岔、区块未加载或走行不连续时退回坐标估算。坐标估算与入口不一定重合，短环线仍需实车验证。
+
+尾程按目标和出口缓存 2 秒，每世界最多保留 4096 条。改轨、拖动开始与结束、快照替换或移除都会立即丢弃该世界的尾程与锚点反查缓存，包括未命中结果。可量到目标道岔本身，但不缓存该次走行。车身切片失败时保留可用路径并合入轨道方块链，长 TCC 连接可能因此多占相邻咽喉。
 
 ## AutoStation PASS
 - AutoStation 的 STOP/TERMINATE 仍由停稳后的 `handleStationArrival` 推进，避免提前推进导致列车跳站。
@@ -50,8 +83,21 @@
 - `[train]` AutoStation 使用 `GROUP_ENTER` 推进 PASS；`[cart]` AutoStation 仅处理车头 `MEMBER_ENTER`，避免长编组重复推进。
 
 ## 发车方向
+
+区间生成与折返判断按快照和有向节点对缓存离开方向。首次查询只遍历目标边的不可变足迹，按三维距离选起点，排除附近不连通的其他层，再沿相邻足迹取样。相邻按周围 26 格判定，紧贴的轨道仍可能混淆。方向证据不足时沿用节点连线估算。
+
 - 发车方向以 TrainCarts 的寻路结果为准（根据当前 destination 计算下一跳 junction）。
 - 调度层不再写入 `FTA_LAUNCH_DIR` 等方向 tag，避免两套方向逻辑相互覆盖。
+- TCC 的接口在连接中点，接口的方向是中点的切线，弯道上可能和车头方向相反。所以长段轨道上不直接用它：看 TC 选的接口是本段轨道路径的哪一头，再取车头朝那头的行进方向（日志 `junction=… along_rail`）。车已在目的地这段轨道上时没有路由可查，在本段内朝节点走（`on_destination_rail`）。都只在本段内计算。
+- 车不在节点上时沿轨道找最近的节点（`track_search`）。长段轨道上从车的实际位置出发，不从轨道方块出发，否则走到的节点可能记在反方向名下。
+- TC 的寻路表只在寻路走到牌子时才记下名字：放牌时只查重名，`/train reroute` 也只从已登记的节点出发。一条线上没有已登记的节点时（没有道岔牌子、也没连到已登记的线），TC 永远走不到它。所以由 `TrainCartsPathNodes` 调 `discoverFromRail` 通知 TC，只是排进 TC 自己的寻路队列（每 tick 限时）：
+  - 放 TCC 节点牌子时；启动时对已放好的 TCC 节点牌子。
+  - 建图后：图里 TC 不认识的节点，和 TC 记的位置已不对的节点。TCC 节点一律重新寻路，因为接口名是连接的序号，改轨后旧路由可能指向别的接口。
+  - 发车时 TC 给不出方向：对车下的轨道和目的地各问一次（每根轨道只问一次）。
+- 实体牌子不在放牌时通知：TC 会沿连通的路网逐级重寻，每放一块来一遍太贵，建图后统一处理。
+- TC 给不出方向且正在寻路时，发车命令先接受，在动作队列里等寻路完成再定方向（`WaitForRoutingAction`，上限 30 秒）。驾驶员列车这时不调头。
+- 寻路完成后仍给不出方向才按两点连线（注册表 `fallback_registry` 或调度图 `fallback_graph`）猜测，轨道绕弯时可能开反，此时打 warn 日志。
+- TC 对没有 switcher 牌子的节点只向两头寻路，经过分岔也只走当前扳向。TCC 分岔要按目的地选路，分岔节点仍要放 TC 的 switcher 牌子。
 
 ## 信号变化监测
 - `RuntimeSignalMonitor` 每 tick 接收轻量 heartbeat；`runtime.dispatch-tick-interval-ticks` 只限制新一轮候选快照的开始频率。
@@ -104,6 +150,7 @@
 - 前方列车信号调整会按调度图展开后的 edge 扫描，而不是按 route waypoint 段计数。长单线中 `A -> D` 这种 route-defined segment 会先展开为 `A -> M1 -> M2 -> ... -> D`，再按实际 edge 数切分 hard authority 与 advisory horizon，避免把远端站点或远端列车作为当前 hard movement resource 直接打红灯。
 - 前方列车 edge-count 跟驰扫描必须使用完整 advisory / expanded path，而不是 1-edge hard authority window；hard window 只决定当前 tick 是否能进入下一段，不能替代“前方几条 edge 内是否有列车”的黄灯/慢行判断。
 - 同向单线的 `CONFLICT:single` claim 只表示走廊方向与入队/授权关系，不代表前车物理位置。跟驰距离必须来自前车真实 `NODE` / `EDGE` claim；否则 conflict entry 会被映射到单线入口距离 0，导致后车即使离前车很远也被误判为 STOP。
+- 单线区入口到出口全是普通线路（没有道岔、咽喉）且路段上没有外车时，出口落在硬授权窗口外也算证明了能出区（`SMART_ADMISSION_EXIT_PROOF source=plain-corridor`）：这样的区内到处都能停车。硬窗口不扩张，对向、方向未知和前车的检查照旧；同向已有前车时仍要等前车的出口可见。
 - 对向单线准入使用 section 级 `CONFLICT:single:section:bridge:<endA>~<endB>` token：固定命名空间与归一化边界端点使资源身份不受连通分量最小节点漂移影响。section 已被某方向占用/预留时，反向请求在入口前 STOP 并进入队列；同向请求不被 section token 串行化，仍由真实 `NODE` / `EDGE` claim、headway 与速度约束控制。section 方向缺失时按 `UNKNOWN` fail closed，不能绕过真实 hard blocker。
 - section token 与旧 per-micro `CONFLICT:single:*` 迁移期并存时，未知方向不得单独制造 phantom STOP；只有同一 single/section 资源上存在外部占用或队列预留，且不能证明同向时才 fail closed。
 - section claim 方向会从 committed movement plan 的等价 token 补齐：桥链 section 只接受完整 axis 精确相同且方向唯一的
@@ -129,6 +176,7 @@
 - 每次异常清理都会输出 warning 级诊断日志，包含原因、逻辑列车名/raw TrainCarts 名、head/tail 位置、车厢数量，以及可用的 route/progress 信息；split 日志还会附带被拆出车厢的位置与源/目标编组名，便于排查 unexpected split。
 - 单线走廊冲突会进入 Gate Queue，信号 tick 会尊重排队顺序与方向锁。
 - 中间图节点（未写入 route 的 waypoint/switcher）触发会更新 `lastPassedGraphNode`，信号/占用评估会尽量贴合列车真实位置。
+- “当前节点”取 `lastPassedGraphNode` 的条件（`resolveEffectiveCurrentNodeForSignal`，信号、停车保留占用、启动/重载重建、前车预测共用）：它在当前 route 节点到下一 route 节点的最短路上；或不在最短路上（并行进路、改轨后图里残留已拆除的道岔），但经它能无折返地接上前后两段（`passesThroughWithoutReversal`，两段最短路拼起来不重复经过节点）。都不满足才退回 route 节点。退回的代价是身后保护从 route 节点起算：列车已驶出很远时会把身后整段一直占着，停进那个站台的后车与前车互卡（交路在站台之后直接写车库、中间咽喉没写进交路时最明显）。
 - 运行中当前位置保护只截取当前图节点与下一段实际图边作为资源窗口，但方向、完整 expanded path 与 switcher path signature 继承同一周期的 canonical `MovementPlanSnapshot`。缺少规范计划的兼容路径仍可沿最短路定位物理资源，但 single 方向保持未知，避免短路径反向解释出库授权。
 - 当前位置保护与停车保持对当前边上的物理联锁区（`interlocking:*`）按 `PositionZoneEvidence` 取舍：列车停稳且整列足迹完整时只保持车体实际压到的联锁区，行进中或足迹读不到时按当前边整体保持。依据与背景见 `smart-dispatcher.md`「安全状态分层」。
 - 成功授权后的 rear guard 与 STOP hold 使用相同的 canonical 计划派生保护资源；计划中的 single 方向缺失或为 `UNKNOWN` 时不按局部路径猜测。若该保护资源已经滑出当前前向计划，占用层只允许非硬请求继承同车既有 claim 中由上一份硬授权提交的已知方向，避免同向列车在平交道口边界被误判为 `UNKNOWN` 对向屏障。没有这两类证据时继续保持 fail-closed。
@@ -152,6 +200,7 @@
 - Smart single/throat admission 必须复用完成版本标记与清空证据计算后的同一份授权请求。咽喉原子检查只忽略 `VerifiedSwitcherDrainClaims` 返回的精确抽象 switcher claim；出口 NODE/EDGE、其他 switcher、single conflict、未知或陈旧证据仍按原规则 fail-closed。这样既避免“占用层允许实体出清，但外层 single admission 又把同一抽象 claim 压回 STOP”的组合门控死锁，也防止一条合法 hint 携带放宽未进入本次计划的其他 switcher。
 - 咽喉原子准入不能用 advisory expanded path 替代 hard window。入口至首个 Station/Depot/Interval 清出点的全部 EDGE/NODE/CONFLICT 必须在同一个请求中标记为 `MOVEMENT_REQUIRED`，否则即使快照当前空闲也输出 `throat-hard-authority-incomplete` 并保持入口 STOP。
 - 交路在站咽喉/车库咽喉（五段牌子）折返时，完整路径进入联锁后一路只有咽喉与道岔、终点就是折返咽喉，找不到 Station/Depot/Interval 清出点。此时以路径终点的折返咽喉为出口，入口到折返点的全部资源一次 `MOVEMENT_REQUIRED` 持有；列车本来就停在这里原路折回，车身压着的道岔仍由自己的占用挡住。规则集中在 `TurnbackThroatExit`，请求构建的原子窗口、精确 `interlocking:*` 冲突出口窗口（终点为折返咽喉时不再要求泊位）与运行时咽喉原子准入（`throatExitPointIndex`）共用同一条。只认完整路径终点、只认 `STATION_THROAT`/`DEPOT_THROAT`（道岔节点不算），走到终点时仍没有有效清出点（含夹缝清出点因泊位不足作废）才适用；路径被 DYNAMIC 边界截短、截短处又是 PASS 途经点时，运行时与 Depot spawn 都改用 `OccupancyRequestBuilder#withoutPathEndThroatExit` 照旧 fail-closed（截短处本身是停靠点，如咽喉 TERMINATE 后接 DSTY 回库，照常以它为出口）。缺这条时折返车会在站台记 `联锁路径缺少可见清出点` → `SINGLE_CORRIDOR_FAIL_CLOSED movement-plan-unresolvable` 永久扣车。
+- 道岔到折返咽喉之间若是一段 `single:*` 单线区，入区前瞻（`EntryLookaheadEvaluator`）同样把计划终点的折返咽喉当作区界，与终到 Station/Depot 一样放行开进去；条件是计划终点在本交路里确是停车点（`RuntimeDispatchService#planEndsAtRouteStop`，与 DYNAMIC 授权窗口的 `endsAtStop` 同一口径），途经咽喉照旧 fail-closed。缺这条时车已在区内也会记 `ALREADY_INSIDE_CONTINUE_MISSING_EXIT_PROOF`，在授权末端急停、碰不到折返牌子。同方向后车的前车排空预测不套用这条，后车仍按原规则等。
 - 清出点要给整列车留出泊位：清出点之后、累计不到出口泊位距离（车长 + 停车净空，信号 tick 的硬授权按实时车长配置）就又碰上道岔/咽喉，这个清出点作废，原子窗口继续穿过下一组道岔——两组道岔之间的直线段容不下整列车时，停在段内的车必然压着其中一组，它们对这列车就是同一组联锁。道岔后面接长直线时仍取首个清出点；疏通（drain）走同一条路径，因此也不会把车推进这种夹缝。背景：2026-09-27 实服 OFL 车库口，回库 MT 穿过剪刀渡线后停在 `MLU:1:003`（离渡线 17 格、离车库岔口 11 格），车尾压着渡线、车头对着 1 道下行 DS，两车顶牛到关服。实服图上受影响的夹缝只有 `OFL:MLU:1:003`、`HHU:LWN:1:001`（从 `502:74:996` 一侧来时）与 `ZKW:HHU:2:002`（车长加净空超过 32–37 格时）。
 - 路线以车库终止时，联锁区之后的库线只要容得下整列车（保守车长）就算清出，不再要求"车长 + 停车净空"。列车在车库停下或到达即销毁，停车净空防的"越过泊位撞上下一处冲突"并不存在。只认完整路径终点、且终点是车库节点；中途车站仍按完整泊位（停站车尾可能压着进站咽喉）；车长未知不启用。背景：2026-09-27 18:43 实服 OFL，车库岔口联锁区之后到 `D:OFL:1` 只有 45 格，按 74 格判"物理联锁缺少可见清出边"，回库 MT 过了 `MLU:2:002` 硬授权就构建失败——而早一个节点时联锁区还不在窗口里，原子进路已经一直授予到车库。
 - 已授予、仍在车前方的移动授权不许被本拍释放拆开（`HeldForwardAuthority`）。信号周期与推进点都按本拍请求释放多余占用；硬授权构建失败时退回的前瞻请求没配泊位距离，推进点更是直接拿前瞻请求当保留集，比上一拍授予的窗口短。上面那次 OFL 就是这样：退回的前瞻请求只到 `MLU:1:003`，车库岔口之后全部释放，对向 DS 随即排上岔口队首，MT 占着渡线、DS 要过渡线，互等 18 分钟。现在释放时保留"当前有效令牌授予的资源 ∩ 本车仍以 `MOVEMENT_REQUIRED` 持有 ∩ 沿本拍行车计划从当前节点到令牌授权终点这一段"。以令牌终点为界，环线计划绕回车后也不会把身后的占用留住；令牌终点不在本拍计划上（改道、换站台）或列车受限时不保留。保护真正挡下一次释放时输出必留诊断 `SMART_FORWARD_AUTHORITY_RETAINED train=… source=SIGNAL_TICK|PROGRESS_TRIGGER hardAuthority=built|fallback retained=N resources=[…]`，按车去重，只在内容变化时输出。
@@ -190,7 +239,7 @@
   destination/token。
 - `drain-authority-without-leader` / `DRAIN_AUTHORITY_INCONSISTENT` 只对真实 `DRAIN_THROUGH` candidate 生效；对 `FORWARD_MOVEMENT` 或普通 `CONFLICT_CLEARING` 来说只能作为 trace 诊断，不得清 destination、invalid token 或升级为 `authorization_failure` hard STOP。
 - 单线走廊的冲突区放行候选仅在请求列车与 blocker 的方向都能判定且互为对向时成立；方向为 `UNKNOWN` 或队列中缺少方向信息时保持 STOP，避免把同向前后车误判为会车死锁。
-- 已有 single conflict claim 的方向不会被后续当前位置 retain/hold 覆盖，无论后续请求是无方向还是给出了相反方向；已有 `MOVEMENT_REQUIRED` 角色也不会被保护请求降级。普通请求沿用原 claim 方向，终点折返则由原子 Authority Handoff 一次性替换为反向硬授权。
+- 已有 single conflict claim 的方向不会被后续当前位置 retain/hold 覆盖，无论后续请求是无方向还是给出了相反方向；已有 `MOVEMENT_REQUIRED` 角色也不会被保护请求降级。普通请求沿用原 claim 方向，终点折返则由原子 Authority Handoff 一次性替换为反向硬授权。同一条交路原路折返（进来的最后一条区间就是出去的第一条）也走这条路：车停在折返点、申请反向被自己的方向拒绝时做一次交接：停站的车在发车门控里做，不停站的在信号 tick 里做；外车挡着就留在原地，停因是挡路的真实原因。
 - 自持 single claim 的 zone 不在本次 `MovementPlanSnapshot` 穿越路径上、且请求对该 zone 不要求 hard authority 时，该 claim 仅视为车尾/区域保护，不否决本车继续移动（trace `SMART_SELF_OWNED_CONTINUATION_ALLOWED reason=tail-protection-zone-not-on-plan`）。claim 与方向原样保留，外部对向/未知方向列车仍由 single-region barrier 拦截；对该 zone 仍要求 hard authority 的请求保持 fail-closed。这样折返后真正的 `self-owned-single-opposite-direction` 拒绝不会被车尾保护 zone 的 `direction-unknown` 拒绝掩盖，健康监控的 `clearSelfOwnedSingleDirectionMismatch` 才能识别并清理同 zone 反向残留；该恢复入口的方向解析与占用层一致（`corridorDirections` 缺失时回退 movement plan 的 `singleConflictDirections`）。
 - 发车门控和周期信号 tick 在正式 `canEnter()` 前会清理后方列车留在当前授权资源上的前瞻 queue entry。相同 Route 使用 progress index 与当前段节点顺序；不同 Route 还必须在双方完整 effective canonical path 中唯一证明“后车节点 → 前车节点”，并对当前 soft resource 给出相同的有向证据：EDGE 必须是同一有向边、NODE 必须具有相同前驱/后继、single conflict 必须方向一致、switcher conflict 必须具有 exact `SAME_MOVEMENT` signature。缺 route UUID、动态 materialization、路径、资源级证据或唯一顺序时继续作为真实冲突阻塞。
 - 该清理只涉及 `LOOKAHEAD_PREVIEW` 与纯 queue entry；`MOVEMENT_REQUIRED`、`PHYSICAL_FOOTPRINT`、对向、交叉、分歧/汇入签名、terminal throat mutex 与未知方向均保持原有 fail-closed 语义。
@@ -251,8 +300,8 @@ DYNAMIC/同站异台的 effective node 覆盖会同时绑定创建它的 routeId
   分到 PPK:2 的后车在 RVS:1 一直等到它开走）。待命车只会原地等票或折返，身后的轨道对它没有用；车身区间的端点仍在保持范围内，同线开往同一站台的
   后车照样进不来。没停稳、覆盖不完整时保持原有的尾部保护；已有折返交接（dispatch attempt）时整条进路原样保持，不走这条收窄。
 - 这条收窄要靠待命 tick 跑起来。巡检对静止的车只在“由动转停”那一拍跑一次完整 tick，之后只复查有停因的车；AutoStation 要稳定几拍才停妥、挂发车门控，门控常常晚于那一拍，车身上就没有停因，终到停站结束由出站门控登记成待命车后再也没人给它跑 tick，尾部保护一直留着。所以 AutoStation 挂上门控后下一拍补一次 `refreshSignal`，待命登记时车身上没有停因的补记与待命 tick 同样的 `LAYOVER_HOLD` 停因（已有停因的不动，由下一拍待命 tick 改写），见 `LayoverRegistrationRecheckTest`。
-- 折返交接只被排队位挡住时（`LaunchAuthorizationService#authorizeHandoff` 的阻挡全是 `QUEUE_POSITION`），先按割排队边的同一套证据（`applySmartQueuePositionYield`：本车只被排队位挡、排队的车正被本车持有的资源挡着，两份阻挡快照都新鲜）割掉那条排队位，割成了当场再交接一次。健康层不巡检待命车，这一步只能在交接里做；不当场重试，排队的车下一拍就重新排回来。典型形态：尽头式终点待命车身后的咽喉还占着，去另一个站台的后车先在出站渡线上排了队、又被这段占用挡在站外。见 `LayoverTurnbackQueueYieldTest`。
-- 即时复用只有在 `readyAt` 已到、TrainCarts 句柄确认列车停稳、Waypoint 居中状态已结束且 `DwellRegistry` 不再有真实停站窗口时才进入折返授权；否则保留 Layover 候选，等待后续 spawn tick 重试。Waypoint TERM 的候选会在触牌时登记，实际 dwell 在居中完成后才启动，因此不能只相信预估的 `readyAt`。
+- 折返交接只被排队位挡住时（`LaunchAuthorizationService#authorizeHandoff` 的阻挡全是 `QUEUE_POSITION`），先按割排队边的同一套证据（`applySmartQueuePositionYield`：本车只被排队位挡、排队的车正被本车持有的资源挡着，两份阻挡快照都新鲜）割掉那辆车挡着本车的全部排队位（成环证明的是排队的车，不是某一条边；只割一条时本车还被它其余的排队位挡着，当场重试照样失败，它下一拍又排回来），割成了当场再交接一次。另一典型形态：站台上的车下一站是尽头折返咽喉，它在咽喉前的道岔与单线桥上都排了队，而折返咽喉上的待命车出站正要过这些地方。这一形态在仲裁时就避开：`SimpleOccupancyManager` 记下每列车最近一次 `canEnter` 被哪些车的前进授权（`MOVEMENT_REQUIRED`）挡着（被保护性持有挡着不算，持有者越过队头仍要出清证明）；某车申请时挡住它的排队位若属于正在等它让出占用的车，当场把那条排队位撤出队列（`yieldQueueEntryWaitingOnRequester`），等它的车下一拍重新排到后面。排队位不是占用，撤掉不会共占；被挡记录在下一次 `canEnter` 时刷新、车释放时清除，旧记录最多影响排队先后。见 `QueueWaitingOnClaimOwnerTest`。健康层不巡检待命车，这一步只能在交接里做；不当场重试，排队的车下一拍就重新排回来。典型形态：尽头式终点待命车身后的咽喉还占着，去另一个站台的后车先在出站渡线上排了队、又被这段占用挡在站外。见 `LayoverTurnbackQueueYieldTest`。
+- 即时复用只有在 `readyAt` 已到、TrainCarts 句柄确认列车停稳、Waypoint 居中状态已结束且 `DwellRegistry` 不再有真实停站窗口时才进入折返授权；否则保留 Layover 候选，等待后续 spawn tick 重试。Waypoint TERM 的候选在对位停妥后才登记，与 dwell 同时开始，仍以真实停车状态为准，不只相信预估的 `readyAt`。
 - 下一条交路的 DYNAMIC 站台没有空闲容量时，Layover 不领取 ticket、不执行 authority handoff，也不申请前向进路；候选保持可重试，待站台容量释放后再派发。
 - 同一 `ticketId` 在 `LayoverRegistry` 内最多只有一个 dispatch attempt owner。handoff 前被拒绝会释放 attempt，分配器仍可尝试下一辆 READY 候选；一旦 handoff 留下 attempt，当前 tick 与后续 tick 都只重试该 owner，不能把同一票据同时交给第二辆折返车。pending 的超时、fallback 与人工清理也不能删除 active attempt 对应票据。
 - Layover 出站不再执行“旧方向普通 acquire 后按旧名字全量 release”。运行时通过原子 Authority Handoff 检查外部 blocker、一次性换向，并把尚未证实清界的旧进站 footprint 以内部 `PHYSICAL_FOOTPRINT` 硬角色留作车尾保护；TrainCarts 改名时同时迁移占用 owner、DYNAMIC effective node 与带稳定 ticket attempt 的 Layover 重试候选。
@@ -302,10 +351,10 @@ DYNAMIC/同站异台的 effective node 覆盖会同时绑定创建它的 routeId
 - `runtime.speed-curve-type` 控制曲线形态（`physics/linear/quadratic/cubic`）。
 - `runtime.speed-curve-factor` 用于调节阻塞/授权终点停车曲线的激进程度（>1 更激进，<1 更保守）；停车点、进站限速区与前方限速边的制动按自动运行曲线（车种减速度 × `train.ato-brake-fraction`）计算，不受它影响（与编表运行曲线同口径）。
 - `runtime.speed-curve-early-brake-blocks` 用于提前开始减速的缓冲距离。
-- `runtime.approach-depot-speed-bps` 用于进库前限速（区间停车点由 `approach-speed-bps` 控制，车站不限速）。
+- `runtime.approach-depot-speed-bps` 用于进库前限速（只对车库本体；车站、区间停车点与车库咽喉不限速，`approach-speed-bps` 只在关闭速度曲线时用）。
 - 进站限速区由 `StopApproach.zones` 划定，与编表/ETA 运行曲线（`RunCurveModel`）共用同一判据。
 - 目标速度取速度天花板（`SpeedCeiling`，在 `resolveApproachControl` 里按到下一停车点的展开路径计算）：沿途各边限速、进站限速区与到站速度按自动运行的 S 形制动曲线（`SpeedCurve#ato`）往回推，与编表运行曲线同一个函数；天花板同时登记为逐 tick 斜坡的保持约束。SignalSystem 只提供信号、约束类型和距离。
-- 移动授权终点正是下一处计划停车点、且进站控制已就绪（车站：天花板算得出；车库与区间停车点：有进站限速与限速区）时，该终点不再按“刹到 0”参与移动授权、速度曲线与 Smart 前瞻，由进站控制按运行曲线接管（STOP 信号不变）。
+- 移动授权终点正是下一处计划停车点、且进站控制已就绪（车站、区间停车点与车库咽喉：天花板算得出；车库本体：有进站限速与限速区）时，该终点不再按“刹到 0”参与移动授权、速度曲线与 Smart 前瞻，由进站控制按运行曲线接管（STOP 信号不变）。
 - 到下一停车点整段展开路径上的各边限速都在天花板内，远处慢速边与编表一样提前制动，不受 `lookahead-edges` 窗口限制。
 - 发车与调速用本插件的 `CurveLaunchAction`（S 形加速，每 tick 读当前限速），不用 TrainCarts 自带的 launch 曲线；详见 `docs/dev/train-config.md`。
 - 最短路距离会通过缓存复用，并按 `runtime.distance-cache-refresh-seconds` 异步刷新，降低高密度咽喉区的重复计算开销。
@@ -353,7 +402,7 @@ TrainCarts 的 `GroupLinkEvent` 发生在成员搬移与旧组删除之前，事
 - `bps2 -> bpt2`：除以 20^2
 
 ## 进站限速
-- `runtime.approach-speed-bps` 控制区间停车点（STOP/TERM waypoint handoff）的 approaching 速度上限。车站不限速：沿自动运行曲线刹到站牌，压上站牌后由 AutoStation 接着刹完（见 `docs/dev/autostation.md`）；关闭 `runtime.speed-curve-enabled` 时没有曲线可接，车站照旧按它进站。
+- 车站、区间停车点与车库咽喉都是精确停车点（`StopApproach.Target#curveStop`），不限速：沿自动运行曲线刹到牌子之后的停车点，压上牌子后由停车对位（AutoStation 或区间点停车，同用 `AutoStopAligner`）接着刹完。只有车库本体按 `runtime.approach-depot-speed-bps` 进场。`runtime.approach-speed-bps` 只在关闭 `runtime.speed-curve-enabled` 时用：没有曲线可接，精确停车点按它进站。
 - `runtime.approach-window-blocks` / `runtime.approach-window-edges` 划定进站限速区：节点到其后第一个进站触发点的距离或边数不超过该值时，从该节点起按进站限速运行；停车点本身也算一个区。
 - 区外按车型的 S 形制动曲线提前降到区起点，不再有单独的预减速区或末边参数（`approach-target-edges` 已于 config-version 36 移除）。编表与 ETA 用同一判据，改动后需重新 build 时刻表；规则详见 `docs/dev/train-config.md`。
 

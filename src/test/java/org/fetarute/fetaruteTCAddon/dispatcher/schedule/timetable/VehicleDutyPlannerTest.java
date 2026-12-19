@@ -582,6 +582,112 @@ class VehicleDutyPlannerTest {
     assertTrue(VehicleDuty.CloseReason.IDLE_LIMIT.bounded(), "闲置上限是硬上限，不是'恰好没有下一班'");
   }
 
+  /**
+   * 没给 {@code --max-idle} 时闲置上限按发车间隔放宽：车接本方向下一班要等 900 秒、闲置上限只有 300 秒，也留在交路里等， 不拆成回库再出库。
+   *
+   * <p>运行时回收不收交路还有班次的车，{@code reclaim.max-idle-seconds} 管不到它。显式给的上限照旧按给的值。
+   */
+  @Test
+  void idleLimitCoversTheIntervalUnlessGivenExplicitly() {
+    List<VehicleDutyPlanner.PlannedTrip> trips = loopTrips(3, 1200, 300);
+    Map<String, java.util.NavigableSet<Integer>> slots =
+        Map.of(HUB, new java.util.TreeSet<>(List.of(0, 1200, 2400)));
+    VehicleDutyPlanner.Limits explicit =
+        new VehicleDutyPlanner.Limits(4, 7200, 0, 300).withIntervalIdle(1800);
+
+    VehicleDutyPlanner.Result covered =
+        VehicleDutyPlanner.plan(TIMETABLE, trips, hubLegs(), explicit.coveringInterval(), slots);
+    assertEquals(1, covered.duties().size(), () -> "三班应由同一辆车跑: " + covered.duties());
+    assertEquals(3, covered.duties().get(0).tripIds().size());
+
+    VehicleDutyPlanner.Result capped =
+        VehicleDutyPlanner.plan(TIMETABLE, trips, hubLegs(), explicit, slots);
+    assertTrue(
+        capped.duties().stream()
+            .anyMatch(duty -> duty.closeReason() == VehicleDuty.CloseReason.IDLE_LIMIT),
+        "显式上限不放宽");
+  }
+
+  /**
+   * 只放宽到站后的第一班：第一班被先到的车接走，后到的车不再干等下一班，照闲置上限回库，不在站台上囤车。
+   *
+   * <p>A（100 秒就绪）、B（150 秒就绪）都停在 HUB；700 秒那班是两车到站后的第一班，A 接；1000 秒那班对 B 来说已经错过了一班，等 850 秒超过闲置上限，B 回库。
+   */
+  @Test
+  void onlyTheFirstSlotAfterArrivalWaitsBeyondTheIdleLimit() {
+    UUID route = id("R-FIRST");
+    List<VehicleDutyPlanner.PlannedTrip> trips =
+        List.of(
+            new VehicleDutyPlanner.PlannedTrip(
+                id("A0"), route, "A0", HUB, HUB, 0, 100, false, false),
+            new VehicleDutyPlanner.PlannedTrip(
+                id("B0"), route, "B0", HUB, HUB, 50, 100, false, false),
+            new VehicleDutyPlanner.PlannedTrip(
+                id("S1"), route, "S1", HUB, HUB, 700, 100, false, false),
+            new VehicleDutyPlanner.PlannedTrip(
+                id("S2"), route, "S2", HUB, HUB, 1000, 100, false, false));
+    VehicleDutyPlanner.Limits limits =
+        new VehicleDutyPlanner.Limits(4, 7200, 0, 300).withIntervalIdle(1000).coveringInterval();
+
+    VehicleDutyPlanner.Result result =
+        VehicleDutyPlanner.plan(
+            TIMETABLE,
+            trips,
+            hubLegs(),
+            limits,
+            Map.of(HUB, new java.util.TreeSet<>(List.of(0, 50, 700, 1000))),
+            Map.of());
+
+    VehicleDuty first = dutyHolding(result, "A0");
+    assertTrue(first.tripIds().contains(id("S1")), () -> "A 接到站后的第一班: " + result.duties());
+    VehicleDuty second = dutyHolding(result, "B0");
+    assertFalse(second.tripIds().contains(id("S2")), () -> "B 错过了第一班，不该再等: " + result.duties());
+    assertEquals(VehicleDuty.CloseReason.IDLE_LIMIT, second.closeReason(), "第一班开走时就该封口回库，不拖到窗口末尾");
+  }
+
+  /**
+   * 车型专属班次开走不算错过第一班：A 跑不了只许 m8 的 300 秒那班，700 秒那班仍是它到站后的第一班，按放宽的上限等着接。
+   *
+   * <p>与 closePassedBy 同口径：列了车型的班次开走不封口，也不让车错过第一班。
+   */
+  @Test
+  void aConsistOnlyDepartureIsNotAMissedFirstSlot() {
+    UUID route = id("R-FIRST-CONSIST");
+    List<VehicleDutyPlanner.PlannedTrip> trips =
+        List.of(
+            new VehicleDutyPlanner.PlannedTrip(
+                id("A0"), route, "A0", HUB, HUB, 0, 100, false, false),
+            new VehicleDutyPlanner.PlannedTrip(
+                id("M8"),
+                route,
+                "M8",
+                HUB,
+                "OP:S:FAR:1",
+                300,
+                100,
+                false,
+                false,
+                "",
+                List.of(new VehicleDutyPlanner.ConsistOption("m8", 1, 100))),
+            new VehicleDutyPlanner.PlannedTrip(
+                id("S1"), route, "S1", HUB, HUB, 700, 100, false, false));
+    VehicleDutyPlanner.Limits limits =
+        new VehicleDutyPlanner.Limits(4, 7200, 0, 300).withIntervalIdle(1000).coveringInterval();
+
+    VehicleDutyPlanner.Result result =
+        VehicleDutyPlanner.plan(
+            TIMETABLE,
+            trips,
+            hubLegs(),
+            limits,
+            Map.of(HUB, new java.util.TreeSet<>(List.of(0, 700))),
+            Map.of());
+
+    assertTrue(
+        dutyHolding(result, "A0").tripIds().contains(id("S1")),
+        () -> "m8 专属班次开走不算 A 错过第一班: " + result.duties());
+  }
+
   /** 同一站有多条回库线路时，车回自己出库的那个库——不按走行最短抢别人的库。 */
   @Test
   void returnLegPrefersTheOriginDepot() {

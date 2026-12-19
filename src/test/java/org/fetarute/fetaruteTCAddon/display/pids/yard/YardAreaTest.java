@@ -109,6 +109,52 @@ class YardAreaTest {
             .collect(Collectors.toMap(YardArea.Exit::edge, YardArea.Exit::towards)));
   }
 
+  /** 自动闭塞点不算一站：两端都是成员的一串整个算区内，出区的一串按另一端的区间点判断去向。 */
+  @Test
+  void autoBlockChainsArePassedThrough() {
+    YardArea area =
+        YardArea.of(
+                YardFixtures.autoCorridor(),
+                "SURC",
+                List.of(YardArea.Member.station("ABC"), YardArea.Member.station("DEF")))
+            .orElseThrow();
+
+    assertEquals(
+        Set.of(P1, YardFixtures.AUTO1, YardFixtures.AUTO2, Q1), area.nodes(), "两站之间的自动点在区内");
+    assertEquals(
+        List.of(
+            new YardArea.AutoChain(
+                P1,
+                Q1,
+                List.of(YardFixtures.AUTO1, YardFixtures.AUTO2),
+                List.of(
+                    EdgeId.undirected(P1, YardFixtures.AUTO1),
+                    EdgeId.undirected(YardFixtures.AUTO1, YardFixtures.AUTO2),
+                    EdgeId.undirected(YardFixtures.AUTO2, Q1)))),
+        area.chains(),
+        "从两端各看到一次，只记一串");
+    assertEquals(3, area.edges().size());
+    YardArea.Exit exit = area.exits().get(0);
+    assertEquals(1, area.exits().size());
+    assertEquals(EdgeId.undirected(Q1, YardFixtures.AUTO3), exit.edge(), "出口是紧挨区内的那段子区间");
+    assertEquals(YardFixtures.AUTO3, exit.outer());
+    assertEquals(IC, exit.beyond());
+    assertEquals(Optional.of("GHI"), exit.towards(), "去向按串另一端的区间点");
+  }
+
+  /** 单站：去邻站的一串自动点只是出口，去向是邻站。 */
+  @Test
+  void autoBlockChainsToANeighbourAreExits() {
+    YardArea area = YardArea.of(YardFixtures.autoCorridor(), "SURC", "ABC").orElseThrow();
+
+    assertEquals(Set.of(P1), area.nodes());
+    assertTrue(area.chains().isEmpty());
+    assertEquals(
+        Map.of(EdgeId.undirected(P1, YardFixtures.AUTO1), Optional.of("DEF")),
+        area.exits().stream()
+            .collect(Collectors.toMap(YardArea.Exit::edge, YardArea.Exit::towards)));
+  }
+
   /** 车库成员把车库股道带进区内；另一端不是成员车站的区间点仍在区外。 */
   @Test
   void depotMembersBringTheirTracksIn() {

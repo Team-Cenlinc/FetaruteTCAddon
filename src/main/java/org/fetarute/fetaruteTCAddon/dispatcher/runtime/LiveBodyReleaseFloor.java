@@ -18,12 +18,14 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSuppor
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationPurpose;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ResourceIntent;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ResourceKind;
 import org.fetarute.fetaruteTCAddon.utils.StableCollections;
 
 /**
@@ -40,6 +42,20 @@ import org.fetarute.fetaruteTCAddon.utils.StableCollections;
 final class LiveBodyReleaseFloor {
 
   private LiveBodyReleaseFloor() {}
+
+  /**
+   * 图里有没有自动闭塞点。
+   *
+   * <p>自动点的经过记录不写进交路标签，冷启动时车体下的子区间只能靠完整足迹找回；有自动点而定位不到车体区间时，启动恢复须保持先停。
+   */
+  static boolean hasAutoBlocks(RailGraph graph) {
+    return graph.nodes().stream().anyMatch(node -> node.type() == NodeType.AUTO_BLOCK);
+  }
+
+  /** 保护里有没有 CONFLICT 之外、按区间定位的资源（NODE/EDGE 等）：收缩这类保护要先有完整足迹证据。 */
+  static boolean includesSectionResources(Collection<OccupancyResource> resources) {
+    return resources.stream().anyMatch(resource -> resource.kind() != ResourceKind.CONFLICT);
+  }
 
   /**
    * 由现场轨道方块反查车体压着的区间。

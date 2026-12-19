@@ -39,6 +39,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSuppor
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.ConnectedRailNodeDiscoverySession;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.NodeToNodeEdgeExplorer;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphBuildCompletion;
@@ -58,6 +59,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeReposito
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailGraphSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailInterlockingSnapshotRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailPendingRebuildCellRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
@@ -96,10 +98,13 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     RailGraphService service = new RailGraphService();
     Instant baseTime = Instant.parse("2026-10-12T00:00:00Z");
     service.putSnapshot(world, old, baseTime);
-    service.setSnapshotActivationGuard(() -> false);
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
     var provider = mock(StorageProvider.class);
     var nodeRepo = mock(RailNodeRepository.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railSnapshotNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railPendingRebuildCells())
+        .thenReturn(mock(RailPendingRebuildCellRepository.class));
     when(nodeRepo.listByWorld(worldId)).thenReturn(nodes);
     var edgeRepo = mock(RailEdgeRepository.class);
     when(provider.railEdges()).thenReturn(edgeRepo);
@@ -129,7 +134,14 @@ final class FtaGraphCommandApplyBuildSuccessTest {
             List.of());
     assertThrows(
         IllegalStateException.class,
-        () -> command.activatePersistedGraph(sender, world, result, locale));
+        () ->
+            command.activatePersistedGraph(
+                sender,
+                world,
+                result,
+                Optional.empty(),
+                locale,
+                service.captureTrackSource(worldId)));
     assertSame(old, service.getSnapshot(world).orElseThrow().graph());
     org.mockito.Mockito.verify(nodeRepo, org.mockito.Mockito.never()).replaceWorld(any(), any());
     var store =
@@ -154,12 +166,12 @@ final class FtaGraphCommandApplyBuildSuccessTest {
             .interlockingState()
             .sameResourceProjection(
                 ((RailGraphInterlockingSupport) candidate.result().graph()).interlockingState()));
-    service.setSnapshotActivationGuard(() -> false);
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
     command.activatePendingGraph(sender, world, locale);
     verify(locale).component("command.graph.pending.still-blocked");
     assertTrue(scheduled.isEmpty(), "重试仍被拦下时候选原样保留，不再重写");
     assertSame(old, service.getSnapshot(world).orElseThrow().graph());
-    service.setSnapshotActivationGuard(() -> true);
+    service.setSnapshotActivationGuard(scope -> java.util.Optional.empty());
     command.activatePendingGraph(sender, world, locale);
     verify(locale).component("command.graph.pending.activated");
     assertEquals(result.builtAt(), service.getSnapshot(world).orElseThrow().builtAt());
@@ -312,6 +324,9 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     StorageTransactionManager txManager = new InlineTransactionManager();
     StorageProvider provider = mock(StorageProvider.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railSnapshotNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railPendingRebuildCells())
+        .thenReturn(mock(RailPendingRebuildCellRepository.class));
     when(provider.railEdges()).thenReturn(edgeRepo);
     when(provider.railGraphSnapshots()).thenReturn(snapshotRepo);
     when(provider.railInterlockingSnapshots()).thenReturn(interlockingSnapshotRepo);
@@ -366,7 +381,8 @@ final class FtaGraphCommandApplyBuildSuccessTest {
         world,
         update,
         RailGraphBuildCompletion.COMPLETE,
-        mock(LocaleManager.class));
+        mock(LocaleManager.class),
+        railGraphService.captureTrackSource(worldId));
 
     RailGraph merged = railGraphService.getSnapshot(world).orElseThrow().graph();
     assertEquals(4, merged.nodes().size());
@@ -476,7 +492,8 @@ final class FtaGraphCommandApplyBuildSuccessTest {
                 world,
                 update,
                 RailGraphBuildCompletion.COMPLETE,
-                mock(LocaleManager.class)));
+                mock(LocaleManager.class),
+                railGraphService.captureTrackSource(worldId)));
 
     assertSame(oldGraph, railGraphService.getSnapshot(world).orElseThrow().graph());
   }
@@ -501,6 +518,22 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     RailGraph merged = harness.current();
     assertTrue(merged.findNode(NodeId.of("B")).isPresent(), "与旧图合并");
     assertTrue(merged.findNode(NodeId.of("X")).isPresent());
+    assertFalse(harness.jobs().containsKey(harness.worldId()));
+  }
+
+  @Test
+  void trackEditDuringBackgroundBuildRejectsTheOldExploration() throws Exception {
+    Harness harness = harness();
+    harness.registerJob();
+    harness.finish(harness.updateAddingX(Optional.empty()));
+    harness.asyncTasks().get(0).run();
+    harness.service().recordTrackSourceChange(harness.worldId());
+
+    harness.mainTasks().get(0).run();
+
+    assertSame(harness.base(), harness.current());
+    verify(harness.edgeRepo(), never()).replaceWorld(any(), any());
+    verify(harness.locale()).component(eq("command.graph.build.failed"), anyMap());
     assertFalse(harness.jobs().containsKey(harness.worldId()));
   }
 
@@ -880,11 +913,19 @@ final class FtaGraphCommandApplyBuildSuccessTest {
               World.class,
               key.getClass(),
               long.class,
-              LocaleManager.class);
+              LocaleManager.class,
+              TrackSourceStamp.class);
       assertTrue(buildFinished.trySetAccessible());
       java.util.function.Consumer<RailGraphBuildOutcome> consumer =
           (java.util.function.Consumer<RailGraphBuildOutcome>)
-              buildFinished.invoke(command, sender, world, key, System.nanoTime(), locale);
+              buildFinished.invoke(
+                  command,
+                  sender,
+                  world,
+                  key,
+                  System.nanoTime(),
+                  locale,
+                  service.captureTrackSource(worldId));
       consumer.accept(outcome);
     }
 
@@ -904,10 +945,21 @@ final class FtaGraphCommandApplyBuildSuccessTest {
               int.class,
               long.class,
               LocaleManager.class,
-              RailGraphBuildTask.class);
+              RailGraphBuildTask.class,
+              TrackSourceStamp.class);
       assertTrue(startRefreshSwitch.trySetAccessible());
       startRefreshSwitch.invoke(
-          command, sender, world, nodes, List.of(), explorer, 0, System.nanoTime(), locale, task);
+          command,
+          sender,
+          world,
+          nodes,
+          List.of(),
+          explorer,
+          0,
+          System.nanoTime(),
+          locale,
+          task,
+          service.captureTrackSource(worldId));
     }
 
     void deleteHere(NodeId seed) throws Exception {
@@ -941,6 +993,9 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     RailNodeRepository nodeRepo = mock(RailNodeRepository.class);
     RailEdgeRepository edgeRepo = mock(RailEdgeRepository.class);
     when(provider.railNodes()).thenReturn(nodeRepo);
+    when(provider.railSnapshotNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railPendingRebuildCells())
+        .thenReturn(mock(RailPendingRebuildCellRepository.class));
     when(provider.railEdges()).thenReturn(edgeRepo);
     when(provider.railGraphSnapshots()).thenReturn(mock(RailGraphSnapshotRepository.class));
     when(provider.railInterlockingSnapshots())

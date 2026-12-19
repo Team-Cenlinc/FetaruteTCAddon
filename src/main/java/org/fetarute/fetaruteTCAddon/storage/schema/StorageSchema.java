@@ -76,10 +76,13 @@ public final class StorageSchema {
     ddl.add(pidsScreens(dialect));
     ddl.add(pidsBulletins(dialect));
     ddl.add(pendingCalls(dialect));
-    ddl.add(railNodes(dialect));
+    ddl.add(railNodes(dialect, "rail_nodes"));
     ddl.add(index("rail_nodes_world", "rail_nodes", "world_id"));
     // 拆牌、建牌同步按坐标查删节点（主线程同步执行），不能扫整个世界。
     ddl.add(index("rail_nodes_position", "rail_nodes", "world_id, x, y, z"));
+    ddl.add(railNodes(dialect, "rail_snapshot_nodes"));
+    ddl.add(index("rail_snapshot_nodes_world", "rail_snapshot_nodes", "world_id"));
+    ddl.add(railPendingRebuildCells(dialect));
     ddl.add(railEdges(dialect));
     ddl.add(index("rail_edges_world", "rail_edges", "world_id"));
     ddl.add(railInterlockingSnapshots(dialect));
@@ -924,7 +927,13 @@ public final class StorageSchema {
         dialect.intType());
   }
 
-  private String railNodes(SqlDialect dialect) {
+  /**
+   * 节点表：{@code rail_nodes} 是节点牌子的当前状态，{@code rail_snapshot_nodes} 是最近一次建图时的节点，两者同构。
+   *
+   * <p>建图时的节点是新表：本项目没有 schema 迁移，旧库会被 {@code CREATE TABLE IF NOT EXISTS} 自动建出；表里没有记录时载入调度图回退到旧做法（见
+   * {@code RailGraphService#loadFromStorage}）。
+   */
+  private String railNodes(SqlDialect dialect, String name) {
     return formatDdl(
         """
                 CREATE TABLE IF NOT EXISTS %s (
@@ -945,7 +954,7 @@ public final class StorageSchema {
                     PRIMARY KEY (world_id, node_id)
                 );
                 """,
-        table("rail_nodes"),
+        table(name),
         dialect.uuidType(),
         dialect.stringType(),
         dialect.stringType(),
@@ -962,6 +971,29 @@ public final class StorageSchema {
         dialect.stringType());
   }
 
+  /** 待重建方块；{@code node_id} 为空串表示 TCC 改轨（主键列不能为 NULL）。 */
+  private String railPendingRebuildCells(SqlDialect dialect) {
+    return formatDdl(
+        """
+                CREATE TABLE IF NOT EXISTS %s (
+                    world_id %s NOT NULL,
+                    x %s NOT NULL,
+                    y %s NOT NULL,
+                    z %s NOT NULL,
+                    node_id %s NOT NULL,
+                    first_seen %s,
+                    PRIMARY KEY (world_id, x, y, z, node_id)
+                );
+                """,
+        table("rail_pending_rebuild_cells"),
+        dialect.uuidType(),
+        dialect.intType(),
+        dialect.intType(),
+        dialect.intType(),
+        dialect.stringType(),
+        dialect.timestampType());
+  }
+
   private String railEdges(SqlDialect dialect) {
     return formatDdl(
         """
@@ -973,6 +1005,7 @@ public final class StorageSchema {
                     base_speed_limit %s NOT NULL,
                     bidirectional %s NOT NULL,
                     footprint_json %s NOT NULL DEFAULT '',
+                    geometry_json %s,
                     PRIMARY KEY (world_id, node_a, node_b)
                 );
                 """,
@@ -983,7 +1016,8 @@ public final class StorageSchema {
         dialect.intType(),
         dialect.doubleType(),
         dialect.intType(),
-        dialect.stringType());
+        dialect.stringType(),
+        dialect.jsonType());
   }
 
   private String railEdgeOverrides(SqlDialect dialect) {

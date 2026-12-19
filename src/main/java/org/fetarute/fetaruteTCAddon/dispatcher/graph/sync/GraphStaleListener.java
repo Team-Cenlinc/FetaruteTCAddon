@@ -36,6 +36,16 @@ public interface GraphStaleListener {
   /** 变更后节点签名与快照重新一致，图已从存储重新载入。 */
   void onRecovered(World world);
 
+  /**
+   * TCC 改轨触及调度图：受影响的区间已封锁，或（判不了位置时）旧图已移出内存。
+   *
+   * @param world 所在世界
+   * @param blockedEdges 此刻因改轨封锁的区间数；为 0 且 {@code after} 为 {@link Level#EVICTED} 时表示判不了位置、整图失效
+   * @param before 改轨前的失效程度
+   * @param after 改轨后的失效程度
+   */
+  default void onTrackEdited(World world, int blockedEdges, Level before, Level after) {}
+
   static GraphStaleListener noop() {
     return new GraphStaleListener() {
       @Override

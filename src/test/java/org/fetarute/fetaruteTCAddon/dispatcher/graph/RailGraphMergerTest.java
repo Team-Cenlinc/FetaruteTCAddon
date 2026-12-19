@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
@@ -385,6 +386,189 @@ final class RailGraphMergerTest {
 
     assertFalse(state.coverage().complete());
     assertEquals(Set.of(edgeId("A", "B")), state.participatingFootprints().keySet());
+  }
+
+  @Test
+  void upsertReplacesASpanWhoseAutoBlocksChanged() {
+    RailGraph base =
+        graph(
+            Set.of(node("A"), node("B"), autoNode(N1)),
+            Set.of(edge("A", N1, 150), edge(N1, "B", 150)),
+            Set.of());
+    RailGraph update =
+        graph(
+            Set.of(node("A"), node("B"), autoNode(M1), autoNode(M2)),
+            Set.of(edge("A", M1, 100), edge(M1, M2, 100), edge(M2, "B", 100)),
+            Set.of());
+
+    RailGraph merged = RailGraphMerger.upsert(base, update).graph();
+
+    assertTrue(merged.findNode(NodeId.of(N1)).isEmpty());
+    assertFalse(merged.findEdge(edgeId("A", N1)).isPresent());
+    assertFalse(merged.findEdge(edgeId(N1, "B")).isPresent());
+    assertTrue(merged.findNode(NodeId.of(M1)).isPresent());
+    assertTrue(merged.findNode(NodeId.of(M2)).isPresent());
+    assertEquals(3, merged.edges().size());
+    assertEquals(1, merged.edgesFrom(NodeId.of("A")).size(), "A–B 之间只剩一条进路");
+    assertEquals(
+        java.util.List.of(NodeId.of("A"), NodeId.of(M1), NodeId.of(M2), NodeId.of("B")),
+        AutoBlockSpans.byNamedEdge(merged).get(edgeId("A", "B")).nodes());
+  }
+
+  @Test
+  void upsertKeepsASpanWithTheSameAutoBlocks() {
+    RailGraph base =
+        graph(
+            Set.of(node("A"), node("B"), autoNode(N1)),
+            Set.of(edge("A", N1, 150), edge(N1, "B", 150)),
+            Set.of());
+    RailGraph update =
+        graph(
+            Set.of(node("A"), node("B"), autoNode(N1)),
+            Set.of(edge("A", N1, 155), edge(N1, "B", 148)),
+            Set.of());
+
+    RailGraph merged = RailGraphMerger.upsert(base, update).graph();
+
+    assertEquals(3, merged.nodes().size());
+    assertEquals(150, merged.findEdge(edgeId("A", N1)).orElseThrow().lengthBlocks());
+    assertEquals(148, merged.findEdge(edgeId(N1, "B")).orElseThrow().lengthBlocks());
+    assertTrue(AutoBlockSpans.byNamedEdge(merged).containsKey(edgeId("A", "B")));
+  }
+
+  @Test
+  void upsertReplacesADirectEdgeWithTheNewSpan() {
+    RailGraph base = graph(Set.of(node("A"), node("B")), Set.of(edge("A", "B", 300)), Set.of());
+    RailGraph update =
+        graph(
+            Set.of(node("A"), node("B"), autoNode(N1)),
+            Set.of(edge("A", N1, 150), edge(N1, "B", 150)),
+            Set.of());
+
+    RailGraph merged = RailGraphMerger.upsert(base, update).graph();
+
+    assertTrue(merged.findEdge(edgeId("A", "B")).isEmpty());
+    assertEquals(2, merged.edges().size());
+    assertTrue(AutoBlockSpans.byNamedEdge(merged).containsKey(edgeId("A", "B")));
+  }
+
+  @Test
+  void upsertReplacesASpanWithTheNewDirectEdge() {
+    RailGraph base =
+        graph(
+            Set.of(node("A"), node("B"), autoNode(N1)),
+            Set.of(edge("A", N1, 150), edge(N1, "B", 150)),
+            Set.of());
+    RailGraph update = graph(Set.of(node("A"), node("B")), Set.of(edge("A", "B", 90)), Set.of());
+
+    RailGraph merged = RailGraphMerger.upsert(base, update).graph();
+
+    assertTrue(merged.findNode(NodeId.of(N1)).isEmpty());
+    assertEquals(1, merged.edges().size());
+    assertEquals(90, merged.findEdge(edgeId("A", "B")).orElseThrow().lengthBlocks());
+  }
+
+  @Test
+  void upsertKeepsBaseSpansTheUpdateDidNotWalk() {
+    RailGraph base =
+        graph(
+            Set.of(node("A"), node("B"), node("C"), autoNode(N1)),
+            Set.of(edge("A", N1, 150), edge(N1, "B", 150), edge("B", "C", 20)),
+            Set.of());
+    RailGraph update = graph(Set.of(node("B"), node("C")), Set.of(edge("B", "C", 18)), Set.of());
+
+    RailGraph merged = RailGraphMerger.upsert(base, update).graph();
+
+    assertTrue(merged.findNode(NodeId.of(N1)).isPresent());
+    assertTrue(AutoBlockSpans.byNamedEdge(merged).containsKey(edgeId("A", "B")));
+    assertEquals(18, merged.findEdge(edgeId("B", "C")).orElseThrow().lengthBlocks());
+  }
+
+  @Test
+  void completeBuildDropsBaseSpansWhoseEndpointsWereRebuilt() {
+    RailGraph base =
+        graph(
+            Set.of(node("A"), node("B"), node("C"), autoNode(N1), autoNode(N2)),
+            Set.of(edge("A", N1, 150), edge(N1, "B", 150), edge("B", N2, 80), edge(N2, "C", 80)),
+            Set.of());
+    RailGraph update =
+        graph(
+            Set.of(node("A"), node("B"), autoNode(M1)),
+            Set.of(edge("A", M1, 140), edge(M1, "B", 140)),
+            Set.of());
+
+    RailGraph merged = RailGraphMerger.appendOrReplaceComponents(base, update).graph();
+
+    assertTrue(merged.findNode(NodeId.of(N1)).isEmpty(), "两端都重建过的旧闭塞点去掉");
+    assertFalse(merged.findEdge(edgeId("A", N1)).isPresent());
+    assertFalse(merged.findEdge(edgeId(N1, "B")).isPresent());
+    assertTrue(merged.findNode(NodeId.of(M1)).isPresent());
+    assertEquals(
+        java.util.List.of(NodeId.of("A"), NodeId.of(M1), NodeId.of("B")),
+        AutoBlockSpans.byNamedEdge(merged).get(edgeId("A", "B")).nodes());
+    assertTrue(merged.findNode(NodeId.of(N2)).isPresent(), "C 没重建，B–C 的闭塞点保留");
+    assertTrue(AutoBlockSpans.byNamedEdge(merged).containsKey(edgeId("B", "C")));
+  }
+
+  @Test
+  void completeBuildDropsTheOldSpanEvenWhenTheEndpointsNoLongerConnect() {
+    RailGraph base =
+        graph(
+            Set.of(node("A"), node("B"), autoNode(N1)),
+            Set.of(edge("A", N1, 150), edge(N1, "B", 150)),
+            Set.of());
+    RailGraph update = graph(Set.of(node("A"), node("B")), Set.of(), Set.of());
+
+    RailGraph merged = RailGraphMerger.appendOrReplaceComponents(base, update).graph();
+
+    assertTrue(merged.findNode(NodeId.of(N1)).isEmpty());
+    assertTrue(merged.edges().isEmpty());
+  }
+
+  @Test
+  void retainNodesKeepsAutoBlocksOfSpansWhoseEndpointsAreKept() {
+    RailGraph base =
+        graph(
+            Set.of(node("A"), node("B"), node("C"), autoNode(N1), autoNode(N2)),
+            Set.of(edge("A", N1, 150), edge(N1, "B", 150), edge("B", N2, 80), edge(N2, "C", 80)),
+            Set.of());
+
+    RailGraph kept = RailGraphMerger.retainNodes(base, Set.of(NodeId.of("A"), NodeId.of("B")));
+
+    assertTrue(kept.findNode(NodeId.of(N1)).isPresent());
+    assertTrue(kept.findEdge(edgeId("A", N1)).isPresent());
+    assertTrue(kept.findEdge(edgeId(N1, "B")).isPresent());
+    assertTrue(kept.findNode(NodeId.of(N2)).isEmpty(), "C 被删，B–C 的闭塞点跟着去掉");
+    assertTrue(kept.findNode(NodeId.of("C")).isEmpty());
+    assertEquals(2, kept.edges().size());
+  }
+
+  @Test
+  void retainNodesDropsAutoBlocksWhenOneEndpointIsGone() {
+    RailGraph base =
+        graph(
+            Set.of(node("A"), node("B"), autoNode(N1)),
+            Set.of(edge("A", N1, 150), edge(N1, "B", 150)),
+            Set.of());
+
+    RailGraph kept = RailGraphMerger.retainNodes(base, Set.of(NodeId.of("A")));
+
+    assertEquals(1, kept.nodes().size());
+    assertTrue(kept.edges().isEmpty());
+  }
+
+  private static final String N1 = "AUTO:world:1:64:0";
+  private static final String N2 = "AUTO:world:2:64:0";
+  private static final String M1 = "AUTO:world:3:64:0";
+  private static final String M2 = "AUTO:world:4:64:0";
+
+  private static org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode autoNode(String id) {
+    return new SignRailNode(
+        NodeId.of(id),
+        NodeType.AUTO_BLOCK,
+        new Vector(0, 64, 0),
+        Optional.empty(),
+        Optional.empty());
   }
 
   private static RailGraph footprintGraph(

@@ -166,8 +166,6 @@ command:
   depot:
     schedule:
       header: ["<prefix> <dark_aqua>Depot 发车检查</dark_aqua> <gray>(node=<white><node></white>, trips=<white><trips></white>, services=<white><services></white>, queue=<white><queue></white>, pending=<white><pending></white>)</gray>"]
-    spawn:
-      coordinated-only: ["<prefix> <red>运行时物理闭锁已接管物理出车</red> <gray>当前手动 spawn 旁路未经过 epoch、进路硬授权与真实足迹水合，已安全拒绝；请使用发车计划/队列触发正式出车</gray>"]
   common:
     invalid-boolean: ["<prefix> <red>无效布尔值：</red><white><value></white> <gray>(仅支持 true/false)</gray>"]
   help:
@@ -264,6 +262,9 @@ command:
     build:
       started: ["<prefix> <dark_aqua>调度图构建已开始</dark_aqua> <gray>(分段执行，可用 /fta graph status 查看进度)</gray>"]
       reroute-hint: ["<prefix> <gray>建议执行 TrainCarts reroute 以同步寻路缓存:</gray> <click:run_command:'/train reroute'><hover:show_text:'<gray>点击执行:</gray> <white>/train reroute</white>'><dark_aqua>[/train reroute]</dark_aqua></hover></click>"]
+      missing-switcher:
+        header: ["<prefix> <red>发现 <white><count></white> 处道岔附近缺少 switcher 牌子</red> <gray>(world=<white><world></white>)</gray>"]
+        more: ["<gray>… 还有 <white><more></white> 处未显示</gray>"]
     continue:
       started: ["<prefix> <dark_aqua>续跑已开始</dark_aqua> <gray>(分段执行，可用 /fta graph status 查看进度)</gray>"]
     query:

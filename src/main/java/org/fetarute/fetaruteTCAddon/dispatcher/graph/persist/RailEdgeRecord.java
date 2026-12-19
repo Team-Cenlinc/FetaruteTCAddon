@@ -4,22 +4,41 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometry;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 
-/** 持久化的纯拓扑区间记录；普通轨道方块不会写入 Edge 行。 */
+/** 持久化区间记录；轨道几何凭据独立于联锁目录，用于启动与换图认证。 */
 public record RailEdgeRecord(
     UUID worldId,
     EdgeId edgeId,
     int lengthBlocks,
     double baseSpeedLimit,
     boolean bidirectional,
-    Set<RailFootprintCell> footprintCells) {
+    Set<RailFootprintCell> footprintCells,
+    java.util.Optional<RailTrackGeometry> trackGeometry) {
+
+  /** 兼容旧快照：缺少几何凭据时保留为空，启动认证不能因此放行。 */
+  public RailEdgeRecord(
+      UUID worldId,
+      EdgeId edgeId,
+      int lengthBlocks,
+      double baseSpeedLimit,
+      boolean bidirectional,
+      Set<RailFootprintCell> footprintCells) {
+    this(
+        worldId,
+        edgeId,
+        lengthBlocks,
+        baseSpeedLimit,
+        bidirectional,
+        footprintCells,
+        java.util.Optional.empty());
+  }
 
   /**
    * 不带足迹的构造：保留给测试与不关心足迹的调用点。
    *
-   * <p>**空足迹表示"这条记录没有足迹"，不表示"这条边确实没有足迹"**—— 调用方若用它覆盖库里已有的好数据，会把 cell→edge 索引清空，
-   * 进而让一切以实测覆盖为放行条件的机制永久 fail-closed。写库前务必确认覆盖可用。
+   * <p>空足迹或空几何凭据均表示没有对应证据，不能解释为轨道确实不存在，也不能在载入时用现场信息补写为旧距离背书。
    */
   public RailEdgeRecord(
       UUID worldId, EdgeId edgeId, int lengthBlocks, double baseSpeedLimit, boolean bidirectional) {
@@ -27,6 +46,7 @@ public record RailEdgeRecord(
   }
 
   public RailEdgeRecord {
+    Objects.requireNonNull(trackGeometry, "trackGeometry");
     footprintCells = footprintCells == null ? Set.of() : Set.copyOf(footprintCells);
     Objects.requireNonNull(worldId, "worldId");
     Objects.requireNonNull(edgeId, "edgeId");

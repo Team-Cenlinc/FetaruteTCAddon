@@ -518,8 +518,8 @@ public interface EtaApi {
    * @param worldId 世界 UUID
    * @param routeId 路线 ID
    * @param routeIndex 列车最近到达的交路节点下标（0 起，与停靠序号同一口径）
-   * @param currentNode 当前节点
-   * @param lastPassedNode 上一节点
+   * @param currentNode 当前有名节点；内部位置为匿名自动闭塞点时为空
+   * @param lastPassedNode 最近经过的有名节点；内部记录为匿名自动闭塞点时为空，不反推或伪造有名端点
    */
   record RuntimeSnapshot(
       String trainName,

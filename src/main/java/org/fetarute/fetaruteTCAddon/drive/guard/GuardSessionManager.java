@@ -1824,7 +1824,9 @@ public final class GuardSessionManager implements CrewHotbar {
       long now) {
     org.bukkit.Location head = group.head().getEntity().getLocation();
     org.bukkit.Location tail = group.tail().getEntity().getLocation();
-    double length = head.getWorld() == tail.getWorld() ? head.distance(tail) + 2.0 : 0.0;
+    // 车长按车身沿轨道量（相邻车厢中心的距离之和）：车停在弯道站台上时，车头到车尾的直线比车身短
+    double length =
+        head.getWorld() == tail.getWorld() ? StopAlignment.bodyLengthBlocks(group) + 2.0 : 0.0;
     GuardConfig guard = config.get().guard();
     org.bukkit.util.Vector platformSide =
         stop.platformFace().map(face -> face.getDirection()).orElse(null);
@@ -1834,7 +1836,8 @@ public final class GuardSessionManager implements CrewHotbar {
             head.toVector(),
             length + guard.departureWatchExtraBlocks(),
             now + guard.departureWatchMaxSeconds() * 20L,
-            platformSide));
+            platformSide,
+            0.0));
   }
 
   private void sampleDepartureWatch(
@@ -1843,7 +1846,10 @@ public final class GuardSessionManager implements CrewHotbar {
     if (watch == null) {
       return;
     }
-    double travelled = group.head().getEntity().getLocation().toVector().distance(watch.origin());
+    // 走过的路程逐次采样累加（见 DepartureWatch#movedTo），不看起步点到车头的直线距离
+    watch = watch.movedTo(group.head().getEntity().getLocation().toVector());
+    session.setDepartureWatch(watch);
+    double travelled = watch.travelled();
     if (travelled >= watch.blocks() || now >= watch.untilTick()) {
       finishDepartureWatch(player, session);
       return;

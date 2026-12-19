@@ -94,12 +94,14 @@ public final class ConflictAbsorption {
    *     #RUNTIME_DOOR_FLOOR_SECONDS}）；车上用的是更长的旧式动画时，运行时的下限更高，这里会多算几秒
    * @param switchDwellByRoute 基础 route → 各停靠序号上的换模加时（{@code RoutePowerModes#switchDwellPlan}）；没有换模的
    *     route 不在里面
+   * @param depotStartRoutes 首站带 CRET 的基础 route：在这条 route 上从车库出车，出库后第一个车站不压；档案没记出库点时靠它判
    */
   public record Recovery(
       int minDwellSeconds,
       int stopOverheadSeconds,
       int doorFloorSeconds,
-      Map<UUID, List<Integer>> switchDwellByRoute) {
+      Map<UUID, List<Integer>> switchDwellByRoute,
+      Set<UUID> depotStartRoutes) {
 
     /** 运行时车门开关过程的缺省下限（秒），与 AutoStation 同一口径：关门动画提前开始的时长加车门至少全开的时长，按秒向上取整。 */
     public static final int RUNTIME_DOOR_FLOOR_SECONDS =
@@ -113,6 +115,16 @@ public final class ConflictAbsorption {
       stopOverheadSeconds = Math.max(0, stopOverheadSeconds);
       doorFloorSeconds = Math.max(0, doorFloorSeconds);
       switchDwellByRoute = switchDwellByRoute == null ? Map.of() : Map.copyOf(switchDwellByRoute);
+      depotStartRoutes = depotStartRoutes == null ? Set.of() : Set.copyOf(depotStartRoutes);
+    }
+
+    /** 没有首站 CRET 的运营 route：只有出库线路和记着出库点的档案算从车库出车。 */
+    public Recovery(
+        int minDwellSeconds,
+        int stopOverheadSeconds,
+        int doorFloorSeconds,
+        Map<UUID, List<Integer>> switchDwellByRoute) {
+      this(minDwellSeconds, stopOverheadSeconds, doorFloorSeconds, switchDwellByRoute, Set.of());
     }
 
     /** 车门下限按运行时缺省、没有换模加时。 */
@@ -144,7 +156,8 @@ public final class ConflictAbsorption {
       int origin = plan.stops().get(0).stopSequence();
       int floor = Math.max(minDwellSeconds, doorFloorSeconds);
       List<Integer> switches = switchDwellByRoute.getOrDefault(plan.baseRouteId(), List.of());
-      boolean firstStationAfterDepot = plan.startsAtDepot();
+      boolean firstStationAfterDepot =
+          plan.startsAtDepot() || depotStartRoutes.contains(plan.baseRouteId());
       int total = 0;
       for (TimetableStop stop : plan.stops()) {
         if (stop.stopSequence() <= origin || !stop.stops()) {

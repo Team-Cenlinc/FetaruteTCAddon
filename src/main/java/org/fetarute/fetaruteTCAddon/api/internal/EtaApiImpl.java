@@ -17,6 +17,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaReason;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaTarget;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.TrainRuntimeSnapshot;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
 
 /**
  * EtaApi 内部实现：桥接到 EtaService。
@@ -149,8 +150,12 @@ public final class EtaApiImpl implements EtaApi {
             snap.worldId(),
             snap.routeId().value(),
             snap.routeIndex(),
-            snap.currentNodeId().map(node -> node.value()),
-            snap.lastPassedNodeId().map(node -> node.value())));
+            snap.currentNodeId()
+                .filter(node -> !AutoBlockIds.isAutoBlock(node))
+                .map(node -> node.value()),
+            snap.lastPassedNodeId()
+                .filter(node -> !AutoBlockIds.isAutoBlock(node))
+                .map(node -> node.value())));
   }
 
   @Override

@@ -106,6 +106,9 @@ public final class FtaRootCommand implements CommandExecutor, TabCompleter {
     if (sender.hasPermission("fetarute.speed") || sender.hasPermission("fetarute.admin")) {
       options.add("speed");
     }
+    if (sender.hasPermission("fetarute.graph.sign") || sender.hasPermission("fetarute.admin")) {
+      options.add("node");
+    }
     if (sender.hasPermission("fetarute.occupancy") || sender.hasPermission("fetarute.admin")) {
       options.add("occupancy");
     }

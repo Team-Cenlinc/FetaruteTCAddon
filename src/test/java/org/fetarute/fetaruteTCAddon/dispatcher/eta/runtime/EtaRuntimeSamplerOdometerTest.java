@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
@@ -39,12 +40,87 @@ class EtaRuntimeSamplerOdometerTest {
         OptionalDouble.of(traveled));
   }
 
+  private static TrainRuntimeSnapshot withHeadLead(TrainRuntimeSnapshot base, double lead) {
+    return new TrainRuntimeSnapshot(
+        base.updatedTick(),
+        base.updatedAt(),
+        base.worldId(),
+        base.routeUuid(),
+        base.routeId(),
+        base.routeIndex(),
+        base.currentNodeId(),
+        base.lastPassedNodeId(),
+        base.dwellRemainingSec(),
+        base.signalAspect(),
+        base.ticketId(),
+        base.currentSpeedBps(),
+        base.distanceToNextBlocks(),
+        base.edgeLengthBlocks(),
+        base.traveledSinceLastPassedBlocks(),
+        base.holdTimeline(),
+        base.lineTag(),
+        base.load(),
+        base.motion(),
+        base.consist(),
+        base.position(),
+        OptionalDouble.of(lead));
+  }
+
   @Test
   void integratesAverageSpeedSinceLastSample() {
     OptionalDouble next =
         EtaRuntimeSampler.accumulateTraveled(
             previous(A, 8.0, 10.0), Optional.of(A), OptionalDouble.of(10.0), T0.plusMillis(500));
     assertEquals(10.0 + 9.0 * 0.5, next.getAsDouble(), 1e-9);
+  }
+
+  /** 车头领先：停站时量半个车长，出站后沿用，过了下一个节点归零。 */
+  @Test
+  void theHeadLeadIsMeasuredAtTheStopAndDroppedAtTheNextNode() {
+    Supplier<OptionalDouble> half = () -> OptionalDouble.of(30.0);
+    Supplier<OptionalDouble> never =
+        () -> {
+          throw new AssertionError("不在停站时不用量");
+        };
+
+    assertEquals(
+        30.0,
+        EtaRuntimeSampler.headLead(previous(A, 0.0, 0.0), Optional.of(B), Optional.of(12), half)
+            .getAsDouble(),
+        1e-9);
+
+    TrainRuntimeSnapshot dwelling = withHeadLead(previous(A, 0.0, 0.0), 30.0);
+    assertEquals(
+        30.0,
+        EtaRuntimeSampler.headLead(dwelling, Optional.of(A), Optional.empty(), never).getAsDouble(),
+        1e-9,
+        "出站后沿用");
+    assertTrue(
+        EtaRuntimeSampler.headLead(dwelling, Optional.of(B), Optional.empty(), never).isEmpty(),
+        "过了下一个节点里程按车头算");
+    assertTrue(
+        EtaRuntimeSampler.headLead(previous(A, 8.0, 0.0), Optional.of(A), Optional.empty(), never)
+            .isEmpty(),
+        "不是从停站点出发的不算");
+  }
+
+  /** 停站中挂上或拆开车厢：车长变了，要跟着变。 */
+  @Test
+  void aCouplingDuringTheDwellUpdatesTheHeadLead() {
+    TrainRuntimeSnapshot dwelling = withHeadLead(previous(A, 0.0, 0.0), 30.0);
+
+    assertEquals(
+        60.0,
+        EtaRuntimeSampler.headLead(
+                dwelling, Optional.of(A), Optional.of(5), () -> OptionalDouble.of(60.0))
+            .getAsDouble(),
+        1e-9);
+    assertEquals(
+        30.0,
+        EtaRuntimeSampler.headLead(dwelling, Optional.of(A), Optional.of(5), OptionalDouble::empty)
+            .getAsDouble(),
+        1e-9,
+        "量不出时沿用");
   }
 
   @Test

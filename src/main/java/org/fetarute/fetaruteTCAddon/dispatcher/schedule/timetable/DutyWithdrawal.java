@@ -166,7 +166,11 @@ final class DutyWithdrawal {
       }
     }
 
-    /** 车停在上一班终点、下一班就从这里发，并且在闲置上限之内等得到：留在原交路里待命。 */
+    /**
+     * 车停在上一班终点、下一班就从这里发，并且等得到：留在原交路里待命。
+     *
+     * <p>按第一班的上限判，不再查中间有没有别的车开走：这是派车已经接好的同一交路的下一班，派车那里查过了。
+     */
     private boolean waitsFor(Piece piece, VehicleDutyPlanner.PlannedTrip next) {
       VehicleDutyPlanner.PlannedTrip last = piece.last();
       if (last.endsAtDepot()
@@ -175,7 +179,7 @@ final class DutyWithdrawal {
         return false;
       }
       long wait = (long) next.departureSeconds() - readyAt(last);
-      return wait >= 0 && wait <= limits.maxIdleSeconds();
+      return wait >= 0 && wait <= limits.firstSlotIdleSeconds();
     }
 
     private int readyAt(VehicleDutyPlanner.PlannedTrip trip) {
