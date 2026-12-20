@@ -7,8 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.logging.Handler;
@@ -18,6 +20,7 @@ import java.util.logging.Logger;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSettings.AppearanceMode;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSettings.AppearanceSettings;
+import org.fetarute.fetaruteTCAddon.display.pids.fixtures.PidsFixtures;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsNotice;
 import org.junit.jupiter.api.Test;
 
@@ -29,7 +32,7 @@ class PidsSettingsTest {
     List<String> warnings = new ArrayList<>();
     PidsSettings parsed = PidsSettings.parse(loadTemplate(), loggerCollecting(warnings));
 
-    assertEquals(PidsSettings.defaults(), parsed);
+    assertEquals(PidsSettings.defaults(), PidsFixtures.withCampaignPeriods(parsed, Map.of()));
     assertTrue(warnings.isEmpty(), () -> "内置模板不应产生警告: " + warnings);
     assertEquals(PidsSettings.EXPECTED_CONFIG_VERSION, parsed.configVersion());
   }
@@ -137,6 +140,57 @@ class PidsSettingsTest {
         PidsSettings.parse(scalar, loggerCollecting(scalarWarnings)).render().notices(),
         "不是列表时取默认");
     assertEquals(1, scalarWarnings.size());
+  }
+
+  /** 活动时段：首尾两天都算；两项都写成空白不放；不加引号的日期照认；只写一项、无效或颠倒时警告并不放。 */
+  @Test
+  void campaignPeriodsAreInclusiveAndCanBeTurnedOff() throws Exception {
+    PidsSettings.CampaignSettings.Period january =
+        new PidsSettings.CampaignSettings.Period(
+            LocalDate.of(2027, 1, 1), LocalDate.of(2027, 1, 31));
+    assertFalse(january.contains(LocalDate.of(2026, 12, 31)));
+    assertTrue(january.contains(LocalDate.of(2027, 1, 1)));
+    assertTrue(january.contains(LocalDate.of(2027, 1, 31)));
+    assertFalse(january.contains(LocalDate.of(2027, 2, 1)));
+    assertEquals(PidsSettings.CampaignSettings.DEFAULT, PidsSettings.defaults().campaigns());
+
+    List<String> warnings = new ArrayList<>();
+    PidsSettings.CampaignSettings parsed =
+        campaigns(
+            """
+            campaigns:
+              hall-seconds: 0
+              periods:
+                Leap: {start: 2028-02-01, end: 2028-02-29}
+                off: {start: '', end: ''}
+            """,
+            warnings);
+    assertEquals(0, parsed.hallSeconds());
+    assertEquals(LocalDate.of(2028, 2, 29), parsed.periods().get("leap").end(), "键按小写");
+    assertFalse(parsed.periods().containsKey("off"));
+    assertTrue(warnings.isEmpty(), warnings::toString);
+
+    parsed =
+        campaigns(
+            """
+            campaigns:
+              periods:
+                half: {start: '', end: '2027-01-31'}
+                missing: {start: '2027-01-01'}
+                reversed: {start: 2027-01-31, end: 2027-01-01}
+                words: {start: '一月', end: '2027-01-31'}
+            """,
+            warnings);
+    assertEquals(Map.of(), parsed.periods());
+    assertEquals(10, parsed.hallSeconds());
+    assertEquals(4, warnings.size(), warnings::toString);
+  }
+
+  private static PidsSettings.CampaignSettings campaigns(String text, List<String> warnings)
+      throws Exception {
+    YamlConfiguration yaml = new YamlConfiguration();
+    yaml.loadFromString(text);
+    return PidsSettings.parse(yaml, loggerCollecting(warnings)).campaigns();
   }
 
   @Test

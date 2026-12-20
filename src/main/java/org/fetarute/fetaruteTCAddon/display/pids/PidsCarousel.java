@@ -5,8 +5,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Stream;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsNotice;
 
 /**
@@ -22,6 +24,8 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsNotice;
  *   <li>本屏的下一班正在进站或停靠时不翻到宣传页：乘客这时抬头确认终点与站台。副页时段有空位信息就放空位页，没有就留在主页。
  *   <li>轮换按时钟计算，不依赖屏幕何时开始显示：同一车站的屏幕同时翻页，不同车站按站名错开，免得全服同一秒整页重发。
  *   <li>通过列车即将通过本屏的站台时显示安全提示页，并从最后一次看到它起锁定 {@code notice-pin-seconds}， 列车状态在两次检查之间变化也不会提早翻回主页。
+ *   <li>活动页（{@link Signals#campaigns()}）：活动期间排在宣传页之后一起轮流，每轮各放一次；车站统屏与线路运行状况屏没有宣传页轮播，单独插播（{@link
+ *       #interlude}）。
  *   <li>主页上终点下面的英文与备注（{@link #remarks}）交替：英文停 {@code english-seconds}、备注停 {@code remark-seconds}。
  *       轮播的屏从每段主页的开头数起，翻回主页先写英文；不轮播的屏（车站统屏、副页停留为 0）按时钟交替，同样同站同步。
  *   <li>2×1 停站屏（{@link #stopList}）一页一页往下翻：停站表各页 → 后续列车 → 宣传页，换了一班车从停站表第 1 页起；下一班进站或停靠时只翻停站表。
@@ -48,6 +52,18 @@ public final class PidsCarousel {
      * @param notice 哪一页
      */
     record Notice(PidsNotice notice) implements Slide, StopListSlide {}
+
+    /**
+     * 活动页（停站屏也用）。
+     *
+     * @param id 活动标识
+     */
+    record Campaign(String id) implements Slide, StopListSlide {
+
+      public Campaign {
+        Objects.requireNonNull(id, "id");
+      }
+    }
 
     /** 下一班列车的车厢页：要分行时是分行页，否则是空位页。 */
     record Vacancy() implements Slide {}
@@ -81,7 +97,7 @@ public final class PidsCarousel {
     }
   }
 
-  /** 2×1 停站屏的一页：停站表、后续列车或宣传页（含安全提示页 {@link Slide.Notice}）。 */
+  /** 2×1 停站屏的一页：停站表、后续列车、宣传页（含安全提示页 {@link Slide.Notice}）、活动页或公告。 */
   public sealed interface StopListSlide {
 
     /**
@@ -101,7 +117,8 @@ public final class PidsCarousel {
    * @param passingSoon 本屏的站台此刻有通过列车即将通过
    * @param vacancy 本屏下一班列车有车厢页可放：要分行（分行页）或有空位信息（空位页）；停站屏不用
    * @param arriving 本屏的下一班正在进站或停靠（不翻到宣传页）
-   * @param courtesy 本屏轮换的宣传页，按顺序；为空时不放宣传页
+   * @param courtesy 本屏轮换的宣传页，按顺序
+   * @param campaigns 此刻在活动期间的活动页，排在宣传页之后
    * @param bulletins 本屏可轮播的公告，按轮播顺序（重要的在前）
    */
   public record Signals(
@@ -109,17 +126,37 @@ public final class PidsCarousel {
       boolean vacancy,
       boolean arriving,
       List<PidsNotice> courtesy,
+      List<String> campaigns,
       List<BulletinInfo> bulletins) {
 
     public Signals {
       courtesy = List.copyOf(courtesy);
+      campaigns = List.copyOf(campaigns);
       bulletins = List.copyOf(bulletins);
+    }
+
+    /** 没有活动页。 */
+    public Signals(
+        boolean passingSoon,
+        boolean vacancy,
+        boolean arriving,
+        List<PidsNotice> courtesy,
+        List<BulletinInfo> bulletins) {
+      this(passingSoon, vacancy, arriving, courtesy, List.of(), bulletins);
     }
 
     /** 没有公告。 */
     public Signals(
         boolean passingSoon, boolean vacancy, boolean arriving, List<PidsNotice> courtesy) {
-      this(passingSoon, vacancy, arriving, courtesy, List.of());
+      this(passingSoon, vacancy, arriving, courtesy, List.of(), List.of());
+    }
+
+    /** 轮流的宣传页与活动页，宣传页在前；为空时只放公告。 */
+    List<Slide> rotation() {
+      return Stream.concat(
+              courtesy.stream().<Slide>map(Slide.Notice::new),
+              campaigns.stream().<Slide>map(Slide.Campaign::new))
+          .toList();
     }
 
     /** 公告排成几页；不在清单里（已撤下）时为 0。 */
@@ -213,12 +250,12 @@ public final class PidsCarousel {
    */
   private static SideSlot side(
       long segment, Signals signals, PidsSettings.RenderSettings render, long period) {
-    if (signals.vacancy() && segment % 2 == 0) {
+    OptionalLong turn = sideTurn(segment, signals.vacancy());
+    if (turn.isEmpty()) {
       return new SideSlot(
           segment, Optional.of(new Slide.Vacancy()), render.slideNoticeSeconds(), 1, true);
     }
-    long turn = signals.vacancy() ? segment / 2 : segment;
-    Optional<Slide> slide = courtesyOrBulletin(turn, signals);
+    Optional<Slide> slide = courtesyOrBulletin(turn.getAsLong(), signals);
     if (slide.isPresent() && slide.get() instanceof Slide.Bulletin bulletin) {
       int pages = Math.max(1, signals.pagesOf(bulletin.key()));
       long seconds = Math.min((long) pages * render.bulletinSeconds(), period - 1);
@@ -229,27 +266,43 @@ public final class PidsCarousel {
 
   /**
    * 第 {@code turn} 次轮到宣传页或公告时放什么：有重要公告时只放公告（全部公告依次轮流），只有一般公告时公告与宣传页交替， 没有宣传页可放时只放公告；没有公告时宣传页依次轮流。
+   * 活动页与宣传页一起轮流（{@link Signals#rotation()}）。
    *
    * @return 公告时为第 1 页；什么都没有时为空
    */
   private static Optional<Slide> courtesyOrBulletin(long turn, Signals signals) {
     List<BulletinInfo> bulletins = signals.bulletins();
-    List<PidsNotice> courtesy = signals.courtesy();
+    List<Slide> rotation = signals.rotation();
     if (!bulletins.isEmpty()) {
-      boolean important = bulletins.stream().anyMatch(BulletinInfo::important);
-      if (important || courtesy.isEmpty()) {
-        return Optional.of(firstPage(bulletins.get((int) Math.floorMod(turn, bulletins.size()))));
+      boolean every = bulletins.stream().anyMatch(BulletinInfo::important) || rotation.isEmpty();
+      if (bulletinTurn(turn, every)) {
+        long index = every ? turn : Math.floorDiv(turn, 2);
+        return Optional.of(firstPage(bulletins.get((int) Math.floorMod(index, bulletins.size()))));
       }
-      long round = Math.floorDiv(turn, 2);
       return Optional.of(
-          Math.floorMod(turn, 2) == 0
-              ? firstPage(bulletins.get((int) Math.floorMod(round, bulletins.size())))
-              : new Slide.Notice(courtesy.get((int) Math.floorMod(round, courtesy.size()))));
+          rotation.get((int) Math.floorMod(Math.floorDiv(turn, 2), rotation.size())));
     }
-    if (courtesy.isEmpty()) {
+    if (rotation.isEmpty()) {
       return Optional.empty();
     }
-    return Optional.of(new Slide.Notice(courtesy.get((int) Math.floorMod(turn, courtesy.size()))));
+    return Optional.of(rotation.get((int) Math.floorMod(turn, rotation.size())));
+  }
+
+  /** 第 {@code segment} 段的副页取第几次轮换；有空位信息时偶数段放空位页，为空。 */
+  private static OptionalLong sideTurn(long segment, boolean vacancy) {
+    if (!vacancy) {
+      return OptionalLong.of(segment);
+    }
+    return segment % 2 == 0 ? OptionalLong.empty() : OptionalLong.of(segment / 2);
+  }
+
+  /**
+   * 第 {@code turn} 次轮换是否放公告。
+   *
+   * @param every 每次都放公告：有重要公告，或没有宣传页可放；否则与宣传页隔次交替
+   */
+  private static boolean bulletinTurn(long turn, boolean every) {
+    return every || Math.floorMod(turn, 2) == 0;
   }
 
   private static Slide.Bulletin firstPage(BulletinInfo bulletin) {
@@ -343,7 +396,9 @@ public final class PidsCarousel {
         && bulletin.page() + 1 < signals.pagesOf(bulletin.key())) {
       return state.showing(new Slide.Bulletin(bulletin.key(), bulletin.page() + 1), since);
     }
-    if (!(slide instanceof Slide.Notice || slide instanceof Slide.Bulletin)
+    if (!(slide instanceof Slide.Notice
+            || slide instanceof Slide.Campaign
+            || slide instanceof Slide.Bulletin)
         && extras
         && render.slideNoticeSeconds() > 0) {
       Optional<Slide> side = courtesyOrBulletin(state.turn(), signals);
@@ -355,12 +410,13 @@ public final class PidsCarousel {
   }
 
   /**
-   * 一页停多久：宣传页停 {@code slide-notice-seconds}，公告每页停 {@code bulletin-seconds}，停站表与后续列车页停 {@code
+   * 一页停多久：宣传页与活动页停 {@code slide-notice-seconds}，公告每页停 {@code bulletin-seconds}，停站表与后续列车页停 {@code
    * stop-page-seconds}。
    */
   private static long seconds(StopListSlide slide, PidsSettings.RenderSettings render) {
     return switch (slide) {
       case Slide.Notice ignored -> render.slideNoticeSeconds();
+      case Slide.Campaign ignored -> render.slideNoticeSeconds();
       case Slide.Bulletin ignored -> render.bulletinSeconds();
       default -> render.stopPageSeconds();
     };
@@ -411,6 +467,148 @@ public final class PidsCarousel {
     return elapsed % cycle >= english;
   }
 
+  /** 同站站台屏此刻有没有公告：公告从主页借时间，大屏插播要避开。 */
+  public enum Bulletins {
+    /** 没有公告。 */
+    NONE,
+    /** 只有一般公告：与宣传页隔次交替。 */
+    GENERAL,
+    /** 有重要公告：轮到副页的段都放公告。 */
+    IMPORTANT
+  }
+
+  /**
+   * 一项活动的时段。
+   *
+   * @param start 开始时刻
+   * @param end 结束时刻（不含）
+   */
+  public record Window(Instant start, Instant end) {
+
+    public Window {
+      Objects.requireNonNull(start, "start");
+      Objects.requireNonNull(end, "end");
+    }
+  }
+
+  /**
+   * 大屏插播活动页的依据。
+   *
+   * @param campaigns 此刻在活动期间的活动，按登记顺序；为空时不插播
+   * @param windows 已开始的活动时段，按先后、互不重叠（含已结束的）；组合翻页停住的时间从这些时段里数
+   * @param seconds 每次停留多少秒；0 表示不插播
+   * @param bulletins 同站站台屏的公告；只绑运营商的屏幕没有同站的站台屏，为 {@link Bulletins#NONE}
+   */
+  public record HallBreak(
+      List<String> campaigns, List<Window> windows, int seconds, Bulletins bulletins) {
+
+    public HallBreak {
+      campaigns = List.copyOf(campaigns);
+      windows = List.copyOf(windows);
+      Objects.requireNonNull(bulletins, "bulletins");
+    }
+  }
+
+  /**
+   * 大屏（车站统屏、线路运行状况屏）此刻的插播状况。
+   *
+   * @param campaign 此刻插播的活动；为空时照常显示
+   * @param pageClock 组合翻页用的时钟：扣掉了插播停住的时间，插播时停住，放完从原来那一页接着翻
+   */
+  public record Interlude(Optional<String> campaign, Instant pageClock) {
+
+    public Interlude {
+      Objects.requireNonNull(campaign, "campaign");
+      Objects.requireNonNull(pageClock, "pageClock");
+    }
+  }
+
+  /**
+   * 活动期间大屏每轮（宣传页种数加 1 段）插播一次活动页，几项活动同时进行时一轮放一项、依次轮流。
+   *
+   * <ul>
+   *   <li>放在一段的开头、停留至多 {@code slide-main-seconds}：同站的站台屏这时在主页，大屏上看不到到发时站台屏上看得到。
+   *   <li>同站站台屏这一段可能放公告时（公告从主页借时间，见 {@link Bulletins}）这一轮不插播。
+   *   <li>组合翻页每轮在这几秒停住，不插播的轮也停，停住的总量只取决于活动时段：活动开始、结束和公告上下都不会让翻页跳页。
+   * </ul>
+   *
+   * @param syncKey 同步键（绑了车站时为车站，只绑运营商时为运营商代码）
+   * @param now 当前时刻
+   * @param render 轮播参数
+   * @param hall 插播依据
+   */
+  public static Interlude interlude(
+      String syncKey, Instant now, PidsSettings.RenderSettings render, HallBreak hall) {
+    if (hall.seconds() <= 0 || render.slideNoticeSeconds() <= 0) {
+      return new Interlude(Optional.empty(), now);
+    }
+    long period = period(render);
+    long shown = Math.min(hall.seconds(), render.slideMainSeconds());
+    long segments = render.notices().size() + 1L;
+    long round = segments * period;
+    // 每轮段数是 4 的倍数时，固定在最后一段才不会每轮都撞上一般公告。公告上下不改变插播位置。
+    long at = (segments % 4 == 0 ? segments - 1 : segments / 2) * period;
+    long taken = 0;
+    for (Window window : hall.windows()) {
+      if (window.start().isBefore(now)) {
+        Instant until = window.end().isBefore(now) ? window.end() : now;
+        taken +=
+            paused(position(syncKey, until, render), round, at, shown)
+                - paused(position(syncKey, window.start(), render), round, at, shown);
+      }
+    }
+    long position = position(syncKey, now, render);
+    long elapsed = Math.floorMod(position, round) - at;
+    Optional<String> campaign = Optional.empty();
+    if (!hall.campaigns().isEmpty()
+        && elapsed >= 0
+        && elapsed < shown
+        && !borrowed(Math.floorDiv(position, period), hall.bulletins())) {
+      long turn = Math.floorDiv(position, round);
+      if (hall.bulletins() == Bulletins.GENERAL) {
+        turn = Math.floorDiv(turn, generalInterval(segments));
+      }
+      int index = Math.floorMod(turn, hall.campaigns().size());
+      campaign = Optional.of(hall.campaigns().get(index));
+    }
+    return new Interlude(campaign, now.minusSeconds(taken));
+  }
+
+  /**
+   * 同站有一般公告时，相邻两次可插播的轮次相隔多少轮。
+   *
+   * <p>无空位页的屏在偶数段放公告，有空位页的屏在段号除以 4 余 1 时放公告，因此只有余 3 的段两种屏都空闲。 每轮前进 {@code segments} 段，余数每 1、2 或 4
+   * 轮重复。用这个间隔折算轮次，跳过的轮不消耗活动名额。
+   */
+  private static int generalInterval(long segments) {
+    return switch ((int) (segments % 4)) {
+      case 0 -> 1;
+      case 2 -> 2;
+      default -> 4;
+    };
+  }
+
+  /** 时钟走到 {@code position} 时插播累计停住的秒数；只用两处之差。 */
+  private static long paused(long position, long round, long at, long shown) {
+    return Math.floorDiv(position, round) * shown
+        + Math.clamp(Math.floorMod(position, round) - at, 0, shown);
+  }
+
+  /** 第 {@code segment} 段同站可能有站台屏放公告：有没有空位信息的两种副页排法都算。 */
+  private static boolean borrowed(long segment, Bulletins bulletins) {
+    if (bulletins == Bulletins.NONE) {
+      return false;
+    }
+    boolean every = bulletins == Bulletins.IMPORTANT;
+    for (boolean vacancy : new boolean[] {false, true}) {
+      OptionalLong turn = sideTurn(segment, vacancy);
+      if (turn.isPresent() && bulletinTurn(turn.getAsLong(), every)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** 停站表第 1 页。 */
   private static final StopListSlide FIRST_PAGE = new StopListSlide.Stops(0);
 
@@ -441,7 +639,11 @@ public final class PidsCarousel {
    */
   private static long position(
       PidsStationKey station, Instant now, PidsSettings.RenderSettings render) {
-    return now.getEpochSecond() + offset(station, period(render) * PidsNotice.courtesyCount() * 2);
+    return position(station.toString(), now, render);
+  }
+
+  private static long position(String syncKey, Instant now, PidsSettings.RenderSettings render) {
+    return now.getEpochSecond() + offset(syncKey, period(render) * PidsNotice.courtesyCount() * 2);
   }
 
   /** 按车站错开的秒数：同站同时翻页，不同车站分散。 */

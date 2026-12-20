@@ -11,9 +11,11 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -28,8 +30,12 @@ import org.fetarute.fetaruteTCAddon.api.route.RouteApi;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletin;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletinBoard;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletinFixtures;
+import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaign;
+import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt;
+import org.fetarute.fetaruteTCAddon.display.pids.fixtures.PidsFixtures;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.map.PidsContent;
+import org.fetarute.fetaruteTCAddon.display.pids.render.PidsCanvas;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsFonts;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsRenderer;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsTheme;
@@ -37,6 +43,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsFacing;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreenRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsBulletinView;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsCampaignView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDirectory;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDivisionView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsFollowingView;
@@ -79,6 +86,9 @@ class PidsComposerTest {
 
   /** 运营商在大都会线、浦蓝线之外另有几条线路。 */
   private int extraLines;
+
+  /** 停靠本站的线路（默认没有）。 */
+  private List<PidsView.LineChip> serving = List.of();
 
   /** 目录认得运营商名（按运营商轮播的用例用；默认不认得，测试卡等写运营商代码）。 */
   private boolean operatorsNamed;
@@ -123,6 +133,7 @@ class PidsComposerTest {
             ZoneOffset.UTC,
             (line, at) -> statuses.apply(line),
             bulletins);
+    composer.setCampaigns(List.of(campaign("alpha")));
   }
 
   @Test
@@ -219,6 +230,267 @@ class PidsComposerTest {
                 composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key())
             .view();
     assertEquals(main.bandColors(), notice.bandColors(), "翻页时色带不变");
+  }
+
+  private static final Instant CAMPAIGN = Instant.parse("2027-01-10T04:00:00Z");
+
+  /** 测试用活动的时段：2027 年 1 月。 */
+  private static final PidsSettings.CampaignSettings.Period JANUARY =
+      new PidsSettings.CampaignSettings.Period(LocalDate.of(2027, 1, 1), LocalDate.of(2027, 1, 31));
+
+  /** 测试用活动：画面只写活动标识。 */
+  private static PidsCampaign campaign(String id) {
+    return new PidsCampaign() {
+      @Override
+      public String id() {
+        return id;
+      }
+
+      @Override
+      public PidsCampaignArt art(
+          PidsVocabulary vocabulary, PidsSettings.CampaignSettings.Period period) {
+        return new TestArt(id, period.start());
+      }
+    };
+  }
+
+  /** 测试用活动的画面。 */
+  private record TestArt(String id, LocalDate start) implements PidsCampaignArt {
+    @Override
+    public void paint(PidsCanvas canvas, int width, int bottom) {
+      canvas.text(id, 12, 8, 8, canvas.theme().text());
+    }
+  }
+
+  /** 从 {@code from} 起逐秒看 {@code seconds} 秒，活动页出现在第几秒。 */
+  private List<Integer> campaignSeconds(PidsScreen screen, Instant from, int seconds) {
+    List<Integer> out = new ArrayList<>();
+    for (int i = 0; i < seconds; i++) {
+      now = from.plusSeconds(i);
+      if (contentKey(screen) instanceof PidsComposer.CampaignKey) {
+        out.add(i);
+      }
+    }
+    return out;
+  }
+
+  private Object contentKey(PidsScreen screen) {
+    return composer
+        .content(Optional.of(screen.id()), screen.tileCols() * 128, screen.tileRows() * 128)
+        .orElseThrow()
+        .key();
+  }
+
+  /** 组合翻页从 {@code from} 起逐秒显示的页（到发为真、状况为假），活动页的秒数不计。 */
+  private List<Boolean> boardPages(PidsScreen screen, Instant from, int seconds) {
+    List<Boolean> board = new ArrayList<>();
+    for (int i = 0; i < seconds; i++) {
+      now = from.plusSeconds(i);
+      Object key = contentKey(screen);
+      if (!(key instanceof PidsComposer.CampaignKey)) {
+        board.add(key instanceof PidsComposer.LiveKey);
+      }
+    }
+    return board;
+  }
+
+  /** 活动期间活动页每轮排一次：一轮 5 段（这个站台不放“确认终点”）×（20 + 5）秒里正好一段；活动前后都不放。 */
+  @Test
+  void campaignPagesJoinEachCourtesyRoundOnlyDuringTheCampaign() {
+    settings = withSlides(20, 5);
+    rows = List.of();
+    PidsScreen screen = register(PidsScreen.Mode.LIVE, Set.of("WS"));
+
+    assertEquals(5, campaignSeconds(screen, CAMPAIGN, 125).size());
+    assertEquals(List.of(), campaignSeconds(screen, Instant.parse("2026-12-31T23:50:00Z"), 600));
+    assertEquals(5, campaignSeconds(screen, Instant.parse("2027-01-31T23:57:55Z"), 125).size());
+    assertEquals(List.of(), campaignSeconds(screen, Instant.parse("2027-02-01T00:00:05Z"), 150));
+
+    settings = withSlides(20, 5, List.of());
+    assertEquals(List.of(), campaignSeconds(screen, CAMPAIGN, 150), "关了宣传页就不放");
+    settings = PidsFixtures.withCampaignPeriods(withSlides(20, 5), Map.of("other", JANUARY));
+    assertEquals(List.of(), campaignSeconds(screen, CAMPAIGN, 150), "配置里的活动没有登记就不放");
+  }
+
+  /** 车站统屏活动期间每 150 秒放一次、每次 10 秒，这时同站的站台屏都在主页；时钟照写，色带是这块屏显示的线路。 */
+  @Test
+  void stationScreensInsertCampaignPagesWhilePlatformScreensShowDepartures() {
+    settings = withSlides(20, 5);
+    serving =
+        List.of(
+            new PidsView.LineChip("WS", 0x3060C0, new Names("西岸线", "West Shore Line")),
+            new PidsView.LineChip("MT", 0xD92000, new Names("大都会线", "Metropolitan Line")));
+    PidsScreen hall = registerPaged(PidsScreen.Mode.LIVE, "station-3x5", "status-3x5");
+    PidsScreen platform = register(PidsScreen.Mode.LIVE, Set.of());
+
+    List<Integer> shown = campaignSeconds(hall, CAMPAIGN, 300);
+
+    assertEquals(20, shown.size(), () -> "300 秒里两次、各 10 秒: " + shown);
+    assertPlatformOnMainPage(platform, shown);
+    now = CAMPAIGN.plusSeconds(shown.get(0));
+    PidsContent content = composer.content(Optional.of(hall.id()), 640, 384).orElseThrow();
+    PidsCampaignView view = assertInstanceOf(PidsComposer.CampaignKey.class, content.key()).view();
+    assertTrue(view.clock().startsWith("04:0"), view.clock());
+    assertEquals(List.of(0x3060C0, 0xD92000), view.bandColors());
+    assertEquals(new TestArt("alpha", JANUARY.start()), view.art());
+    assertEquals(640, content.image().get().getWidth());
+
+    registry.put(hall.withBinding(Optional.of(HHU), Set.of(), Set.of("WS"), NOW));
+    PidsCampaignView filtered =
+        assertInstanceOf(
+                PidsComposer.CampaignKey.class,
+                composer.content(Optional.of(hall.id()), 640, 384).orElseThrow().key())
+            .view();
+    assertEquals(List.of(0x3060C0), filtered.bandColors(), "设了线路过滤只画这些线路");
+  }
+
+  private void assertPlatformOnMainPage(PidsScreen platform, List<Integer> seconds) {
+    for (int second : seconds) {
+      now = CAMPAIGN.plusSeconds(second);
+      assertInstanceOf(
+          PidsComposer.LiveKey.class,
+          composer.content(Optional.of(platform.id()), 384, 128).orElseThrow().key(),
+          () -> "第 " + second + " 秒站台屏在主页");
+    }
+  }
+
+  /** 同站有一般公告时（公告从主页借时间）避开站台屏可能放公告的段，隔一轮插播一次；有重要公告时不插播。 */
+  @Test
+  void stationScreensSkipRoundsWherePlatformScreensMayShowBulletins() {
+    settings = withSlides(20, 5);
+    PidsScreen hall = registerPaged(PidsScreen.Mode.LIVE, "station-3x5", "status-3x5");
+    PidsScreen platform = register(PidsScreen.Mode.LIVE, Set.of());
+    bulletins.put(hhuBulletin(Set.of(), PidsBulletin.Level.NORMAL));
+
+    List<Integer> shown = campaignSeconds(hall, CAMPAIGN, 1200);
+
+    assertEquals(40, shown.size(), () -> "1200 秒八轮里放四轮: " + shown);
+    for (int run = 1; run < 4; run++) {
+      assertEquals(300, shown.get(run * 10) - shown.get((run - 1) * 10), "隔一轮放一次");
+    }
+    assertPlatformOnMainPage(platform, shown);
+
+    bulletins.put(hhuBulletin(Set.of(), PidsBulletin.Level.IMPORTANT));
+    assertEquals(List.of(), campaignSeconds(hall, CAMPAIGN, 600));
+  }
+
+  /** 组合翻页插播时停住、放完接着翻：除去插播的秒数，到发与状况仍按 30 秒、15 秒轮换。 */
+  @Test
+  void combinedScreensResumeTheirPageAfterCampaignPages() {
+    settings = withSlides(20, 5);
+    PidsScreen hall = registerPaged(PidsScreen.Mode.LIVE, "station-3x5", "status-3x5");
+
+    List<Boolean> board = boardPages(hall, CAMPAIGN, 480);
+
+    assertEquals(480 - 40, board.size());
+    assertRepeatsEvery45(board);
+    assertEquals(30, board.subList(0, 45).stream().filter(Boolean::booleanValue).count());
+  }
+
+  /** 活动开始与结束时组合翻页不跳页；同站公告上下也不跳。 */
+  @Test
+  void combinedScreensKeepTheirRhythmAcrossCampaignBoundaries() {
+    settings = withSlides(20, 5);
+    PidsScreen hall = registerPaged(PidsScreen.Mode.LIVE, "station-3x5", "status-3x5");
+
+    assertRepeatsEvery45(boardPages(hall, Instant.parse("2026-12-31T23:55:00Z"), 900));
+    assertRepeatsEvery45(boardPages(hall, Instant.parse("2027-01-31T23:55:00Z"), 900));
+
+    List<Object> reference = new ArrayList<>();
+    for (int i = 0; i < 600; i++) {
+      now = CAMPAIGN.plusSeconds(i);
+      reference.add(contentKey(hall));
+    }
+    bulletins.put(hhuBulletin(Set.of(), PidsBulletin.Level.IMPORTANT));
+    for (int i = 0; i < 590; i++) {
+      now = CAMPAIGN.plusSeconds(i);
+      Object key = contentKey(hall);
+      assertFalse(key instanceof PidsComposer.CampaignKey, "有重要公告时不插播");
+      int same = i;
+      while (reference.get(same) instanceof PidsComposer.CampaignKey) {
+        same++;
+      }
+      assertEquals(
+          reference.get(same) instanceof PidsComposer.LiveKey,
+          key instanceof PidsComposer.LiveKey,
+          "第 " + i + " 秒：不插播的几秒停在插播后接着放的那一页，之后照原来的节奏");
+    }
+  }
+
+  private static void assertRepeatsEvery45(List<Boolean> board) {
+    for (int i = 45; i < board.size(); i++) {
+      assertEquals(board.get(i - 45), board.get(i), "第 " + i + " 个非活动页秒：每 45 秒一轮");
+    }
+  }
+
+  /** 只绑运营商的状况屏没有车站，也放活动页，但不画色带。 */
+  @Test
+  void operatorOnlyStatusScreensShowCampaignPagesWithoutABand() {
+    settings = withSlides(20, 5);
+    PidsScreen screen =
+        register(PidsScreen.Mode.LIVE, Set.of(), "status-3x5", 3, 5)
+            .withOperator(HHU.operatorCode(), Set.of(), NOW);
+    registry.put(screen);
+
+    List<Integer> shown = campaignSeconds(screen, CAMPAIGN, 150);
+
+    assertEquals(10, shown.size());
+    now = CAMPAIGN.plusSeconds(shown.get(0));
+    PidsContent content = composer.content(Optional.of(screen.id()), 640, 384).orElseThrow();
+    assertEquals(
+        List.of(),
+        assertInstanceOf(PidsComposer.CampaignKey.class, content.key()).view().bandColors());
+  }
+
+  /** 2×1 停站屏也每轮放一次：一轮五张宣传页之后是活动页。 */
+  @Test
+  void stopListScreensTurnToCampaignPages() {
+    settings = withSlides(20, 5, List.of(PidsNotice.ORDER));
+    rows = List.of();
+    PidsScreen screen = register(PidsScreen.Mode.LIVE, Set.of(), "platform-2x1", 2, 1);
+
+    // 停站表 8 秒 → 宣传页 5 秒 → 停站表 8 秒 → 活动页 5 秒
+    assertEquals(List.of(21, 22, 23, 24, 25), campaignSeconds(screen, CAMPAIGN, 26));
+    assertEquals(
+        256,
+        composer
+            .content(Optional.of(screen.id()), 128, 256)
+            .orElseThrow()
+            .image()
+            .get()
+            .getHeight());
+  }
+
+  /** 两项活动同时进行：站台屏每轮各放一次，大屏一轮放一项、依次轮流。 */
+  @Test
+  void concurrentCampaignsTakeTurns() {
+    composer.setCampaigns(List.of(campaign("alpha"), campaign("beta")));
+    settings =
+        PidsFixtures.withCampaignPeriods(
+            withSlides(20, 5), Map.of("alpha", JANUARY, "beta", JANUARY));
+    rows = List.of();
+    PidsScreen platform = register(PidsScreen.Mode.LIVE, Set.of());
+    PidsScreen hall = registerPaged(PidsScreen.Mode.LIVE, "station-3x5", "status-3x5");
+
+    assertEquals(List.of("alpha", "beta"), campaignIds(platform, 175), "一轮 7 段，两项各一段");
+    List<String> hallIds = campaignIds(hall, 300);
+    assertEquals(2, hallIds.size(), hallIds::toString);
+    assertNotEquals(hallIds.get(0), hallIds.get(1), "大屏依次轮流");
+  }
+
+  /** 从活动期间某刻起 {@code seconds} 秒里依次出现的活动（连着的秒算一次）。 */
+  private List<String> campaignIds(PidsScreen screen, int seconds) {
+    List<String> ids = new ArrayList<>();
+    Object last = null;
+    for (int i = 0; i < seconds; i++) {
+      now = CAMPAIGN.plusSeconds(i);
+      Object key = contentKey(screen);
+      if (key instanceof PidsComposer.CampaignKey found && !found.equals(last)) {
+        ids.add(((TestArt) found.view().art()).id());
+      }
+      last = key;
+    }
+    return ids;
   }
 
   /** 2×1 停站屏也锁定安全提示页：通过车临近本站台时盖过停站表。 */
@@ -620,6 +892,11 @@ class PidsComposerTest {
 
   /** 主页与副页停留时间（秒）；其余取默认值。 */
   private static PidsSettings withSlides(int mainSeconds, int noticeSeconds) {
+    return withSlides(mainSeconds, noticeSeconds, PidsNotice.courtesy());
+  }
+
+  private static PidsSettings withSlides(
+      int mainSeconds, int noticeSeconds, List<PidsNotice> notices) {
     PidsSettings defaults = PidsSettings.defaults();
     PidsSettings.RenderSettings render = defaults.render();
     return new PidsSettings(
@@ -634,8 +911,10 @@ class PidsComposerTest {
             render.noticePinSeconds(),
             render.englishSeconds(),
             render.remarkSeconds(),
-            render.stopPageSeconds()),
+            render.stopPageSeconds(),
+            notices),
         defaults.pages(),
+        new PidsSettings.CampaignSettings(10, Map.of("alpha", JANUARY)),
         defaults.limits(),
         defaults.font(),
         defaults.layout(),
@@ -1310,7 +1589,7 @@ class PidsComposerTest {
 
     @Override
     public List<PidsView.LineChip> linesServing(PidsStationKey station) {
-      return List.of();
+      return serving;
     }
 
     @Override
