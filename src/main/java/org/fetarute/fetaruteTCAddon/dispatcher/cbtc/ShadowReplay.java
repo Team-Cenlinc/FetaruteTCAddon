@@ -10,6 +10,7 @@ import java.util.function.BooleanSupplier;
 /** 主线程投递和领取，不等待后台。至多一轮在算、一轮待算。断样后旧结果即使完成也不得回填。 同步模式用于复现实验，走同一个纯函数，不进入调度执行链。 */
 final class ShadowReplay {
   private final Executor executor;
+  private final Optional<WaitComparison.Totals> comparison;
   private CompletableFuture<ShadowFrame.Result> running;
   private ShadowFrame pending;
   private long runningSequence;
@@ -31,7 +32,16 @@ final class ShadowReplay {
   private Optional<Difference> firstDifference = Optional.empty();
 
   ShadowReplay(Executor executor) {
+    this(executor, false);
+  }
+
+  ShadowReplay(Executor executor, boolean compare) {
     this.executor = Objects.requireNonNull(executor);
+    comparison = compare ? Optional.of(new WaitComparison.Totals()) : Optional.empty();
+  }
+
+  Optional<WaitComparison.Totals> comparison() {
+    return comparison;
   }
 
   void offer(ShadowFrame frame) {
@@ -62,6 +72,7 @@ final class ShadowReplay {
   }
 
   void invalidate() {
+    comparison.ifPresent(WaitComparison.Totals::resetContinuity);
     invalidThrough = submitted;
     failure = Optional.empty();
     last = Optional.empty();
@@ -94,6 +105,9 @@ final class ShadowReplay {
       } else {
         failure = Optional.empty();
         last = Optional.of(result);
+        if (comparison.isPresent()) {
+          comparison.get().accept(result);
+        }
         accepted++;
         trains += result.predictions().size();
         pairs += result.predictions().size() - 1;

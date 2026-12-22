@@ -286,7 +286,7 @@ public final class SectionDiagnostics {
         if (replay == null) {
           return;
         }
-        if ((ticks & 3) != 0) {
+        if (ticks % TrainObservations.SAMPLE_TICKS != 0) {
           replay.poll(System.nanoTime(), () -> currentFrame(budget));
           return;
         }
@@ -331,17 +331,34 @@ public final class SectionDiagnostics {
 
     void observe(Player player, String action) {
       boolean sync = action.equals("sync");
-      boolean fixed = action.equals("replay");
+      boolean compare = action.equals("compare");
+      boolean fixed = compare || action.equals("replay");
       if (!plan.canObserve()) {
         tell(player, "direction", Map.of());
         return;
       }
       var runtime = plugin.getRuntimeDispatchService().orElseThrow();
-      Optional<FixedReplay> authority =
-          fixed
-              ? Optional.of(
-                  new FixedReplay(survey.measuredEnds(), runtime::peekActiveMovementAuthority))
-              : Optional.empty();
+      Optional<FixedReplay> authority = Optional.empty();
+      if (fixed) {
+        var ends = survey.measuredEnds();
+        Optional<WaitComparison.Source> source = Optional.empty();
+        if (compare) {
+          var settings = plugin.getConfigManager().current().runtimeSettings();
+          int margin =
+              Math.max(settings.followingMinClearBlocks(), settings.followingStopMarginBlocks());
+          source =
+              Optional.of(
+                  new WaitComparison.Source(
+                      plan,
+                      ends,
+                      margin,
+                      runtime::isMovementInhibited,
+                      runtime::getActiveStopState,
+                      plugin.getOccupancyManager()::claimsOn));
+        }
+        authority =
+            Optional.of(new FixedReplay(ends, runtime::peekActiveMovementAuthority, source));
+      }
       survey.watch().observe(survey.result());
       observations =
           new TrainObservations(
@@ -352,8 +369,11 @@ public final class SectionDiagnostics {
               runtime::peekForwardMovementPlan,
               authority);
       mode = action;
-      replay = new ShadowReplay(sync ? Runnable::run : worker);
-      tell(player, "started", Map.of("mode", fixed ? "REPLAY" : sync ? "SYNC" : "ASYNC"));
+      replay = new ShadowReplay(sync ? Runnable::run : worker, compare);
+      tell(
+          player,
+          "started",
+          Map.of("mode", fixed ? mode.toUpperCase(Locale.ROOT) : sync ? "SYNC" : "ASYNC"));
     }
 
     /** 仅在查询时复制并排序，采样期间每 tick 只写入一个耗时。 */
@@ -445,6 +465,28 @@ public final class SectionDiagnostics {
               "" + survey.watch().events(),
               "event_peak",
               decimal(survey.watch().peakNanos() / 1000.0)));
+      replay
+          .comparison()
+          .ifPresent(
+              totals ->
+                  tell(
+                      player,
+                      "comparison",
+                      Map.of(
+                          "wait",
+                          decimal(totals.all.seconds()),
+                          "window",
+                          decimal(totals.all.potential()),
+                          "front",
+                          decimal(totals.longFront.seconds()),
+                          "front_window",
+                          decimal(totals.longFront.potential()),
+                          "rear",
+                          decimal(totals.longRear.seconds()),
+                          "rear_window",
+                          decimal(totals.longRear.potential()),
+                          "unknown",
+                          decimal(totals.unknownSeconds()))));
       var ends = index.endStats();
       tell(
           player,

@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
@@ -91,9 +92,15 @@ record ShadowFrame(
       OptionalDouble speedCap,
       OptionalDouble fixedEnd) {}
 
-  record Result(long sequence, long sampledAt, List<Prediction> predictions, long computeNanos) {
+  record Result(
+      long sequence,
+      long sampledAt,
+      List<Prediction> predictions,
+      Map<UUID, WaitComparison.Sample> waits,
+      long computeNanos) {
     Result {
       predictions = List.copyOf(predictions);
+      waits = Map.copyOf(waits);
     }
 
     boolean fresh(long now) {
@@ -121,7 +128,11 @@ record ShadowFrame(
       leader = Optional.of(train.name());
       boundary = train.tail();
     }
-    return new Result(sequence, sampledAt, predictions, System.nanoTime() - begin);
+    Map<UUID, WaitComparison.Sample> waits =
+        fixedReplay.isPresent()
+            ? WaitComparison.evaluate(this, order, fixedReplay.get())
+            : Map.of();
+    return new Result(sequence, sampledAt, predictions, waits, System.nanoTime() - begin);
   }
 
   /** 固定信号、前车及硬授权共同收紧终点。STOP 只显示车头，不能展示为可用余量。 */
@@ -148,6 +159,16 @@ record ShadowFrame(
   /** 跟驰旁路和离线授权复用延时、制动和取整规则。回放可叠加更近的硬边界和更严格的原始信号。 */
   Prediction predict(
       Train train, Optional<String> leader, double boundary, SignalAspect requested) {
+    return predict(train, leader, boundary, requested, stopMargin);
+  }
+
+  /** 跟驰对照还须遵守当前跟车停车余量。固定回放继续按原授权参数计算。 */
+  Prediction predict(
+      Train train,
+      Optional<String> leader,
+      double boundary,
+      SignalAspect requested,
+      double minimumMargin) {
     double delay = MAX_AGE_NANOS / 1e9;
     double limit = boundary - delay * (train.speed() + 0.5 * delay * train.accel());
     long remaining = (long) Math.floor(Math.max(0, limit - train.head()));
@@ -158,7 +179,7 @@ record ShadowFrame(
                 train.speed() + delay * train.accel(),
                 train.decel(),
                 OptionalLong.of(remaining),
-                stopMargin,
+                minimumMargin,
                 cautionMargin));
     return new Prediction(
         train,

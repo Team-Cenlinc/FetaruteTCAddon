@@ -38,6 +38,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableServi
 
 /** 只读现场采样。用编组已追踪的轨道查表，只有命中选区时才投影各车中心。 任何部分跨界、来源不明或位置矛盾的编组均使整轮不可用，避免把漏掉的前车当作空闲。 */
 final class TrainObservations {
+  static final int SAMPLE_TICKS = 4;
   private final Map<MinecartGroup, ObservedConsist> observed = new IdentityHashMap<>();
   private final SectionIndex index;
   private final SectionPlan plan;
@@ -336,7 +337,7 @@ final class TrainObservations {
     double seconds = elapsed / 1e9;
     double maxStep =
         Math.min(
-            4 * AutoBlockCrossing.MAX_STEP_BLOCKS,
+            SAMPLE_TICKS * AutoBlockCrossing.MAX_STEP_BLOCKS,
             Math.max(a.speed(), b.speed()) * seconds
                 + 0.5 * Math.max(a.accel(), b.accel()) * seconds * seconds
                 + 0.75);

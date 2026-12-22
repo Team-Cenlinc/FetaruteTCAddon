@@ -4,10 +4,12 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.MovementAuthorizationToken;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.MovementPlanSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.TrainNameNormalizer;
@@ -20,7 +22,14 @@ final class FixedReplay {
   }
 
   /** 封存本轮计划和仍有实占支持的授权。STOP 可没有令牌，保留它是为了限制后车。 */
-  record Evidence(MovementPlanSnapshot plan, Optional<MovementAuthorizationToken> token) {
+  record Evidence(
+      MovementPlanSnapshot plan,
+      Optional<MovementAuthorizationToken> token,
+      Optional<RuntimeStopState> hold) {
+    Evidence(MovementPlanSnapshot plan, Optional<MovementAuthorizationToken> token) {
+      this(plan, token, Optional.empty());
+    }
+
     double end(ShadowFrame.Train train, Map<EdgeId, Double> ends, double length) {
       if (train.fixed() == SignalAspect.STOP) {
         return train.head();
@@ -72,7 +81,8 @@ final class FixedReplay {
   }
 
   /** 无服务器句柄的后台输入，边终点里程在整次预览期间复用。 */
-  record Frame(Map<EdgeId, Double> ends, Map<UUID, Evidence> evidence) {
+  record Frame(
+      Map<EdgeId, Double> ends, Map<UUID, Evidence> evidence, OptionalDouble compareMargin) {
     Frame {
       ends = Map.copyOf(ends);
       evidence = Map.copyOf(evidence);
@@ -89,9 +99,20 @@ final class FixedReplay {
 
   private final Map<EdgeId, Double> ends;
   private final Lookup lookup;
+  private final Optional<WaitComparison.Source> comparison;
+  private final OptionalDouble compareMargin;
   private final Map<UUID, Evidence> sampled = new HashMap<>();
 
   FixedReplay(Map<EdgeId, Double> ends, Lookup lookup) {
+    this(ends, lookup, Optional.empty());
+  }
+
+  FixedReplay(Map<EdgeId, Double> ends, Lookup lookup, Optional<WaitComparison.Source> comparison) {
+    this.comparison = comparison;
+    this.compareMargin =
+        comparison.isPresent()
+            ? OptionalDouble.of(comparison.get().margin())
+            : OptionalDouble.empty();
     this.ends = Map.copyOf(ends);
     this.lookup = lookup;
   }
@@ -111,17 +132,24 @@ final class FixedReplay {
         throw missing(train);
       }
     }
-    sampled.put(train.headId(), new Evidence(plan, token));
+    Optional<RuntimeStopState> hold =
+        comparison.isPresent() && train.fixed() == SignalAspect.STOP
+            ? comparison.get().capture(train, plan, now)
+            : Optional.empty();
+    sampled.put(train.headId(), new Evidence(plan, token, hold));
   }
 
   Frame snapshot() {
-    return new Frame(ends, sampled);
+    return new Frame(ends, sampled, compareMargin);
   }
 
   /** 领取和显示时再核一次持有者。原计划、车次与信号由原有编组采样器检查。 */
   boolean current(Instant now, TrainObservations.Budget budget) {
     for (var evidence : sampled.values()) {
       budget.check();
+      if (evidence.hold().isPresent() && !comparison.orElseThrow().current(evidence.hold().get())) {
+        return false;
+      }
       if (evidence.token().isPresent()) {
         var old = evidence.token().get();
         if (lookup.peek(old.trainName(), now).filter(token -> token == old).isEmpty()) {
