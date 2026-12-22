@@ -290,7 +290,8 @@ public final class EtaApiImpl implements EtaApi {
                               .toList())
                   .orElse(List.of()),
               division.map(EtaApiImpl::division),
-              joiningOf(row)));
+              joiningOf(row),
+              row.serviceTripId()));
     }
     return new BoardResult(List.copyOf(rows));
   }

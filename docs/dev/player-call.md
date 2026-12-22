@@ -131,15 +131,28 @@
 
 ## 加开（表外加开一班）
 
-管理员 `/fta depot spawn <company> <operator> <line> <route> <node> --extra [--at HH:MM]` 加开一班：有表、无表的线路都可以，不要求线路开了叫车。无表线路不写 `--extra` 也按加开处理；有表线路不写时是提前出下一班。指定时刻仍要写 `--extra --at`。
+例如在通常跑 SUR100 和 SUR120 的交路上预约一列 MW100。以下编号和车库节点仅作示意。
 
-- 只从车库出车：交路首站须带 CRET，命令里的车库须是这条交路出库的车库（不看股道，DYNAMIC 写法按车库池，`CallService#sameYard`）；股道仍按交路的出库写法选，`--pattern` 不用（按交路车型）。
+```text
+/fta depot spawn SUR SURC Central R1 "SURC:D:DEP:1" --extra --at 14:30 --type MAINTENANCE --consist MW100 --sync-config
+```
+
+以下选项均独立可选，须显式写 `--extra`，权限仍为 `fetarute.depot.spawn`。
+
+- `--route-book` 读取主手的运行图编辑书或归档成书。命令指定原交路作为线路与选车参照，出库车库以书中 CRET 为准，尾站必须为 DSTY。详见[一次性交路书](../design/extra-route-book.md)。
+- `--consist` 可直接写有效的 TrainCarts 编组。优先取本公司已有车型档案的覆盖项，未列入方案的编组现场解析，无需绑定或另配白名单。指定车型不参与交路份额轮转，仍遵守出车上限、占用和进路检查。未指定时照常选车。
+- `--sync-config` 在实际出车时按交路下一班预测车型取加速度与常用制动减速度。无可用方案档案时依次取交路固定编组、默认车种。待发 ETA 区分编组和同步选项，出车时重新取值。运行中通过临时标签 `FTA_EXTRA_ACCEL_BPS2` 和 `FTA_EXTRA_DECEL_BPS2` 覆盖加减速度，保留原手动设置、车型、车长与最高速度。接续下一班或手动写入动力配置时清除这对标签。此操作不改方案或存车，无法消除限速、停站和排队造成的时分差。
+- `--type` 可用 `SPECIAL`、`CHARTER`、`TEST_RUN`、`MAINTENANCE`。该用途与交路的停站模式独立。预约与重启恢复通过 `ExtraOptions` 保留三个选项，运行中从 `FTA_CALL_EXTRA_TYPE` 恢复用途。详见[特殊车次显示](pids-special-services.md)。
+
+管理员 `/fta depot spawn <company> <operator> <line> <route> <node> --extra [--at HH:MM] [--route-book] [--type <用途>] [--consist <编组>] [--sync-config]` 加开一班：有表、无表的线路都可以，不要求线路开了叫车。无表线路不写 `--extra` 也按加开处理；有表线路不写时是提前出下一班。指定时刻仍要写 `--extra --at`。
+
+- 只从车库出车：本次执行的交路首站须带 CRET，命令里的车库须是这条交路出库的车库（不看股道，DYNAMIC 写法按车库池，`CallService#sameYard`）；股道仍按交路的出库写法选，`--pattern` 仍会被忽略。
 - 不写 `--at` 时尽快出车；写了按服务器时区的今天这个时刻，已过就是次日，写的就是此刻这一分钟时按此刻（`ExtraTrips#departAt`）。票的 `notBefore` 就是计划时刻，到点才出车；站台屏照常按票显示这一班。
 - 发车已关闭（`spawn.enabled`）时不收（票不会被处理）。
 - 只有同时满足 `ON_DEMAND` 和加开标记 `~X` 的票才按人工加开跳过间隔发车的拥堵评分，日志记 `SMART_SPAWN_CONGESTION_EXEMPT … reason=manual-extra`。普通玩家叫车仍参与评分。叫车服务、车库定义缺失或交路已不从原指定车库出车时，加开留在队列中等待复查。加开不会清除既有拥堵状态，仍须让行图定车、满足在网硬上限并通过车库占用、进路和下游安全检查。
 - 固定股道上两班图定车间隔不超过 4 分钟时，原先的前后保护窗口会重叠。只有人工加开可尝试插入，前一班须已实际绑定满 60 秒，交路和车次相符，进度到达索引 2 或之后，30 秒内有更新并能核实当前索引的库外实际到达节点。下一班仍至少预留 120 秒，同一空档最多成功加开一次。HHU 的 196 秒间隔最多有 16 秒机会，164 秒间隔没有机会。动态车库、出库走行及普通叫车仍按原窗口办理，现场占用检查不变。
 - 复用叫车的票与生命周期（`CallService#addExtra`）：一张 `ON_DEMAND` 票，车次标识照叫车写法再带加开标记 `~X`（`OnDemandTrip#formatExtra`，车站一栏是交路第一个停车的车站；派出时按票本身认加开，待派表里那一单不在了也不会当成玩家叫车）；派出的车带叫车标签，另写 `FTA_CALL_EXTRA=<编号>`——不进时刻表、进路排队排在最后、跑完全程回库，都与叫来的车相同；车库在表定出库前后照样让表定那一班先出。
-- 与玩家叫车分开：不占线路的叫车车数（`activeCallsByLine`），玩家叫车时把它当普通班次（算进下一班几分钟到，不算同方向已叫的车）；跑完后被玩家叫车接走跑的那一趟摘掉加开标记。
-- 还没派出的加开与叫车同一张表存库（`pending_calls`，表里没有类型一栏）：方向一栏写 `EXTRA:<交路>:<车库节点>`（`ExtraTrips.Key`），叫车时刻一栏写计划发车时刻；读库时按方向一栏认成加开（`PendingCall#fromRecord`，内存里的待派单带明确的 `extra` 标记）。重启后按原编号、原计划时刻重新出票；找回之前 `/fta depot extra list|cancel` 先读库，撤销直接从库里去掉。过了计划时刻 `ExtraTrips.TIMEOUT`（30 分钟）还没出车就撤票，告诉加开的人（控制台加开的发到控制台）。玩家取消叫车的入口撤不掉加开。
+- 与玩家叫车分开：不占线路的叫车车数（`activeCallsByLine`），仅可供普通乘客乘坐的加开计入下一班，受限列车不阻止叫车。加开均不算同方向已叫的车；跑完后被玩家叫车接走跑的那一趟摘掉加开标记。
+- 还没派出的加开与叫车同一张表存库（`pending_calls`，表里没有类型一栏）：方向一栏写 `EXTRA:<交路>:<车库节点>[|选项]`（`ExtraTrips.Key`），叫车时刻一栏写计划发车时刻；读库时按方向一栏认成加开（`PendingCall#fromRecord`，内存里的待派单带明确的 `extra` 标记）。重启后按原编号、原计划时刻重新出票。恢复入队抛出异常时保留预约并重试，清理临时交路前还会在事务内核对持久化预约。派出后若列车属性暂不可写，内存保留用途并在 30 秒内重试写标签。找回之前 `/fta depot extra list|cancel` 先读库，撤销直接从库里去掉。过了计划时刻 `ExtraTrips.TIMEOUT`（30 分钟）还没出车就撤票，告诉加开的人（控制台加开的发到控制台）。玩家取消叫车的入口撤不掉加开。
 - `/fta depot extra list` 列出还没派出的加开（编号前 8 位、交路、计划时刻、车库）与正在跑的加开的车；`/fta depot extra cancel <编号>` 撤销还没派出的（编号写前几位即可）。权限同 `fetarute.depot.spawn`。
 - 站台屏状态格写“加开 / Extra”（`PidsViewBuilder.Calls#extraTrains`，先认加开再认叫车）；车内 HUD 不另标。

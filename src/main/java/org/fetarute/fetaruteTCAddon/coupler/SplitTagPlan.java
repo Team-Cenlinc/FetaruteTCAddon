@@ -55,6 +55,7 @@ public record SplitTagPlan(Map<String, String> writes, Set<String> removals) {
     removals.add(CallService.TAG_CALL_PLATFORM);
     removals.add(CallService.TAG_CALL_ROUTE);
     removals.add(CallService.TAG_CALL_EXTRA);
+    removals.add(CallService.TAG_EXTRA_TYPE);
     removals.add(SimpleTicketAssigner.TAG_EARLY_SPAWN_HOLD);
     removals.add(TAG_TICKET_ID);
     removals.add(TrainSpawnTagInitializer.TAG_MATERIALIZED_ROLLBACK_PENDING);

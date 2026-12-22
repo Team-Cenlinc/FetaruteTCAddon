@@ -28,8 +28,11 @@ import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ConsistArbiter.SpawnChoice;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.OnDemandTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnServiceKey;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
@@ -66,6 +69,18 @@ class ConsistDispatchArbiterTest {
         new ConsistInspector() {
           @Override
           public ConsistInspection inspect(String pattern) {
+            if (pattern.equals("MW100")) {
+              return new ConsistInspection(
+                  true,
+                  2,
+                  24.0,
+                  Map.of(
+                      TrainConfigResolver.TAG_TRAIN_ACCEL_BPS2,
+                      Set.of("0.35"),
+                      TrainConfigResolver.TAG_TRAIN_MAX_BPS,
+                      Set.of("12")),
+                  OptionalInt.empty());
+            }
             int cars = pattern.endsWith("8") ? 8 : 6;
             return new ConsistInspection(true, cars, cars * 12.0, Map.of(), OptionalInt.empty());
           }
@@ -350,6 +365,60 @@ class ConsistDispatchArbiterTest {
         service.member(ownRoute, "sh_a8").orElseThrow().profile().orElseThrow().maxSpeedBps(),
         "本运营商没有，就取同一公司别的运营商的那份");
     assertTrue(service.member(strangerRoute, "sh_a8").isEmpty(), "不跨公司取：别的公司的覆盖项可以不同");
+  }
+
+  @Test
+  void extraOutsidePlanMayBorrowOnlyMotion() {
+    var service = ticket(boundRoute, false).service();
+    var options =
+        new ExtraOptions(Optional.of(ExtraOptions.Type.MAINTENANCE), Optional.of("MW100"), true);
+    var extra =
+        new SpawnTicket(
+                UUID.randomUUID(),
+                service,
+                NOW,
+                NOW,
+                0,
+                1L,
+                Optional.empty(),
+                Optional.empty(),
+                Optional.of(OnDemandTrip.formatExtra("tag", options)),
+                TripSource.ON_DEMAND,
+                0)
+            .withConsist(options.consist());
+    var reference = plans.predictedProfile(boundRoute).orElseThrow();
+    var normal =
+        plans.extraTrainConfig(
+            boundRoute,
+            new ExtraOptions(options.type(), options.consist(), false),
+            () -> {
+              throw new AssertionError();
+            });
+    var synced =
+        plans.extraTrainConfig(
+            boundRoute,
+            options,
+            () -> {
+              throw new AssertionError();
+            });
+    assertEquals(0.35, normal.accelBps2());
+    assertEquals(reference.accelBps2(), synced.accelBps2());
+    assertEquals(reference.decelBps2(), synced.decelBps2());
+    assertEquals(12.0, synced.maxSpeedBps().orElseThrow());
+    var choice = arbiter.chooseSpawn(extra.withRetry(NOW.plusSeconds(5), "busy"));
+    assertEquals(options.consist(), choice.pattern());
+    assertEquals(
+        Double.toString(reference.accelBps2()),
+        choice.tags().get(TrainConfigResolver.TAG_EXTRA_ACCEL));
+    assertEquals(
+        Double.toString(reference.decelBps2()),
+        choice.tags().get(TrainConfigResolver.TAG_EXTRA_DECEL));
+    assertFalse(choice.tags().containsKey(TrainConfigResolver.TAG_TRAIN_MAX_BPS));
+    assertEquals(
+        SpawnChoice.Kind.BLOCKED,
+        arbiter.chooseSpawn(ticket(boundRoute, true).withConsist(options.consist())).kind());
+    overLimit.add("MW100");
+    assertEquals(SpawnChoice.Kind.BLOCKED, arbiter.chooseSpawn(extra).kind());
   }
 
   private SpawnTicket ticket(UUID routeId, boolean timetable) {

@@ -129,6 +129,64 @@ public final class PidsRenderer {
     this.fonts = Objects.requireNonNull(fonts, "fonts");
   }
 
+  /**
+   * 工程车临站提示。横屏三段各占一张地图，窄屏纵向排列；按实际字宽降档，禁乘提示不与广告轮换。
+   *
+   * @param labels 依次为列车用途、禁乘提示、现场动作
+   */
+  public BufferedImage renderMaintenance(PidsLayout layout, List<Names> labels) {
+    int width = layout.width();
+    int height = layout.height();
+    PidsTheme theme = PidsTheme.DARK;
+    return paint(
+        width,
+        height,
+        theme,
+        layout.boldFrom(),
+        p -> {
+          boolean horizontal = width >= 3 * TILE;
+          int band = Math.max(0, height / TILE / 2 - 1) * TILE;
+          for (int i = 0; i < labels.size(); i++) {
+            Names label = labels.get(i);
+            int centerX = horizontal ? (width / TILE / 2 + i - 1) * TILE + TILE / 2 : width / 2;
+            int centerY =
+                horizontal
+                    ? height / 2
+                    : height >= 2 * TILE
+                        ? band
+                            + switch (i) {
+                              case 0 -> 40;
+                              case 1 -> 96;
+                              default -> 184;
+                            }
+                        : (2 * i + 1) * height / 6;
+            int size = horizontal || height >= 2 * TILE ? 24 : 12;
+            if (p.width(label.primary(), size) > TILE - 8) {
+              size = 12;
+            }
+            int color = i == 2 ? theme.text() : theme.amber();
+            p.textCentered(
+                p.ellipsize(label.primary(), size, TILE - 8),
+                size,
+                centerX,
+                centerY - size / 2 - 7,
+                color);
+            p.textCentered(
+                p.ellipsizeWords(label.secondary(), 10, TILE - 8),
+                10,
+                centerX,
+                centerY + size / 2 - 3,
+                theme.text());
+          }
+          for (int x = -8; x < width; x += 16) {
+            for (int y = 0; y < 8; y++) {
+              p.fill(x + 7 - y, y, 8, 1, theme.amber());
+              p.fill(x + 7 - y, height - 8 + y, 8, 1, theme.amber());
+            }
+          }
+        });
+  }
+
   /** 渲染一帧。 */
   public BufferedImage render(PidsLayout layout, PidsView view) {
     Objects.requireNonNull(layout, "layout");

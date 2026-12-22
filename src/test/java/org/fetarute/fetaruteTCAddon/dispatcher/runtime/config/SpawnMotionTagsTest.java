@@ -310,6 +310,42 @@ class SpawnMotionTagsTest {
     return ConfigManager.parse(yaml, Logger.getLogger("spawn-motion-tags-test"));
   }
 
+  /** 加开动力不改用户原值。复用或从本班另存的模板再出车时，恢复原有加减速与最高速度。 */
+  @Test
+  void temporaryMotionEndsOnHandover() {
+    var config = config(null, null, null);
+    var train =
+        new TagStore(
+            "FTA_TRAIN_ACCEL_BPS2=0.3", "FTA_TRAIN_DECEL_BPS2=0.5", "FTA_TRAIN_MAX_BPS=12");
+    var properties = train.properties();
+    var original = resolver.resolve(properties, config);
+    SpawnMotionTags.stampWithConsist(
+        properties,
+        config,
+        Map.of(
+            TrainConfigResolver.TAG_EXTRA_ACCEL,
+            "1.4",
+            TrainConfigResolver.TAG_EXTRA_DECEL,
+            "1.5"));
+    var synced = resolver.resolve(properties, config);
+    assertEquals(1.4, synced.accelBps2());
+    assertEquals(1.5, synced.decelBps2());
+    assertEquals(original.maxSpeedBps(), synced.maxSpeedBps());
+    TrainConfigResolver.clearExtraMotion(properties);
+    SpawnMotionTags.stamp(properties, config);
+    assertEquals(original, resolver.resolve(properties, config));
+    SpawnMotionTags.stampWithConsist(
+        properties,
+        config,
+        Map.of(
+            TrainConfigResolver.TAG_EXTRA_ACCEL,
+            "1.4",
+            TrainConfigResolver.TAG_EXTRA_DECEL,
+            "1.5"));
+    SpawnMotionTags.stampWithConsist(properties, config, Map.of());
+    assertEquals(original, resolver.resolve(properties, config));
+  }
+
   private static double tagValue(TagStore store, String key) {
     return Double.parseDouble(TrainTagHelper.readTagValue(store.properties(), key).orElseThrow());
   }

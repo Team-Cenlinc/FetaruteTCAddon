@@ -273,6 +273,30 @@ class TrainObservationsTest {
     verify(props, never()).setTags(any(String[].class));
   }
 
+  /** 同步动力整对生效，换班撤销或仅残留一个标签时回退永久参数。 */
+  @Test
+  void extraMotionFollowsTheCurrentConsistTags() {
+    var group = existingGroup();
+    var world = mock(World.class);
+    member(group, world, UUID.randomUUID());
+    var consist = new ObservedConsist(group, world, budget);
+    var entry = new RouteProgressEntry("T", route, code, 1, Optional.of(c), Optional.of(a), SignalAspect.STOP, Instant.EPOCH);
+    var props = mock(TrainProperties.class);
+    when(props.getTrainName()).thenReturn("T");
+    var config = mock(ConfigManager.ConfigView.class);
+    when(config.trainConfigSettings()).thenReturn(new ConfigManager.TrainConfigSettings("EMU", Map.of()));
+    var tags = new java.util.HashSet<>(Set.of("FTA_ROUTE_ID="+route, "FTA_TRAIN_UID=u", "FTA_TICKET_ID=t", "FTA_TRAIN_ACCEL_BPS2=0.5","FTA_TRAIN_DECEL_BPS2=0.7","FTA_TRAIN_MAX_BPS=18","FTA_EXTRA_ACCEL_BPS2=1.2","FTA_EXTRA_DECEL_BPS2=1.4"));
+    when(props.getTags()).thenReturn(tags);
+    consist.bind(props,entry,config,Instant.EPOCH);
+    assertEquals(1.2,consist.motion().accelBps2());
+    assertEquals(1.4,consist.motion().decelBps2());
+    assertEquals(18.0,consist.motion().capped(24));
+    tags.remove("FTA_EXTRA_DECEL_BPS2=1.4");
+    consist.bind(props,entry,config,Instant.EPOCH.plusMillis(50));
+    assertEquals(0.5,consist.motion().accelBps2());
+    assertEquals(0.7,consist.motion().decelBps2());
+  }
+
   /** 计划必须在读取结果时仍新鲜，车次、身份和制动证据都必须唯一且未变化。 */
   @Test
   void validatesLiveEvidenceAndReadsTagsOncePerCheck() {

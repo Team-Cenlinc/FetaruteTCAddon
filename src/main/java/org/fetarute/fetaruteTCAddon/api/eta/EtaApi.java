@@ -209,6 +209,7 @@ public interface EtaApi {
    * @param platformPlanned 站台号是计划站台（1.9.0）：时刻表排定的股道，或没有时刻表计划时列车在下一个停车站上先定的暂定股道。
    *     列车还没有选台，进站前选台时这条股道被占会改停别的站台，届时发 {@code TrainPlatformAssignedEvent}（原因 {@code
    *     CHANGED_FROM_PLAN}）。有计划站台时不算待定
+   * @param serviceTripId 票据、预测或折返下一班的调度标识；不等于公开车次号，当前运行班次按列车绑定查询
    * @param cars 运行中列车各节车的座位与在座乘客，车头在前（1.9.0）；票据、预测与读不到车辆模型时为空
    * @param division 列车在本站或前方某站分行（1.14.0）：交路写了解编，按表运行时表上这一班要拆、编组切得开。运行中的列车按现场编组切；
    *     还没出车的一班（票据、预测行）按表上那一班的出车编组切，只在按表运行时给
@@ -241,9 +242,67 @@ public interface EtaApi {
       boolean platformPlanned,
       List<CarLoad> cars,
       Optional<Division> division,
-      Optional<Joining> joining) {
+      Optional<Joining> joining,
+      Optional<String> serviceTripId) {
+
+    /** 保留原有全参构造器，旧调用方没有表定票据标识。 */
+    public BoardRow(
+        String lineName,
+        String routeId,
+        String destination,
+        Optional<String> destinationId,
+        String endRoute,
+        Optional<String> endRouteId,
+        String endOperation,
+        Optional<String> endOperationId,
+        String platform,
+        String statusText,
+        List<Reason> reasons,
+        long etaEpochMillis,
+        BoardPhase phase,
+        int stopSequence,
+        boolean passing,
+        boolean terminating,
+        boolean outOfService,
+        Optional<String> trainName,
+        OptionalLong delaySeconds,
+        boolean platformPending,
+        List<String> platformCandidates,
+        boolean platformPlanned,
+        List<CarLoad> cars,
+        Optional<Division> division,
+        Optional<Joining> joining) {
+      this(
+          lineName,
+          routeId,
+          destination,
+          destinationId,
+          endRoute,
+          endRouteId,
+          endOperation,
+          endOperationId,
+          platform,
+          statusText,
+          reasons,
+          etaEpochMillis,
+          phase,
+          stopSequence,
+          passing,
+          terminating,
+          outOfService,
+          trainName,
+          delaySeconds,
+          platformPending,
+          platformCandidates,
+          platformPlanned,
+          cars,
+          division,
+          joining,
+          Optional.empty());
+    }
 
     public BoardRow {
+      serviceTripId = serviceTripId == null ? Optional.empty() : serviceTripId;
       destinationId = destinationId == null ? Optional.empty() : destinationId;
       endRouteId = endRouteId == null ? Optional.empty() : endRouteId;
       endOperationId = endOperationId == null ? Optional.empty() : endOperationId;

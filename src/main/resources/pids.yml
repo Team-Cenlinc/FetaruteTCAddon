@@ -1,10 +1,18 @@
 # FetaruteTCAddon 站台 PIDS 配置
 # 本文件只放全局策略；每块屏幕与车站、站台、线路过滤的绑定存放在数据库中，由 /fta pids 命令与配置工具维护。
 # 面向玩家的文案放在 lang/*.yml。
-config-version: 5
+config-version: 7
 
 # 总开关。关闭后不加载站台屏，也不播报，不影响调度。
 enabled: true
+
+# 特殊车次按完整交路代码匹配，忽略大小写。启用时把 [] 换为下方示例列表。
+# 仅改变旅客信息，工程车的禁乘、车门与行车控制需另行设置。
+# trip 为时刻表车次号，务必加引号。指定班次覆盖交路规则；省略 trip 则用于整条交路。
+# 特急 name 只填爱称，编号按同表同交路内的特急计划发车顺序自动追加。
+#   - {route: "OP:A1:R1", trip: "T103", kind: MAINTENANCE}
+#   - {route: "OP:A1:X01", kind: LIMITED_EXPRESS, name: "海风"}
+special-services: []
 
 render:
   # 每隔多少 tick 比对一次将显示的文本，文本变化才重绘（20 tick = 1 秒）

@@ -48,6 +48,28 @@ class PidsSnapshotProviderTest {
           eta, timetables, routes, PidsSettings::defaults, now::get, logs::add);
 
   @Test
+  void configuredServicesApplyToLiveAndCancelledRowsByFullCode() throws Exception {
+    board(boardRow(EtaApi.BoardPhase.EN_ROUTE, T0.plusSeconds(120), Optional.of("t1")));
+    departures(departure(true, "SURN:S:CCC:2", T0.plusSeconds(300)));
+    when(routes.getRoute(ROUTE)).thenReturn(Optional.of(routeChangingToL2AtCcc()));
+    for (boolean work : List.of(true, false)) {
+      var yaml = new org.bukkit.configuration.file.YamlConfiguration();
+      yaml.loadFromString(
+          "special-services:\n  - route: surn:l1:r1\n    kind: "
+              + (work ? "MAINTENANCE" : "LIMITED_EXPRESS\n    name: 海风 01"));
+      var settings = PidsSettings.parse(yaml, java.util.logging.Logger.getLogger("test"));
+      var source =
+          new PidsSnapshotProvider(eta, timetables, routes, () -> settings, now::get, logs::add);
+      var rows = source.snapshot(CCC).rows();
+      assertEquals(work ? 1 : 2, rows.size());
+      for (var row : rows) {
+        assertEquals(work, row.maintenance());
+        assertEquals(work ? Optional.empty() : Optional.of("海风 01"), row.expressName());
+      }
+    }
+  }
+
+  @Test
   void boardAndCancelledRowsAreMergedInTimeOrder() {
     board(
         boardRow(EtaApi.BoardPhase.EN_ROUTE, T0.plusSeconds(120), Optional.of("t1")),

@@ -302,7 +302,7 @@ public final class PidsViewBuilder {
     if (shownRows.isEmpty()) {
       return List.of(vocabulary.labels().noMoreTrains(), vocabulary.callHint());
     }
-    if (shownRows.stream().anyMatch(PidsViewBuilder::rideable)) {
+    if (shownRows.stream().anyMatch(PidsRow::rideable)) {
       return List.of(vocabulary.callHint());
     }
     return List.of(vocabulary.noMoreTrainsCall());
@@ -677,7 +677,7 @@ public final class PidsViewBuilder {
     return shown.stream()
         .filter(row -> !row.movedAwayFrom(request.platforms()))
         .findFirst()
-        .filter(PidsViewBuilder::rideable);
+        .filter(PidsRow::rideable);
   }
 
   /** 本屏此刻有没有空位页：轮播据此决定副页能不能轮到空位页。只看那一行，不构建视图。 */
@@ -765,7 +765,7 @@ public final class PidsViewBuilder {
   public boolean mixedServices(Request request) {
     Map<String, Set<RouteApi.OperationType>> byLine =
         platformRows(request).stream()
-            .filter(PidsViewBuilder::rideable)
+            .filter(PidsRow::rideable)
             .collect(
                 Collectors.groupingBy(
                     PidsRow::lineName,
@@ -785,7 +785,7 @@ public final class PidsViewBuilder {
   /** 本屏站台下一班可以上车的列车在 {@code here} 里的下标；没有时为 -1。停站表与后续列车页共用这一口径。 */
   private static int nextIndex(List<PidsRow> here) {
     for (int i = 0; i < here.size(); i++) {
-      if (rideable(here.get(i))) {
+      if (here.get(i).rideable()) {
         return i;
       }
     }
@@ -797,7 +797,7 @@ public final class PidsViewBuilder {
     return next < 0
         ? Stream.empty()
         : here.subList(next + 1, here.size()).stream()
-            .filter(row -> rideable(row) || row.status() == PidsRow.Status.CANCELLED);
+            .filter(row -> row.rideable() || row.status() == PidsRow.Status.CANCELLED);
   }
 
   /** 取消的班次：红色“取消”标签，第一行终点与计划时刻，第二行终点英文名。 */
@@ -830,14 +830,6 @@ public final class PidsViewBuilder {
                 row.status() == PidsRow.Status.PLANNED
                     ? "planned:" + row.routeId() + "@" + row.expectedAt().getEpochSecond()
                     : "route:" + row.routeId() + "#" + row.stopSequence());
-  }
-
-  /** 乘客能上的车：不是取消、通过、本站终到或回库（还没开出的也算）。 */
-  private static boolean rideable(PidsRow row) {
-    return row.status() != PidsRow.Status.CANCELLED
-        && !row.passing()
-        && !row.terminating()
-        && !row.outOfService();
   }
 
   private PidsStopListView.Train train(PidsRow row, PidsView.Row view, Request request) {
@@ -1110,12 +1102,10 @@ public final class PidsViewBuilder {
 
   /** 乘客可以上的运行中列车：不是还没开出、通过、本站终到或回库。 */
   private static boolean boardable(PidsRow row) {
-    return (row.status() == PidsRow.Status.EN_ROUTE
+    return row.rideable()
+        && (row.status() == PidsRow.Status.EN_ROUTE
             || row.status() == PidsRow.Status.ARRIVING
-            || row.status() == PidsRow.Status.BOARDING)
-        && !row.passing()
-        && !row.terminating()
-        && !row.outOfService();
+            || row.status() == PidsRow.Status.BOARDING);
   }
 
   private static PidsVacancyView.Car car(PidsRow.Car car) {
@@ -1143,7 +1133,7 @@ public final class PidsViewBuilder {
     if (lines.isEmpty()) {
       for (PidsView.Row row : rows) {
         if (!row.badge().code().equals(OUT_OF_SERVICE_CODE)) {
-          lines.putIfAbsent(row.badge().code(), row.badge().color());
+          lines.putIfAbsent(row.badge().code(), row.badge().lineColor());
         }
       }
     }
@@ -1154,6 +1144,7 @@ public final class PidsViewBuilder {
     boolean cancelled = row.status() == PidsRow.Status.CANCELLED;
     Arrival arrival = arrival(row, cancelled, request.now());
     if (arrival.mode() == ArrivalMode.COUNTDOWN
+        && !row.restricted()
         && row.trainName().filter(request.calls().extraTrains()::contains).isPresent()) {
       // 加开的车：状态格写“加开”，与“正点”同一排法（加开的车同样带叫车标签，先认加开）
       arrival =
@@ -1163,6 +1154,7 @@ public final class PidsViewBuilder {
               arrival.minutesTone(),
               Optional.of(Label.of(vocabulary.extra(), Tone.NORMAL)));
     } else if (arrival.mode() == ArrivalMode.COUNTDOWN
+        && !row.restricted()
         && row.trainName().filter(request.calls().calledTrains()::contains).isPresent()) {
       // 叫来的车：状态格写“叫车”，与“正点”同一排法
       arrival =
@@ -1216,7 +1208,7 @@ public final class PidsViewBuilder {
   }
 
   private Badge badge(PidsRow row, boolean cancelled, PidsTheme theme) {
-    if (row.outOfService()) {
+    if (row.outOfService() && !row.restricted()) {
       return new Badge(OUT_OF_SERVICE_CODE, Optional.empty(), theme.outline(), true);
     }
     String operator = row.routeId().split(":", 2)[0];
@@ -1224,11 +1216,26 @@ public final class PidsViewBuilder {
         directory
             .line(operator, row.lineName())
             .orElse(new PidsDirectory.LineStyle(row.lineName(), theme.outline()));
-    Optional<String> type = directory.serviceType(row.routeId()).flatMap(vocabulary::type);
-    return new Badge(line.code(), type, line.color(), cancelled);
+    Optional<String> type =
+        row.purposeKey().isPresent() || row.expressName().isPresent()
+            ? Optional.of(vocabulary.specialType(row.purposeKey()))
+            : directory.serviceType(row.routeId()).flatMap(vocabulary::type);
+    return new Badge(
+        line.code(),
+        type,
+        row.restricted() ? PidsTheme.DARK.amber() : line.color(),
+        cancelled,
+        line.color());
   }
 
   private Destination destination(PidsRow row, boolean cancelled, Request request) {
+    if (row.restricted()) {
+      return new Destination(
+          vocabulary.restrictedTrain(row.purposeKey().orElseThrow()),
+          cancelled ? Tone.MUTED : Tone.AMBER,
+          cancelled,
+          Optional.empty());
+    }
     Names names;
     if (row.terminating()) {
       names = vocabulary.terminating();
@@ -1239,6 +1246,13 @@ public final class PidsViewBuilder {
           row.destinationId()
               .map(id -> stationNames(id, row.destination()))
               .orElse(new Names(row.destination(), ""));
+    }
+    if (!row.terminating() && row.expressName().isPresent()) {
+      String secondary = row.expressName().orElseThrow();
+      if (!names.secondary().isBlank()) {
+        secondary += " · " + names.secondary();
+      }
+      names = new Names(names.primary(), secondary);
     }
     Tone tone = cancelled || row.passing() ? Tone.MUTED : Tone.NORMAL;
     return new Destination(
@@ -1253,12 +1267,15 @@ public final class PidsViewBuilder {
       return new Arrival(
           ArrivalMode.DASH, 0, Tone.MUTED, Optional.of(Label.of(vocabulary.cancelled(), Tone.RED)));
     }
-    if (row.outOfService()) {
+    if (row.outOfService() && !row.restricted()) {
       return new Arrival(ArrivalMode.DASH, 0, Tone.MUTED, Optional.empty());
     }
     switch (row.status()) {
       case BOARDING -> {
-        return highlight(vocabulary.boarding());
+        return highlight(
+            row.restricted()
+                ? vocabulary.restrictedTrain(row.purposeKey().orElseThrow())
+                : vocabulary.boarding());
       }
       case ARRIVING -> {
         return highlight(row.passing() ? vocabulary.passing() : vocabulary.arriving());

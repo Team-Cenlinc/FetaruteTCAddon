@@ -2210,40 +2210,13 @@ public final class FtaRouteCommand {
                   }
                   Route route = resolved.route();
 
-                  Optional<List<BookLine>> bookLinesOpt = readBookLines(locale, sender);
-                  if (bookLinesOpt.isEmpty()) {
+                  var parsed =
+                      readValidatedBook(
+                          locale, sender, provider, resolved.operator().id(), route.id());
+                  if (parsed.isEmpty()) {
                     return;
                   }
-                  List<BookLine> bookLines = bookLinesOpt.get();
-                  if (bookLines.isEmpty()) {
-                    sender.sendMessage(locale.component("command.route.define.empty"));
-                    return;
-                  }
-
-                  // 将书中的定义解析为 RouteStop 列表；动作行会附着到上一条 stop 的 notes。
-                  Optional<List<RouteStop>> stopsOpt =
-                      parseStopsFromBook(
-                          locale,
-                          provider,
-                          resolved.operator().id(),
-                          route.id(),
-                          sender,
-                          bookLines);
-                  if (stopsOpt.isEmpty()) {
-                    return;
-                  }
-                  List<RouteStop> stops = stopsOpt.get();
-                  RouteValidationResult validation = validateRouteStops(provider, stops, true);
-                  if (validation.reachabilitySkipped()) {
-                    sender.sendMessage(locale.component("command.route.define.graph-missing"));
-                  }
-                  if (!validation.issues().isEmpty()) {
-                    for (RouteValidationIssue issue : validation.issues()) {
-                      sender.sendMessage(locale.component(issue.key(), issue.params()));
-                    }
-                    return;
-                  }
-
+                  List<RouteStop> stops = parsed.get();
                   provider
                       .transactionManager()
                       .execute(
@@ -3055,6 +3028,63 @@ public final class FtaRouteCommand {
     }
     return new ResolvedRoute(
         resolvedLine.company(), resolvedLine.operator(), resolvedLine.line(), routeOpt.get());
+  }
+
+  /** 加开只读取编辑书内容，忽略书中原交路的写入目标。与 define 共用解析、逐行报错和图校验，不归档或修改物品。 */
+  Optional<List<RouteStop>> readExtraBook(
+      LocaleManager locale, Player sender, StorageProvider provider, UUID operatorId) {
+    ItemStack item = sender.getInventory().getItemInMainHand();
+    if (!(item.getItemMeta() instanceof BookMeta meta)
+        || (!meta.getPersistentDataContainer().has(bookEditorMarkerKey, PersistentDataType.BYTE)
+            && readBookContext(item).isEmpty())) {
+      sender.sendMessage(locale.component("command.depot.extra.editor-required"));
+      return Optional.empty();
+    }
+    var parsed = readValidatedBook(locale, sender, provider, operatorId, UUID.randomUUID());
+    if (parsed.isPresent()
+        && !org.fetarute.fetaruteTCAddon.call.ExtraRouteBook.complete(parsed.get())) {
+      sender.sendMessage(locale.component("command.depot.extra.incomplete-book"));
+      return Optional.empty();
+    }
+    return parsed;
+  }
+
+  /** 只读解析，调用方决定是否写入正式交路。 */
+  private Optional<List<RouteStop>> readValidatedBook(
+      LocaleManager locale,
+      Player sender,
+      StorageProvider provider,
+      UUID operatorId,
+      UUID routeId) {
+    Optional<List<BookLine>> bookLinesOpt = readBookLines(locale, sender);
+    if (bookLinesOpt.isEmpty()) {
+      return Optional.empty();
+    }
+    List<BookLine> bookLines = bookLinesOpt.get();
+    if (bookLines.isEmpty()) {
+      sender.sendMessage(locale.component("command.route.define.empty"));
+      return Optional.empty();
+    }
+
+    // 将书中的定义解析为 RouteStop 列表；动作行会附着到上一条 stop 的 notes。
+    Optional<List<RouteStop>> stopsOpt =
+        parseStopsFromBook(locale, provider, operatorId, routeId, sender, bookLines);
+    if (stopsOpt.isEmpty()) {
+      return Optional.empty();
+    }
+    List<RouteStop> stops = stopsOpt.get();
+    RouteValidationResult validation = validateRouteStops(provider, stops, true);
+    if (validation.reachabilitySkipped()) {
+      sender.sendMessage(locale.component("command.route.define.graph-missing"));
+    }
+    if (!validation.issues().isEmpty()) {
+      for (RouteValidationIssue issue : validation.issues()) {
+        sender.sendMessage(locale.component(issue.key(), issue.params()));
+      }
+      return Optional.empty();
+    }
+
+    return Optional.of(stops);
   }
 
   /**

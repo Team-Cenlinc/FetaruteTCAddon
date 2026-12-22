@@ -1179,14 +1179,15 @@ public final class FetaruteTCAddon extends JavaPlugin {
     new FtaCompanyCommand(this).register(commandManager);
     new FtaOperatorCommand(this).register(commandManager);
     new FtaLineCommand(this).register(commandManager);
-    new FtaRouteCommand(this).register(commandManager);
+    FtaRouteCommand routeCommand = new FtaRouteCommand(this);
+    routeCommand.register(commandManager);
     new FtaStationCommand(this).register(commandManager);
     new FtaStationGroupCommand(this).register(commandManager);
     new FtaSignalCommand(this).register(commandManager);
     new FtaSignallerCommand(this).register(commandManager);
     new FtaStationMasterCommand(this).register(commandManager);
     new FtaPidsCommand(this, FtaPidsCommand.Scope.CONSOLE).register(commandManager);
-    new FtaDepotCommand(this).register(commandManager);
+    new FtaDepotCommand(this).register(commandManager, routeCommand);
     new FtaEtaCommand(this).register(commandManager);
     new FtaOccupancyCommand(this).register(commandManager);
     new FtaSpawnCommand(this).register(commandManager);
@@ -2254,6 +2255,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     etaService.attachConfigSources(
         signNodeRegistry, () -> configManager == null ? null : configManager.current());
     // 未发车票据的车型：票上指定了车型（按表出的票）按它，否则 route 绑了编组方案时按方案下一班预计的车型。
+    etaService.attachExtraPlans(getConsistPlanService());
     etaService.attachPlannedConsist(
         (routeId, consist) -> {
           if (consistPlanService == null) {

@@ -191,6 +191,9 @@ public final class RouteDefinitionCache {
     StationRepository stations = provider.stations();
 
     // 先在旁边建好，再整体替换：重载期间其他线程读到的是新旧混合，但不会读到空缓存或半条交路。
+    Map<UUID, List<Route>> books =
+        routes.listBookRoutes().stream()
+            .collect(java.util.stream.Collectors.groupingBy(Route::lineId));
     Staging staging = new Staging();
     List<String> disabled = new ArrayList<>();
     int loaded = 0;
@@ -206,7 +209,8 @@ public final class RouteDefinitionCache {
           if (line == null) {
             continue;
           }
-          List<Route> byLine = routes.listByLine(line.id());
+          List<Route> byLine = new ArrayList<>(routes.listByLine(line.id()));
+          byLine.addAll(books.getOrDefault(line.id(), List.of()));
           for (Route route : byLine) {
             if (route == null) {
               continue;
@@ -471,6 +475,11 @@ public final class RouteDefinitionCache {
         dynamicStops++;
       }
       nodeIdOpt.ifPresent(nodes::add);
+    }
+    // 临时交路按保存的站序恢复进度，丢失任一节点都不能缩短路径后继续运行。
+    if (route.bookSource().isPresent() && nodes.size() != totalStops) {
+      disabled.accept(route.code() + "（一次性交路节点不完整）");
+      return Optional.empty();
     }
     if (nodes.size() < 2) {
       debugLogger.accept(

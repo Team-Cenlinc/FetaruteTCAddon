@@ -53,6 +53,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainNameFormatter;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpawnMotionTags;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerGate;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationPurpose;
@@ -3916,6 +3917,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     if (properties == null) {
       return;
     }
+    TrainConfigResolver.clearExtraMotion(properties);
     // 折返复用接下一趟：驾驶员接管时同样按调度控车同一组加减速开车；配置重载后出车写下的值也在这里跟上。
     if (SpawnMotionTags.stamp(properties, configManager.current())
         == SpawnMotionTags.Outcome.FAILED) {

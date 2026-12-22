@@ -152,6 +152,16 @@ public final class PidsVocabulary {
     return names("destination.out-of-service");
   }
 
+  /** 工程车到发行与整屏提示共用中英文名称。 */
+  public Names restrictedTrain(String purpose) {
+    return names(purpose + ".train");
+  }
+
+  /** 工程车和有爱称的特急沿用线路色牌内的双字种别。 */
+  public String specialType(Optional<String> purpose) {
+    return primary(purpose.map(key -> key + ".type").orElse("type.express"));
+  }
+
   /** 宣传页、安全提示页的标题。 */
   public Names noticeTitle(PidsNotice notice) {
     return names("notice." + notice.key() + ".title");

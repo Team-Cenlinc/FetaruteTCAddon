@@ -24,8 +24,11 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLifecycleMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SimpleTicketAssigner;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsSpecialService;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
 import org.junit.jupiter.api.Test;
 
 /** 有表线路上叫来的车的生命周期：接哪些待命车、回库途中、终点等多久、车库让表定、回哪个车库。 */
@@ -33,6 +36,48 @@ class CallLifecycleTest {
 
   private static final Instant T = Instant.EPOCH;
   private static final Predicate<String> BOUND = name -> name.startsWith("bound");
+
+  /** 同方向即将停车的非公众班次不能挡住叫车，临时客车仍应计入。 */
+  @Test
+  void onlyPublicExtrasCountAsNextTrain() {
+    var direction =
+        new CallCatalog.CallDirection(
+            "key",
+            "SURC",
+            UUID.randomUUID(),
+            "MT",
+            RoutePatternType.LOCAL,
+            new PidsStationKey("SURC", "PPK"),
+            java.util.Set.of("1"),
+            List.of());
+    for (var type : ExtraOptions.Type.values()) {
+      var row =
+          new PidsRow(
+              PidsRow.Status.EN_ROUTE,
+              "MT",
+              "r",
+              "PPK",
+              Optional.of("SURC:PPK"),
+              "1",
+              T,
+              java.util.OptionalLong.empty(),
+              1,
+              false,
+              false,
+              false,
+              Optional.of("train"),
+              false,
+              List.of(),
+              List.of(),
+              Optional.empty(),
+              false,
+              Optional.empty(),
+              Optional.empty(),
+              false,
+              Optional.of(PidsSpecialService.of(type)));
+      assertEquals(type == ExtraOptions.Type.SPECIAL, CallService.serves(direction, row));
+    }
+  }
 
   /** 待命车：叫来的车都能接；按表运行的交路只接叫来的车；其余交路不接绑着时刻表交路的车。 */
   @Test

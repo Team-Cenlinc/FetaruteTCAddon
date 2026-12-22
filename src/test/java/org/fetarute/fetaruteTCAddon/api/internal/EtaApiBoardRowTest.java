@@ -312,6 +312,7 @@ class EtaApiBoardRowTest {
     assertEquals(5, rows.size(), "分行出去的那几节车接着跑的子交路首班不另列一行");
     assertEquals("SURN:L1:BR", rows.get(4).routeId(), "别的班照常列出");
     EtaApi.BoardRow planned = rows.get(0);
+    assertEquals(Optional.of("T101"), planned.serviceTripId());
     assertTrue(planned.division().isPresent(), "表上那一班要拆：还没出车也写分行");
     assertFalse(planned.terminating(), "解下的一段接着开往南渡：本站不是终到");
     assertEquals("南渡", planned.destination());

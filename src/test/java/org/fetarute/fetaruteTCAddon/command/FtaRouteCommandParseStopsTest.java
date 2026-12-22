@@ -28,6 +28,42 @@ import org.junit.jupiter.api.Test;
 
 class FtaRouteCommandParseStopsTest {
 
+  /** 未绑定交路的编辑书也可以用。每次读取得到新编号，不覆盖书中的内容。 */
+  @Test
+  void extraReadsEditableAndArchivedPagesWithoutDefiningRoute() {
+    var command = new FtaRouteCommand(mockPlugin());
+    var player = mock(Player.class);
+    var inventory = mock(org.bukkit.inventory.PlayerInventory.class);
+    var item = mock(org.bukkit.inventory.ItemStack.class);
+    var meta = mock(org.bukkit.inventory.meta.BookMeta.class);
+    var data = mock(org.bukkit.persistence.PersistentDataContainer.class);
+    when(player.getInventory()).thenReturn(inventory);
+    when(inventory.getItemInMainHand()).thenReturn(item);
+    when(item.getItemMeta()).thenReturn(meta);
+    when(meta.getPersistentDataContainer()).thenReturn(data);
+    when(data.has(
+            org.mockito.ArgumentMatchers.any(org.bukkit.NamespacedKey.class),
+            eq(org.bukkit.persistence.PersistentDataType.BYTE)))
+        .thenReturn(true);
+    when(meta.pages())
+        .thenReturn(
+            List.of(
+                Component.text("CRET SURC:D:DEP:1\nSTOP SURC:S:A:1"),
+                Component.text("PASS SURC:S:B:1\nDSTY SURC:D:END:1")));
+    var provider = mockProvider();
+    UUID operator = UUID.randomUUID();
+    when(item.getType()).thenReturn(org.bukkit.Material.WRITABLE_BOOK);
+    var first = command.readExtraBook(mockLocale(), player, provider, operator).orElseThrow();
+    assertEquals(4, first.size());
+    assertEquals(RouteStopPassType.PASS, first.get(2).passType());
+    when(item.getType()).thenReturn(org.bukkit.Material.WRITTEN_BOOK);
+    var next = command.readExtraBook(mockLocale(), player, provider, operator).orElseThrow();
+    org.junit.jupiter.api.Assertions.assertNotEquals(first.get(0).routeId(), next.get(0).routeId());
+    when(meta.pages()).thenReturn(List.of(Component.text("CRET SURC:D:DEP:1\nSTOP SURC:S:A:1")));
+    assertTrue(command.readExtraBook(mockLocale(), player, provider, operator).isEmpty());
+    verify(provider, org.mockito.Mockito.never()).routeStops();
+  }
+
   /** 书本保留离散表达原文，命令与运行时共享同一资格语义。 */
   @Test
   void bookPreservesSparseDynamicSource() {

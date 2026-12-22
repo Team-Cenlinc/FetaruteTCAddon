@@ -29,7 +29,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
  *
  * <h2>数据来源</h2>
  *
- * <p>只读公开 API，站台屏与外部插件看到的是同一份数据：
+ * <p>到发数据来自公开 API；特殊车次另读已发布的时刻表与列车绑定，不改变调度状态：
  *
  * <ul>
  *   <li>到发：{@link EtaApi#getBoard}，含运行中列车、已出票未发车与未出票预测
@@ -79,6 +79,13 @@ public final class PidsSnapshotProvider {
   private final TimetableApi timetables;
   private final RouteApi routes;
   private final Supplier<PidsSettings> settings;
+  private PidsTripServices tripServices = PidsTripServices.unbound();
+
+  /** 启动时接入班次索引；与站牌快照共用同一份配置。 */
+  void setTripServices(PidsTripServices tripServices) {
+    this.tripServices = Objects.requireNonNull(tripServices);
+  }
+
   private final InstantSource clock;
   private final Consumer<String> debugLogger;
   private final PidsPlatformChanges platformChanges;
@@ -306,7 +313,8 @@ public final class PidsSnapshotProvider {
         row.passing()
             && row.trainName()
                 .filter(train -> skippedRows.skipped(train, row.routeId(), row.stopSequence()))
-                .isPresent());
+                .isPresent(),
+        tripServices.resolve(settings.get(), row));
   }
 
   private static PidsRow.Division division(EtaApi.Division division) {
@@ -388,6 +396,24 @@ public final class PidsSnapshotProvider {
     Map<UUID, Optional<RouteApi.RouteDetail>> details = new HashMap<>();
     Function<UUID, Optional<RouteApi.RouteDetail>> route =
         id -> details.computeIfAbsent(id, routes::getRoute);
+    PidsSettings current = settings.get();
+    if (!current.specialServices().isEmpty()) {
+      // 工程车不占末班名额，也不播报其取消；交路详情与末班、取消行共用一次查询。
+      departures =
+          departures.stream()
+              .filter(
+                  departure ->
+                      current
+                          .specialService(
+                              route
+                                  .apply(departure.routeId())
+                                  .map(detail -> detail.info().code())
+                                  .orElse(departure.routeCode()),
+                              departure.tripCode())
+                          .filter(PidsSpecialService.Maintenance.class::isInstance)
+                          .isEmpty())
+              .toList();
+    }
     List<CancelledRow> cancelled =
         departures.stream()
             .filter(TimetableApi.Departure::cancelled)
@@ -422,16 +448,17 @@ public final class PidsSnapshotProvider {
         .isPresent();
   }
 
-  private static PidsRow cancelledRow(
+  private PidsRow cancelledRow(
       TimetableApi.Departure departure, Optional<RouteApi.RouteDetail> route) {
     Optional<RouteTerminals.StationRef> terminal =
         route.flatMap(
             detail ->
                 RouteTerminals.stationIdentityOfNode(detail.terminal().endOfOperationNodeId()));
+    String routeCode = route.map(detail -> detail.info().code()).orElse(departure.routeCode());
     return new PidsRow(
         PidsRow.Status.CANCELLED,
         route.map(detail -> lineAt(detail, departure.stopSequence())).orElse("-"),
-        route.map(detail -> detail.info().code()).orElse(departure.routeCode()),
+        routeCode,
         terminal.map(RouteTerminals.StationRef::stationCode).orElse("-"),
         terminal.map(ref -> ref.operatorCode() + ":" + ref.stationCode()),
         dynamicStop(route, departure.stopSequence())
@@ -443,7 +470,17 @@ public final class PidsSnapshotProvider {
         false,
         departure.terminating(),
         false,
-        Optional.empty());
+        Optional.empty(),
+        false,
+        List.of(),
+        List.of(),
+        Optional.empty(),
+        false,
+        Optional.empty(),
+        Optional.empty(),
+        false,
+        tripServices.scheduled(
+            settings.get(), routeCode, departure.timetableId(), departure.tripCode()));
   }
 
   /** 动态站台停靠：时刻表里的节点只是占位股道，取消的班次从没选过台，不能写成站台号；编表排了计划站台时写计划站台。 */

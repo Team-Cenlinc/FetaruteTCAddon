@@ -132,10 +132,16 @@ public record PidsView(
    *
    * @param code 线路代码；回库时为“—”
    * @param type 类型（各停、快速等）；为空时只画代码
-   * @param color 线路色；回库时为空心框色
+   * @param color 色牌底色；回库时为空心框色
+   * @param lineColor 屏底色带使用的原线路色，不随工程车警示色变化
    * @param hollow 空心（取消、回库）
    */
-  public record Badge(String code, Optional<String> type, int color, boolean hollow) {
+  public record Badge(
+      String code, Optional<String> type, int color, boolean hollow, int lineColor) {
+    /** 普通色牌直接沿用线路色。 */
+    public Badge(String code, Optional<String> type, int color, boolean hollow) {
+      this(code, type, color, hollow, color);
+    }
 
     public Badge {
       Objects.requireNonNull(code, "code");

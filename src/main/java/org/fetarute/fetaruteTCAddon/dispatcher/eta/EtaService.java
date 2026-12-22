@@ -24,6 +24,7 @@ import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistPlanService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.cache.EtaCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.PathProgressModel;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.RunCurveModel;
@@ -241,6 +242,13 @@ public final class EtaService implements AutoCloseable {
 
   private volatile java.util.function.BiFunction<UUID, Optional<String>, Optional<TrainConfig>>
       plannedConsist = (routeId, consist) -> Optional.empty();
+
+  private volatile Optional<ConsistPlanService> extraPlans = Optional.empty();
+
+  /** 加开的方案外编组只能在主线程解析；后台使用站牌快照中已解析的动力配置。 */
+  public void attachExtraPlans(Optional<ConsistPlanService> plans) {
+    extraPlans = plans;
+  }
 
   private volatile SpawnManager spawnManager;
   private volatile java.util.function.Supplier<List<SpawnTicket>> pendingTicketSupplier;
@@ -1111,8 +1119,18 @@ public final class EtaService implements AutoCloseable {
 
   /** 未发车票据的车型：票上指定或编组方案预计的车型优先，否则按 CRET 车库推断（读牌子，只能在主线程）。 */
   private TrainConfig resolveTicketTrainConfig(
-      UUID routeUuid, Optional<String> consist, ConfigManager.ConfigView config, Instant now) {
-    Optional<TrainConfig> planned = plannedConsist.apply(routeUuid, consist);
+      EtaSources.TicketMotion motion, ConfigManager.ConfigView config, Instant now) {
+    UUID routeUuid = motion.routeUuid();
+    var plans = extraPlans;
+    if (motion.extra().isPresent() && plans.isPresent()) {
+      return plans
+          .get()
+          .extraTrainConfig(
+              routeUuid,
+              motion.extra().get(),
+              () -> spawnTrainConfigs.resolve(routeUuid, config.trainConfigSettings(), now));
+    }
+    Optional<TrainConfig> planned = plannedConsist.apply(routeUuid, motion.consist());
     return planned.isPresent()
         ? planned.get()
         : spawnTrainConfigs.resolve(routeUuid, config.trainConfigSettings(), now);

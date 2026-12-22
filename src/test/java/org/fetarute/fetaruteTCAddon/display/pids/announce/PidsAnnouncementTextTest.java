@@ -23,6 +23,7 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSettings.BroadcastSettings;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSnapshot;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsSpecialService;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -73,6 +74,43 @@ class PidsAnnouncementTextTest {
 
     assertEquals("▶ 2 站台 █MT 开往 新笛矢·壑湖 的列车即将进站", plain(line));
     assertEquals(Optional.of(TextColor.color(0xD920D9)), colorOf(line, "█"), "色块是线路色");
+  }
+
+  @Test
+  void maintenanceHasOnlyAnApproachWarningEvenWhenLateAndReassigned() {
+    for (boolean passing : List.of(true, false)) {
+      var work =
+          new PidsRow(
+              PidsRow.Status.ARRIVING,
+              "MT",
+              "SURC:MT:W",
+              "HHU",
+              Optional.empty(),
+              "2",
+              NOW,
+              OptionalLong.of(600),
+              4,
+              passing,
+              false,
+              false,
+              Optional.of("work"),
+              false,
+              List.of(),
+              List.of(),
+              Optional.of("1"),
+              false,
+              Optional.empty(),
+              Optional.empty(),
+              false,
+              Optional.of(PidsSpecialService.Maintenance.INSTANCE));
+      var active =
+          PidsAnnouncement.active(
+              new PidsSnapshot(TPC, NOW, List.of(work)), NOW, BroadcastSettings.DEFAULT);
+      assertEquals(1, active.size());
+      assertEquals(
+          passing ? "⚠ 2 站台 工程车即将通过，请在安全线以内候车" : "⚠ 2 站台 工程车即将进站，请勿上车",
+          plain(text.render(active.get(0))));
+    }
   }
 
   @Test

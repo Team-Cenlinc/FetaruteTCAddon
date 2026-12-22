@@ -2521,7 +2521,50 @@ command:
       myworlds-unavailable: "<prefix> <red>MyWorlds portals are unavailable; existing links were left unchanged</red>"
       save-failed: "<prefix> <red>Saving portal links failed; nothing was changed. Check the console log</red>"
 pids:
+  announce:
+    test-run-passing: "<gold>⚠</gold> <platform><white>Test Run passing. Stand back.</white>"
+    test-run-arriving: "<gold>⚠</gold> <platform><white>Test Run arriving. Do not board.</white>"
+    charter-passing: "<gold>⚠</gold> <platform><white>Charter passing. Stand back.</white>"
+    charter-arriving: "<gold>⚠</gold> <platform><white>Charter arriving. Do not board.</white>"
+    maintenance-passing: "<gold>⚠</gold> <platform><white>Maintenance train passing. Stand back.</white>"
+    maintenance-arriving: "<gold>⚠</gold> <platform><white>Maintenance train arriving. Do not board.</white>"
   board:
+    type:
+      express: "LX"
+    special:
+      type: "SP"
+    test-run:
+      type: "TR"
+      train: "Test Run"
+      train-secondary: "试运转"
+      passing: "Stand back"
+      passing-secondary: "即将通过"
+      stopped: "Stopped"
+      stopped-secondary: "停车中"
+      arriving: "Arriving"
+      arriving-secondary: "即将进站"
+    charter:
+      type: "CH"
+      train: "Charter"
+      train-secondary: "包车"
+      passing: "Stand back"
+      passing-secondary: "即将通过"
+      stopped: "Stopped"
+      stopped-secondary: "停车中"
+      arriving: "Arriving"
+      arriving-secondary: "即将进站"
+    maintenance:
+      type: "MW"
+      train: "Maintenance"
+      train-secondary: "工程车"
+      warning: "Do not board"
+      warning-secondary: "禁止乘坐"
+      passing: "Passing"
+      passing-secondary: "请勿靠近"
+      stopped: "Work stop"
+      stopped-secondary: "停车作业"
+      arriving: "Arriving"
+      arriving-secondary: "即将进站"
     # Limited-time campaigns. Each secondary line continues the text above it.
     campaign:
       anniversary:

@@ -260,6 +260,13 @@ public final class PidsComposer {
   /** 到发页的内容标识：布局与视图都相同才算没变。 */
   record LiveKey(PidsLayout layout, PidsView view) {}
 
+  /** 单站台工程车提示，文案与尺寸共同决定缓存帧。 */
+  record MaintenanceKey(PidsLayout layout, List<Names> labels) {
+    MaintenanceKey {
+      labels = List.copyOf(labels);
+    }
+  }
+
   /** 空位页的内容标识：渲染随布局（色牌样式、色带位置）而定。 */
   record VacancyKey(PidsLayout layout, PidsVacancyView view) {}
 
@@ -734,6 +741,28 @@ public final class PidsComposer {
             Optional.of(placement(screen)),
             PidsCarousel.remarks(station, now, settings.get().render(), rotating),
             callsOf(screen, layout));
+    // 只有已确定股道的工程车才覆盖单站台屏；多站台到发表保留其他班次。
+    if ((rotating || layout.stopList().isPresent()) && screen.platforms().size() == 1) {
+      for (PidsRow row : snapshot.rows()) {
+        if (row.restricted()
+            && !row.platformPending()
+            && onThisPlatform(screen, row)
+            && (row.status() == PidsRow.Status.ARRIVING
+                || row.status() == PidsRow.Status.BOARDING)) {
+          String action =
+              row.passing()
+                  ? "passing"
+                  : row.status() == PidsRow.Status.BOARDING ? "stopped" : "arriving";
+          List<Names> labels =
+              List.of(
+                  restrictedLabel(row.purposeKey().orElseThrow(), "train"),
+                  restrictedLabel("maintenance", "warning"),
+                  restrictedLabel(row.purposeKey().orElseThrow(), action));
+          return new PidsContent(
+              new MaintenanceKey(layout, labels), () -> renderer.renderMaintenance(layout, labels));
+        }
+      }
+    }
     Optional<PidsLayout.StopList> stopList = layout.stopList();
     if (stopList.isPresent()) {
       return stopList(screen, layout, stopList.get(), snapshot, request, now);
@@ -1075,6 +1104,11 @@ public final class PidsComposer {
         ? text("pids.test-card.all-platforms")
         : format(
             "pids.test-card.platforms", Map.of("platforms", String.join("、", screen.platforms())));
+  }
+
+  private Names restrictedLabel(String purpose, String label) {
+    String key = "pids.board." + purpose + "." + label;
+    return new Names(text(key), text(key + "-secondary"));
   }
 
   private String text(String key) {

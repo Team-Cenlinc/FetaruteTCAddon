@@ -1,5 +1,9 @@
 # Route Editor 交互
 
+## 用编辑书加开一班
+
+主手拿着填好的空白模板、绑定交路的编辑书或归档成书，使用 `/fta depot spawn … --extra --route-book`。书里的交路编号不会成为写入目标，命令不会执行 define、消耗书或归档。每次提交独立保存，见[用法和示例](../design/extra-route-book.md)。
+
 ## 右键追加节点
 
 当玩家手持由本插件生成的运行图编辑书时：

@@ -83,6 +83,28 @@ public final class OnDemandTrip {
         + EXTRA_MARK;
   }
 
+  /** 附加选项放在加开标记之前，保留旧票的后缀与叫车编号。 */
+  public static String formatExtra(String callTag, ExtraOptions options) {
+    String base = formatExtra(callTag);
+    return options.equals(ExtraOptions.DEFAULT)
+        ? base
+        : base.substring(0, base.length() - EXTRA_MARK.length())
+            + "~"
+            + options.encode()
+            + EXTRA_MARK;
+  }
+
+  /** 仅加开票携带用途与同步选项，区间生成和普通叫车仍走原逻辑。 */
+  public static ExtraOptions extraOptions(Optional<String> trip) {
+    if (!isExtra(trip)) {
+      return ExtraOptions.DEFAULT;
+    }
+    String id = trip.orElseThrow();
+    int end = id.lastIndexOf(EXTRA_MARK);
+    int start = id.indexOf('~');
+    return start == end ? ExtraOptions.DEFAULT : ExtraOptions.decode(id.substring(start + 1, end));
+  }
+
   /** 是不是加开票（见类说明）。 */
   public static boolean isExtra(Optional<String> serviceTripId) {
     return serviceTripId != null
@@ -108,9 +130,7 @@ public final class OnDemandTrip {
               if (head.endsWith(TURNBACK_MARK)) {
                 return head.substring(0, head.length() - TURNBACK_MARK.length());
               }
-              return head.endsWith(EXTRA_MARK)
-                  ? head.substring(0, head.length() - EXTRA_MARK.length())
-                  : head;
+              return head.endsWith(EXTRA_MARK) ? head.substring(0, head.indexOf('~')) : head;
             })
         .filter(tag -> !tag.isBlank());
   }

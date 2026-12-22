@@ -20,8 +20,10 @@ import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TerminalKeyResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService.TicketIntent;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableTrip;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 
 /**
@@ -1225,37 +1227,52 @@ public final class TimetableSpawnManager
 
   /** 一趟车对应票据的车次标识：带客出入库由交路的走行票开出，标识跟走行票走（交路号 + 服务日）； 其余按车次号 + 起点发车日历日。 */
   private static String serviceTripIdOf(TimetableService.DueTrip due) {
-    boolean legTrip = due.timetable().isLegTrip(due.trip());
-    if (legTrip) {
-      Optional<String> legId =
-          due.trip()
-              .dutyId()
-              .flatMap(due.timetable()::duty)
+    LocalDate date =
+        due.timetable().isLegTrip(due.trip())
+            ? due.timetable().serviceDayOf(due.trip(), due.serviceDate())
+            : due.serviceDate();
+    return boardTripKey(due.timetable(), due.trip()) + "-" + date;
+  }
+
+  /** 同一张表每日重复的票据键。带客出入库票用车辆交路及走行方向，普通班次用车次号。 */
+  public static String boardTripKey(Timetable table, TimetableTrip trip) {
+    String code = trip.tripCode();
+    if (table.isLegTrip(trip)) {
+      code =
+          trip.dutyId()
+              .flatMap(table::duty)
               .map(
                   duty ->
-                      legTicketId(
-                          due.timetable().code(),
-                          duty.dutyCode()
-                              + "-"
-                              + due.timetable()
-                                  .routePlan(due.trip().routeId())
-                                  .orElseThrow()
-                                  .kind()
-                                  .name(),
-                          due.timetable().serviceDayOf(due.trip(), due.serviceDate())));
-      if (legId.isPresent()) {
-        return legId.get();
-      }
+                      duty.dutyCode()
+                          + "-"
+                          + table.routePlan(trip.routeId()).orElseThrow().kind().name())
+              .orElse(code);
     }
-    return tripTicketId(due.timetable().code(), due.trip().tripCode(), due.serviceDate());
+    return ticketKey(table.code(), code);
+  }
+
+  /** 去掉票据最后的 ISO 日期。保留表名和车次号中的连字符，不能按横线拆字段。 */
+  public static Optional<String> boardTripKey(String id) {
+    int end = id.length() - 11;
+    if (!id.startsWith(SpawnTicket.TIMETABLE_TRIP_PREFIX)
+        || end <= SpawnTicket.TIMETABLE_TRIP_PREFIX.length()
+        || id.charAt(end) != '-') {
+      return Optional.empty();
+    }
+    try {
+      LocalDate.parse(id.substring(end + 1));
+      return Optional.of(id.substring(0, end));
+    } catch (java.time.format.DateTimeParseException invalid) {
+      return Optional.empty();
+    }
+  }
+
+  private static String ticketKey(String timetableCode, String code) {
+    return SpawnTicket.TIMETABLE_TRIP_PREFIX + timetableCode + "-" + code;
   }
 
   private static String tripTicketId(String timetableCode, String tripCode, LocalDate date) {
-    return SpawnTicket.TIMETABLE_TRIP_PREFIX + timetableCode + "-" + tripCode + "-" + date;
-  }
-
-  private static String legTicketId(String timetableCode, String legCode, LocalDate serviceDay) {
-    return SpawnTicket.TIMETABLE_TRIP_PREFIX + timetableCode + "-" + legCode + "-" + serviceDay;
+    return ticketKey(timetableCode, tripCode) + "-" + date;
   }
 
   private static TicketIntent legIntent(TimetableService.DueLeg leg) {
@@ -1396,7 +1413,7 @@ public final class TimetableSpawnManager
       }
       return Optional.empty();
     }
-    String tripId = legTicketId(due.timetable().code(), due.code(), due.serviceDate());
+    String tripId = tripTicketId(due.timetable().code(), due.code(), due.serviceDate());
     // 出库票出的是交路的车型（替补车同样）；回库票不出车。主干要挂的回程支线没车时出整列。
     Optional<String> consist =
         due.kind() == RouteOperationType.CREATE

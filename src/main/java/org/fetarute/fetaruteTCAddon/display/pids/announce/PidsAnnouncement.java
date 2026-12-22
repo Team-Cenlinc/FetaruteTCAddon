@@ -124,7 +124,7 @@ public record PidsAnnouncement(
         continue;
       }
       String id = train.get() + "|" + row.routeId() + "|" + row.stopSequence();
-      if (row.skipped() && settings.triggers().cancelled()) {
+      if (!row.restricted() && row.skipped() && settings.triggers().cancelled()) {
         active.add(
             new PidsAnnouncement(Kind.SKIPPED, key(Kind.SKIPPED, station, id), station, row));
       }
@@ -138,6 +138,9 @@ public record PidsAnnouncement(
         active.add(
             new PidsAnnouncement(
                 approach, key(approach, station, id + "|" + row.platform()), station, row));
+      }
+      if (row.restricted()) {
+        continue;
       }
       boolean severelyLate =
           !row.passing()

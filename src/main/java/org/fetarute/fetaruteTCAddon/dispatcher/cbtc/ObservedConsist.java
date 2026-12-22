@@ -43,6 +43,8 @@ final class ObservedConsist {
           TrainConfigResolver.TAG_TRAIN_CONFIG_SOURCE,
           TrainConfigResolver.TAG_TRAIN_ACCEL_BPS2,
           TrainConfigResolver.TAG_TRAIN_DECEL_BPS2,
+          TrainConfigResolver.TAG_EXTRA_ACCEL,
+          TrainConfigResolver.TAG_EXTRA_DECEL,
           TrainConfigResolver.TAG_TRAIN_MAX_BPS);
   private static final String UPDATED = RouteProgressRegistry.TAG_ROUTE_UPDATED_AT + "=";
 

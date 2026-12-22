@@ -205,16 +205,22 @@ public final class PidsService {
             platformChanges);
     if (plugin instanceof org.fetarute.fetaruteTCAddon.FetaruteTCAddon addon) {
       // 调度服务与交路缓存可能晚于站台屏就绪，每次现取
+      java.util.function.Function<String, Optional<UUID>> routeUuid =
+          routeId ->
+              addon
+                  .getRouteDefinitionCache()
+                  .flatMap(
+                      routes ->
+                          routes.findUuid(
+                              org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId.of(routeId)));
+      this.snapshots.setTripServices(
+          new PidsTripServices(
+              addon::getTimetableService,
+              routeUuid,
+              name -> addon.getCallService().flatMap(calls -> calls.extraType(name))));
       this.snapshots.setSkippedRows(
           PidsSnapshotProvider.SkippedRows.byRouteUuid(
-              routeId ->
-                  addon
-                      .getRouteDefinitionCache()
-                      .flatMap(
-                          routes ->
-                              routes.findUuid(
-                                  org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId.of(
-                                      routeId))),
+              routeUuid,
               (train, uuid, stopSequence) ->
                   addon
                       .getRuntimeDispatchService()

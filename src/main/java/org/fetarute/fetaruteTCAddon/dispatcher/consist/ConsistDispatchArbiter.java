@@ -12,7 +12,10 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ConsistArbiter;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.OnDemandTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
 
 /**
@@ -94,6 +97,27 @@ public final class ConsistDispatchArbiter implements ConsistArbiter {
       return SpawnChoice.legacy();
     }
     UUID routeId = ticket.service().routeId();
+    if (ticket.source() == TripSource.ON_DEMAND && OnDemandTrip.isExtra(ticket.serviceTripId())) {
+      UUID reference = plans.extraReference(routeId);
+      ExtraOptions options = OnDemandTrip.extraOptions(ticket.serviceTripId());
+      SpawnChoice choice =
+          ticket
+              .consist()
+              .map(pattern -> plans.extraChoice(routeId, pattern))
+              .orElseGet(() -> regularChoice(ticket, reference));
+      if (choice.kind() == SpawnChoice.Kind.BLOCKED) {
+        return choice;
+      }
+      if (ticket.consist().isPresent()
+          && choice.pattern().filter(inspector::exceedsSpawnLimit).isPresent()) {
+        return SpawnChoice.blocked("extra:spawn-limit");
+      }
+      return options.syncConfig() ? plans.syncMotion(reference, choice) : choice;
+    }
+    return regularChoice(ticket, routeId);
+  }
+
+  private SpawnChoice regularChoice(SpawnTicket ticket, UUID routeId) {
     if (ticket.consist().isPresent()) {
       return designated(routeId, ticket.consist().get());
     }

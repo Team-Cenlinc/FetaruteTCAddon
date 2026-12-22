@@ -1789,8 +1789,7 @@ final class EtaCalculator {
       }
       // 按车库推断的车种估算，边限速与运行中列车读同一个有效限速入口。
       TravelTimeModel routeTravelTimeModel =
-          resolveTravelTimeModelForRoute(
-              ticket.service().routeId(), ticket.consist(), worldOpt.get(), now);
+          resolveTravelTimeModelForRoute(EtaSources.TicketMotion.of(ticket), worldOpt.get(), now);
       // 从起点静止出发；途中停车点与运行中列车同样拆段、同样累加停站——票据漏了停站，站牌上离起点越远的班次越早。
       Optional<RoutedTarget> routedOpt =
           routeToTarget(
@@ -2521,14 +2520,20 @@ final class EtaCalculator {
    */
   TravelTimeModel resolveTravelTimeModelForRoute(
       UUID routeUuid, Optional<String> consist, UUID worldId, Instant now) {
+    return resolveTravelTimeModelForRoute(
+        new EtaSources.TicketMotion(
+            routeUuid, consist == null ? Optional.empty() : consist, Optional.empty()),
+        worldId,
+        now);
+  }
+
+  private TravelTimeModel resolveTravelTimeModelForRoute(
+      EtaSources.TicketMotion motion, UUID worldId, Instant now) {
     RunCurveModel.Settings settings = runSettings();
     ConfigManager.ConfigView config = sources.config();
     OptionalDouble maxSpeed = OptionalDouble.empty();
-    if (routeUuid != null && config != null) {
-      TrainConfig trainConfig =
-          sources
-              .ticketTrainConfigs()
-              .resolve(routeUuid, consist == null ? Optional.empty() : consist, config, now);
+    if (motion.routeUuid() != null && config != null) {
+      TrainConfig trainConfig = sources.ticketTrainConfigs().resolve(motion, config, now);
       settings = settings.withTrain(trainConfig.accelBps2(), trainConfig.decelBps2());
       maxSpeed = trainConfig.maxSpeedBps();
     }

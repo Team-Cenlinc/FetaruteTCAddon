@@ -104,10 +104,12 @@ public final class SpawnMotionTags {
     if (properties == null) {
       return Outcome.SKIPPED;
     }
-    if (consistTags == null || consistTags.isEmpty()) {
-      return stamp(properties, config);
-    }
     try {
+      // 从加开列车另存的模板可能带有上一班的同步值。
+      TrainConfigResolver.clearExtraMotion(properties);
+      if (consistTags == null || consistTags.isEmpty()) {
+        return stamp(properties, config);
+      }
       boolean wasStamped = RESOLVER.isSpawnStamped(properties);
       consistTags.forEach((key, value) -> TrainTagHelper.writeTag(properties, key, value));
       boolean accel = consistTags.containsKey(TrainConfigResolver.TAG_TRAIN_ACCEL_BPS2);
