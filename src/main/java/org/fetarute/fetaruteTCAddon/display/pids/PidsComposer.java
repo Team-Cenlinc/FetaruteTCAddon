@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.display.pids;
 import java.time.Instant;
 import java.time.InstantSource;
 import java.time.ZoneId;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -19,6 +20,8 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletin;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletinBoard;
+import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaign;
+import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaigns;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.map.PidsContent;
@@ -28,6 +31,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.render.PidsTheme;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreenRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsBulletinView;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsCampaignView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDirectory;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDivisionView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsFollowingView;
@@ -72,6 +76,9 @@ import org.fetarute.fetaruteTCAddon.signaller.console.SignalboxState;
  *       不放空位页；通过列车临近时同样锁定安全提示页
  *   <li>其余：到发信息；站台屏与多站台屏按 {@link PidsCarousel} 轮播宣传页，通过列车临近时锁定安全提示页； 所有到发页的英文与备注按 {@link
  *       PidsCarousel#remarks} 轮换
+ *   <li>活动页（{@link PidsCampaign}，{@link
+ *       PidsCampaignSchedule}）：活动期间排在上述宣传页之后一起轮流，每轮一次；车站统屏与线路运行状况屏每轮插播一次（{@link
+ *       PidsCarousel#interlude}）。关了宣传页（清单留空或副页停留为 0）时都不放
  *   <li>公告：站台屏、多站台屏与停站屏轮播本屏适用的公告（{@link PidsBulletinBoard#active}），按本屏布局排版分页； 车站统屏与线路运行状况屏不放公告
  * </ul>
  *
@@ -106,6 +113,9 @@ public final class PidsComposer {
 
   /** 站场图的数据。未接入时站场图屏写“调度图未就绪”。 */
   private volatile PidsYardSource yards = PidsYardSource.NONE;
+
+  /** 已登记的活动页（{@link PidsCampaigns}）。 */
+  private volatile List<PidsCampaign> campaigns = PidsCampaigns.registered();
 
   private volatile PidsYardZones controlZones = PidsYardZones.NONE;
 
@@ -168,6 +178,15 @@ public final class PidsComposer {
     this.lineStatusViews = new PidsLineStatusViews(directory, vocabulary);
     this.yardViews = new PidsYardViews(directory, vocabulary);
     this.bulletins = Objects.requireNonNull(bulletins, "bulletins");
+  }
+
+  /**
+   * 换一组活动页（测试用假活动）。
+   *
+   * @param campaigns 已登记的活动，按轮流顺序
+   */
+  void setCampaigns(List<PidsCampaign> campaigns) {
+    this.campaigns = List.copyOf(campaigns);
   }
 
   /**
@@ -254,6 +273,9 @@ public final class PidsComposer {
 
   /** 线路运行状况屏的内容标识：视图含当前页号。 */
   record LineStatusKey(PidsLayout layout, PidsLineStatusView view) {}
+
+  /** 活动页的内容标识。 */
+  record CampaignKey(PidsLayout layout, PidsCampaignView view) {}
 
   /** 公告页的内容标识：视图含当前页的排版。 */
   record BulletinKey(PidsLayout layout, PidsBulletinView view) {}
@@ -342,18 +364,133 @@ public final class PidsComposer {
     if (shown.isEmpty() || screen.operatorCode().isEmpty()) {
       return Optional.of(card(testCard(screen, pages)));
     }
+    Instant now = clock.instant();
+    Instant pageClock = now;
+    if (PidsScreenPages.combinable(shown.get(0))) {
+      PidsCampaignSchedule schedule = schedule(now);
+      if (!schedule.windows().isEmpty()) {
+        PidsCarousel.Interlude interlude =
+            PidsCarousel.interlude(
+                syncKey(screen),
+                now,
+                settings.get().render(),
+                new PidsCarousel.HallBreak(
+                    schedule.activeIds(),
+                    schedule.windows(),
+                    settings.get().campaigns().hallSeconds(),
+                    schedule.active().isEmpty()
+                        ? PidsCarousel.Bulletins.NONE
+                        : platformBulletins(screen, now)));
+        Optional<PidsContent> campaign =
+            interlude
+                .campaign()
+                .flatMap(
+                    id ->
+                        campaign(
+                            shown.get(0),
+                            theme(screen),
+                            hallBandColors(screen),
+                            PidsViewBuilder.clock(now, zone),
+                            id,
+                            schedule));
+        if (campaign.isPresent()) {
+          return campaign;
+        }
+        pageClock = interlude.pageClock();
+      }
+    }
     if (shown.size() == 1 && shown.get(0).lineStatus().isEmpty()) {
       return Optional.of(live(screen, shown.get(0), screen.station().orElseThrow()));
     }
-    return Optional.of(paged(screen, shown));
+    return Optional.of(paged(screen, shown, pageClock));
+  }
+
+  /** 翻页的同步键：绑了车站的屏幕按车站，只绑运营商的按运营商代码。 */
+  private static String syncKey(PidsScreen screen) {
+    return screen
+        .station()
+        .map(PidsStationKey::toString)
+        .orElseGet(() -> screen.operatorCode().orElseThrow());
+  }
+
+  /** 此刻的活动页安排。 */
+  private PidsCampaignSchedule schedule(Instant now) {
+    return PidsCampaignSchedule.of(settings.get(), campaigns, zone, now);
+  }
+
+  /** 同站站台屏此刻的公告：本站全部线路里适用、由车站所属公司发布的；只绑运营商的屏幕没有同站的站台屏。 */
+  private PidsCarousel.Bulletins platformBulletins(PidsScreen screen, Instant now) {
+    Optional<PidsStationKey> station = screen.station();
+    if (station.isEmpty()) {
+      return PidsCarousel.Bulletins.NONE;
+    }
+    List<PidsBulletin> active =
+        companyBulletins(
+            station.get(),
+            () ->
+                directory.linesServing(station.get()).stream()
+                    .map(chip -> chip.code().toUpperCase(Locale.ROOT))
+                    .toList(),
+            now);
+    if (active.isEmpty()) {
+      return PidsCarousel.Bulletins.NONE;
+    }
+    return active.stream().anyMatch(PidsBulletin::important)
+        ? PidsCarousel.Bulletins.IMPORTANT
+        : PidsCarousel.Bulletins.GENERAL;
+  }
+
+  /** 车站统屏、线路运行状况屏上活动页的色带：绑了车站时为这块屏显示的线路（{@link #screenLines}），只绑运营商时不画。 */
+  private List<Integer> hallBandColors(PidsScreen screen) {
+    return screen
+        .station()
+        .map(
+            station -> {
+              Set<String> shown = screenLines(screen, station);
+              return directory.linesServing(station).stream()
+                  .filter(chip -> shown.contains(chip.code().toUpperCase(Locale.ROOT)))
+                  .map(PidsView.LineChip::color)
+                  .distinct()
+                  .toList();
+            })
+        .orElse(List.of());
+  }
+
+  /**
+   * 活动页；活动已不在进行（刚结束或配置改了）时为空，照常显示。
+   *
+   * @param clock 当前时间；空串表示不写（站台屏）
+   */
+  private Optional<PidsContent> campaign(
+      PidsLayout layout,
+      PidsTheme theme,
+      List<Integer> bandColors,
+      String clock,
+      String id,
+      PidsCampaignSchedule schedule) {
+    return schedule
+        .find(id)
+        .map(
+            running -> {
+              PidsCampaignView view =
+                  new PidsCampaignView(
+                      theme,
+                      running.campaign().art(vocabulary, running.period()),
+                      clock,
+                      bandColors);
+              return new PidsContent(
+                  new CampaignKey(layout, view), () -> renderer.renderCampaign(layout, view));
+            });
   }
 
   /**
    * 按时钟轮流显示各布局（见 {@link PidsScreenPages#turn}）；线路运行状况分几页时第几轮放第几页。
    *
    * <p>同一车站的屏幕同时翻页；只绑运营商的屏幕按运营商代码错开。到发页只在绑了车站时出现。
+   *
+   * @param pageClock 翻页用的时钟：没有插播时即当前时刻（{@link PidsCarousel.Interlude#pageClock}）
    */
-  private PidsContent paged(PidsScreen screen, List<PidsLayout> layouts) {
+  private PidsContent paged(PidsScreen screen, List<PidsLayout> layouts, Instant pageClock) {
     PidsSettings.PageSettings timing = settings.get().pages();
     Instant now = clock.instant();
     List<Integer> seconds =
@@ -365,9 +502,7 @@ public final class PidsComposer {
                         : timing.boardSeconds())
             .toList();
     String operator = screen.operatorCode().orElseThrow();
-    PidsScreenPages.Turn turn =
-        PidsScreenPages.turn(
-            seconds, screen.station().map(PidsStationKey::toString).orElse(operator), now);
+    PidsScreenPages.Turn turn = PidsScreenPages.turn(seconds, syncKey(screen), pageClock);
     PidsLayout shown = layouts.get(turn.page());
     Optional<PidsLayout.LineStatus> widget = shown.lineStatus();
     if (widget.isEmpty()) {
@@ -615,11 +750,19 @@ public final class PidsComposer {
                   views.hasCarPage(request),
                   arrivingHere(screen, snapshot),
                   courtesy(request),
+                  schedule(now).activeIds(),
                   postings.stream().map(Posting::info).toList()),
               now,
               settings.get().render());
       if (slide.isPresent() && slide.get() instanceof PidsCarousel.Slide.Notice page) {
         return notice(layout, view.theme(), view.bandColors(), page.notice());
+      }
+      if (slide.isPresent() && slide.get() instanceof PidsCarousel.Slide.Campaign page) {
+        return campaign(layout, view.theme(), view.bandColors(), "", page.id(), schedule(now))
+            .orElseGet(
+                () ->
+                    new PidsContent(
+                        new LiveKey(layout, view), () -> renderer.render(layout, view)));
       }
       if (slide.isPresent() && slide.get() instanceof PidsCarousel.Slide.Bulletin page) {
         Optional<PidsContent> bulletin =
@@ -675,6 +818,7 @@ public final class PidsComposer {
                 false,
                 arrivingHere(screen, snapshot),
                 courtesy(request),
+                schedule(now).activeIds(),
                 postings.stream().map(Posting::info).toList()),
             new PidsCarousel.StopListPages(
                 train, pages, widget.followingRows() > 0 && views.hasFollowing(request)),
@@ -685,6 +829,14 @@ public final class PidsComposer {
           bulletin(layout, full.theme(), full.bandColors(), postings, page);
       if (bulletin.isPresent()) {
         return bulletin.get();
+      }
+      slide = new PidsCarousel.StopListSlide.Stops(0);
+    }
+    if (slide instanceof PidsCarousel.Slide.Campaign page) {
+      Optional<PidsContent> campaign =
+          campaign(layout, full.theme(), full.bandColors(), "", page.id(), schedule(now));
+      if (campaign.isPresent()) {
+        return campaign.get();
       }
       slide = new PidsCarousel.StopListSlide.Stops(0);
     }
@@ -702,6 +854,7 @@ public final class PidsComposer {
       case PidsCarousel.Slide.Notice page -> notice(
           layout, full.theme(), full.bandColors(), page.notice());
       case PidsCarousel.Slide.Bulletin ignored -> throw new IllegalStateException("公告页已在上面处理");
+      case PidsCarousel.Slide.Campaign ignored -> throw new IllegalStateException("活动页已在上面处理");
     };
   }
 
@@ -718,7 +871,19 @@ public final class PidsComposer {
     if (settings.get().render().slideNoticeSeconds() <= 0) {
       return List.of();
     }
-    List<PidsBulletin> active = bulletins.active(station, () -> screenLines(screen, station), now);
+    return companyBulletins(station, () -> screenLines(screen, station), now).stream()
+        .map(bulletin -> new Posting(bulletin, typeset(layout, bulletin)))
+        .toList();
+  }
+
+  /**
+   * 车站此刻生效、适用于这些线路且由车站所属公司发布的公告；运营商代码认不出唯一的公司时为空。
+   *
+   * @param lines 屏幕显示的线路代码（大写），只在有公告限定了线路时才取
+   */
+  private List<PidsBulletin> companyBulletins(
+      PidsStationKey station, Supplier<? extends Collection<String>> lines, Instant now) {
+    List<PidsBulletin> active = bulletins.active(station, lines, now);
     if (active.isEmpty()) {
       return List.of();
     }
@@ -726,10 +891,7 @@ public final class PidsComposer {
     if (company.isEmpty()) {
       return List.of();
     }
-    return active.stream()
-        .filter(bulletin -> bulletin.companyId().equals(company.get()))
-        .map(bulletin -> new Posting(bulletin, typeset(layout, bulletin)))
-        .toList();
+    return active.stream().filter(bulletin -> bulletin.companyId().equals(company.get())).toList();
   }
 
   /**
@@ -757,7 +919,6 @@ public final class PidsComposer {
     return PidsPlatformSelection.hasCarousel(layout);
   }
 
-  /** 屏幕显示的线路代码（大写）。 */
   /** 叫车显示；只有站台屏（单站台、多站台、2×1）写叫车提示，车站统屏右键照样能叫、但不写提示。 */
   private PidsViewBuilder.Calls callsOf(PidsScreen screen, PidsLayout layout) {
     PidsViewBuilder.Calls result;
@@ -774,6 +935,7 @@ public final class PidsComposer {
         : new PidsViewBuilder.Calls(() -> false, result.calledTrains(), result.extraTrains());
   }
 
+  /** 屏幕显示的线路代码（大写）：设了线路过滤取过滤清单，否则取停靠所选站台的线路，未选站台时取停靠本站的线路。 */
   private Set<String> screenLines(PidsScreen screen, PidsStationKey station) {
     if (!screen.lines().isEmpty()) {
       return screen.lines();

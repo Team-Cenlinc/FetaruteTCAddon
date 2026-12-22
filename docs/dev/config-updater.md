@@ -8,6 +8,7 @@
 1) 以模板为基准：模板里的新增键会被补入用户配置。
 2) 以用户为优先：用户已存在的键会保留原值，不会被模板覆盖。
 3) `config-version` 始终使用模板版本。
+4) 合并以用户文件原文为底，只插入缺失内容。保留已有值的引号与行尾注释，避免反复读写把日期转换成 Java 的日期描述。
 
 ## 注释处理规则
 - 仅支持“单行 key-value / key: 空值”的注释合并。
@@ -19,8 +20,14 @@
 - 若用户删除了整个父级段，合并会插入模板中的完整 section 块。
 
 ## 多文件
-- `ConfigUpdater.forPlugin` 处理 `config.yml`；`ConfigUpdater.forFile(dataFolder, fileName, 模板, logger)` 处理数据目录下的任意 YAML 文件，目前用于 `pids.yml`（见 `docs/dev/pids-config.md`）。
+- `ConfigUpdater.forPlugin` 处理 `config.yml`；`ConfigUpdater.forFile(dataFolder, fileName, 模板, logger)` 处理数据目录下的任意 YAML 文件，目前用于 `pids.yml`。
 - 各文件使用各自的 `config-version`；写回前的备份为同目录下的 `<文件名>.bak`（如 `pids.yml.bak`），互不覆盖。
+
+## PIDS 活动时段
+
+`PidsConfigManager` 调用 `update(Set.of("campaigns.periods"))`，让合并器按活动整项补齐。旧配置没有某个活动时，模板会补入完整的时段。已有活动只写了开始或结束日期时，解析器会告警并跳过该活动。要停用活动，请把两项都设为 `""`，删除整个活动会触发模板补齐。
+
+日期按服务器时区计算，首尾当天均生效。若旧配置的日期已变成 `Fri Jan 01 08:00:00 CST 2027` 等描述，请核对原计划或 `pids.yml.bak`，恢复为带引号的 `"2027-01-01"` 这类日期后重载。
 
 ## 运维建议
 - 遇到大版本升级时，仍建议对照模板复查关键参数。

@@ -64,6 +64,15 @@ public final class ConfigUpdater {
 
   /** 执行合并。若未检测到差异则不写盘。 */
   public UpdateResult update() {
+    return update(Set.of());
+  }
+
+  /**
+   * 按模板补键，指定集合下的条目只允许整项新增。已有条目由业务解析器校验，避免默认值掩盖漏填的字段。
+   *
+   * @param wholeEntryPaths 集合所在的 YAML 路径，例如 {@code campaigns.periods} 下每个活动是一项
+   */
+  public UpdateResult update(Set<String> wholeEntryPaths) {
     if (defaultSupplier == null) {
       return UpdateResult.empty();
     }
@@ -84,11 +93,11 @@ public final class ConfigUpdater {
               new InputStreamReader(defaultStream, StandardCharsets.UTF_8));
       YamlConfiguration existing = YamlConfiguration.loadConfiguration(configFile);
 
-      UpdateState state = merge(defaultConfig, existing);
+      UpdateState state = merge(defaultConfig, existing, wholeEntryPaths);
       List<String> existingLines = Files.readAllLines(configFile.toPath(), StandardCharsets.UTF_8);
       List<String> defaultLines = readTemplateLines();
       List<String> mergedLines =
-          mergeWithComments(defaultLines, existingLines, defaultConfig, existing, state.addedKeys);
+          mergeWithComments(defaultLines, existingLines, defaultConfig, state.addedKeys);
       String mergedText = joinLines(mergedLines);
       String existingText = joinLines(existingLines);
       boolean textChanged = !Objects.equals(existingText, mergedText);
@@ -112,7 +121,8 @@ public final class ConfigUpdater {
     }
   }
 
-  private UpdateState merge(YamlConfiguration defaults, YamlConfiguration existing) {
+  private UpdateState merge(
+      YamlConfiguration defaults, YamlConfiguration existing, Set<String> wholeEntryPaths) {
     int defaultVersion = defaults.getInt("config-version", 0);
     int oldVersion = existing.getInt("config-version", 0);
     List<String> added = new ArrayList<>();
@@ -123,7 +133,11 @@ public final class ConfigUpdater {
       if (defaults.isConfigurationSection(key)) {
         continue;
       }
-      if (!existing.contains(key)) {
+      if (existing.contains(key)) {
+        continue;
+      }
+      String entry = parentPath(key);
+      if (!wholeEntryPaths.contains(parentPath(entry)) || !existing.contains(entry)) {
         added.add(key);
       }
     }
@@ -227,7 +241,7 @@ public final class ConfigUpdater {
   }
 
   /**
-   * 以用户文件为底，把新增键连同模板注释插回去，再把用户已有的值写回模板格式的行。
+   * 以用户文件为底，只插入新增键和模板注释。已有行保留原文，避免 YAML 日期、带引号的字符串等在反复序列化时改变类型。
    *
    * <p>插入位置：新键接在所属段的最后一个直属键之后；所属段整段缺失时插入最近的已有祖先段里缺的那一整段；顶层键与顶层段追加到文件末尾。 用户文件的段顺序可以与模板不同。
    */
@@ -235,7 +249,6 @@ public final class ConfigUpdater {
       List<String> templateLines,
       List<String> existingLines,
       YamlConfiguration defaults,
-      YamlConfiguration existing,
       List<String> addedKeys) {
     if (templateLines.isEmpty()) {
       return existingLines;
@@ -288,7 +301,6 @@ public final class ConfigUpdater {
       merged.addAll(block.index(), block.lines());
     }
 
-    applyExistingValues(merged, existing);
     return merged;
   }
 
@@ -523,82 +535,6 @@ public final class ConfigUpdater {
   }
 
   /**
-   * 更新用户已有键的值，同时保留模板里的注释与格式。
-   *
-   * <p>config-version 始终以模板版本为准，不参与回写。
-   */
-  private void applyExistingValues(List<String> lines, YamlConfiguration existing) {
-    Deque<SectionFrame> stack = new ArrayDeque<>();
-    for (int i = 0; i < lines.size(); i++) {
-      String line = lines.get(i);
-      LineInfo info = parseLine(line);
-      if (!info.isKey()) {
-        continue;
-      }
-      int indent = info.indent();
-      while (!stack.isEmpty() && indent <= stack.peek().indent()) {
-        stack.pop();
-      }
-      String path = stackPath(stack, info.key());
-      if (info.isSection()) {
-        stack.push(new SectionFrame(info.key(), indent));
-        continue;
-      }
-      if ("config-version".equals(path)) {
-        continue;
-      }
-      if (!existing.contains(path)) {
-        continue;
-      }
-      Object value = existing.get(path);
-      if (value == null) {
-        continue;
-      }
-      String formatted = formatYamlValue(value);
-      lines.set(i, info.indentText() + info.key() + ": " + formatted + info.inlineComment());
-    }
-  }
-
-  /** 将简单类型写回 YAML 行；复杂对象降级为字符串。 */
-  private String formatYamlValue(Object value) {
-    if (value instanceof String str) {
-      return quoteIfNeeded(str);
-    }
-    if (value instanceof Boolean || value instanceof Number) {
-      return value.toString();
-    }
-    if (value instanceof List<?> list) {
-      List<String> parts = new ArrayList<>();
-      for (Object entry : list) {
-        parts.add(formatYamlValue(entry == null ? "" : entry));
-      }
-      return "[" + String.join(", ", parts) + "]";
-    }
-    return quoteIfNeeded(String.valueOf(value));
-  }
-
-  /** 仅在存在危险字符时加引号，避免破坏用户已有布局。 */
-  private String quoteIfNeeded(String raw) {
-    if (raw == null) {
-      return "\"\"";
-    }
-    String value = raw;
-    boolean needsQuote =
-        value.isEmpty()
-            || value.startsWith(" ")
-            || value.endsWith(" ")
-            || value.contains(":")
-            || value.contains("#")
-            || value.contains("\"")
-            || value.contains("\\");
-    if (!needsQuote) {
-      return value;
-    }
-    String escaped = value.replace("\\", "\\\\").replace("\"", "\\\"");
-    return "\"" + escaped + "\"";
-  }
-
-  /**
    * 解析单行 key 信息（缩进/键名/是否 section）。
    *
    * <p>仅支持单行 key-value 或 key: 形式；列表项与复杂语法将被忽略。
@@ -621,14 +557,12 @@ public final class ConfigUpdater {
       return LineInfo.notKey();
     }
     String rest = line.substring(colonIndex + 1);
-    String comment = "";
     int commentIndex = rest.indexOf(" #");
     if (commentIndex >= 0) {
-      comment = rest.substring(commentIndex);
       rest = rest.substring(0, commentIndex);
     }
     boolean section = rest.trim().isEmpty();
-    return new LineInfo(true, key, indent, line.substring(0, indent), comment, section);
+    return new LineInfo(true, key, indent, section);
   }
 
   /** 路径的嵌套深度：顶层为 0。 */
@@ -686,15 +620,9 @@ public final class ConfigUpdater {
 
   private record SectionFrame(String key, int indent) {}
 
-  private record LineInfo(
-      boolean isKey,
-      String key,
-      int indent,
-      String indentText,
-      String inlineComment,
-      boolean isSection) {
+  private record LineInfo(boolean isKey, String key, int indent, boolean isSection) {
     static LineInfo notKey() {
-      return new LineInfo(false, "", 0, "", "", false);
+      return new LineInfo(false, "", 0, false);
     }
   }
 }

@@ -1,11 +1,18 @@
 package org.fetarute.fetaruteTCAddon.display.pids;
 
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
+import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.logging.Logger;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsNotice;
 
@@ -20,6 +27,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsNotice;
  * @param enabled 总开关；关闭后不加载站台屏、不播报
  * @param render 渲染与翻页节奏
  * @param pages 组合翻页（一块屏幕轮流显示几个布局）各页的停留时间
+ * @param campaigns 限时活动页
  * @param limits 数量上限
  * @param font 字体
  * @param layout 默认布局预设
@@ -31,6 +39,7 @@ public record PidsSettings(
     boolean enabled,
     RenderSettings render,
     PageSettings pages,
+    CampaignSettings campaigns,
     LimitSettings limits,
     FontSettings font,
     LayoutSettings layout,
@@ -38,7 +47,7 @@ public record PidsSettings(
     BroadcastSettings broadcast) {
 
   /** 内置模板的配置版本；模板升级时同步修改。 */
-  public static final int EXPECTED_CONFIG_VERSION = 4;
+  public static final int EXPECTED_CONFIG_VERSION = 5;
 
   /** 一个游戏日的刻数。 */
   private static final int TICKS_PER_DAY = 24000;
@@ -47,6 +56,7 @@ public record PidsSettings(
   public PidsSettings {
     Objects.requireNonNull(render, "render");
     Objects.requireNonNull(pages, "pages");
+    Objects.requireNonNull(campaigns, "campaigns");
     Objects.requireNonNull(limits, "limits");
     Objects.requireNonNull(font, "font");
     Objects.requireNonNull(layout, "layout");
@@ -61,6 +71,7 @@ public record PidsSettings(
         true,
         RenderSettings.DEFAULT,
         PageSettings.DEFAULT,
+        CampaignSettings.DEFAULT,
         LimitSettings.DEFAULT,
         FontSettings.DEFAULT,
         LayoutSettings.DEFAULT,
@@ -101,6 +112,11 @@ public record PidsSettings(
             reader.positiveInt(
                 "pages.line-status-seconds", PageSettings.DEFAULT.lineStatusSeconds()));
 
+    CampaignSettings campaigns =
+        new CampaignSettings(
+            reader.nonNegativeInt("campaigns.hall-seconds", CampaignSettings.DEFAULT.hallSeconds()),
+            reader.periods("campaigns.periods"));
+
     LimitSettings limits =
         new LimitSettings(
             reader.positiveInt("limits.max-screens", LimitSettings.DEFAULT.maxScreens()));
@@ -137,6 +153,7 @@ public record PidsSettings(
         reader.bool("enabled", true),
         render,
         pages,
+        campaigns,
         limits,
         font,
         layout,
@@ -291,6 +308,44 @@ public record PidsSettings(
 
     /** 内置默认值：乘客走到屏前多半是来看到发的，到发占一轮的三分之二；状况一页 15 秒读得完五条线路。 */
     public static final PageSettings DEFAULT = new PageSettings(30, 15);
+  }
+
+  /**
+   * 限时活动页（{@code display.pids.campaign}）：各项活动何时放，以及车站统屏与线路运行状况屏每次插播多久。
+   *
+   * @param hallSeconds 车站统屏与线路运行状况屏每次停留多少秒；0 表示这两种屏不放活动页
+   * @param periods 各项活动的时段，键为活动标识（小写）；没写或写成空白的活动不放
+   */
+  public record CampaignSettings(int hallSeconds, Map<String, Period> periods) {
+
+    /** 内置默认值：大屏每次 10 秒，没有活动。 */
+    public static final CampaignSettings DEFAULT = new CampaignSettings(10, Map.of());
+
+    public CampaignSettings {
+      periods = Map.copyOf(periods);
+    }
+
+    /**
+     * 活动时段，首尾两天都算，按服务器时区。
+     *
+     * @param start 第一天
+     * @param end 最后一天
+     */
+    public record Period(LocalDate start, LocalDate end) {
+
+      public Period {
+        Objects.requireNonNull(start, "start");
+        Objects.requireNonNull(end, "end");
+        if (end.isBefore(start)) {
+          throw new IllegalArgumentException("活动最后一天早于第一天: " + start + " / " + end);
+        }
+      }
+
+      /** 这一天在活动期间。 */
+      public boolean contains(LocalDate date) {
+        return !date.isBefore(start) && !date.isAfter(end);
+      }
+    }
   }
 
   /**
@@ -521,6 +576,45 @@ public record PidsSettings(
         }
       }
       return List.copyOf(notices);
+    }
+
+    /**
+     * 各项活动的时段：两天都写成空白表示不放；只写了一天、日期无法识别或首尾颠倒时警告并不放。
+     *
+     * @return 键为活动标识（小写）
+     */
+    private Map<String, CampaignSettings.Period> periods(String path) {
+      ConfigurationSection section = config.getConfigurationSection(path);
+      if (section == null) {
+        return Map.of();
+      }
+      Map<String, CampaignSettings.Period> periods = new LinkedHashMap<>();
+      for (String id : section.getKeys(false)) {
+        String startPath = path + "." + id + ".start";
+        String endPath = path + "." + id + ".end";
+        String start = date(startPath);
+        String end = date(endPath);
+        if (start.isBlank() && end.isBlank()) {
+          continue;
+        }
+        try {
+          periods.put(
+              id.toLowerCase(Locale.ROOT),
+              new CampaignSettings.Period(LocalDate.parse(start), LocalDate.parse(end)));
+        } catch (DateTimeParseException | IllegalArgumentException ex) {
+          warnInvalid(startPath + " / " + endPath, start + " / " + end, "不放这项活动");
+        }
+      }
+      return periods;
+    }
+
+    /** 日期的文本：不加引号的日期会被 YAML 读成 UTC 零点的时刻，还原成“年-月-日”。 */
+    private String date(String path) {
+      Object value = config.get(path);
+      if (value instanceof Date date) {
+        return LocalDate.ofInstant(date.toInstant(), ZoneOffset.UTC).toString();
+      }
+      return value == null ? "" : value.toString().trim();
     }
 
     private String text(String path, String fallback) {

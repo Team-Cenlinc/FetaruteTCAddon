@@ -64,6 +64,11 @@ public final class PidsViewBuilder {
   /** 屏幕时钟与计划时刻的写法。 */
   static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm");
 
+  /** 屏幕上写的当前时间（{@code HH:mm}）。 */
+  public static String clock(Instant now, ZoneId zone) {
+    return CLOCK.format(now.atZone(zone));
+  }
+
   /** 回库车色牌上的代码。 */
   private static final String OUT_OF_SERVICE_CODE = "—";
 

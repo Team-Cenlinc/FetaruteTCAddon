@@ -9,12 +9,16 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.logging.Logger;
 import java.util.stream.Collectors;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.fetarute.fetaruteTCAddon.display.pids.fixtures.PidsFixtures;
 import org.fetarute.fetaruteTCAddon.utils.LoggerManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -36,7 +40,57 @@ class PidsConfigManagerTest {
     manager.reload();
 
     assertTrue(Files.exists(tempDir.resolve(PidsConfigManager.FILE_NAME)));
-    assertEquals(PidsSettings.defaults(), manager.current());
+    assertEquals(
+        PidsSettings.defaults(), PidsFixtures.withCampaignPeriods(manager.current(), Map.of()));
+  }
+
+  /** 模板日期和用户手写的无引号日期经过补键、反复重载后仍能还原，磁盘上的写法也不变。 */
+  @Test
+  void repeatedReloadsPreserveCampaignDates() throws IOException {
+    Path file = tempDir.resolve(PidsConfigManager.FILE_NAME);
+    PidsConfigManager manager = newManager();
+    manager.reload();
+    var original = manager.current().campaigns().periods();
+    assertTrue(original.containsKey("anniversary"));
+    for (int i = 0; i < 3; i++) {
+      manager.reload();
+      assertEquals(original, manager.current().campaigns().periods());
+    }
+
+    String dates = "      start: 2028-02-01 # 自定义日期\n      end: 2028-02-29";
+    Files.writeString(
+        file, "config-version: 4\ncampaigns:\n  periods:\n    anniversary:\n" + dates + "\n");
+    for (int i = 0; i < 3; i++) {
+      manager.reload();
+      var period = manager.current().campaigns().periods().get("anniversary");
+      assertEquals(LocalDate.of(2028, 2, 1), period.start());
+      assertEquals(LocalDate.of(2028, 2, 29), period.end());
+      assertTrue(Files.readString(file).contains(dates));
+    }
+  }
+
+  /** 整个活动缺失时照常迁移，已有活动缺一端时不能借模板日期凑出有效时段。 */
+  @Test
+  void campaignPeriodsAreMergedAsWholeEntries() throws IOException {
+    Path file = tempDir.resolve(PidsConfigManager.FILE_NAME);
+    PidsConfigManager manager = newManager();
+    Files.writeString(file, "config-version: 4\nenabled: false\n");
+    manager.reload();
+    assertTrue(manager.current().campaigns().periods().containsKey("anniversary"));
+    for (String key : List.of("start", "end")) {
+      String partial = "    anniversary:\n      " + key + ": '2027-01-15'\n";
+      Files.writeString(file, "config-version: 4\ncampaigns:\n  periods:\n" + partial);
+      for (int i = 0; i < 2; i++) {
+        manager.reload();
+        assertTrue(manager.current().campaigns().periods().isEmpty(), key);
+        YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file.toFile());
+        assertEquals(
+            Set.of(key),
+            Objects.requireNonNull(yaml.getConfigurationSection("campaigns.periods.anniversary"))
+                .getKeys(false));
+        assertTrue(yaml.contains("campaigns.hall-seconds"));
+      }
+    }
   }
 
   @Test
