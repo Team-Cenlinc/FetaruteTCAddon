@@ -271,6 +271,60 @@ public final class SimpleOccupancyManager
     this.eventBus = eventBus;
   }
 
+  /**
+   * 构造无事件总线的离线副本。先按普通规则重放持有者，再按首见顺序批量建立冻结队列。 仅可用于同一批、每车一份申请的回放。复用原始方向、道岔签名、排序和过期规则，
+   * 省去逐车扫描全部队列和发送队首变更通知。任何冲突或过期都丢弃整个副本。
+   */
+  public static SimpleOccupancyManager forReplay(
+      List<OccupancyRequest> held, List<OccupancyRequest> waiting) {
+    var manager =
+        new SimpleOccupancyManager(
+            HeadwayRule.fixed(Duration.ZERO), SignalAspectPolicy.defaultPolicy());
+    for (var request : held) {
+      var preview = manager.canEnterPreview(request);
+      if (!preview.allowed()
+          || preview.conflictRelease()
+          || !preview.blockers().isEmpty()
+          || !manager.acquire(request).allowed()
+          || (request.resources().stream().anyMatch(r -> request.intentFor(r).hardAuthority())
+              && !manager.holdsHardAuthority(request))) {
+        throw new IllegalArgumentException("replay claim");
+      }
+    }
+    if (waiting.isEmpty()) {
+      return manager;
+    }
+    Instant latest = Instant.MIN;
+    for (var request : waiting) {
+      if (request.now().isAfter(latest)) {
+        latest = request.now();
+      }
+      for (var resource : request.resourceList()) {
+        if (!manager.isQueueableConflict(resource)) {
+          continue;
+        }
+        var queue = manager.queues.computeIfAbsent(resource, unused -> new ConflictQueue());
+        if (manager.findClaim(manager.claims.get(resource), request.trainName()) != null
+            || queue.contains(request.trainName())) {
+          throw new IllegalArgumentException("duplicate queue owner");
+        }
+        queue.touch(
+            request.trainName(),
+            manager.queueDirectionFor(request, resource),
+            request.now(),
+            request.priority(),
+            manager.queueEntryOrderFor(request, resource));
+        manager.rememberSwitcherQueueSignature(request, resource);
+      }
+    }
+    manager.purgeExpiredQueueEntries(latest);
+    if (manager.staleQueueCleanupCount() != 0) {
+      throw new IllegalArgumentException("expired queue");
+    }
+    manager.version.incrementAndGet();
+    return manager;
+  }
+
   /** 读取"现在"。实例方法一律走这里，不要直接调 {@link Instant#now()}。 */
   private Instant clockNow() {
     return clock.get();

@@ -86,7 +86,15 @@ public final class LoopbackInterlinkGateway implements InterlinkGateway {
   private final Hub hub;
   private final String serverId;
   private volatile Function<TrainHandoff, HandoffAck> handoffReceiver;
-  private volatile Function<BoundaryRequest, BoundaryGrant> boundaryResponder;
+  private volatile Function<BoundaryRequest, Reservation> boundaryResponder;
+
+  /** 接收端已预留、尚未对外发布的授权。仅登记失败时按原件撤销，不得用来清理已交车的占用。 */
+  public record Reservation(BoundaryGrant grant, Runnable rollback) {
+    public Reservation {
+      java.util.Objects.requireNonNull(grant);
+      java.util.Objects.requireNonNull(rollback);
+    }
+  }
 
   public LoopbackInterlinkGateway(Hub hub, String serverId) {
     this.hub = java.util.Objects.requireNonNull(hub, "hub");
@@ -146,7 +154,12 @@ public final class LoopbackInterlinkGateway implements InterlinkGateway {
     }
     BoundaryGrant result;
     try {
-      result = register(lease, peer, responder.apply(request));
+      var reservation = responder.apply(request);
+      result = register(lease, peer, reservation.grant());
+      if (reservation.grant().granted() && !result.granted()) {
+        // 尚未交车的登记失败是确定结果，锁外补偿；应答丢失、交车超时不走这条路径。
+        reservation.rollback().run();
+      }
     } catch (RuntimeException error) {
       result = BoundaryGrant.denied(id, "responder-failed");
     }
@@ -275,7 +288,13 @@ public final class LoopbackInterlinkGateway implements InterlinkGateway {
 
   @Override
   public void onBoundaryRequest(Function<BoundaryRequest, BoundaryGrant> responder) {
-    this.boundaryResponder = responder;
+    this.boundaryResponder =
+        responder == null ? null : request -> new Reservation(responder.apply(request), () -> {});
+  }
+
+  /** 进程内演练使用带撤销动作的预约。相同请求重试复用原答复，撤销也只执行一次。 */
+  public void onBoundaryReservation(Function<BoundaryRequest, Reservation> responder) {
+    this.boundaryResponder = java.util.Objects.requireNonNull(responder);
   }
 
   @Override
