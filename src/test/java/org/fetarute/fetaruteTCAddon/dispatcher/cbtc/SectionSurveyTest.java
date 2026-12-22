@@ -113,7 +113,17 @@ class SectionSurveyTest {
             .startsWith("mixed"));
   }
 
+  @Test
+  void bothRailTypesRetainMeasuredIntermediateEnds() {
+    survey(Set.of(), true);
+    survey(Set.of(0, 1, 2), true);
+  }
+
   private void survey(Set<Integer> tcc) {
+    survey(tcc, false);
+  }
+
+  private void survey(Set<Integer> tcc, boolean split) {
     var data = mock(Rail.class);
     when(data.getShape()).thenReturn(Rail.Shape.EAST_WEST);
     when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
@@ -136,13 +146,29 @@ class SectionSurveyTest {
       if (tcc.contains(x)) {
         var type = mock(CoasterRailType.class);
         var node = mock(TrackNode.class);
-        when(node.getPosition()).thenReturn(new Vector(x + 0.5, 64.5, 0.5));
+        when(node.getPosition())
+            .thenReturn(new Vector(x + (split && x == 1 ? 0.25 : 0.5), 64.5, 0.5));
         when(type.getNodes(block)).thenReturn(List.of(node));
         when(pieces[x].type()).thenReturn(type);
       }
       cells.put(new RailFootprintCell(x, 64, 0), tcc.contains(x) ? "tcc" : "no-tcc-v1");
     }
-    when(graph.trackGeometry()).thenReturn(Map.of(edge, new RailTrackGeometry(cells)));
+    var middle =
+        new SignRailNode(
+            NodeId.of("M"),
+            NodeType.AUTO_BLOCK,
+            new Vector(1, 64, 0),
+            Optional.empty(),
+            Optional.empty());
+    var first = EdgeId.undirected(a.id(), middle.id());
+    var second = EdgeId.undirected(middle.id(), b.id());
+    var selection =
+        split
+            ? new SectionPlan(List.of(a, middle, b), List.of(first, second), Map.of(), Set.of(), 2)
+            : plan;
+    var geometry = new RailTrackGeometry(cells);
+    when(graph.trackGeometry())
+        .thenReturn(split ? Map.of(first, geometry, second, geometry) : Map.of(edge, geometry));
     var path = RailPath.create(new Vector(0, 0.5, 0.5), new Vector(1, 0.5, 0.5));
     var state = new RailState();
     state.setRailPiece(pieces[0]);
@@ -195,11 +221,17 @@ class SectionSurveyTest {
         rails.when(() -> RailPiece.create(at)).thenReturn(piece);
       }
       states.when(() -> RailState.getSpawnState(pieces[0])).thenReturn(state);
-      var survey = new SectionSurvey(world, graph, plan);
+      var survey = new SectionSurvey(world, graph, selection);
       for (int i = 0; i < 20 && !survey.tick(); i++) {
         assertThrows(IllegalStateException.class, survey::result);
       }
       assertEquals(2, survey.result().length(), 1e-8);
+      if (split) {
+        assertEquals(tcc.isEmpty() ? 1.0 : 0.75, survey.measuredEnds().get(first), 1e-8);
+        assertEquals(2, survey.measuredEnds().get(second), 1e-8);
+      } else {
+        assertEquals(2, survey.measuredEnds().get(edge), 1e-8);
+      }
       assertEquals(3, walkers.constructed().size());
       assertEquals(1, access.constructed().size());
       assertEquals(-1, state.position().motX, 1e-8);

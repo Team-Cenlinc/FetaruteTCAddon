@@ -44,6 +44,7 @@ final class TrainObservations {
   private final Function<String, Optional<RouteProgressEntry>> progress;
   private final World world;
   private final Plans plans;
+  private final Optional<FixedReplay> fixed;
   private final Map<EdgeId, Integer> offsets = new HashMap<>();
 
   private List<ShadowFrame.Train> previous = List.of();
@@ -80,6 +81,17 @@ final class TrainObservations {
       SectionPlan plan,
       Function<String, Optional<RouteProgressEntry>> progress,
       Plans plans) {
+    this(world, index, plan, progress, plans, Optional.empty());
+  }
+
+  TrainObservations(
+      World world,
+      SectionIndex index,
+      SectionPlan plan,
+      Function<String, Optional<RouteProgressEntry>> progress,
+      Plans plans,
+      Optional<FixedReplay> fixed) {
+    this.fixed = fixed;
     this.world = world;
     this.index = index;
     this.plan = plan;
@@ -116,6 +128,7 @@ final class TrainObservations {
 
   /** 默认四 tick 一轮，预算用尽时拒绝半份快照，不推迟到下轮拼接不同时间的列车位置。 */
   ShadowFrame capture(long sequence, ConfigManager.ConfigView config, long begin, Budget budget) {
+    fixed.ifPresent(FixedReplay::reset);
     var last = previous;
     previous = List.of();
     budget.check();
@@ -168,6 +181,9 @@ final class TrainObservations {
       String name = properties.getTrainName();
       var entry =
           progress.apply(name).orElseThrow(() -> new IllegalArgumentException("untracked " + name));
+      if (fixed.isPresent() && !name.equals(entry.trainName())) {
+        throw new IllegalArgumentException("identity " + name);
+      }
       var binding = consist.bind(properties, entry, config, now);
       ids.add(binding);
       budget.check();
@@ -177,6 +193,10 @@ final class TrainObservations {
         continue;
       }
       var train = read(group, consist, binding, entry, movement.get(), properties, budget);
+      if (fixed.isPresent()) {
+        fixed.get().capture(train, movement.get(), now);
+        budget.check();
+      }
       geometryChanged |= consist.consumeGeometryChange();
       consist.sampled(entry, movement.get(), now, maxPlanAgeMillis);
       for (var car : train.cars()) {
@@ -216,7 +236,8 @@ final class TrainObservations {
         index.length(),
         settings.movementAuthorityStopMarginBlocks(),
         settings.movementAuthorityCautionMarginBlocks(),
-        previous);
+        previous,
+        fixed.map(FixedReplay::snapshot));
   }
 
   /** 只有跨 tick 领取结果或查看当前建议时才重查选区内存索引，不扫描全服、重新投影或再次查询端部实体。 */
@@ -238,6 +259,9 @@ final class TrainObservations {
         return false;
       }
     }
+    if (fixed.isPresent() && !fixed.get().current(now, budget)) {
+      return false;
+    }
     budget.check();
     return true;
   }
@@ -251,6 +275,7 @@ final class TrainObservations {
 
   /** 丢帧后必须重新建立连续基线，保留尚未出清的实体。 */
   void invalidate() {
+    fixed.ifPresent(FixedReplay::reset);
     previous = List.of();
   }
 

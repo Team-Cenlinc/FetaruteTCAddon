@@ -119,7 +119,7 @@ final class ShadowReplay {
       if (pending != null) {
         ShadowFrame next = pending;
         pending = null;
-        if (now >= next.sampledAt() && now - next.sampledAt() <= ShadowFrame.MAX_AGE_NANOS) {
+        if (now >= next.sampledAt() && now - next.sampledAt() < ShadowFrame.MAX_AGE_NANOS) {
           start(next);
         } else {
           discarded++;

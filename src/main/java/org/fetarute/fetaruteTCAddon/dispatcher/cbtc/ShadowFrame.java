@@ -10,14 +10,25 @@ import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.MovementAuthorityService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 
-/** 主线程封存的一轮现场。后台只演算跟驰和选区出口的限制，不能代表已取得的硬授权。 不携带 Bukkit、列车、进度表、占用管理器或可执行回调。 */
+/** 主线程封存的一轮现场。后台演算跟驰和选区出口限制，可选叠加固定授权快照。计算结果不能控车。 不携带 Bukkit、列车、进度表、占用管理器或可执行回调。 */
 record ShadowFrame(
     long sequence,
     long sampledAt,
     double length,
     double stopMargin,
     double cautionMargin,
-    List<Train> trains) {
+    List<Train> trains,
+    Optional<FixedReplay.Frame> fixedReplay) {
+  ShadowFrame(
+      long sequence,
+      long sampledAt,
+      double length,
+      double stopMargin,
+      double cautionMargin,
+      List<Train> trains) {
+    this(sequence, sampledAt, length, stopMargin, cautionMargin, trains, Optional.empty());
+  }
+
   static final long MAX_AGE_NANOS = 400_000_000L;
   private static final MovementAuthorityService AUTHORITY = new MovementAuthorityService();
 
@@ -77,7 +88,8 @@ record ShadowFrame(
       double limit,
       long remaining,
       SignalAspect aspect,
-      OptionalDouble speedCap) {}
+      OptionalDouble speedCap,
+      OptionalDouble fixedEnd) {}
 
   record Result(long sequence, long sampledAt, List<Prediction> predictions, long computeNanos) {
     Result {
@@ -85,7 +97,7 @@ record ShadowFrame(
     }
 
     boolean fresh(long now) {
-      return now - sampledAt >= 0 && now - sampledAt <= MAX_AGE_NANOS;
+      return now - sampledAt >= 0 && now - sampledAt < MAX_AGE_NANOS;
     }
   }
 
@@ -100,11 +112,30 @@ record ShadowFrame(
       if (train.head() > boundary || train.tail() < 0) {
         throw new IllegalArgumentException("overlap/boundary " + train.name());
       }
-      predictions.add(predict(train, leader, boundary, SignalAspect.PROCEED));
+      if (fixedReplay.isPresent()) {
+        double hardEnd = fixedReplay.get().end(train, length);
+        predictions.add(replay(train, leader, boundary, hardEnd));
+      } else {
+        predictions.add(predict(train, leader, boundary, SignalAspect.PROCEED));
+      }
       leader = Optional.of(train.name());
       boundary = train.tail();
     }
     return new Result(sequence, sampledAt, predictions, System.nanoTime() - begin);
+  }
+
+  /** 固定信号、前车及硬授权共同收紧终点。STOP 只显示车头，不能展示为可用余量。 */
+  Prediction replay(Train train, Optional<String> leader, double ahead, double hardEnd) {
+    var bounded = predict(train, leader, Math.min(ahead, hardEnd), train.fixed());
+    boolean stopped = bounded.aspect() == SignalAspect.STOP;
+    return new Prediction(
+        train,
+        leader,
+        stopped ? train.head() : bounded.limit(),
+        stopped ? 0 : bounded.remaining(),
+        bounded.aspect(),
+        stopped ? OptionalDouble.of(0) : bounded.speedCap(),
+        OptionalDouble.of(hardEnd));
   }
 
   /** 从前往后处理，以便只需要直接前车的保护下界。 */
@@ -135,6 +166,7 @@ record ShadowFrame(
         Math.max(train.head(), limit),
         remaining,
         remaining == 0 ? SignalAspect.STOP : decision.effectiveAspect(),
-        decision.recommendedMaxSpeedBps());
+        decision.recommendedMaxSpeedBps(),
+        OptionalDouble.empty());
   }
 }

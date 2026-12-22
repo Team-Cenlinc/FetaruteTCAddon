@@ -388,7 +388,7 @@ final class SectionAuthorityReplay {
         var exit = OccupancyResource.forNode(plan.nodes().getLast().id());
         require(request.resources().contains(exit) && request.intentFor(exit).hardAuthority());
       }
-      var bounded = frame.predict(train, leader, Math.min(ahead, window.hardEnd()), train.fixed());
+      var bounded = frame.replay(train, leader, ahead, window.hardEnd());
       if (old != null) {
         require(
             old.downstreamLimit().isEmpty()
@@ -396,7 +396,7 @@ final class SectionAuthorityReplay {
                 && progress(request) >= old.progress()
                 && (train.head() <= old.end() || braking(old, train, bounded, frame.sampledAt())));
       }
-      double end = bounded.aspect() == SignalAspect.STOP ? train.head() : bounded.limit();
+      double end = bounded.limit();
       boolean exitHeld =
           Double.compare(window.hardEnd(), frame.length()) == 0
               && leader.isEmpty()

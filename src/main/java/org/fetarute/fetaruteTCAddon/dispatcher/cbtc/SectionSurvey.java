@@ -57,6 +57,16 @@ final class SectionSurvey {
   private SectionIndex index;
   private boolean retried;
   private int target;
+  private final Map<EdgeId, Double> edgeEnds = new HashMap<>();
+
+  /** 正反向中心投影相符才可使用分边里程。缺少证据时保留既有旁路，禁止固定授权回放。 */
+  Map<EdgeId, Double> measuredEnds() {
+    if (!done || edgeEnds.size() != plan.edges().size()) {
+      throw new IllegalArgumentException("edge-position");
+    }
+    return Map.copyOf(edgeEnds);
+  }
+
   private int reverseSteps;
   private double reverseLength;
   private boolean reversing;
@@ -178,6 +188,7 @@ final class SectionSurvey {
 
   private void begin(RailState state) {
     index = new SectionIndex(TrainCartsAutoBlockTrackProbe.isTcc(state.railPiece()));
+    edgeEnds.clear();
     shapes.clear();
     checkedRails.clear();
     target = 1;
@@ -266,6 +277,34 @@ final class SectionSurvey {
     if (!first && (!Double.isFinite(moved) || Math.abs(moved - total) > 0.001)) {
       throw problem("jump", rail);
     }
+    if (atAnchor && !last) {
+      // 普通轨取当前段中心，TCC 按唯一 TrackNode 在 RailPath 上的投影，不能平分整条图边。
+      double center = total / 2;
+      if (index.tcc()) {
+        center =
+            TccNodePositions.unique(piece)
+                .flatMap(
+                    node ->
+                        RailPathFootprintRasterizer.locate(
+                            path, node.clone().subtract(new Vector(rail.x(), rail.y(), rail.z()))))
+                .map(pointOnPath -> pointOnPath.distanceFromStart())
+                .orElse(Double.NaN);
+      }
+      var incoming = plan.edges().get(target - 1);
+      double distance = Math.abs(center - from);
+      if (!reversing && Double.isFinite(distance)) {
+        edgeEnds.put(incoming, index.length() + distance);
+      } else if (reversing
+          && (!Double.isFinite(distance)
+              || Math.abs(
+                      edgeEnds.getOrDefault(incoming, -1.0)
+                          + reverseLength
+                          + distance
+                          - index.length())
+                  > 0.001)) {
+        edgeEnds.remove(incoming);
+      }
+    }
     verifyFootprint(path, rail, edges, first || last, from, to);
     if (reversing) {
       index.verifyReverse(reverseSteps++, rail, path, forward);
@@ -283,6 +322,7 @@ final class SectionSurvey {
         }
         done = true;
       } else {
+        edgeEnds.put(edge, index.length());
         RailState back = state.clone();
         path.move(back, Math.abs(to - from));
         walker = walker(back.cloneAndInvertMotion());

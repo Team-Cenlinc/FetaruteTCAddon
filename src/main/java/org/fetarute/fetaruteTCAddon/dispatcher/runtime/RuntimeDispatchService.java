@@ -10453,6 +10453,27 @@ public final class RuntimeDispatchService {
     return Optional.of(latest.movementPlan());
   }
 
+  /** 仅供主线程只读回放查看已经提交的授权。每次均核对当前硬资源归属，不申请资源、不发布信号。 超长窗口留给离线排查，避免一次诊断在主线程核验无界的资源集合。 */
+  public Optional<MovementAuthorizationToken> peekActiveMovementAuthority(
+      String trainName, Instant now) {
+    if (!(occupancyManager instanceof SimpleOccupancyManager manager)
+        || isMovementInhibited(trainName)
+        || getActiveStopState(trainName).isPresent()) {
+      return Optional.empty();
+    }
+    return movementToken(trainName)
+        .filter(
+            token ->
+                token.active()
+                    && token.trainName().equals(trainName)
+                    && token.committedDestination().isPresent()
+                    && token.hasPhysicalAuthorityBoundary()
+                    && token.aspect().requiresActiveMovementAuthority()
+                    && !token.issuedAt().isAfter(now)
+                    && token.resources().size() <= 256
+                    && manager.holdsExactMovementClaims(trainName, token.resources()));
+  }
+
   /** 最新一次完整信号链留下的不可变 canonical path；不携带任何授权或占用结论。 */
   private record CanonicalMovementPlanSnapshot(
       MovementPlanSnapshot movementPlan,

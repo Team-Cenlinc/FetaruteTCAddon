@@ -1640,6 +1640,30 @@ public final class SimpleOccupancyManager
     return true;
   }
 
+  /**
+   * 供只读回放逐项核对令牌的实占。拆编别名仍可参与正式调度的逻辑车名协调，但不能用来证明原编组仍持有整段授权。
+   * 在同一把账本锁内只访问令牌列出的资源，不复制账本或构造占用请求。此查询不校验进路方向，不能作为行车放行依据。
+   */
+  public synchronized boolean holdsExactMovementClaims(
+      String trainName, List<OccupancyResource> resources) {
+    for (var resource : resources) {
+      var owners = claims.get(resource);
+      if (owners == null || !hasExactMovementClaim(owners, trainName)) {
+        return false;
+      }
+    }
+    return !resources.isEmpty();
+  }
+
+  private static boolean hasExactMovementClaim(List<OccupancyClaim> owners, String trainName) {
+    for (var claim : owners) {
+      if (claim.role() == ClaimRole.MOVEMENT_REQUIRED && claim.trainName().equals(trainName)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** 校验硬资源的 owner、角色与单线方向仍与待发布授权一致。 */
   @Override
   public synchronized boolean holdsHardAuthority(OccupancyRequest authority) {

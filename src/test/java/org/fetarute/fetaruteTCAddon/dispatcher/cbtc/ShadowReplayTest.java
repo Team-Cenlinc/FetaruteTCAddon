@@ -81,7 +81,7 @@ class ShadowReplayTest {
       assertEquals(sync.latest(1).orElseThrow().predictions(), results);
       assertEquals(sync.firstDifference(), async.firstDifference());
       assertTrue(async.differences() > 0);
-      assertTrue(async.latest(ShadowFrame.MAX_AGE_NANOS + 1).isEmpty());
+      assertTrue(async.latest(ShadowFrame.MAX_AGE_NANOS).isEmpty());
     }
   }
 

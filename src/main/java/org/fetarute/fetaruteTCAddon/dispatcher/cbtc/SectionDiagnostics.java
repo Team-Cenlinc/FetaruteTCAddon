@@ -107,9 +107,12 @@ public final class SectionDiagnostics {
         return;
       }
       if (action.equals("info") || current.replay != null) {
+        if (!action.equals("info") && !action.equals(current.mode)) {
+          tell(player, "active", Map.of("mode", current.mode));
+        }
         current.info(player, budget);
       } else {
-        current.observe(player, action.equals("sync"));
+        current.observe(player, action);
       }
     } catch (TrainObservations.BudgetExceeded exceeded) {
       if (current != null) {
@@ -159,6 +162,7 @@ public final class SectionDiagnostics {
     private boolean ready;
     private TrainObservations observations;
     private ShadowReplay replay;
+    private String mode = "preview";
     private BukkitTask timer;
     private int ticks;
     private long rejected;
@@ -325,11 +329,19 @@ public final class SectionDiagnostics {
       }
     }
 
-    void observe(Player player, boolean sync) {
+    void observe(Player player, String action) {
+      boolean sync = action.equals("sync");
+      boolean fixed = action.equals("replay");
       if (!plan.canObserve()) {
         tell(player, "direction", Map.of());
         return;
       }
+      var runtime = plugin.getRuntimeDispatchService().orElseThrow();
+      Optional<FixedReplay> authority =
+          fixed
+              ? Optional.of(
+                  new FixedReplay(survey.measuredEnds(), runtime::peekActiveMovementAuthority))
+              : Optional.empty();
       survey.watch().observe(survey.result());
       observations =
           new TrainObservations(
@@ -337,9 +349,11 @@ public final class SectionDiagnostics {
               survey.result(),
               plan,
               plugin.getRouteProgressRegistry().orElseThrow()::get,
-              plugin.getRuntimeDispatchService().orElseThrow()::peekForwardMovementPlan);
+              runtime::peekForwardMovementPlan,
+              authority);
+      mode = action;
       replay = new ShadowReplay(sync ? Runnable::run : worker);
-      tell(player, "started", Map.of("mode", sync ? "SYNC" : "ASYNC"));
+      tell(player, "started", Map.of("mode", fixed ? "REPLAY" : sync ? "SYNC" : "ASYNC"));
     }
 
     /** 仅在查询时复制并排序，采样期间每 tick 只写入一个耗时。 */
@@ -457,6 +471,12 @@ public final class SectionDiagnostics {
 
     void show(Player player, ShadowFrame.Prediction p, String tag) {
       var t = p.train();
+      if (p.fixedEnd().isPresent()) {
+        tell(
+            player,
+            "authority",
+            Map.of("tag", tag, "train", t.name(), "end", decimal(p.fixedEnd().getAsDouble())));
+      }
       tell(
           player,
           "train",

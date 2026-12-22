@@ -1055,7 +1055,7 @@ public final class FtaGraphCommand {
                 }));
 
     SuggestionProvider<CommandSender> nodeIdSuggestions = graphNodeIdSuggestions("\"<nodeId>\"");
-    for (String action : List.of("preview", "shadow", "sync", "info", "clear")) {
+    for (String action : List.of("preview", "shadow", "sync", "replay", "info", "clear")) {
       manager.command(
           manager
               .commandBuilder("fta")
