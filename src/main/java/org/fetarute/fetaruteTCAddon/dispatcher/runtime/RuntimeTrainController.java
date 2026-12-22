@@ -4,6 +4,7 @@ import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.BooleanSupplier;
 import org.bukkit.block.BlockFace;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
@@ -24,6 +25,15 @@ public final class RuntimeTrainController {
   private static final double TICKS_PER_SECOND = 20.0;
 
   private final TrainLaunchManager launchManager;
+
+  /** 试验仅收紧正限速，缺少可用斜坡时交回原控制链。 */
+  SpeedLimitRamp.Tightening tightenAutomaticLimit(
+      RuntimeTrainHandle train,
+      TrainProperties properties,
+      double capBps,
+      BooleanSupplier current) {
+    return launchManager.tightenAutomaticLimit(train, properties, capBps, current);
+  }
 
   /** 使用默认 {@link TrainLaunchManager} 构建控车门面。 */
   public RuntimeTrainController() {

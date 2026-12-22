@@ -22,15 +22,18 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.SpeedLimitRamp;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResourceResolver;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
 import org.fetarute.fetaruteTCAddon.interlink.ServerIdentity;
 
-/** 调试棒和命令共用的只读观察会话。全服最多一个，只有手工预览后才创建定时任务。 后台只计算图和数值，异步任务不持有玩家或列车。无配置落盘、授权申请和控车回调。 */
+/** 调试棒和命令共用的观察会话。全服最多一个，只有手工预览后才创建定时任务。 后台只计算图和数值，异步任务不持有玩家或列车。除管理员显式点名的封闭限速试验外，所有模式只读。 */
 public final class SectionDiagnostics {
   private record Selection(Optional<String> server, UUID world, NodeId from, NodeId to) {}
 
   private final FetaruteTCAddon plugin;
   private final Map<UUID, Selection> selections = new HashMap<>();
-  private Session current;
+  private volatile Session current;
 
   public SectionDiagnostics(FetaruteTCAddon plugin) {
     this.plugin = Objects.requireNonNull(plugin, "plugin");
@@ -115,12 +118,32 @@ public final class SectionDiagnostics {
         current.observe(player, action);
       }
     } catch (TrainObservations.BudgetExceeded exceeded) {
-      if (current != null) {
+      if (current != null && !action.equals("info")) {
         current.skipBudget();
       }
       tell(player, "unavailable", Map.of());
     } catch (RuntimeException | LinkageError e) {
       failed(player, e);
+    }
+  }
+
+  /** 管理员在已准备好的监督会话中点名。本命令不会等待列车出现，也不会沿用旧试验。 */
+  public void brake(Player player, String name) {
+    if (!Boolean.getBoolean("fetarute.cbtc.brakeTrial")
+        || !player.hasPermission("fetarute.admin")) {
+      tell(player, "trial-disabled", Map.of());
+      return;
+    }
+    try {
+      if (current == null
+          || !current.owner.equals(player.getUniqueId())
+          || !current.arm(player, name)) {
+        tell(player, "trial-refused", Map.of());
+      }
+    } catch (TrainObservations.BudgetExceeded exceeded) {
+      tell(player, "trial-refused", Map.of());
+    } catch (RuntimeException | LinkageError error) {
+      failed(player, error);
     }
   }
 
@@ -162,12 +185,15 @@ public final class SectionDiagnostics {
     private boolean ready;
     private TrainObservations observations;
     private ShadowReplay replay;
+    private Optional<TickSupervision> supervision = Optional.empty();
+    private Optional<BrakeTrial> trial = Optional.empty();
     private String mode = "preview";
     private BukkitTask timer;
     private int ticks;
     private long rejected;
     private long handovers;
     private long overBudget;
+    private int retryAt;
     private long maxCapture;
     private long sampling;
     private long samples;
@@ -217,18 +243,121 @@ public final class SectionDiagnostics {
       blocks.validate(graphs.edgeOverrides(choice.world), Instant.now(), budget);
     }
 
+    /** 只试验一条无联锁、无单线方向锁和无外部冲突组的本地路径。 */
+    boolean arm(Player player, String name) {
+      if (supervision.isEmpty() || trial.filter(BrakeTrial::active).isPresent()) {
+        return false;
+      }
+      var budget = new TrainObservations.Budget(System.nanoTime(), System::nanoTime);
+      validate(player, budget);
+      var guard = supervision.get();
+      var selected = guard.candidate(name, ticks);
+      if (selected.isEmpty() || !currentFrame(budget)) {
+        return false;
+      }
+      for (var edge : plan.edges()) {
+        budget.check();
+        var rail = graph.findEdge(edge);
+        if (rail.isEmpty()
+            || OccupancyResourceResolver.resourcesForEdge(graph, rail.get()).size() != 1) {
+          return false;
+        }
+      }
+      var train = selected.get().train();
+      var target = observations.target(train, budget).orElseThrow();
+      budget.check();
+      trial =
+          Optional.of(
+              new BrakeTrial(
+                  target,
+                  train,
+                  ticks,
+                  replay.latest(System.nanoTime()).orElseThrow().sampledAt()));
+      plugin.getLoggerManager().info("CBTC 限速试验 " + owner + " " + choice + " " + name);
+      reportTrial(player, trial.get());
+      return true;
+    }
+
+    private void reportTrial(Player player, BrakeTrial test) {
+      tell(
+          player,
+          "trial",
+          Map.of(
+              "train",
+              test.name(),
+              "state",
+              test.state(),
+              "writes",
+              Integer.toString(test.writes())));
+    }
+
+    /** 仅消费本次同步采样的令牌和实体。限速写入前最后复核权限、账本及编组事件，没有跨 tick 待执行命令。 */
+    private void applyTrial(
+        Player player, TickSupervision guard, ShadowFrame frame, TrainObservations.Budget budget) {
+      if (trial.isEmpty() || !trial.get().active()) {
+        return;
+      }
+      var test = trial.get();
+      if (!player.hasPermission("fetarute.admin")) {
+        test.stop("ineligible");
+        return;
+      }
+      var token =
+          Optional.ofNullable(frame.fixedReplay().orElseThrow().evidence().get(test.headId()))
+              .flatMap(FixedReplay.Evidence::token);
+      test.advance(
+          guard,
+          ticks,
+          frame.sampledAt(),
+          token,
+          (bound, cap) -> {
+            budget.check();
+            if (!observations.contains(bound, test.headId())) {
+              return SpeedLimitRamp.Tightening.UNAVAILABLE;
+            }
+            return plugin
+                .getRuntimeDispatchService()
+                .orElseThrow()
+                .tightenSupervisedLimit(
+                    bound.handle(),
+                    bound.token(),
+                    cap,
+                    () -> {
+                      budget.check();
+                      return current == this
+                          && test.active()
+                          && !dirty
+                          && choice.server.equals(ServerIdentity.id())
+                          && graphs.snapshotVersion() == version
+                          && sampledMembers == survey.watch().membershipVersion()
+                          && guard.current(plugin.getOccupancyManager(), System.nanoTime());
+                    });
+          });
+    }
+
     /** 预算不足的任务保留会话、待查轨形和车体记录，下一轮重新建立连续性。 */
     void skipBudget() {
       if (replay != null) {
         replay.invalidate();
         observations.invalidate();
+        supervision.ifPresent(TickSupervision::interrupt);
         overBudget++;
+        // 超时已经撤销试验，只读监督退让一个普通采样周期，避免大选区逐 tick 打满预算。
+        if (supervision.isPresent()) {
+          retryAt = ticks + TrainObservations.SAMPLE_TICKS;
+        }
         rejected++;
         reason = "budget";
+        trial.ifPresent(test -> test.stop(reason));
       }
     }
 
     private boolean currentFrame(TrainObservations.Budget budget) {
+      // info 只丢弃过期展示，不让无关列车的账本变化打断逐 tick 连续性。
+      if (supervision.isPresent()
+          && !supervision.get().current(plugin.getOccupancyManager(), System.nanoTime())) {
+        return false;
+      }
       boolean valid = false;
       try {
         if (sampledMembers != survey.watch().membershipVersion() || !observations.current(budget)) {
@@ -242,7 +371,7 @@ public final class SectionDiagnostics {
       } catch (IllegalArgumentException invalid) {
         return false;
       } finally {
-        if (!valid) {
+        if (!valid && supervision.isEmpty()) {
           observations.invalidate();
         }
       }
@@ -253,6 +382,7 @@ public final class SectionDiagnostics {
       if (current != this) {
         return;
       }
+      boolean testing = trial.isPresent() && trial.get().active();
       long begin = System.nanoTime();
       long eventCost = survey == null ? 0 : survey.watch().drainEventNanos();
       Player player = plugin.getServer().getPlayer(owner);
@@ -283,34 +413,55 @@ public final class SectionDiagnostics {
           }
           return;
         }
-        if (replay == null) {
+        if (replay == null || ticks < retryAt) {
           return;
         }
-        if (ticks % TrainObservations.SAMPLE_TICKS != 0) {
+        if (supervision.isEmpty() && ticks % TrainObservations.SAMPLE_TICKS != 0) {
           replay.poll(System.nanoTime(), () -> currentFrame(budget));
           return;
         }
         survey.recheck(budget);
         try {
+          long stamp =
+              supervision.isPresent() ? supervision.get().begin(plugin.getOccupancyManager()) : -1;
           sampledMembers = survey.watch().membershipVersion();
           var frame =
-              observations.capture(ticks, plugin.getConfigManager().current(), begin, budget);
+              observations.capture(
+                  ticks,
+                  plugin.getConfigManager().current(),
+                  begin,
+                  budget,
+                  supervision.isPresent());
           blocks.validate(graphs.edgeOverrides(choice.world), Instant.now(), budget);
-          replay.offer(frame);
-          // 同一次主线程调用内无需再次遍历轨道，但仍检查同步计算耗时与重入事件。
-          replay.poll(
-              System.nanoTime(),
-              () -> {
-                budget.check();
-                return sampledMembers == survey.watch().membershipVersion();
-              });
+          if (supervision.isPresent()) {
+            budget.check();
+            if (sampledMembers != survey.watch().membershipVersion()) {
+              throw new IllegalArgumentException("membership");
+            }
+            var guard = supervision.get();
+            if (replay.supervise(frame, guard, stamp, budget)) {
+              applyTrial(player, guard, frame, budget);
+            } else {
+              trial.ifPresent(test -> test.stop("sample"));
+            }
+          } else {
+            replay.offer(frame);
+            replay.poll(
+                System.nanoTime(),
+                () -> {
+                  budget.check();
+                  return sampledMembers == survey.watch().membershipVersion();
+                });
+          }
           reason = "-";
         } catch (TrainObservations.BudgetExceeded exceeded) {
           throw exceeded;
         } catch (IllegalArgumentException ex) {
+          supervision.ifPresent(TickSupervision::interrupt);
           replay.invalidate();
           rejected++;
           reason = Objects.toString(ex.getMessage(), "unknown");
+          trial.ifPresent(test -> test.stop("rejected"));
           if (reason.startsWith("handover")) {
             handovers++;
           }
@@ -320,6 +471,9 @@ public final class SectionDiagnostics {
       } catch (RuntimeException | LinkageError error) {
         failed(player, error);
       } finally {
+        if (testing && current == this && !trial.orElseThrow().active()) {
+          release(() -> reportTrial(player, trial.orElseThrow()));
+        }
         if (replay != null) {
           long cost = System.nanoTime() - begin + eventCost;
           maxCapture = Math.max(maxCapture, cost);
@@ -330,9 +484,10 @@ public final class SectionDiagnostics {
     }
 
     void observe(Player player, String action) {
-      boolean sync = action.equals("sync");
+      boolean supervise = action.equals("supervise");
+      boolean sync = supervise || action.equals("sync");
       boolean compare = action.equals("compare");
-      boolean fixed = compare || action.equals("replay");
+      boolean fixed = supervise || compare || action.equals("replay");
       if (!plan.canObserve()) {
         tell(player, "direction", Map.of());
         return;
@@ -341,6 +496,12 @@ public final class SectionDiagnostics {
       Optional<FixedReplay> authority = Optional.empty();
       if (fixed) {
         var ends = survey.measuredEnds();
+        if (supervise) {
+          if (!(plugin.getOccupancyManager() instanceof SimpleOccupancyManager manager)) {
+            throw new IllegalArgumentException("unsupported-ledger");
+          }
+          supervision = Optional.of(new TickSupervision(manager, plan, ends));
+        }
         Optional<WaitComparison.Source> source = Optional.empty();
         if (compare) {
           var settings = plugin.getConfigManager().current().runtimeSettings();
@@ -390,7 +551,9 @@ public final class SectionDiagnostics {
       var latest =
           replay == null ? Optional.<ShadowFrame.Result>empty() : replay.latest(System.nanoTime());
       if (latest.isPresent() && !currentFrame(budget)) {
-        replay.invalidate();
+        if (supervision.isEmpty()) {
+          replay.invalidate();
+        }
         latest = Optional.empty();
       }
       var index = survey.result();
@@ -500,7 +663,21 @@ public final class SectionDiagnostics {
               "" + ends.rejected(),
               "peak",
               decimal(ends.peakNanos() / 1000.0)));
-      replay.firstDifference().ifPresent(d -> show(player, d.prediction(), "Δ#" + d.sequence()));
+      if (supervision.isPresent()) {
+        trial.ifPresent(test -> reportTrial(player, test));
+        var stats = supervision.get().stats();
+        tell(
+            player,
+            "supervision",
+            Map.of(
+                "continuous", Long.toString(stats.consecutive()),
+                "interruptions", Long.toString(stats.interruptions()),
+                "conflicts", Long.toString(stats.conflicts()),
+                "overruns", Long.toString(stats.overruns()),
+                "braking", Long.toString(stats.braking())));
+      } else {
+        replay.firstDifference().ifPresent(d -> show(player, d.prediction(), "Δ#" + d.sequence()));
+      }
       latest
           .filter(result -> result.fresh(System.nanoTime()))
           .ifPresentOrElse(
@@ -546,6 +723,21 @@ public final class SectionDiagnostics {
     }
 
     void close() {
+      trial.ifPresent(
+          test -> {
+            test.stop("closed");
+            release(
+                () ->
+                    plugin
+                        .getLoggerManager()
+                        .info(
+                            "CBTC 限速试验结束 "
+                                + test.name()
+                                + " "
+                                + test.state()
+                                + " 写入 "
+                                + test.writes()));
+          });
       if (timer != null) {
         release(timer::cancel);
       }

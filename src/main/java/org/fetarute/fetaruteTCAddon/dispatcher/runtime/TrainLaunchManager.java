@@ -6,6 +6,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
+import java.util.function.BooleanSupplier;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpeedCurveType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
@@ -516,6 +517,27 @@ public final class TrainLaunchManager {
    */
   public OptionalDouble headProgressBlocks(RuntimeTrainHandle train, String nodeKey) {
     return speedLimitRamp.headProgressBlocks(train, nodeKey);
+  }
+
+  /** 只允许现有自动控车斜坡接受附加限速。司机在岗（含 ATO）或其他动作正在控车时立即让位。 */
+  SpeedLimitRamp.Tightening tightenAutomaticLimit(
+      RuntimeTrainHandle train,
+      TrainProperties properties,
+      double capBps,
+      BooleanSupplier current) {
+    if (!authority.permitsBrakeTrial(properties)
+        || !train.isValid()
+        || !train.isMoving()
+        || train.hasForeignAction()
+        || train.stopCurveRemainingBlocks().isPresent()) {
+      return SpeedLimitRamp.Tightening.UNAVAILABLE;
+    }
+    var outcome = speedLimitRamp.tighten(train, properties, capBps, current);
+    if (outcome == SpeedLimitRamp.Tightening.LOWERED) {
+      // 下轮原控车从本次实际下调值继续限幅，不能从试验前较高的速度指令跳回。
+      rememberSpeedCommand(properties, capBps);
+    }
+    return outcome;
   }
 
   /** 撤销该车的逐 tick 限速斜坡（硬停、重发等绕过 {@link #applyControl} 的控车路径调用）。 */

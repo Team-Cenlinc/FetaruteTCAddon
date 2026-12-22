@@ -109,6 +109,30 @@ class TrainLaunchManagerSpeedRampTest {
     assertEquals(22.22 / TICKS, limit.properties().getSpeedLimit(), 1.0e-9);
   }
 
+  /** 试验退出不主动提速。旧速度向量仍高时下一轮信号从实际限速继续限幅，新的正式限速仍立即生效。 */
+  @Test
+  void afterTrialNormalControlUsesLastAppliedCapAndHonorsNewRestrictions() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(0.8);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0.8);
+    train.foreignAction = false;
+    signalTick(manager, train, limit, 16, approachHold(16));
+    assertEquals(
+        SpeedLimitRamp.Tightening.LOWERED,
+        manager.tightenAutomaticLimit(train, limit.properties(), 10, () -> true));
+    ramp.tick();
+    assertEquals(0.5, limit.properties().getSpeedLimit(), 1e-9);
+    assertEquals(0, train.accelerateCalls);
+    signalTick(manager, train, limit, 16, approachHold(16));
+    assertTrue(limit.properties().getSpeedLimit() < 0.8);
+    signalTick(manager, train, limit, 6, approachHold(6));
+    assertEquals(0.3, limit.properties().getSpeedLimit(), 1e-9);
+    train.speedBpt = 0.3;
+    signalTick(manager, train, limit, 12, approachHold(12));
+    assertEquals(0.6, limit.properties().getSpeedLimit(), 1e-9);
+  }
+
   @Test
   void stopReleasesTheRamp() {
     SpeedLimitRamp ramp = new SpeedLimitRamp(tick -> () -> {});

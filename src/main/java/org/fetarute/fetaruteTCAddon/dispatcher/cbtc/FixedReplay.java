@@ -139,6 +139,11 @@ final class FixedReplay {
     sampled.put(train.headId(), new Evidence(plan, token, hold));
   }
 
+  /** 点名时只绑定刚刚通过 current 复核的那份采样，不能按车名另取更新后的令牌。 */
+  Optional<MovementAuthorizationToken> token(UUID headId) {
+    return Optional.ofNullable(sampled.get(headId)).flatMap(Evidence::token);
+  }
+
   Frame snapshot() {
     return new Frame(ends, sampled, compareMargin);
   }

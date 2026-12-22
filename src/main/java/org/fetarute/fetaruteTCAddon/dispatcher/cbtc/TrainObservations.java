@@ -128,7 +128,12 @@ final class TrainObservations {
   }
 
   /** 默认四 tick 一轮，预算用尽时拒绝半份快照，不推迟到下轮拼接不同时间的列车位置。 */
-  ShadowFrame capture(long sequence, ConfigManager.ConfigView config, long begin, Budget budget) {
+  ShadowFrame capture(
+      long sequence,
+      ConfigManager.ConfigView config,
+      long begin,
+      Budget budget,
+      boolean supervise) {
     fixed.ifPresent(FixedReplay::reset);
     var last = previous;
     previous = List.of();
@@ -231,14 +236,45 @@ final class TrainObservations {
     if (!valid) {
       throw new IllegalArgumentException("baseline");
     }
+    double margin = settings.movementAuthorityStopMarginBlocks();
+    if (supervise) {
+      // 直接在采样帧合并跟车余量，避免逐 tick 再复制一份输入或重复读取配置。
+      margin =
+          Math.max(
+              margin,
+              Math.max(settings.followingMinClearBlocks(), settings.followingStopMarginBlocks()));
+    }
     return new ShadowFrame(
         sequence,
         begin,
         index.length(),
-        settings.movementAuthorityStopMarginBlocks(),
+        margin,
         settings.movementAuthorityCautionMarginBlocks(),
         previous,
         fixed.map(FixedReplay::snapshot));
+  }
+
+  /** 仅在管理员点名试验时使用本轮已经核验的编组，不按车名从全局注册表重找列车。 */
+  Optional<BrakeTrial.Target> target(ShadowFrame.Train train, Budget budget) {
+    for (var item : observed.entrySet()) {
+      budget.check();
+      if (item.getValue().cars().equals(train.cars())) {
+        return fixed
+            .flatMap(replay -> replay.token(train.headId()))
+            .map(token -> new BrakeTrial.Target(new TrainCartsRuntimeHandle(item.getKey()), token));
+      }
+    }
+    return Optional.empty();
+  }
+
+  /** 按原编组对象查本轮已核验成员，避免每 tick 再扫选区或跳到同车名的新实体。 */
+  boolean contains(BrakeTrial.Target target, UUID headId) {
+    Object identity = target.handle().physicalRuntimeIdentity();
+    if (!(identity instanceof MinecartGroup group)) {
+      return false;
+    }
+    var consist = observed.get(group);
+    return consist != null && consist.cars().getFirst().equals(headId);
   }
 
   /** 只有跨 tick 领取结果或查看当前建议时才重查选区内存索引，不扫描全服、重新投影或再次查询端部实体。 */

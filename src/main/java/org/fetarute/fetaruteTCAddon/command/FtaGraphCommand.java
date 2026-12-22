@@ -1054,9 +1054,25 @@ public final class FtaGraphCommand {
                   }
                 }));
 
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("block-section")
+            .literal("brake")
+            .senderType(Player.class)
+            .permission("fetarute.admin")
+            .required("train", StringParser.quotedStringParser())
+            .literal("confirm")
+            .handler(
+                ctx ->
+                    plugin
+                        .getSectionDiagnostics()
+                        .ifPresent(
+                            session -> session.brake((Player) ctx.sender(), ctx.get("train")))));
     SuggestionProvider<CommandSender> nodeIdSuggestions = graphNodeIdSuggestions("\"<nodeId>\"");
     for (String action :
-        List.of("preview", "shadow", "sync", "replay", "compare", "info", "clear")) {
+        List.of("preview", "shadow", "sync", "replay", "compare", "supervise", "info", "clear")) {
       manager.command(
           manager
               .commandBuilder("fta")

@@ -28,6 +28,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
@@ -10451,6 +10452,31 @@ public final class RuntimeDispatchService {
       return Optional.empty();
     }
     return Optional.of(latest.movementPlan());
+  }
+
+  /** 封闭试验只向原斜坡附加本帧的正限速。主线程再次确认授权与实际目标一致，禁止以车名重新查找另一台车。 写入前调用 current 复核本轮预算和现场版本，控制权或证据变化时直接拒绝。 */
+  public SpeedLimitRamp.Tightening tightenSupervisedLimit(
+      RuntimeTrainHandle train,
+      MovementAuthorizationToken token,
+      double capBps,
+      BooleanSupplier current) {
+    if (!Boolean.getBoolean("fetarute.cbtc.brakeTrial")
+        || !train.isValid()
+        || peekActiveMovementAuthority(token.trainName(), Instant.now())
+            .filter(t -> t == token)
+            .isEmpty()) {
+      return SpeedLimitRamp.Tightening.UNAVAILABLE;
+    }
+    var properties = train.properties();
+    if (properties == null
+        || !token.trainName().equals(properties.getTrainName())
+        || token
+            .committedDestination()
+            .filter(dest -> !dest.isBlank() && dest.equals(properties.getDestination()))
+            .isEmpty()) {
+      return SpeedLimitRamp.Tightening.UNAVAILABLE;
+    }
+    return runtimeTrainController.tightenAutomaticLimit(train, properties, capBps, current);
   }
 
   /** 仅供主线程只读回放查看已经提交的授权。每次均核对当前硬资源归属，不申请资源、不发布信号。 超长窗口留给离线排查，避免一次诊断在主线程核验无界的资源集合。 */

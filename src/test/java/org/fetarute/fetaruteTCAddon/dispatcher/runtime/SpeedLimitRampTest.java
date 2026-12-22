@@ -3,10 +3,15 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doAnswer;
 
+import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalDouble;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.SpeedLimitRamp.Tightening;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ShuntingRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.junit.jupiter.api.Test;
 
@@ -86,6 +91,123 @@ class SpeedLimitRampTest {
 
     assertEquals(0.4, limit.properties().getSpeedLimit(), 1.0e-12);
     assertEquals(0, limit.writes());
+  }
+
+  /** 试验只收紧当前自动斜坡，不能让位给同名替身，也不会补牵引、抬速或覆盖外部停车。 */
+  @Test
+  void supervisedLimitOnlyLowersOwnedAutomaticRamp() {
+    var driver = new ManualDriver();
+    var ramp = new SpeedLimitRamp(driver);
+    var store = RampTestSupport.speedLimitStore(0.8);
+    var props = store.properties();
+    var train = new RampTestSupport.MovingTrain(props, 0.5);
+    var human = new java.util.concurrent.atomic.AtomicBoolean();
+    var control = new RuntimeTrainController(new TrainLaunchManager(ramp, ignored -> human.get()));
+    train.foreignAction = false;
+    assertEquals(
+        Tightening.UNAVAILABLE, control.tightenAutomaticLimit(train, props, 12, () -> true));
+    ramp.arm(train, props, 16, hold(16), 30);
+    human.set(true);
+    assertEquals(
+        Tightening.UNAVAILABLE, control.tightenAutomaticLimit(train, props, 12, () -> true));
+    human.set(false);
+    train.foreignAction = true;
+    assertEquals(
+        Tightening.UNAVAILABLE, control.tightenAutomaticLimit(train, props, 12, () -> true));
+    train.foreignAction = false;
+    assertEquals(
+        Tightening.UNAVAILABLE, control.tightenAutomaticLimit(train, props, 12, () -> false));
+    assertEquals(
+        Tightening.UNAVAILABLE, control.tightenAutomaticLimit(train, props, 0, () -> true));
+    assertEquals(
+        Tightening.UNAVAILABLE,
+        control.tightenAutomaticLimit(train, props, Double.NaN, () -> true));
+    assertEquals(
+        Tightening.UNAVAILABLE,
+        control.tightenAutomaticLimit(
+            new RampTestSupport.MovingTrain(props, 0.5), props, 12, () -> true));
+    assertEquals(0, store.writes());
+    assertEquals(Tightening.LOWERED, control.tightenAutomaticLimit(train, props, 12, () -> true));
+    assertEquals(Tightening.UNCHANGED, control.tightenAutomaticLimit(train, props, 14, () -> true));
+    driver.tick();
+    assertEquals(1, ramp.size());
+    assertEquals(0.6, props.getSpeedLimit(), 1e-9);
+    assertEquals(1, store.writes());
+    assertEquals(0, train.accelerateCalls);
+    props.setSpeedLimit(0);
+    assertEquals(
+        Tightening.UNAVAILABLE, control.tightenAutomaticLimit(train, props, 8, () -> true));
+    assertEquals(0, props.getSpeedLimit());
+    assertEquals(2, store.writes());
+  }
+
+  /** 验证回调中撤销原斜坡或同步改写属性时，旧请求既不能覆盖新限速也不能继续认领新值。 */
+  @Test
+  void trialYieldsToRevocationAndReentrantWrites() {
+    var ramp = new SpeedLimitRamp(new ManualDriver());
+    var store = RampTestSupport.speedLimitStore(0.8);
+    var props = store.properties();
+    var train = new RampTestSupport.MovingTrain(props, 0.4);
+    ramp.arm(train, props, 16, hold(16), 30);
+    assertEquals(
+        Tightening.UNAVAILABLE,
+        ramp.tighten(
+            train,
+            props,
+            10,
+            () -> {
+              ramp.release(train);
+              return true;
+            }));
+    assertEquals(0, store.writes());
+    ramp.arm(train, props, 16, hold(16), 30);
+    doAnswer(
+            call -> {
+              props.setSpeedLimit(0);
+              return null;
+            })
+        .when(props)
+        .setSpeedLimit(0.5);
+    assertEquals(Tightening.UNAVAILABLE, ramp.tighten(train, props, 10, () -> true));
+    assertEquals(0, ramp.size());
+    assertEquals(0, props.getSpeedLimit());
+    assertEquals(1, store.writes());
+  }
+
+  /** ATO 下司机在岗和调车都必须让位，即使当前仍是自动控车。 */
+  @Test
+  void trialRefusesStaffedAndShuntingTrains() {
+    var ramp = new SpeedLimitRamp(new ManualDriver());
+    var store = RampTestSupport.speedLimitStore(0.8);
+    var props = store.properties();
+    var train = new RampTestSupport.MovingTrain(props, 0.4);
+    train.foreignAction = false;
+    ramp.arm(train, props, 16, hold(16), 30);
+    var authority =
+        new ControlAuthority() {
+          @Override
+          public boolean isDriverControlled(TrainProperties properties) {
+            return false;
+          }
+
+          @Override
+          public boolean hasDriver(String name) {
+            return true;
+          }
+        };
+    assertEquals(
+        Tightening.UNAVAILABLE,
+        new TrainLaunchManager(ramp, authority)
+            .tightenAutomaticLimit(train, props, 12, () -> true));
+    ShuntingRegistry.begin(props.getTrainName());
+    try {
+      assertEquals(
+          Tightening.UNAVAILABLE,
+          new TrainLaunchManager(ramp).tightenAutomaticLimit(train, props, 12, () -> true));
+    } finally {
+      ShuntingRegistry.end(props.getTrainName());
+    }
+    assertEquals(0, store.writes());
   }
 
   @Test

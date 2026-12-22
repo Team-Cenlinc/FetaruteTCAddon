@@ -7,7 +7,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 
-/** 主线程投递和领取，不等待后台。至多一轮在算、一轮待算。断样后旧结果即使完成也不得回填。 同步模式用于复现实验，走同一个纯函数，不进入调度执行链。 */
+/** 主线程投递和领取，不等待后台。至多一轮在算、一轮待算。断样后旧结果即使完成也不得回填。 逐 tick 监督直接调用同一个纯函数，只有核验通过的结果才进入统计。 */
 final class ShadowReplay {
   private final Executor executor;
   private final Optional<WaitComparison.Totals> comparison;
@@ -45,15 +45,7 @@ final class ShadowReplay {
   }
 
   void offer(ShadowFrame frame) {
-    if (frame.sequence() <= submitted) {
-      throw new IllegalArgumentException("sequence");
-    }
-    submitted = frame.sequence();
-    last = Optional.empty();
-    failure = Optional.empty();
-    if (frame.trains().isEmpty()) {
-      empty++;
-      invalidate();
+    if (!prepare(frame)) {
       return;
     }
     if (running == null) {
@@ -63,6 +55,55 @@ final class ShadowReplay {
         discarded++;
       }
       pending = frame;
+    }
+  }
+
+  private boolean prepare(ShadowFrame frame) {
+    if (frame.sequence() <= submitted) {
+      throw new IllegalArgumentException("sequence");
+    }
+    submitted = frame.sequence();
+    last = Optional.empty();
+    failure = Optional.empty();
+    if (frame.trains().isEmpty()) {
+      empty++;
+      invalidate();
+      return false;
+    }
+    return true;
+  }
+
+  /** 逐 tick 监督不排队、不建异步任务。整轮占用和时限检查通过后才记为有效样本。 */
+  boolean supervise(
+      ShadowFrame frame, TickSupervision guard, long stamp, TrainObservations.Budget budget) {
+    if (!prepare(frame)) {
+      guard.interrupt();
+      return false;
+    }
+    var result = frame.evaluate();
+    guard.check(stamp, result, budget);
+    accept(result, budget.clock().getAsLong());
+    return true;
+  }
+
+  private void accept(ShadowFrame.Result result, long now) {
+    failure = Optional.empty();
+    last = Optional.of(result);
+    if (comparison.isPresent()) {
+      comparison.get().accept(result);
+    }
+    accepted++;
+    trains += result.predictions().size();
+    pairs += result.predictions().size() - 1;
+    maxComputeNanos = Math.max(maxComputeNanos, result.computeNanos());
+    maxAge = Math.max(maxAge, now - result.sampledAt());
+    for (var p : result.predictions()) {
+      if (p.aspect() != p.train().fixed()) {
+        differences++;
+        if (firstDifference.isEmpty()) {
+          firstDifference = Optional.of(new Difference(result.sequence(), p));
+        }
+      }
     }
   }
 
@@ -103,24 +144,7 @@ final class ShadowReplay {
         discarded++;
         last = Optional.empty();
       } else {
-        failure = Optional.empty();
-        last = Optional.of(result);
-        if (comparison.isPresent()) {
-          comparison.get().accept(result);
-        }
-        accepted++;
-        trains += result.predictions().size();
-        pairs += result.predictions().size() - 1;
-        maxComputeNanos = Math.max(maxComputeNanos, result.computeNanos());
-        maxAge = Math.max(maxAge, now - result.sampledAt());
-        for (var p : result.predictions()) {
-          if (p.aspect() != p.train().fixed()) {
-            differences++;
-            if (firstDifference.isEmpty()) {
-              firstDifference = Optional.of(new Difference(result.sequence(), p));
-            }
-          }
-        }
+        accept(result, now);
       }
     } catch (CompletionException ex) {
       if (!(ex.getCause() instanceof IllegalArgumentException error)) {

@@ -7,6 +7,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import org.bukkit.plugin.Plugin;
@@ -141,6 +142,45 @@ public final class SpeedLimitRamp {
             written,
             ttlTicks,
             Double.isFinite(accelBpt2) && accelBpt2 > 0.0 ? accelBpt2 : 0.0));
+  }
+
+  /** 仅供封闭试验叠加正限速。没有原斜坡、实例已换或外部改写时拒绝，不能接管停车、牵引或重建斜坡。 */
+  public enum Tightening {
+    UNAVAILABLE,
+    UNCHANGED,
+    LOWERED
+  }
+
+  /** 与逐 tick 下调共用写入门槛。返回后不安排恢复写，下一次正式控车按当时的全部限制重新定速。 */
+  Tightening tighten(
+      RuntimeTrainHandle train,
+      TrainProperties properties,
+      double capBps,
+      BooleanSupplier current) {
+    Object key = keyOf(train);
+    var entry = entries.get(key);
+    if (entry == null
+        || entry.properties != properties
+        || !Double.isFinite(capBps)
+        || capBps <= 0
+        || !current.getAsBoolean()
+        || entries.get(key) != entry
+        || !entry.stillOwnsSpeedLimit()) {
+      return Tightening.UNAVAILABLE;
+    }
+    if (!entry.lower(capBps)) {
+      return Tightening.UNCHANGED;
+    }
+    // 属性回调可能同步执行急停、交还驾驶或重新登记斜坡。不得认领外部写入或删除替换者。
+    if (entries.get(key) != entry
+        || !Double.isFinite(entry.lastWrittenBpt)
+        || Math.abs(entry.lastWrittenBpt - capBps / TICKS_PER_SECOND)
+            > FOREIGN_WRITE_TOLERANCE_BPT) {
+      entries.remove(key, entry);
+      stopIfIdle();
+      return Tightening.UNAVAILABLE;
+    }
+    return Tightening.LOWERED;
   }
 
   /** 撤销该车的斜坡与命令记录（STOP、硬停、重发、静止时调用）。 */
@@ -351,14 +391,18 @@ public final class SpeedLimitRamp {
           Double.isFinite(speedBpt) && speedBpt > 0.0 ? Math.min(speedBpt, lastWrittenBpt) : 0.0;
       traveledBlocks += movedBpt;
       double limitBps = Math.min(commandedBps, envelope.limitBps(traveledBlocks));
-      if (Double.isFinite(limitBps)) {
-        double limitBpt = Math.max(0.0, limitBps / TICKS_PER_SECOND);
-        if (limitBpt <= lastWrittenBpt - WRITE_STEP_BPT) {
-          properties.setSpeedLimit(limitBpt);
-          lastWrittenBpt = properties.getSpeedLimit();
-        }
-      }
+      lower(limitBps);
       holdSpeed(speedBpt);
+      return true;
+    }
+
+    private boolean lower(double limitBps) {
+      double limitBpt = Math.max(0.0, limitBps / TICKS_PER_SECOND);
+      if (!Double.isFinite(limitBps) || limitBpt > lastWrittenBpt - WRITE_STEP_BPT) {
+        return false;
+      }
+      properties.setSpeedLimit(limitBpt);
+      lastWrittenBpt = properties.getSpeedLimit();
       return true;
     }
 

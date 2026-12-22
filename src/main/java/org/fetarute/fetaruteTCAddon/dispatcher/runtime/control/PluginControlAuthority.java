@@ -49,6 +49,20 @@ final class PluginControlAuthority implements ControlAuthority {
     resolved = true;
   }
 
+  /** 原有调度容错时可继续自动运行，附加试验则在找不到控制权或查询异常时让位。 */
+  @Override
+  public boolean permitsBrakeTrial(TrainProperties properties) {
+    try {
+      if (!resolved) {
+        resolve();
+      }
+      var current = source;
+      return current != null && current.get().permitsBrakeTrial(properties);
+    } catch (RuntimeException | LinkageError unavailable) {
+      return false;
+    }
+  }
+
   @Override
   public boolean isDriverControlled(TrainProperties properties) {
     try {

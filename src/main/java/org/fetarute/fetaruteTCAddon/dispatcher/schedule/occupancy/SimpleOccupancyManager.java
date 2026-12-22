@@ -1709,6 +1709,31 @@ public final class SimpleOccupancyManager
     return !resources.isEmpty();
   }
 
+  /** 单一资源上的精确归属。逐 tick 监督仅需角色和异车冲突，不复制或暴露账本列表。 */
+  public enum MovementOwnership {
+    FOREIGN,
+    REQUIRED,
+    NOT_REQUIRED
+  }
+
+  /** 即使本车已有硬占用，也要检查同一资源是否同时存在别名或异车。 */
+  public synchronized MovementOwnership movementOwnership(
+      OccupancyResource resource, String trainName) {
+    var owners = claims.get(resource);
+    var status = MovementOwnership.NOT_REQUIRED;
+    if (owners != null) {
+      for (var owner : owners) {
+        if (!owner.trainName().equals(trainName)) {
+          return MovementOwnership.FOREIGN;
+        }
+        if (owner.role() == ClaimRole.MOVEMENT_REQUIRED) {
+          status = MovementOwnership.REQUIRED;
+        }
+      }
+    }
+    return status;
+  }
+
   private static boolean hasExactMovementClaim(List<OccupancyClaim> owners, String trainName) {
     for (var claim : owners) {
       if (claim.role() == ClaimRole.MOVEMENT_REQUIRED && claim.trainName().equals(trainName)) {

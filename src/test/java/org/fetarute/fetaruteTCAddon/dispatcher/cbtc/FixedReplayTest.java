@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -21,15 +22,19 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.MovementAuthorizationToken;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeTrainHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.SpeedLimitRamp.Tightening;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.DirectedTraversalContext.DirectedEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ExpandedPathPlan;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.MovementPlanSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyDecision;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.RearGuardWindow;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
 import org.junit.jupiter.api.Test;
 
 /** 正式目的地在 C，但当前固定授权仅到 B。验证回放能按真实里程收紧，且不会跨帧使用旧令牌。 */
@@ -99,6 +104,240 @@ class FixedReplayTest {
     return new MovementAuthorizationToken(
             "T1", 4, Instant.EPOCH, a, c, Optional.of(end), 1, hard, SignalAspect.PROCEED)
         .activate("C");
+  }
+
+  private ShadowFrame.Result observed(long tick, double head, SignalAspect signal) {
+    var item = train(1, head, signal);
+    var replay = new FixedReplay(ends, (name, now) -> Optional.of(grant(b, resources)));
+    replay.capture(item, plan(item), Instant.EPOCH);
+    return new ShadowFrame(
+            tick, tick * 50_000_000L, 640, 2, 8, List.of(item), Optional.of(replay.snapshot()))
+        .evaluate();
+  }
+
+  private TrainObservations.Budget at(long tick) {
+    return new TrainObservations.Budget(tick * 50_000_000L, () -> tick * 50_000_000L);
+  }
+
+  private OccupancyRequest hard(String name, List<OccupancyResource> hard) {
+    return new OccupancyRequest(name, Optional.empty(), Instant.EPOCH, hard, Map.of());
+  }
+
+  /** 无论外车先取得占用，还是在读版本之后才取得，都不能跨版本显示旧的推演建议。 */
+  @Test
+  void supervisionNeverChangesClaimsAndRejectsStaleOrForeignOwners() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    long empty = guard.begin(manager);
+    var result = observed(1, 100, SignalAspect.PROCEED);
+    assertThrows(IllegalArgumentException.class, () -> guard.check(empty, result, at(1)));
+    assertTrue(manager.acquire(hard("T2", resources)).allowed());
+    assertThrows(IllegalArgumentException.class, () -> guard.check(empty, result, at(1)));
+    assertThrows(
+        IllegalArgumentException.class, () -> guard.check(guard.begin(manager), result, at(1)));
+    assertEquals(1, guard.stats().conflicts());
+    manager.releaseByTrain("T2");
+    assertTrue(manager.acquire(hard("T1", resources)).allowed());
+    long version = guard.begin(manager);
+    var claims = manager.snapshotClaims();
+    guard.check(version, result, at(1));
+    assertEquals(claims, manager.snapshotClaims());
+    assertEquals(version, manager.version());
+    assertTrue(guard.current(manager, 50_000_000L));
+    assertFalse(guard.current(manager, 450_000_000L));
+    manager.releaseByTrain("T1");
+    assertFalse(guard.current(manager, 60_000_000L));
+    assertTrue(manager.acquire(hard("T2", resources)).allowed());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> guard.check(guard.begin(manager), observed(2, 100.5, SignalAspect.STOP), at(2)));
+    assertEquals(0, guard.stats().consecutive());
+    assertEquals(1, guard.stats().interruptions());
+  }
+
+  /** 相邻两帧才核对旧终点。长间隔、缺帧、重启和预算中断均不得沿用旧建议。 */
+  @Test
+  void supervisionTracksPreviousStopWithoutBridgingGapsOrRestarts() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(hard("T1", resources)), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    long v = guard.begin(manager);
+    guard.check(v, observed(1, 100, SignalAspect.STOP), at(1));
+    guard.check(v, observed(2, 100.5, SignalAspect.STOP), at(2));
+    assertEquals(2, guard.stats().consecutive());
+    assertEquals(1, guard.stats().overruns());
+    assertEquals(2, guard.stats().braking());
+    guard.check(v, observed(4, 101, SignalAspect.STOP), at(4));
+    assertEquals(1, guard.stats().consecutive());
+    assertEquals(1, guard.stats().overruns());
+    var restarted = SimpleOccupancyManager.forReplay(List.of(hard("T1", resources)), List.of());
+    assertFalse(guard.current(restarted, 200_000_000L));
+    assertThrows(IllegalStateException.class, () -> guard.begin(restarted));
+    var expired = new TrainObservations.Budget(0, () -> 250_000_000L);
+    assertThrows(
+        TrainObservations.BudgetExceeded.class,
+        () -> guard.check(v, observed(5, 101.5, SignalAspect.STOP), expired));
+    assertFalse(guard.current(manager, 250_000_000L));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> guard.check(v, observed(6, 102, SignalAspect.STOP), at(14)));
+  }
+
+  /** 从第三帧才允许点名。只下发点名后的本帧速度，断帧后即使重新满足连续条件也不恢复。 */
+  @Test
+  void trialRequiresFreshConsecutiveSameConsistAndNeverRearms() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(hard("T1", resources)), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    long v = manager.version();
+    for (int i = 1; i <= 3; i++) {
+      guard.check(v, observed(i, 100, SignalAspect.PROCEED), at(i));
+      assertEquals(i == 3, guard.candidate("T1", i).isPresent());
+    }
+    assertTrue(guard.candidate("t1", 3).isEmpty());
+    assertTrue(guard.candidate("T1", 4).isEmpty());
+    var token = Optional.of(grant(b, resources));
+    var group = new BrakeTrial.Target(mock(RuntimeTrainHandle.class), token.orElseThrow());
+    var train = guard.candidate("T1", 3).orElseThrow().train();
+    var trial = new BrakeTrial(group, train, 3, 150000000L);
+    var stale = new BrakeTrial(group, train, 3, 150000000L);
+    var replaced = new BrakeTrial(group, train, 3, 150000000L);
+    var revoked = new BrakeTrial(group, train, 3, 150000000L);
+    var next = observed(4, 100.5, SignalAspect.PROCEED);
+    guard.check(v, next, at(4));
+    stale.advance(guard, 4, 300000000L, token, (bound, cap) -> fail());
+    replaced.advance(
+        guard, 4, next.sampledAt(), Optional.of(grant(b, resources)), (bound, cap) -> fail());
+    revoked.advance(guard, 4, next.sampledAt(), token, (bound, cap) -> Tightening.UNAVAILABLE);
+    assertFalse(stale.active());
+    assertFalse(replaced.active());
+    assertEquals("authority", replaced.state());
+    assertFalse(revoked.active());
+    trial.advance(
+        guard,
+        4,
+        next.sampledAt(),
+        token,
+        (bound, cap) -> {
+          assertSame(group, bound);
+          assertEquals(next.predictions().getFirst().speedCap().orElseThrow(), cap);
+          return Tightening.LOWERED;
+        });
+    assertTrue(trial.active());
+    guard.check(v, observed(5, 101, SignalAspect.STOP), at(5));
+    trial.advance(guard, 5, 250000000L, token, (bound, cap) -> fail());
+    assertFalse(trial.active());
+    guard.check(v, observed(6, 101, SignalAspect.PROCEED), at(6));
+    trial.advance(guard, 6, 300000000L, token, (bound, cap) -> fail());
+    assertEquals(1, trial.writes());
+    assertEquals(v, manager.version());
+  }
+
+  /** 封闭试验有独立时限，长时间无须降低限速也不能无限保留控制入口。 */
+  @Test
+  void trialExpiresEvenWithPerfectFrames() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(hard("T1", resources)), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    var token = Optional.of(grant(b, resources));
+    var group = new BrakeTrial.Target(mock(RuntimeTrainHandle.class), token.orElseThrow());
+    for (int tick = 1; tick <= 3; tick++) {
+      guard.check(manager.version(), observed(tick, 100, SignalAspect.PROCEED), at(tick));
+    }
+    var trial =
+        new BrakeTrial(group, guard.candidate("T1", 3).orElseThrow().train(), 3, 150000000L);
+    for (int tick = 4; tick <= 203; tick++) {
+      var sample = observed(tick, 100 + (tick - 3) * 0.5, SignalAspect.PROCEED);
+      guard.check(manager.version(), sample, at(tick));
+      trial.advance(guard, tick, sample.sampledAt(), token, (bound, cap) -> Tightening.UNCHANGED);
+      assertEquals(tick < 203, trial.active());
+    }
+    assertEquals("timeout", trial.state());
+    assertEquals(0, trial.writes());
+  }
+
+  /** 逐 tick 主线程路径不创建后台任务，拒绝的占用帧不算通过，空场不保留上轮建议。 */
+  @Test
+  void supervisionPublishesOnlyCheckedFramesAndRequiresFreshBaseline() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(hard("T1", resources)), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    var replay = new ShadowReplay(task -> fail());
+    var item = train(1, 100, SignalAspect.PROCEED);
+    var fixed = new FixedReplay(ends, (name, now) -> Optional.of(grant(b, resources)));
+    fixed.capture(item, plan(item), Instant.EPOCH);
+    for (int i = 1; i <= 5; i++) {
+      long time = (i >= 3 ? i + 2 : i) * 50000000L;
+      var frame = new ShadowFrame(i, time, 640, 2, 8, List.of(item), Optional.of(fixed.snapshot()));
+      assertTrue(
+          replay.supervise(
+              frame, guard, manager.version(), new TrainObservations.Budget(time, () -> time)));
+      assertEquals(i == 5, guard.candidate("T1", i).isPresent());
+    }
+    assertEquals(5, replay.accepted());
+    assertFalse(
+        replay.supervise(
+            new ShadowFrame(6, 400000000L, 640, 2, 8, List.of()), guard, manager.version(), at(8)));
+    assertEquals(0, guard.stats().consecutive());
+    manager.releaseByTrain("T1");
+    var rejected =
+        new ShadowFrame(7, 450000000L, 640, 2, 8, List.of(item), Optional.of(fixed.snapshot()));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> replay.supervise(rejected, guard, manager.version(), at(9)));
+    assertEquals(5, replay.accepted());
+    assertTrue(replay.latest(450000000L).isEmpty());
+  }
+
+  /** 长前车与同边停车后车只产生观察结果，不能因为同处一条边给后车补发授权。 */
+  @Test
+  void supervisionDoesNotUpgradeStoppedFollowerOrDropLongLeader() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    var t = train(1, 270, SignalAspect.STOP);
+    var front =
+        new ShadowFrame.Train(
+            t.name(),
+            t.cars(),
+            t.service(),
+            t.routeCode(),
+            t.route(),
+            1,
+            270,
+            174,
+            0,
+            0,
+            4,
+            SignalAspect.STOP);
+    var rear = train(2, 100, SignalAspect.STOP);
+    var replay = new FixedReplay(ends, (name, now) -> fail("STOP 不应查询可执行令牌"));
+    replay.capture(front, plan(front), Instant.EPOCH);
+    replay.capture(rear, plan(rear), Instant.EPOCH);
+    var result =
+        new ShadowFrame(
+                1, 50000000L, 640, 2, 8, List.of(rear, front), Optional.of(replay.snapshot()))
+            .evaluate();
+    guard.check(guard.begin(manager), result, at(1));
+    assertEquals(1, guard.stats().consecutive());
+    assertEquals(1, guard.stats().braking());
+    assertEquals(100, result.predictions().getLast().limit());
+    assertTrue(manager.snapshotClaims().isEmpty());
+    var noFixed = new ShadowFrame(2, 100000000L, 640, 2, 8, List.of(rear, front)).evaluate();
+    assertThrows(
+        IllegalArgumentException.class, () -> guard.check(guard.begin(manager), noFixed, at(2)));
+    assertEquals(0, guard.stats().consecutive());
+  }
+
+  /** 车头已过分边点，但尾部恰在该点时前一条边仍须检查。 */
+  @Test
+  void supervisionIncludesTailExactlyAtEdgeBoundary() {
+    var manager =
+        SimpleOccupancyManager.forReplay(List.of(hard("other", List.of(edge))), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    var v = guard.begin(manager);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> guard.check(v, observed(1, 320.25, SignalAspect.STOP), at(1)));
+    guard.check(v, observed(2, 320.26, SignalAspect.STOP), at(2));
+    assertEquals(1, guard.stats().conflicts());
+    assertEquals(1, guard.stats().consecutive());
+    assertEquals(v, manager.version());
   }
 
   @Test
