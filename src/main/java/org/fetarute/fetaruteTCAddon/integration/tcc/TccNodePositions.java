@@ -15,6 +15,15 @@ public final class TccNodePositions {
 
   private TccNodePositions() {}
 
+  /** 只读区间核验需要唯一的无岔控制点。同格多点、潜在分支都不能用最近点消歧。 */
+  public static Optional<Vector> unique(RailPiece piece) {
+    var nodes = ((CoasterRailType) piece.type()).getNodes(piece.block());
+    if (nodes.size() != 1 || nodes.getFirst().getConnections().size() > 2) {
+      return Optional.empty();
+    }
+    return Optional.of(nodes.getFirst().getPosition().clone());
+  }
+
   /**
    * @param piece 已确认类型为 TCC 的轨道段
    * @return 节点的世界坐标；一格挂着几个节点时取离方块中心最近的，没有节点时为空

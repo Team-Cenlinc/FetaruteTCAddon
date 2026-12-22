@@ -4,6 +4,8 @@
 
 图节点不会按轨道方块逐个创建：普通线路长度只增加一个 Node-to-Node Edge 的 `lengthBlocks`，不会产生同等数量的 Node/Edge 或持久化 cell。完整 build 会临时读取实际 RailPath 来发现隐藏平交，随后只保留真实 Zone 的局部方块。数据库与运行时常驻规模因此取决于 Node、Edge 和少量 Zone，而不是线路总方块数；可通过 `/fta graph info` 的 `zone_cells/multi_zone_cells` 监控稀疏空间索引。
 
+普通轨与 TCC 的[区间预览及跟驰推演](cbtc-signal.md)可通过 `/fta graph block-section preview` 手动启动。它使用已有快照，不改变建图、自动闭塞点或实际信号。
+
 ## 构建命令
 
 - `/fta graph build [--tickBudgetMs <ms>] [--maxChunks <n>] [--all] [--tcc]`

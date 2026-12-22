@@ -59,6 +59,7 @@ import org.fetarute.fetaruteTCAddon.company.model.Operator;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.cbtc.SectionDiagnostics;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.EtaRuntimeSampler;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.TrainSnapshotStore;
@@ -181,6 +182,13 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private SignNodeRegistry signNodeRegistry;
   private RailGraphService railGraphService;
   private GraphWorker graphWorker;
+  private SectionDiagnostics sectionDiagnostics;
+
+  /** 独立调试会话，不向调度器注册授权或控车回调。 */
+  public Optional<SectionDiagnostics> getSectionDiagnostics() {
+    return Optional.ofNullable(sectionDiagnostics);
+  }
+
   private RoutePathPrewarmer routePathPrewarmer;
   private GraphStaleNotifier graphStaleNotifier;
   private SignNodeStorageSynchronizer signNodeStorageSync = SignNodeStorageSynchronizer.noop();
@@ -344,6 +352,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     initSignaller();
     initStationMaster();
 
+    sectionDiagnostics = new SectionDiagnostics(this);
     registerCommands();
     getServer()
         .getConsoleSender()
@@ -360,6 +369,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
    */
   @Override
   public void onDisable() {
+    getSectionDiagnostics().ifPresent(SectionDiagnostics::stop);
     // 信号员先下岗：结算要用驾驶模块（写记录、发奖励）；它出错不能拖住后面的关闭
     if (signallerModule != null) {
       try {
@@ -482,6 +492,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
       sender.sendMessage("插件尚未初始化，无法重载");
       return;
     }
+    getSectionDiagnostics().ifPresent(SectionDiagnostics::stop);
     beginRuntimeDispatchRecovery("command-reload");
     java.time.Instant replacementAt = java.time.Instant.now();
     boolean persistentRollbacksContained =

@@ -2449,6 +2449,21 @@ command:
           tracks_differ: "the two exploration directions found different tracks"
           footprint_incomplete: "the track footprint was not fully captured"
           anchor_conflict: "the block point overlaps another section's point or an existing node"
+    block-section:
+      entry: "<gray>/fta graph block-section</gray> <white>-</white> <dark_aqua>Preview a section and compare signals without affecting trains</dark_aqua>"
+      select: "<prefix> <gray>Select both ends with the debug stick and run /fta graph block-section preview, or supply both node IDs after preview.</gray>"
+      busy: "<prefix> <yellow>Another player is observing a section.</yellow>"
+      working: "<prefix> <gray>Checking the graph and both directions without changing train control.</gray>"
+      cleared: "<prefix> <gray>Section observation ended.</gray>"
+      rejected: "<prefix> <yellow>Verification stopped at <reason>. Check the graph, chunks and junctions or shorten the section.</yellow>"
+      direction: "<prefix> <yellow>Preview only. Forward operation is unconfirmed or a reverse route is possible.</yellow>"
+      started: "<prefix> <dark_aqua>Read-only observation started in <mode> mode. Use /fta graph block-section info or clear.</dark_aqua>"
+      summary: "<prefix> <dark_aqua><type> <from> → <to></dark_aqua> <white><length> blocks, <pieces> pieces</white> <gray>Intermediate nodes <count> (first 10) <nodes> | Forward <routes> | Reverse <reverse> | Read-only. Use shadow for async or sync for comparison.</gray>"
+      stats: "<gray>Accepted <frames>, discarded <lost>, incomplete <rejected>, last status <reason>, aspect differences <diff>. Main thread per tick mean/P99/peak <avg>/<p99>/<peak> µs, calculation peak <compute> µs, max sample age <age> ms</gray>"
+      endpoints: "<gray>Endpoint queries <calls>, minecart hits <carts>, rounds rejected at endpoints <rejected>, peak per round <peak> µs</gray>"
+      metrics: "<gray>Empty <empty>, trains sampled <trains>, following pairs <pairs>, handovers rejected <handover>, budget exceeded <budget>, event checks <events>, peak per tick <event_peak> µs</gray>"
+      unavailable: "<gray>No fresh complete sample.</gray>"
+      train: "<gray><tag> <train> head/tail <head>/<tail> blocks, ahead <leader>, estimated limit <limit> blocks, available <remaining> blocks, actual <fixed>, shadow <aspect>, suggested cap <speed> bps</gray>"
     debugstick:
       auto-block:
         status:

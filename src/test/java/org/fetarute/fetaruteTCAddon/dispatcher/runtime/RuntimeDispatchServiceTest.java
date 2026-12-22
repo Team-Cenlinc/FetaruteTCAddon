@@ -17090,10 +17090,25 @@ class RuntimeDispatchServiceTest {
             leaderTo,
             Optional.of(RouteId.of("planner-node-edge-a"))),
         SignalComputationTrace.Source.PERIODIC_TICK);
+    // 观察窗口不合适时只拒绝读取；不能逐出仍可供调度使用的原快照。
+    var service = fixture.service();
+    assertTrue(
+        service
+            .peekForwardMovementPlan(fixture.trainA(), now.plusMillis(1), now.plusMillis(2))
+            .isEmpty());
+    assertTrue(
+        service
+            .peekForwardMovementPlan(fixture.trainA(), now.minusSeconds(1), now.minusMillis(1))
+            .isEmpty());
+    var observed = service.peekForwardMovementPlan(fixture.trainA(), now, now).orElseThrow();
+    assertEquals(leaderFrom, observed.directedEdges().getFirst().fromNode());
+    assertEquals(leaderTo, observed.directedEdges().getFirst().toNode());
     assertTrue(
         fixture
             .progressRegistry()
             .updateLastPassedGraphNode(fixture.trainA(), leaderFrom, now.plusMillis(1L)));
+
+    assertTrue(service.peekForwardMovementPlan(fixture.trainA(), now, now.plusMillis(1)).isEmpty());
 
     fixture
         .service()

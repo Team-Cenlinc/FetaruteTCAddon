@@ -212,6 +212,7 @@ public final class GraphDebugStickListener implements Listener {
     container.remove(selectedWorldKey);
     container.remove(selectedNodeKey);
     NodeId first = NodeId.of(selectedNode);
+    plugin.getSectionDiagnostics().ifPresent(session -> session.select(player, first, nodeId));
     sendEdgeOrPath(player, first, nodeId);
     event.setCancelled(true);
   }
@@ -272,6 +273,9 @@ public final class GraphDebugStickListener implements Listener {
   @EventHandler
   public void onQuit(PlayerQuitEvent event) {
     lastPreviews.remove(event.getPlayer().getUniqueId());
+    plugin
+        .getSectionDiagnostics()
+        .ifPresent(session -> session.leave(event.getPlayer().getUniqueId()));
   }
 
   private void showAutoBlock(Player player, AutoBlockDiagnostics.Point point) {

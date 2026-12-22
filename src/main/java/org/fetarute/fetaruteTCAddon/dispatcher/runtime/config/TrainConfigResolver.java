@@ -2,9 +2,11 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime.config;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.function.BiFunction;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 
@@ -64,24 +66,40 @@ public final class TrainConfigResolver {
    * <p>巡航速度不在 tags 中维护，运行时使用图默认速度与边限速作为基准。
    */
   public TrainConfig resolve(TrainProperties properties, ConfigManager.ConfigView config) {
+    return resolveValues(properties, TrainTagHelper::readTagValue, config);
+  }
+
+  /** 已合并的只读标签使用规范键名，避免每个动力学参数都向 TC 请求整列车的标签。 */
+  public TrainConfig resolveSnapshot(Map<String, String> tags, ConfigManager.ConfigView config) {
+    return resolveValues(tags, (snapshot, key) -> Optional.ofNullable(snapshot.get(key)), config);
+  }
+
+  private static <T> TrainConfig resolveValues(
+      T source, BiFunction<T, String, Optional<String>> read, ConfigManager.ConfigView config) {
     Objects.requireNonNull(config, "config");
-    TrainType type = readType(properties).orElse(config.trainConfigSettings().defaultTrainType());
+    TrainType type =
+        read.apply(source, TAG_TRAIN_TYPE)
+            .flatMap(TrainType::parse)
+            .orElse(config.trainConfigSettings().defaultTrainType());
     ConfigManager.TrainTypeSettings defaults = config.trainConfigSettings().forType(type);
     // 车型最高速度不是出车写入的（来自编组方案或用户），出车写过加减速的列车同样要按它封顶。
     OptionalDouble maxSpeed =
-        TrainTagHelper.readDoubleTag(properties, TAG_TRAIN_MAX_BPS)
+        read.apply(source, TAG_TRAIN_MAX_BPS)
+            .flatMap(TrainTagHelper::parseDoubleTag)
             .filter(value -> value > 0.0)
             .map(OptionalDouble::of)
             .orElse(OptionalDouble.empty());
-    if (isSpawnStamped(properties)) {
+    if (spawnStamped(read.apply(source, TAG_TRAIN_CONFIG_SOURCE))) {
       return new TrainConfig(type, defaults.accelBps2(), defaults.decelBps2(), maxSpeed);
     }
     double accel =
-        TrainTagHelper.readDoubleTag(properties, TAG_TRAIN_ACCEL_BPS2)
+        read.apply(source, TAG_TRAIN_ACCEL_BPS2)
+            .flatMap(TrainTagHelper::parseDoubleTag)
             .filter(value -> value > 0.0)
             .orElse(defaults.accelBps2());
     double decel =
-        TrainTagHelper.readDoubleTag(properties, TAG_TRAIN_DECEL_BPS2)
+        read.apply(source, TAG_TRAIN_DECEL_BPS2)
+            .flatMap(TrainTagHelper::parseDoubleTag)
             .filter(value -> value > 0.0)
             .orElse(defaults.decelBps2());
     return new TrainConfig(type, accel, decel, maxSpeed);
@@ -89,9 +107,11 @@ public final class TrainConfigResolver {
 
   /** 加减速标签是否为出车时写入（带 {@link #TAG_TRAIN_CONFIG_SOURCE}{@code =}{@link #SOURCE_SPAWN}）。 */
   public boolean isSpawnStamped(TrainProperties properties) {
-    return TrainTagHelper.readTagValue(properties, TAG_TRAIN_CONFIG_SOURCE)
-        .filter(SOURCE_SPAWN::equalsIgnoreCase)
-        .isPresent();
+    return spawnStamped(TrainTagHelper.readTagValue(properties, TAG_TRAIN_CONFIG_SOURCE));
+  }
+
+  private static boolean spawnStamped(Optional<String> value) {
+    return value.filter(SOURCE_SPAWN::equalsIgnoreCase).isPresent();
   }
 
   /**

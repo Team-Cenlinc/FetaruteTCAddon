@@ -861,6 +861,21 @@ command:
       depot:
         invalid-id: "<prefix> <red>无效的 depot 节点 ID：</red><white><id></white>"
         success: "<prefix> <dark_aqua>已设置 depot 牌子：</dark_aqua><white><id></white>"
+    block-section:
+      entry: "<gray>/fta graph block-section</gray> <white>-</white> <dark_aqua>预览无岔区间与只读信号推演</dark_aqua>"
+      select: "<prefix> <gray>请先用调试棒依次左键两端，再执行 /fta graph block-section preview，也可在 preview 后指定两个节点。</gray>"
+      busy: "<prefix> <yellow>另一位玩家正在观察区间，请稍后再试。</yellow>"
+      working: "<prefix> <gray>正在核对图快照和双向轨迹，不会改变行车。</gray>"
+      cleared: "<prefix> <gray>区间观察已结束。</gray>"
+      rejected: "<prefix> <yellow>无法继续核验 <reason>。请检查图、区块及分岔，必要时缩小选区。</yellow>"
+      direction: "<prefix> <yellow>未确认正向交路或存在反向可能，仅提供预览。</yellow>"
+      started: "<prefix> <dark_aqua>已开启只读旁路 <mode>，用 /fta graph block-section info 查看，clear 结束。</dark_aqua>"
+      summary: "<prefix> <dark_aqua><type> <from> → <to></dark_aqua> <white><length> 格，<pieces> 段</white> <gray>中间节点 <count>（前 10 个） <nodes> | 正向 <routes> | 反向 <reverse> | 只读，shadow 异步观察，sync 同步对照</gray>"
+      stats: "<gray>有效 <frames> 轮，丢弃 <lost>，缺证 <rejected>，最近状态 <reason>，信号差异 <diff> 次。主线程每 tick 均值/P99/峰值 <avg>/<p99>/<peak> µs，计算峰值 <compute> µs，最大样本年龄 <age> ms</gray>"
+      endpoints: "<gray>端部空间查询 <calls> 次，候选矿车 <carts> 辆次，端部核验拒绝 <rejected> 轮，单轮峰值 <peak> µs</gray>"
+      metrics: "<gray>空场 <empty> 轮，列车样本 <trains>，跟驰对 <pairs>，跨界拒绝 <handover>，超预算 <budget>，事件检查 <events> 次，每 tick 事件耗时峰值 <event_peak> µs</gray>"
+      unavailable: "<gray>暂无新鲜完整样本。</gray>"
+      train: "<gray><tag> <train> 头/尾 <head>/<tail> 格，前方 <leader>，推演终点 <limit> 格，可用 <remaining> 格，实际 <fixed>，旁路 <aspect>，建议上限 <speed> 格/秒</gray>"
     debugstick:
       give:
         success: "<prefix> <dark_aqua>已获得 debug 棍</dark_aqua>"

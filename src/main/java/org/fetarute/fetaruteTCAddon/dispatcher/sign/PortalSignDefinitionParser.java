@@ -35,12 +35,17 @@ public final class PortalSignDefinitionParser {
 
   private PortalSignDefinitionParser() {}
 
+  /** 核验当前正反两面，不为识别边界而反查附近轨道。 */
+  static boolean hasPortalHeader(Sign sign) {
+    return isPortalHeader(line(sign, Side.FRONT)) || isPortalHeader(line(sign, Side.BACK));
+  }
+
   /** 解析真实牌子（正反两面）。 */
   public static Optional<SignNodeDefinition> parse(Sign sign) {
     if (sign == null) {
       return Optional.empty();
     }
-    if (!isPortalHeader(line(sign, Side.FRONT)) && !isPortalHeader(line(sign, Side.BACK))) {
+    if (!hasPortalHeader(sign)) {
       return Optional.empty();
     }
     TrainCartsRailBlockAccess access = new TrainCartsRailBlockAccess(sign.getWorld());
@@ -63,7 +68,7 @@ public final class PortalSignDefinitionParser {
       return Optional.empty();
     }
     SignActionHeader header = trackedSign.getHeader();
-    if (header == null || !PORTAL_MODE.equalsIgnoreCase(header.getModeText())) {
+    if (!isPortalMode(header)) {
       return Optional.empty();
     }
     Block railBlock = SwitcherSignDefinitionParser.railBlockOf(trackedSign);
@@ -93,7 +98,11 @@ public final class PortalSignDefinitionParser {
     if (line0 == null || line0.isBlank()) {
       return false;
     }
-    SignActionHeader header = SignActionHeader.parse(line0.trim());
+    return isPortalMode(SignActionHeader.parse(line0.trim()));
+  }
+
+  /** 只判牌头，不查找轨道或创建图节点。 */
+  static boolean isPortalMode(SignActionHeader header) {
     return header != null && PORTAL_MODE.equalsIgnoreCase(header.getModeText());
   }
 

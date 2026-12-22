@@ -3512,6 +3512,11 @@ public final class TimetableService implements ScheduledDeparturePlan {
       Objects.requireNonNull(serviceDate, "serviceDate");
     }
 
+    /** 只解析持久化标记的交路归属，不恢复进度，也不读取或修改运行中的账本。 */
+    public static Optional<DutyKey> fromRecoveryToken(String value) {
+      return DutyRecoveryToken.parse(value).map(DutyRecoveryToken::key);
+    }
+
     /** 日志用简述。 */
     public String describe() {
       return dutyId + "@" + serviceDate;

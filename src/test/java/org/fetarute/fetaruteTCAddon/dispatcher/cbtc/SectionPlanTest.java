@@ -1,0 +1,332 @@
+package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.bukkit.block.BlockFace;
+import org.bukkit.block.data.Rail;
+import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
+import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache.RouteEntry;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache.RouteRecord;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
+import org.junit.jupiter.api.Test;
+
+/** 三角区最小合成图。核对候选图长不代表实际列车能从任意入口转向任意出口。 */
+class SectionPlanTest {
+  private final Map<NodeId, RailNode> nodes = new HashMap<>();
+  private final Map<EdgeId, RailEdge> edges = new HashMap<>();
+
+  private void line(String names, int... lengths) {
+    var ids = Arrays.stream(names.split(" ")).map(NodeId::of).toList();
+    assertEquals(lengths.length + 1, ids.size());
+    for (NodeId id : ids) {
+      String key = id.value();
+      NodeType type =
+          key.length() == 1
+              ? NodeType.SWITCHER
+              : key.startsWith("WP")
+                  ? NodeType.WAYPOINT
+                  : key.startsWith("AUTO") ? NodeType.AUTO_BLOCK : NodeType.STATION;
+      Optional<WaypointMetadata> metadata =
+          type == NodeType.WAYPOINT
+              ? Optional.of(
+                  new WaypointMetadata(
+                      "SURC",
+                      "WSD",
+                      Optional.of("JBS"),
+                      1,
+                      Optional.of(key),
+                      WaypointKind.INTERVAL))
+              : Optional.empty();
+      nodes.put(id, new SignRailNode(id, type, new Vector(), Optional.empty(), metadata));
+    }
+    for (int i = 0; i < lengths.length; i++) {
+      EdgeId id = EdgeId.undirected(ids.get(i), ids.get(i + 1));
+      edges.put(id, new RailEdge(id, id.a(), id.b(), lengths[i], 20, true, Optional.empty()));
+    }
+  }
+
+  private SectionPlan plan(String a, String b, Map<UUID, RouteDefinition> routes) {
+    return SectionPlan.inspect(
+        new SimpleRailGraph(nodes, edges, Set.of()),
+        NodeId.of(a),
+        NodeId.of(b),
+        routes.entrySet().stream()
+            .map(e -> entry(e.getKey(), e.getValue(), Optional.empty()))
+            .toList());
+  }
+
+  private RouteEntry entry(UUID id, RouteDefinition route, Optional<String> notes) {
+    var stops =
+        route.waypoints().stream()
+            .map(
+                node ->
+                    new RouteStop(
+                        id,
+                        1,
+                        Optional.empty(),
+                        Optional.of(node.value()),
+                        Optional.empty(),
+                        RouteStopPassType.PASS,
+                        notes))
+            .toList();
+    return new RouteEntry(id, route, org.mockito.Mockito.mock(RouteRecord.class), stops);
+  }
+
+  private RouteDefinition route(String code, String names) {
+    return new RouteDefinition(
+        RouteId.of(code),
+        Arrays.stream(names.split(" ")).map(NodeId::of).toList(),
+        Optional.empty());
+  }
+
+  @Test
+  void triangleNeverJoinsSeparateTurns() {
+    line(
+        "W1 WP10 WP9 WP8 WP7 WP6 WP5 WP4 WP3 WP2 WP1 J1",
+        45,
+        32,
+        30,
+        35,
+        24,
+        26,
+        28,
+        28,
+        24,
+        33,
+        33);
+    line("J4 WP12 WP13 WP14 WP15 WP16 WP17 W4", 69, 30, 65, 42, 20, 21, 46);
+    line("J3 D C A S1", 153, 2, 16, 146);
+    line("W2 A", 270);
+    line("S2 B J2", 149, 172);
+    line("B C", 17);
+    line("D W3", 255);
+    assertEquals(338, plan("W1", "J1", Map.of()).length());
+    assertEquals(293, plan("J4", "W4", Map.of()).length());
+    checkBlocked("J3 D C A S1", 317);
+    checkBlocked("W2 A S1", 416);
+    checkBlocked("S2 B J2", 321);
+    checkBlocked("S2 B C D W3", 423);
+    checkBlocked("B C A", 33);
+    checkBlocked("S2 B C A S1", 328);
+  }
+
+  private void checkBlocked(String expected, long length) {
+    var path = route("MT", expected).waypoints();
+    var a = path.getFirst();
+    var b = path.getLast();
+    var candidate =
+        new RailGraphPathFinder()
+            .shortestPath(
+                new SimpleRailGraph(nodes, edges, Set.of()),
+                a,
+                b,
+                RailGraphPathFinder.Options.shortestDistance())
+            .orElseThrow();
+    assertEquals(path, candidate.nodes());
+    assertEquals(length, candidate.totalLengthBlocks());
+    assertTrue(
+        assertThrows(IllegalArgumentException.class, () -> plan(a.value(), b.value(), Map.of()))
+            .getMessage()
+            .startsWith("boundary"));
+  }
+
+  @Test
+  void explicitAndImplicitPathsUseSameRails() {
+    line("W1 WP1 AUTO1 WP2 J1", 40, 60, 70, 10);
+    UUID a = UUID.randomUUID(), b = UUID.randomUUID();
+    var plan =
+        plan(
+            "W1",
+            "J1",
+            Map.of(
+                a,
+                route("MT2", "W1 WP1 WP2 J1"),
+                b,
+                route("MT3", "W1 J1"),
+                UUID.randomUUID(),
+                route("opposite", "J1 W1")));
+    assertEquals(Set.of(a, b), plan.routes().keySet());
+    assertEquals(Set.of("opposite"), plan.reverse());
+    assertThrows(IllegalArgumentException.class, () -> plan("W1", "AUTO1", Map.of()));
+  }
+
+  @Test
+  void outsideStopsCoverBothDirectionsOfInnerSection() {
+    line("AA WP1 WP2 BB", 60, 80, 90);
+    var forward = UUID.randomUUID();
+    var result =
+        plan(
+            "WP1",
+            "WP2",
+            Map.of(forward, route("F", "AA BB"), UUID.randomUUID(), route("R", "BB AA")));
+    assertEquals(Set.of("R"), result.reverse());
+    assertFalse(result.canObserve());
+    assertTrue(plan("WP1", "WP2", Map.of(forward, route("F", "AA BB"))).canObserve());
+    assertFalse(plan("WP1", "WP2", Map.of()).canObserve());
+    assertEquals(Set.of(forward), result.routes().keySet());
+  }
+
+  /** 固定出库目标即使带有站台选择备注，也须按真实车库方向判别。 */
+  @Test
+  void fixedDepotWithDynamicNoteKeepsReverseLeg() {
+    line("OP:S:Z:1 OP:S:A:1 WP1 WP2 OP:D:D:1", 40, 40, 40, 40);
+    var depot = NodeId.of("OP:D:D:1");
+    nodes.put(
+        depot,
+        new SignRailNode(depot, NodeType.DEPOT, new Vector(), Optional.empty(), Optional.empty()));
+    var id = UUID.randomUUID();
+    var route = route("R", "OP:D:D:1 OP:S:A:1");
+    var basic = entry(id, route, Optional.empty());
+    var fixed = entry(id, route, Optional.of("CRET OP:D:D:1\nDYNAMIC:OP:S:Z:[1]"));
+    var reverse =
+        new RouteEntry(
+            id,
+            route,
+            basic.record(),
+            java.util.List.of(fixed.stops().getFirst(), basic.stops().getLast()));
+    var forward = entry(UUID.randomUUID(), route("F", "WP1 WP2"), Optional.empty());
+    var result =
+        SectionPlan.inspect(
+            new SimpleRailGraph(nodes, edges, Set.of()),
+            NodeId.of("WP1"),
+            NodeId.of("WP2"),
+            java.util.List.of(forward, reverse));
+    assertEquals(Set.of("R"), result.reverse());
+    assertFalse(result.canObserve());
+  }
+
+  @Test
+  void dynamicPlatformCanExposeAnOppositeLeg() {
+    line("OP:S:A:1 WP1 WP2 OP:S:B:1", 60, 80, 90);
+    var id = UUID.randomUUID();
+    var route = route("R", "OP:S:B:9 OP:S:A:1");
+    var basic = entry(id, route, Optional.empty());
+    var dynamic = entry(id, route, Optional.of("DYNAMIC:OP:S:B:[1,2]"));
+    var combined =
+        new RouteEntry(
+            id,
+            route,
+            basic.record(),
+            java.util.List.of(dynamic.stops().getFirst(), basic.stops().getLast()));
+    var result =
+        SectionPlan.inspect(
+            new SimpleRailGraph(nodes, edges, Set.of()),
+            NodeId.of("WP1"),
+            NodeId.of("WP2"),
+            java.util.List.of(combined));
+    assertEquals(Set.of("R"), result.reverse());
+  }
+
+  @Test
+  void previewDoesNotMemoizeOrTreatDynamicPlaceholderAsAnAssignedPlatform() {
+    line("W1 WP1 J1", 40, 60);
+    var graph = new SimpleRailGraph(nodes, edges, Set.of());
+    var a = NodeId.of("W1");
+    var b = NodeId.of("J1");
+    var dynamic =
+        entry(UUID.randomUUID(), route("DYN", "W1 J1"), Optional.of("DYNAMIC:SURC:S:JBS:[1,2]"));
+    var plan = SectionPlan.inspect(graph, a, b, java.util.List.of(dynamic));
+    assertTrue(plan.routes().isEmpty());
+    assertFalse(RailGraphPathFinder.remembers(graph, a, b));
+    assertTrue(
+        new RailGraphPathFinder()
+            .shortestPath(graph, a, b, RailGraphPathFinder.Options.shortestDistance())
+            .isPresent());
+    assertTrue(RailGraphPathFinder.remembers(graph, a, b));
+  }
+
+  @Test
+  void blockedDirectLegIsNotReinterpretedAsADetour() {
+    line("W1 WP1 J1", 40, 60);
+    line("W1 J1", 80);
+    var a = NodeId.of("W1");
+    var b = NodeId.of("J1");
+    var graph = new SimpleRailGraph(nodes, edges, Set.of(EdgeId.undirected(a, b)));
+    var direct = entry(UUID.randomUUID(), route("direct", "W1 J1"), Optional.empty());
+    assertTrue(SectionPlan.inspect(graph, a, b, java.util.List.of(direct)).routes().isEmpty());
+  }
+
+  @Test
+  void portalIsNeverAnEndpointOrAnIntermediateSectionNode() {
+    line("AA WP1 BB", 30, 40);
+    var portal = NodeId.of("WP1");
+    nodes.put(
+        portal,
+        new SignRailNode(
+            portal, NodeType.PORTAL, new Vector(), Optional.empty(), Optional.empty()));
+    assertThrows(IllegalArgumentException.class, () -> plan("AA", "WP1", Map.of()));
+    assertThrows(IllegalArgumentException.class, () -> plan("AA", "BB", Map.of()));
+  }
+
+  @Test
+  void unsignedBranchAndMissingEndpointAreRejected() {
+    line("J1 WP1 W1", 100, 100);
+    line("WP1 X1", 60);
+    assertThrows(IllegalArgumentException.class, () -> plan("J1", "W1", Map.of()));
+    assertThrows(IllegalArgumentException.class, () -> plan("J1", "X2", Map.of()));
+    assertThrows(IllegalArgumentException.class, () -> plan("J1", "J1", Map.of()));
+  }
+
+  @Test
+  void crossingWithoutSharedNodesStillRejectsAndDoesNotUnblockEdges() {
+    line("J1 W1", 100);
+    line("X1 Y1", 100);
+    var a = NodeId.of("J1");
+    var b = NodeId.of("W1");
+    var edge = EdgeId.undirected(a, b);
+    var other = EdgeId.undirected(NodeId.of("X1"), NodeId.of("Y1"));
+    var blocked = new SimpleRailGraph(nodes, edges, Set.of(edge));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SectionPlan.inspect(blocked, a, b, java.util.List.of()));
+    assertTrue(blocked.isBlocked(edge));
+    var crossing = new RailEdgeFootprint(1, true, Set.of(new RailFootprintCell(5, 64, 0)));
+    var state =
+        RailInterlockingState.from(
+            UUID.randomUUID(), edges.keySet(), Map.of(edge, crossing, other, crossing));
+    var graph = new SimpleRailGraph(nodes, edges, Set.of(), state);
+    assertTrue(
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> SectionPlan.inspect(graph, a, b, java.util.List.of()))
+            .getMessage()
+            .startsWith("interlocking"));
+    assertFalse(graph.isBlocked(edge));
+  }
+
+  @Test
+  void sidingMayJoinEvenWhenTheSwitchLooksStraight() {
+    assertTrue(
+        SectionSurvey.feeds(Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.EAST_WEST, 0));
+    assertTrue(
+        SectionSurvey.feeds(Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.ASCENDING_WEST, -1));
+    assertFalse(
+        SectionSurvey.feeds(Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.NORTH_SOUTH, 0));
+    assertFalse(
+        SectionSurvey.feeds(Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.EAST_WEST, 1));
+    assertFalse(
+        SectionSurvey.feeds(Rail.Shape.SOUTH_EAST, BlockFace.EAST, Rail.Shape.EAST_WEST, 0));
+  }
+}

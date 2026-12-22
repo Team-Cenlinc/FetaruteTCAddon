@@ -84,12 +84,13 @@ public final class TrainTagHelper {
 
   /** 读取 double tag，解析失败时返回 empty。 */
   public static Optional<Double> readDoubleTag(TrainProperties properties, String key) {
-    Optional<String> valueOpt = readTagValue(properties, key);
-    if (valueOpt.isEmpty()) {
-      return Optional.empty();
-    }
+    return readTagValue(properties, key).flatMap(TrainTagHelper::parseDoubleTag);
+  }
+
+  /** 解析已读取的标签值，实时属性与只读快照共用相同的数字和缺省规则。 */
+  public static Optional<Double> parseDoubleTag(String value) {
     try {
-      return Optional.of(Double.parseDouble(valueOpt.get().trim()));
+      return Optional.of(Double.parseDouble(value.trim()));
     } catch (NumberFormatException ex) {
       return Optional.empty();
     }

@@ -1055,6 +1055,41 @@ public final class FtaGraphCommand {
                 }));
 
     SuggestionProvider<CommandSender> nodeIdSuggestions = graphNodeIdSuggestions("\"<nodeId>\"");
+    for (String action : List.of("preview", "shadow", "sync", "info", "clear")) {
+      manager.command(
+          manager
+              .commandBuilder("fta")
+              .literal("graph")
+              .literal("block-section")
+              .literal(action)
+              .senderType(Player.class)
+              .permission("fetarute.graph.query")
+              .handler(
+                  ctx ->
+                      plugin
+                          .getSectionDiagnostics()
+                          .ifPresent(session -> session.execute((Player) ctx.sender(), action))));
+    }
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("block-section")
+            .literal("preview")
+            .senderType(Player.class)
+            .permission("fetarute.graph.query")
+            .required("a", StringParser.quotedStringParser(), nodeIdSuggestions)
+            .required("b", StringParser.quotedStringParser(), nodeIdSuggestions)
+            .handler(
+                ctx -> {
+                  Player player = (Player) ctx.sender();
+                  var session = plugin.getSectionDiagnostics().orElseThrow();
+                  session.select(
+                      player,
+                      NodeId.of(normalizeNodeIdArg(ctx.get("a"))),
+                      NodeId.of(normalizeNodeIdArg(ctx.get("b"))));
+                  session.execute(player, "preview");
+                }));
     SuggestionProvider<CommandSender> speedSuggestions = speedSuggestions("<speed>");
     SuggestionProvider<CommandSender> ttlSuggestions = ttlSuggestions("<ttl>");
     var nodeFilterFlag =
@@ -4925,6 +4960,13 @@ public final class FtaGraphCommand {
           locale.component("command.graph.help.entry-query"),
           ClickEvent.suggestCommand("/fta graph query "),
           locale.component("command.graph.help.hover-query"));
+      if (sender instanceof Player) {
+        sendHelpEntry(
+            sender,
+            locale.component("command.graph.block-section.entry"),
+            ClickEvent.suggestCommand("/fta graph block-section preview "),
+            locale.component("command.graph.block-section.select"));
+      }
       sendHelpEntry(
           sender,
           locale.component("command.graph.help.entry-path"),

@@ -10440,6 +10440,19 @@ public final class RuntimeDispatchService {
     }
   }
 
+  /** 仅查看完整信号链已经发布且进度仍一致的前向路径。诊断方提供本轮可接受的采样时间范围， 避免换图后沿用旧路径。缺失、过时或进度漂移时不补算、不驱逐，也不申请任何资源。 */
+  public Optional<MovementPlanSnapshot> peekForwardMovementPlan(
+      String trainName, Instant earliest, Instant now) {
+    var latest = canonicalForwardMovementPlans.get(normalizeTrainKey(trainName));
+    if (latest == null
+        || latest.sampledAt().isBefore(earliest)
+        || latest.sampledAt().isAfter(now)
+        || !canonicalProgressWindowCurrent(trainName, latest.progressWindow())) {
+      return Optional.empty();
+    }
+    return Optional.of(latest.movementPlan());
+  }
+
   /** 最新一次完整信号链留下的不可变 canonical path；不携带任何授权或占用结论。 */
   private record CanonicalMovementPlanSnapshot(
       MovementPlanSnapshot movementPlan,

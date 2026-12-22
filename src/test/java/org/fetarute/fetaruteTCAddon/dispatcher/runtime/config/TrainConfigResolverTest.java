@@ -32,6 +32,38 @@ class TrainConfigResolverTest {
     assertEquals(0.75, config.decelBps2());
   }
 
+  /** 旁路和实车共用默认车型、出车模板、用户覆盖与限速规则。 */
+  @Test
+  void snapshotAgreesWithLiveTags() {
+    var resolver = new TrainConfigResolver();
+    var config = defaultConfig();
+    for (var source : List.of("spawn", "user")) {
+      var tags =
+          Map.of(
+              "FTA_TRAIN_TYPE",
+              "DMU",
+              "FTA_TRAIN_ACCEL_BPS2",
+              "bad",
+              "FTA_TRAIN_DECEL_BPS2",
+              "0.75",
+              "FTA_TRAIN_CONFIG_SOURCE",
+              source,
+              "FTA_TRAIN_MAX_BPS",
+              "18.5");
+      var store =
+          new TagStore(
+              tags.entrySet().stream()
+                  .map(e -> e.getKey() + "=" + e.getValue())
+                  .toArray(String[]::new));
+      var snapshot = resolver.resolveSnapshot(tags, config);
+      assertEquals(resolver.resolve(store.properties(), config), snapshot);
+      var defaults = config.trainConfigSettings().forType(TrainType.DMU);
+      assertEquals(defaults.accelBps2(), snapshot.accelBps2());
+      assertEquals(source.equals("spawn") ? defaults.decelBps2() : 0.75, snapshot.decelBps2());
+      assertEquals(18.5, snapshot.capped(24));
+    }
+  }
+
   @Test
   void writeConfigUpdatesTags() {
     TagStore store = new TagStore();
