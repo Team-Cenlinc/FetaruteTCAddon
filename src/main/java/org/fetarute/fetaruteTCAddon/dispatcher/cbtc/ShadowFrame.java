@@ -92,38 +92,49 @@ record ShadowFrame(
   /** 与直前列车比较，不预支前车位移。预扣整个有效期内的最坏加速位移，按届时速度计算制动。 */
   Result evaluate() {
     long begin = System.nanoTime();
-    List<Train> order = new ArrayList<>(trains);
-    order.sort(Comparator.comparingDouble(Train::head).reversed().thenComparing(Train::name));
+    var order = ordered();
     List<Prediction> predictions = new ArrayList<>(order.size());
     Optional<String> leader = Optional.empty();
     double boundary = length;
-    double delay = MAX_AGE_NANOS / 1e9;
     for (Train train : order) {
       if (train.head() > boundary || train.tail() < 0) {
         throw new IllegalArgumentException("overlap/boundary " + train.name());
       }
-      double limit = boundary - delay * (train.speed() + 0.5 * delay * train.accel());
-      long remaining = (long) Math.floor(Math.max(0, limit - train.head()));
-      var decision =
-          AUTHORITY.evaluate(
-              new MovementAuthorityService.MovementAuthorityInput(
-                  SignalAspect.PROCEED,
-                  train.speed() + delay * train.accel(),
-                  train.decel(),
-                  OptionalLong.of(remaining),
-                  stopMargin,
-                  cautionMargin));
-      predictions.add(
-          new Prediction(
-              train,
-              leader,
-              Math.max(train.head(), limit),
-              remaining,
-              remaining == 0 ? SignalAspect.STOP : decision.effectiveAspect(),
-              decision.recommendedMaxSpeedBps()));
+      predictions.add(predict(train, leader, boundary, SignalAspect.PROCEED));
       leader = Optional.of(train.name());
       boundary = train.tail();
     }
     return new Result(sequence, sampledAt, predictions, System.nanoTime() - begin);
+  }
+
+  /** 从前往后处理，以便只需要直接前车的保护下界。 */
+  List<Train> ordered() {
+    List<Train> order = new ArrayList<>(trains);
+    order.sort(Comparator.comparingDouble(Train::head).reversed().thenComparing(Train::name));
+    return order;
+  }
+
+  /** 跟驰旁路和离线授权复用延时、制动和取整规则。回放可叠加更近的硬边界和更严格的原始信号。 */
+  Prediction predict(
+      Train train, Optional<String> leader, double boundary, SignalAspect requested) {
+    double delay = MAX_AGE_NANOS / 1e9;
+    double limit = boundary - delay * (train.speed() + 0.5 * delay * train.accel());
+    long remaining = (long) Math.floor(Math.max(0, limit - train.head()));
+    var decision =
+        AUTHORITY.evaluate(
+            new MovementAuthorityService.MovementAuthorityInput(
+                requested,
+                train.speed() + delay * train.accel(),
+                train.decel(),
+                OptionalLong.of(remaining),
+                stopMargin,
+                cautionMargin));
+    return new Prediction(
+        train,
+        leader,
+        Math.max(train.head(), limit),
+        remaining,
+        remaining == 0 ? SignalAspect.STOP : decision.effectiveAspect(),
+        decision.recommendedMaxSpeedBps());
   }
 }

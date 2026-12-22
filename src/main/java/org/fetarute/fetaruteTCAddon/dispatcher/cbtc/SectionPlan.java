@@ -42,6 +42,18 @@ record SectionPlan(
     return !routes.isEmpty() && reverse.isEmpty();
   }
 
+  /** 站点只可作为边界，内部只接受普通区间点和既有自动闭塞点。 */
+  static boolean eligible(RailNode node, boolean end) {
+    return switch (node.type()) {
+      case AUTO_BLOCK -> !end;
+      case WAYPOINT -> node.waypointMetadata()
+          .map(m -> m.kind() == WaypointKind.INTERVAL)
+          .orElse(false);
+      case STATION -> end;
+      default -> false;
+    };
+  }
+
   /** 规划只给出候选。道岔两侧的独立边不能拼成已核实的行车路径，直连边也要核对端点。 */
   static SectionPlan inspect(
       RailGraph graph, NodeId from, NodeId to, Collection<RouteEntry> definitions) {
@@ -67,16 +79,7 @@ record SectionPlan(
     for (NodeId id : path.nodes()) {
       RailNode node = graph.findNode(id).orElseThrow();
       boolean end = id.equals(from) || id.equals(to);
-      boolean allowed =
-          switch (node.type()) {
-            case AUTO_BLOCK -> !end;
-            case WAYPOINT -> node.waypointMetadata()
-                .map(m -> m.kind() == WaypointKind.INTERVAL)
-                .orElse(false);
-            case STATION -> end;
-            default -> false;
-          };
-      if (!allowed || graph.edgesFrom(id).size() > 2) {
+      if (!eligible(node, end) || graph.edgesFrom(id).size() > 2) {
         throw new IllegalArgumentException("boundary " + id + " @ " + node.worldPosition());
       }
       offsets.put(id, nodes.size());

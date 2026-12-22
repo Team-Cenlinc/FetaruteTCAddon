@@ -19450,9 +19450,7 @@ public final class RuntimeDispatchService {
           || to == null
           || !edge.fromNode().equals(from)
           || !edge.toNode().equals(to)
-          || !hardResources.contains(OccupancyResource.forNode(from))
-          || !hardResources.contains(OccupancyResource.forEdge(edge.edgeId()))
-          || !hardResources.contains(OccupancyResource.forNode(to))) {
+          || !edge.coveredBy(hardResources)) {
         break;
       }
       authorizedEdgeCount++;
