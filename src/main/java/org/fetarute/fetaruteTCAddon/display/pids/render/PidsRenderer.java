@@ -12,6 +12,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsElement;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.ArrivalStyle;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.BadgeStyle;
@@ -1276,6 +1277,72 @@ public final class PidsRenderer {
       drawLineStrip(p, strip, view.lines());
     } else if (widget instanceof Departures departures) {
       drawDepartures(p, departures, view);
+    } else if (widget instanceof PidsElement element) {
+      drawElement(p, element, view);
+    }
+  }
+
+  /** 绑定只读本屏已过滤的行。没有对应班次时连同该行的静态装饰一起跳过。 */
+  private void drawElement(Painter p, PidsElement element, PidsView view) {
+    if (element.index() >= view.rows().size()) {
+      return;
+    }
+    Optional<PidsView.Row> row =
+        element.index() < 0 ? Optional.empty() : Optional.of(view.rows().get(element.index()));
+    if (!element.visible(view, row)) {
+      return;
+    }
+    int color =
+        switch (element.color()) {
+          case "text" -> p.theme.text();
+          case "muted" -> p.theme.muted();
+          case "panel" -> p.theme.panel();
+          case "outline" -> p.theme.outline();
+          case "background" -> p.theme.background();
+          case "red" -> p.theme.red();
+          case "amber" -> p.theme.amber();
+          case "info" -> p.theme.info();
+          case "green" -> p.theme.green();
+          case "{train.line.color}" -> row.orElseThrow().badge().lineColor();
+          case "{train.badge.color}" -> row.orElseThrow().badge().color();
+          case "{train.badge.ink}" -> PidsTheme.textOn(row.orElseThrow().badge().color());
+          case "{train.status.color}" -> row.orElseThrow()
+              .arrival()
+              .status()
+              .map(label -> p.color(label.tone()))
+              .orElse(p.theme.text());
+          default -> Integer.parseInt(element.color().substring(1), 16);
+        };
+    if (element.text().isEmpty()) {
+      p.fill(element.x(), element.y(), element.width(), element.height(), color);
+      return;
+    }
+    var text = element.text().get();
+    int size = element.height();
+    String value = p.ellipsize(text.resolve(view, row), size, element.width());
+    if (value.isEmpty()) {
+      return;
+    }
+    int space = Math.max(0, element.width() - p.width(value, size));
+    int offset =
+        switch (text.align()) {
+          case LEFT -> 0;
+          case CENTER -> space / 2;
+          case RIGHT -> space;
+        };
+    var clip = p.g.getClip();
+    try {
+      p.g.clipRect(element.x(), element.y(), element.width(), size);
+      Font font = p.font(value, size);
+      p.textAtBaseline(
+          value,
+          font,
+          element.x() + offset,
+          element.y() + fonts.fittedBaseline(font, value),
+          color,
+          p.bold(size));
+    } finally {
+      p.g.setClip(clip);
     }
   }
 

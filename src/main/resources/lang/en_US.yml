@@ -2530,11 +2530,18 @@ pids:
     maintenance-arriving: "<gold>⚠</gold> <platform><white>Maintenance train arriving. Do not board.</white>"
   board:
     type:
+      local: "Local"
+      local-secondary: "各停"
+      rapid: "Rapid"
+      rapid-secondary: "快速"
       express: "LX"
+      express-secondary: "特急"
     special:
       type: "SP"
+      type-secondary: "临时"
     test-run:
       type: "TR"
+      type-secondary: "试运"
       train: "Test Run"
       train-secondary: "试运转"
       passing: "Stand back"
@@ -2545,6 +2552,7 @@ pids:
       arriving-secondary: "即将进站"
     charter:
       type: "CH"
+      type-secondary: "包车"
       train: "Charter"
       train-secondary: "包车"
       passing: "Stand back"
@@ -2555,6 +2563,7 @@ pids:
       arriving-secondary: "即将进站"
     maintenance:
       type: "MW"
+      type-secondary: "工程"
       train: "Maintenance"
       train-secondary: "工程车"
       warning: "Do not board"

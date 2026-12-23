@@ -1,0 +1,30 @@
+<screen name="车站统屏 3×5" rows="3" cols="5">
+  <station-title x="12" y="24" width="552" sizes="36,24,20" secondary="20" gap="12" />
+  <clock x="628" y="39" align="right" />
+  <line-strip x="0" y="68" width="640" band="8" inset="12" name-gap="6">
+    <tick width="2" height="4" offset="6" />
+    <chip height="16" padding="6" size="12" />
+    <name size="12" secondary="10" gap="6" />
+  </line-strip>
+  <departures x="4" y="96" width="632">
+    <header height="20" gap="2" inset="8">
+      <label size="12" secondary="10" gap="4" />
+    </header>
+    <columns>
+      <badge x="0" width="124" />
+      <destination x="124" width="256" />
+      <platform x="380" width="128" />
+      <arrival x="508" width="124" />
+    </columns>
+    <row class="row-hall" count="6">
+      <badge class="badge-hall" />
+      <destination class="destination-hall" />
+      <platform box="28" size="20" label="12" gap="6" inset="8" />
+      <arrival class="arrival-hall">
+        <unit size="12" />
+        <status class="status-hall" />
+        <highlight class="highlight-hall" />
+      </arrival>
+    </row>
+  </departures>
+</screen>

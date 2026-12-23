@@ -22,6 +22,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletin;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletinBoard;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaign;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaigns;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsElement;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.map.PidsContent;
@@ -395,7 +396,7 @@ public final class PidsComposer {
                     id ->
                         campaign(
                             shown.get(0),
-                            theme(screen),
+                            theme(screen, shown.get(0)),
                             hallBandColors(screen),
                             PidsViewBuilder.clock(now, zone),
                             id,
@@ -407,7 +408,18 @@ public final class PidsComposer {
       }
     }
     if (shown.size() == 1 && shown.get(0).lineStatus().isEmpty()) {
-      return Optional.of(live(screen, shown.get(0), screen.station().orElseThrow()));
+      PidsLayout layout = shown.get(0);
+      Instant pageTime = pageClock;
+      OptionalLong round =
+          layout
+              .pagination()
+              .map(
+                  page ->
+                      OptionalLong.of(
+                          PidsScreenPages.turn(List.of(page.seconds()), syncKey(screen), pageTime)
+                              .round()))
+              .orElseGet(OptionalLong::empty);
+      return Optional.of(live(screen, layout, screen.station().orElseThrow(), round));
     }
     return Optional.of(paged(screen, shown, pageClock));
   }
@@ -513,7 +525,11 @@ public final class PidsComposer {
     PidsLayout shown = layouts.get(turn.page());
     Optional<PidsLayout.LineStatus> widget = shown.lineStatus();
     if (widget.isEmpty()) {
-      return live(screen, shown, screen.station().orElseThrow());
+      return live(
+          screen,
+          shown,
+          screen.station().orElseThrow(),
+          shown.pagination().isPresent() ? OptionalLong.of(turn.round()) : OptionalLong.empty());
     }
     // 按运营商轮播：每家分自己的页，依次放完一家再到下一家（只有一家时就是原来的翻页）
     List<String> operators =
@@ -530,7 +546,7 @@ public final class PidsComposer {
                         code,
                         screen.station(),
                         PidsLineStatusViews.linesFor(code, operator, screen.lines()),
-                        theme(screen),
+                        theme(screen, shown),
                         now,
                         zone,
                         widget.get().rowsPerPage(widget.get().roomy()),
@@ -643,11 +659,11 @@ public final class PidsComposer {
           found
               .map(z -> new PidsView.Names(z.name(), z.secondaryName().orElse("")))
               .orElse(new PidsView.Names(code, ""));
-      view = yardViews.build(title, theme(screen), clock.instant(), zone, picture);
+      view = yardViews.build(title, theme(screen, layout), clock.instant(), zone, picture);
     } else {
       PidsStationKey station = screen.station().orElseThrow();
       YardPicture picture = yards.picture(YardScope.station(station), screen.worldId(), widget);
-      view = yardViews.build(station, theme(screen), clock.instant(), zone, picture);
+      view = yardViews.build(station, theme(screen, layout), clock.instant(), zone, picture);
     }
     return view;
   }
@@ -713,7 +729,8 @@ public final class PidsComposer {
     return id.toString().substring(0, 8);
   }
 
-  private PidsContent live(PidsScreen screen, PidsLayout layout, PidsStationKey station) {
+  private PidsContent live(
+      PidsScreen screen, PidsLayout layout, PidsStationKey station, OptionalLong round) {
     PidsSnapshot snapshot = snapshots.apply(station);
     if (!screen.lines().isEmpty()) {
       snapshot =
@@ -733,7 +750,7 @@ public final class PidsComposer {
             snapshot,
             now,
             zone,
-            theme(screen),
+            theme(screen, layout),
             screen.platforms(),
             platformLabels,
             layout.rowCapacity(),
@@ -741,8 +758,11 @@ public final class PidsComposer {
             Optional.of(placement(screen)),
             PidsCarousel.remarks(station, now, settings.get().render(), rotating),
             callsOf(screen, layout));
-    // 只有已确定股道的工程车才覆盖单站台屏；多站台到发表保留其他班次。
-    if ((rotating || layout.stopList().isPresent()) && screen.platforms().size() == 1) {
+    // 已确定股道的禁乘列车抢占单站台屏，包括自定义页面；多站台到发表保留其他班次。
+    if ((rotating
+            || layout.stopList().isPresent()
+            || layout.widgets().stream().anyMatch(PidsElement.class::isInstance))
+        && screen.platforms().size() == 1) {
       for (PidsRow row : snapshot.rows()) {
         if (row.restricted()
             && !row.platformPending()
@@ -767,7 +787,7 @@ public final class PidsComposer {
     if (stopList.isPresent()) {
       return stopList(screen, layout, stopList.get(), snapshot, request, now);
     }
-    PidsView view = views.build(request);
+    PidsView view = views.build(request, round);
     if (rotating) {
       List<Posting> postings = postings(screen, layout, station, now);
       Optional<PidsCarousel.Slide> slide =
@@ -1064,7 +1084,7 @@ public final class PidsComposer {
         || (row.mayUse(screen.platforms()) && !row.movedAwayFrom(screen.platforms()));
   }
 
-  private PidsTheme theme(PidsScreen screen) {
+  private PidsTheme theme(PidsScreen screen, PidsLayout layout) {
     boolean dark =
         switch (screen.appearance()) {
           case LIGHT -> false;
@@ -1074,7 +1094,7 @@ public final class PidsComposer {
             yield time.isEmpty() || settings.get().appearance().darkAt(time.getAsLong());
           }
         };
-    return dark ? PidsTheme.DARK : PidsTheme.LIGHT;
+    return layouts.theme(layout, dark);
   }
 
   private PidsContent card(PidsTestCard card) {

@@ -1,0 +1,5 @@
+.dark { background: #191919; panel: #282828; }
+.light { background: #ffffff; panel: #dcdcdc; }
+.small { size: 10px; color: muted; }
+.center { align: center; }
+.right { align: right; }

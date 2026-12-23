@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.awt.image.BufferedImage;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -22,6 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.logging.Logger;
+import javax.imageio.ImageIO;
 import org.bukkit.Location;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -33,8 +35,10 @@ import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletinFixtures;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaign;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt;
 import org.fetarute.fetaruteTCAddon.display.pids.fixtures.PidsFixtures;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsElement;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.map.PidsContent;
+import org.fetarute.fetaruteTCAddon.display.pids.map.PidsMapPalette;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsCanvas;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsFonts;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsRenderer;
@@ -77,6 +81,7 @@ class PidsComposerTest {
   private static final PidsStationKey HHU = new PidsStationKey("SURC", "HHU");
 
   @TempDir Path dir;
+  private PidsLayoutRegistry layouts;
   private final PidsScreenRegistry registry = new PidsScreenRegistry();
   private boolean loaded = true;
   private OptionalLong worldTime = OptionalLong.of(6000);
@@ -109,7 +114,7 @@ class PidsComposerTest {
         new InputStreamReader(
             getClass().getClassLoader().getResourceAsStream("lang/zh_CN.yml"),
             StandardCharsets.UTF_8));
-    PidsLayoutRegistry layouts =
+    layouts =
         new PidsLayoutRegistry(
             dir, getClass().getClassLoader()::getResourceAsStream, Logger.getLogger("test"));
     layouts.reload();
@@ -983,6 +988,96 @@ class PidsComposerTest {
     assertInstanceOf(
         PidsComposer.LiveKey.class,
         composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key());
+  }
+
+  /** 实际加载外部 ZIP，取数、分页、绘制、变更快照和工程车抢占均走生产路径。 */
+  @Test
+  void xmlDuoBindsBothLanguagesAndCyclesThroughFilteredRows() throws Exception {
+    try (var input = getClass().getResourceAsStream("/pids/examples/duo.zip")) {
+      Files.copy(input, dir.resolve("style/duo.zip"));
+    }
+    layouts.reload();
+    var output = Files.createDirectories(Path.of("build/reports/pids"));
+    var limited = new PidsSpecialService.LimitedExpress("海风 01", Optional.of("Umikaze 01"));
+    var first = special(limited, PidsRow.Status.EN_ROUTE, false, false);
+    var work =
+        special(PidsSpecialService.Maintenance.INSTANCE, PidsRow.Status.EN_ROUTE, true, false);
+    worldTime = OptionalLong.of(18000);
+    for (String id : List.of("duo--board", "duo--vertical")) {
+      var layout = layouts.find(id).orElseThrow();
+      assertEquals(2, layout.rowCapacity());
+      var screen =
+          register(PidsScreen.Mode.LIVE, Set.of("WS"), id, layout.tileRows(), layout.tileCols());
+      rows = List.of(first, row("MT", 40), work, row("WS", 600));
+      var pages = new java.util.HashSet<Integer>();
+      for (int i = 0; i < 2; i++) {
+        var frame =
+            composer
+                .content(Optional.of(screen.id()), layout.width(), layout.height())
+                .orElseThrow();
+        var view = assertInstanceOf(PidsComposer.LiveKey.class, frame.key()).view();
+        assertEquals(2, view.pageCount());
+        pages.add(view.pageNumber());
+        var image = frame.image().get();
+        if (view.pageNumber() == 1) {
+          assertEquals(2, view.rows().size());
+          var train = view.rows().get(0);
+          assertEquals(new Names("大港城", "The Port City"), train.destination().terminus());
+          assertEquals(new Names("海风 01", "Umikaze 01"), train.destination().brand().orElseThrow());
+          assertTrue(train.destination().names().secondary().startsWith("Umikaze 01"));
+          assertEquals("Ltd. Express", train.badge().secondaryType());
+          assertEquals("Maintenance", view.rows().get(1).destination().terminus().secondary());
+          var values =
+              layout.widgets().stream()
+                  .filter(PidsElement.class::isInstance)
+                  .map(PidsElement.class::cast)
+                  .filter(e -> e.index() == 0)
+                  .flatMap(e -> e.text().stream())
+                  .map(text -> text.resolve(view, Optional.of(train)))
+                  .toList();
+          assertTrue(values.stream().anyMatch(label -> label.contains("Umikaze 01")));
+          assertTrue(values.contains("The Port City"));
+          assertEquals(0x70deee, image.getRGB(7, id.endsWith("board") ? 24 : 34) & 0xffffff);
+        } else {
+          assertEquals(1, view.rows().size());
+          assertEquals(
+              view.theme().background(),
+              image.getRGB(7, id.endsWith("board") ? 74 : 136) & 0xffffff);
+        }
+        var palette = PidsMapPalette.minecraft();
+        for (int y = 0; y < image.getHeight(); y++) {
+          for (int x = 0; x < image.getWidth(); x++) {
+            image.setRGB(
+                x, y, 0xff000000 | palette.rgb(palette.code(image.getRGB(x, y) & 0xffffff)));
+          }
+        }
+        ImageIO.write(image, "png", output.resolve(id + "-" + view.pageNumber() + ".png").toFile());
+        now = now.plusSeconds(8);
+      }
+      assertEquals(Set.of(1, 2), pages);
+      rows = List.of(row("WS", 60));
+      var reduced =
+          composer.content(Optional.of(screen.id()), layout.width(), layout.height()).orElseThrow();
+      var reducedView = assertInstanceOf(PidsComposer.LiveKey.class, reduced.key()).view();
+      assertEquals(1, reducedView.pageNumber());
+      assertEquals(1, reducedView.pageCount());
+      assertTrue(reducedView.rows().get(0).destination().brand().isEmpty());
+      rows = List.of();
+      var empty =
+          composer.content(Optional.of(screen.id()), layout.width(), layout.height()).orElseThrow();
+      assertEquals(1, assertInstanceOf(PidsComposer.LiveKey.class, empty.key()).view().pageCount());
+      assertEquals(layout.width(), empty.image().get().getWidth());
+      rows =
+          List.of(
+              special(
+                  PidsSpecialService.Maintenance.INSTANCE, PidsRow.Status.ARRIVING, true, false));
+      assertInstanceOf(
+          PidsComposer.MaintenanceKey.class,
+          composer
+              .content(Optional.of(screen.id()), layout.width(), layout.height())
+              .orElseThrow()
+              .key());
+    }
   }
 
   @Test

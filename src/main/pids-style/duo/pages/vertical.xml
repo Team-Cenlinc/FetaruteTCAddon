@@ -1,0 +1,19 @@
+<screen name="竖版双语到发" rows="2" cols="1">
+  <text x="4" y="4" width="120">{station.primary}</text>
+  <text x="4" y="18" width="120" class="small">{station.secondary}</text>
+  <repeat items="{departures}" y="34" height="98" gap="4" limit="2" page-seconds="8">
+    <rect x="4" width="120" height="16" color="{train.badge.color}" />
+    <text x="7" y="2" width="114" color="{train.badge.ink}">{train.line.code}  {train.type.primary}</text>
+    <text x="4" y="19" width="120" size="20">{train.destination.primary}</text>
+    <text x="4" y="40" width="120" class="small">{train.destination.secondary}</text>
+    <text x="4" y="54" width="120" color="text">{train.brand.primary}</text>
+    <text x="4" y="67" width="120" class="small">{train.brand.secondary}</text>
+    <text x="4" y="82" width="40" when="countdown">{train.eta.minutes}{minutes.primary}</text>
+    <text x="44" y="82" width="80" align="right" color="{train.status.color}">{train.status.primary}</text>
+  </repeat>
+  <text x="4" y="80" width="120" when="empty">{empty.primary}</text>
+  <text x="4" y="94" width="120" class="small" when="empty">{empty.secondary}</text>
+  <line y="236" width="128" color="outline" />
+  <text x="4" y="240" width="64">{clock}</text>
+  <text x="68" y="240" width="56" class="right">{page.number}/{page.count}</text>
+</screen>

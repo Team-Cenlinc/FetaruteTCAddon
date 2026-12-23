@@ -96,8 +96,13 @@ public final class PidsLayoutParser {
   public static Result parse(String id, ConfigurationSection root) {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(root, "root");
+    return parseMap(id, toMap(root));
+  }
+
+  /** 两种格式转换成同一棵组件树后，共用所有解析和尺寸约束。 */
+  static Result parseMap(String id, Map<String, Object> values) {
     List<String> problems = new ArrayList<>();
-    Node node = new Node("", toMap(root), problems);
+    Node node = new Node("", values, problems);
     int format = node.optInt("format", FORMAT);
     if (format != FORMAT) {
       problems.add("format 只支持 " + FORMAT + "，实际为 " + format);
@@ -115,7 +120,11 @@ public final class PidsLayoutParser {
       problems.add("widgets 至少需要一个组件");
     }
     for (Node widget : widgetNodes) {
-      parseWidget(widget).ifPresent(widgets::add);
+      if (widget.map.get("element") instanceof Widget element) {
+        widgets.add(element);
+      } else {
+        parseWidget(widget).ifPresent(widgets::add);
+      }
     }
     if (!problems.isEmpty()) {
       return new Result(Optional.empty(), problems);
@@ -630,6 +639,14 @@ public final class PidsLayoutParser {
     }
 
     void run() {
+      layout
+          .pagination()
+          .ifPresent(
+              page -> {
+                if (layout.departures().isPresent() || layout.rowCapacity() != page.rows()) {
+                  problems.add("分页 repeat 不能与内置到发表或不同容量的行混排");
+                }
+              });
       boolean stopList = layout.stopList().isPresent();
       boolean lineStatus = layout.lineStatus().isPresent();
       boolean yard = layout.yard().isPresent();
@@ -660,7 +677,8 @@ public final class PidsLayoutParser {
             problems.add("widgets[" + i + "]: 线路运行状况屏只画时钟与状况表，不支持这个组件");
           }
         } else if (stopList
-            && (widget instanceof Departures
+            && (widget instanceof PidsElement
+                || widget instanceof Departures
                 || widget instanceof PidsLayout.StationTitle
                 || widget instanceof PidsLayout.LineStrip)) {
           problems.add("widgets[" + i + "]: 停站屏只画站台号、时钟、线路色带与停站表，不支持这个组件");
@@ -669,7 +687,9 @@ public final class PidsLayoutParser {
     }
 
     private void check(String path, Widget widget) {
-      if (widget instanceof PidsLayout.Platform p) {
+      if (widget instanceof PidsElement e) {
+        within(path, e.x(), e.y(), e.width(), e.height());
+      } else if (widget instanceof PidsLayout.Platform p) {
         if (p.max() < 1 || p.perRow() < 1) {
           problems.add(path + ": max 与 per-row 至少为 1");
           return;

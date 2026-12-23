@@ -158,8 +158,8 @@ public final class PidsVocabulary {
   }
 
   /** 工程车和有爱称的特急沿用线路色牌内的双字种别。 */
-  public String specialType(Optional<String> purpose) {
-    return primary(purpose.map(key -> key + ".type").orElse("type.express"));
+  public Names specialType(Optional<String> purpose) {
+    return names(purpose.map(key -> key + ".type").orElse("type.express"));
   }
 
   /** 宣传页、安全提示页的标题。 */
@@ -521,10 +521,13 @@ public final class PidsVocabulary {
 
   /** 色牌上的停站类型；普通、其他不显示。 */
   public Optional<String> type(RouteApi.OperationType type) {
+    return typeNames(type).map(Names::primary);
+  }
+
+  /** 色牌与自定义模板共用停站种别的两种文案。 */
+  public Optional<Names> typeNames(RouteApi.OperationType type) {
     return switch (type) {
-      case LOCAL -> Optional.of(primary("type.local"));
-      case RAPID -> Optional.of(primary("type.rapid"));
-      case EXPRESS -> Optional.of(primary("type.express"));
+      case LOCAL, RAPID, EXPRESS -> Optional.of(names("type." + keyOf(type)));
       case NORMAL, OTHER -> Optional.empty();
     };
   }

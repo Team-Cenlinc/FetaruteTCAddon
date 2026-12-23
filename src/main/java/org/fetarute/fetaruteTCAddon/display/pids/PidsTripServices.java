@@ -142,9 +142,7 @@ final class PidsTripServices {
         PidsSpecialService value = match.get();
         if (value instanceof PidsSpecialService.LimitedExpress express) {
           int number = counts.merge(trip.routeId(), 1, Integer::sum);
-          value =
-              new PidsSpecialService.LimitedExpress(
-                  express.name() + " " + String.format(Locale.ROOT, "%02d", number));
+          value = express.numbered(number);
         }
         trips.put(new Trip(route, table.id(), trip.tripCode()), value);
         tickets.put(new Ticket(route, TimetableSpawnManager.boardTripKey(table, trip)), value);

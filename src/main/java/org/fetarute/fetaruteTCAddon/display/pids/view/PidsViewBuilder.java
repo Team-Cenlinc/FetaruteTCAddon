@@ -273,7 +273,18 @@ public final class PidsViewBuilder {
 
   /** 构建视图。 */
   public PidsView build(Request request) {
-    List<PidsRow> shownRows = shown(request);
+    return build(request, OptionalLong.empty());
+  }
+
+  /** 仅对声明分页的到发表取当前窗口。先筛选再分页，避免空页；只为当前页查站名和生成文案。 */
+  public PidsView build(Request request, OptionalLong round) {
+    int capacity = request.capacity();
+    boolean paged = round.isPresent() && capacity > 0;
+    List<PidsRow> all = paged ? atPlatformFirst(filtered(request)) : shown(request);
+    int pages = paged ? Math.max(1, (all.size() + capacity - 1) / capacity) : 1;
+    int index = Math.floorMod(round.orElse(0L), pages);
+    int from = index * capacity;
+    var shownRows = paged ? all.subList(from, Math.min(from + capacity, all.size())) : all;
     List<PidsView.Row> rows = shownRows.stream().map(row -> row(row, request)).toList();
     return new PidsView(
         request.theme(),
@@ -287,7 +298,9 @@ public final class PidsViewBuilder {
         bandColors(request, rows),
         rows,
         vocabulary.labels(),
-        emptyMessages(request, shownRows));
+        emptyMessages(request, all),
+        index + 1,
+        pages);
   }
 
   /**
@@ -310,11 +323,13 @@ public final class PidsViewBuilder {
 
   /** 本屏显示的行：按站台过滤，进站、停靠中的车排在取消行之前，至多布局行数（真会来的车优先）。 */
   private static List<PidsRow> shown(Request request) {
-    List<PidsRow> here =
-        live(request)
-            .filter(row -> request.platforms().isEmpty() || row.mayUse(request.platforms()))
-            .toList();
-    return fit(atPlatformFirst(here), request.capacity());
+    return fit(atPlatformFirst(filtered(request)), request.capacity());
+  }
+
+  private static List<PidsRow> filtered(Request request) {
+    return live(request)
+        .filter(row -> request.platforms().isEmpty() || row.mayUse(request.platforms()))
+        .toList();
   }
 
   /** 快照里此刻还该显示的行：取消行到计划到达为止。快照有有效期，按显示时刻再筛一遍。 */
@@ -1216,16 +1231,17 @@ public final class PidsViewBuilder {
         directory
             .line(operator, row.lineName())
             .orElse(new PidsDirectory.LineStyle(row.lineName(), theme.outline()));
-    Optional<String> type =
+    Optional<Names> type =
         row.purposeKey().isPresent() || row.expressName().isPresent()
             ? Optional.of(vocabulary.specialType(row.purposeKey()))
-            : directory.serviceType(row.routeId()).flatMap(vocabulary::type);
+            : directory.serviceType(row.routeId()).flatMap(vocabulary::typeNames);
     return new Badge(
         line.code(),
-        type,
+        type.map(Names::primary),
         row.restricted() ? PidsTheme.DARK.amber() : line.color(),
         cancelled,
-        line.color());
+        line.color(),
+        type.map(Names::secondary).orElse(""));
   }
 
   private Destination destination(PidsRow row, boolean cancelled, Request request) {
@@ -1247,19 +1263,17 @@ public final class PidsViewBuilder {
               .map(id -> stationNames(id, row.destination()))
               .orElse(new Names(row.destination(), ""));
     }
-    if (!row.terminating() && row.expressName().isPresent()) {
-      String secondary = row.expressName().orElseThrow();
-      if (!names.secondary().isBlank()) {
-        secondary += " · " + names.secondary();
-      }
-      names = new Names(names.primary(), secondary);
-    }
+    Optional<Names> brand =
+        row.express()
+            .filter(ignored -> !row.terminating())
+            .map(value -> new Names(value.name(), value.secondaryName().orElse("")));
     Tone tone = cancelled || row.passing() ? Tone.MUTED : Tone.NORMAL;
     return new Destination(
         names,
         tone,
         cancelled,
-        request.remarks() ? remarks.of(row, request.theme()) : Optional.empty());
+        request.remarks() ? remarks.of(row, request.theme()) : Optional.empty(),
+        brand);
   }
 
   private Arrival arrival(PidsRow row, boolean cancelled, Instant now) {

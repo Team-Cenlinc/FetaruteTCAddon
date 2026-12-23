@@ -515,7 +515,10 @@ final class PidsStopListPainter {
     tag.ifPresent(
         found -> {
           int tagX = textX + nameWidth + TAG_GAP;
-          p.fill(tagX, rowTop + 1, tagWidth, TAG_SIZE, found.color());
+          // 经由字形会落到字号框的最后一行，利用主文字下方余量保留一像素底边。
+          int bottom =
+              stop.kind() == PidsStopListView.Kind.VIA && style.size() >= TAG_SIZE + 2 ? 1 : 0;
+          p.fill(tagX, rowTop + 1, tagWidth, TAG_SIZE + bottom, found.color());
           p.regular(
               found.text(),
               TAG_SIZE,

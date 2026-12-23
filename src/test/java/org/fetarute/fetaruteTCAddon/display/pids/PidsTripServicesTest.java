@@ -122,6 +122,19 @@ class PidsTripServicesTest {
   }
 
   @Test
+  void secondaryBrandSharesTheScheduledNumber() throws Exception {
+    var settings =
+        settings(
+            """
+        - {route: 'OP:A1:R', kind: LIMITED_EXPRESS, name: 海风, name-secondary: Umikaze}
+        """);
+    publish(List.of(trip("X-1", 24000), trip("X-2", 25000)));
+    assertEquals(
+        Optional.of(new PidsSpecialService.LimitedExpress("海风 02", Optional.of("Umikaze 02"))),
+        services.scheduled(settings, ROUTE, base.id(), "X-2"));
+  }
+
+  @Test
   void numbersFollowServiceDayAndSkipEngineeringTrips() throws Exception {
     var settings =
         settings(

@@ -164,6 +164,20 @@ public final class PidsFonts {
     return Math.round((metrics.getAscent() - metrics.getDescent() + font.getSize()) / 2f);
   }
 
+  /** XML 文本框按字号严格裁切。把默认基线限制在实际墨迹可完整放入框内的区间， 避免 y、g 等下伸笔画落在框外。字形本身高于框时居中分摊溢出。 */
+  int fittedBaseline(Font font, String text) {
+    int preferred = baseline(font);
+    var ink = font.createGlyphVector(context, text).getPixelBounds(context, 0, 0);
+    if (ink.isEmpty()) {
+      return preferred;
+    }
+    int first = -ink.y;
+    int last = first + font.getSize() - ink.height;
+    return last < first
+        ? Math.floorDiv(first + last, 2)
+        : Math.max(first, Math.min(last, preferred));
+  }
+
   /** 超出宽度时截断并补省略号；放得下时原样返回。 */
   public String ellipsize(Font font, String text, int maxWidth) {
     if (width(font, text) <= maxWidth) {

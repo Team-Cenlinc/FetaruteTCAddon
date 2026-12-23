@@ -2279,8 +2279,10 @@ pids:
   board:
     special:
       type: "临时"
+      type-secondary: "Special"
     test-run:
       type: "试运"
+      type-secondary: "Test Run"
       train: "试运转"
       train-secondary: "Test Run"
       passing: "即将通过"
@@ -2291,6 +2293,7 @@ pids:
       arriving-secondary: "Arriving"
     charter:
       type: "包车"
+      type-secondary: "Charter"
       train: "包车"
       train-secondary: "Charter"
       passing: "即将通过"
@@ -2301,6 +2304,7 @@ pids:
       arriving-secondary: "Arriving"
     maintenance:
       type: "工程"
+      type-secondary: "Maintenance"
       train: "工程车"
       train-secondary: "Maintenance"
       warning: "禁止乘坐"
@@ -2374,8 +2378,11 @@ pids:
       out-of-service-secondary: "Not in service"
     type:
       local: "各停"
+      local-secondary: "Local"
       rapid: "快速"
+      rapid-secondary: "Rapid"
       express: "特急"
+      express-secondary: "Ltd. Express"
     # 备注：终点下面英文那一格轮换显示的标签（色块反白），标签后写站名或线路名
     remark:
       last-train: "末班车"

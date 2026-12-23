@@ -5,16 +5,25 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.awt.Rectangle;
+import java.awt.font.FontRenderContext;
 import java.awt.image.BufferedImage;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.logging.Logger;
+import javax.imageio.ImageIO;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsGlyphForm;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt;
 import org.fetarute.fetaruteTCAddon.display.pids.fixtures.PidsFixtures;
+import org.fetarute.fetaruteTCAddon.display.pids.fixtures.SignalboxFixtures;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsElement;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
+import org.fetarute.fetaruteTCAddon.display.pids.map.PidsMapPalette;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsCampaignView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDivisionView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsFollowingView;
@@ -34,6 +43,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.PlatformCell;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Tone;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * 渲染器：同样的输入得到同样的像素；按布局坐标检查几处关键像素。
@@ -54,6 +64,132 @@ class PidsRendererTest {
           new Names("到站", "Arrival"));
 
   private final PidsRenderer renderer = new PidsRenderer(PidsFonts.builtIn(PidsGlyphForm.ZH_HANS));
+
+  /** XML 文本框的最后一行应留住下伸部，同时不能把墨迹画进相邻行。 */
+  @Test
+  void xmlTextKeepsDescendersInsideTheBox() {
+    var fonts = PidsFonts.builtIn(PidsGlyphForm.ZH_HANS);
+    var context = new FontRenderContext(null, false, false);
+    for (int size : List.of(10, 12, 20, 24)) {
+      for (String value :
+          List.of("Neo Fueya - Hor Huu", "The Port City", "gjpqy", "Passing", "大港城y", "站台")) {
+        var font = fonts.fontFor(value, size);
+        var ink = font.createGlyphVector(context, value).getPixelBounds(context, 0, 0);
+        var label = PidsElement.compile(value, PidsElement.Align.LEFT, false);
+        var layout =
+            new PidsLayout(
+                "test",
+                "test",
+                1,
+                3,
+                0,
+                List.of(
+                    new PidsElement(
+                        0,
+                        4,
+                        384,
+                        size,
+                        -1,
+                        PidsElement.Condition.ALWAYS,
+                        "text",
+                        Optional.of(label))));
+        var view = platformView(PidsTheme.DARK, List.of());
+        var frame = renderer.render(layout, view);
+        int first = frame.getHeight(), last = -1;
+        for (int y = 0; y < frame.getHeight(); y++) {
+          if (countColor(frame, 0, y, 384, 1, PidsTheme.DARK.text()) > 0) {
+            assertTrue(y >= 4 && y < 4 + size, value);
+            first = Math.min(first, y);
+            last = y;
+          }
+        }
+        assertEquals(ink.height, last - first + 1, value + " " + size + "px");
+      }
+    }
+  }
+
+  /** 对比旧布局与 ZIP 在日夜两种外观下的每个像素，输出实际地图颜色供制作人核对。 */
+  @Test
+  void classicPixelPreview(@TempDir Path dir) throws Exception {
+    var registry =
+        new PidsLayoutRegistry(
+            dir.resolve("layouts"),
+            getClass().getClassLoader()::getResourceAsStream,
+            Logger.getAnonymousLogger());
+    registry.reload();
+    var palette = PidsMapPalette.minecraft();
+    var output = Files.createDirectories(Path.of("build/reports/pids"));
+    var maintenance =
+        new PidsView.Row(
+            new Badge("A1", Optional.of("工程"), 0xFAEE4D, false),
+            new Destination(new Names("工程车", "Maintenance"), Tone.AMBER, false),
+            new PlatformCell("1", false),
+            new Arrival(
+                ArrivalMode.COUNTDOWN,
+                7,
+                Tone.NORMAL,
+                Optional.of(Label.of(new Names("通过", "Passing"), Tone.NORMAL))));
+    var express =
+        new PidsView.Row(
+            new Badge("A1", Optional.of("特急"), 0x365172, false),
+            new Destination(new Names("海风 03", "Umikaze 03"), Tone.NORMAL, false),
+            new PlatformCell("1", false),
+            new Arrival(
+                ArrivalMode.COUNTDOWN,
+                12,
+                Tone.NORMAL,
+                Optional.of(Label.of(new Names("晚点", "Delayed"), Tone.AMBER))));
+    var rows = List.of(countdown(), maintenance, express);
+    for (String id : PidsLayoutRegistry.BUILT_IN) {
+      var layout = registry.find(id).orElseThrow();
+      for (boolean dark : List.of(true, false)) {
+        var legacy =
+            classicFrame(
+                PidsFixtures.builtInLayout(id), dark ? PidsTheme.DARK : PidsTheme.LIGHT, rows);
+        var current = classicFrame(layout, registry.theme(layout, dark), rows);
+        assertArrayEquals(pixels(legacy), pixels(current), id);
+        int[] rgb = pixels(current);
+        for (int i = 0; i < rgb.length; i++) {
+          rgb[i] = 0xff000000 | palette.rgb(palette.code(rgb[i] & 0xffffff));
+        }
+        current.setRGB(0, 0, current.getWidth(), current.getHeight(), rgb, 0, current.getWidth());
+        ImageIO.write(
+            current, "png", output.resolve(id + (dark ? "-dark" : "-light") + ".png").toFile());
+      }
+    }
+  }
+
+  /** 逐类调用生产绘制器，控制台与只读站场图共享同一组轨道和列车。 */
+  private BufferedImage classicFrame(PidsLayout layout, PidsTheme theme, List<PidsView.Row> rows) {
+    if (layout.yard().isPresent()) {
+      var picture = SignalboxFixtures.picture(SignalboxFixtures.geometry(layout));
+      var yard = SignalboxFixtures.yardView(theme, picture);
+      return layout.signalbox()
+          ? renderer.renderSignalbox(
+              layout, SignalboxFixtures.view(yard, Optional.of(SignalboxFixtures.state())))
+          : renderer.renderYard(layout, yard);
+    }
+    if (layout.lineStatus().isPresent()) {
+      return renderer.renderLineStatus(
+          layout,
+          statusView(
+              theme,
+              true,
+              0,
+              1,
+              statusRow("WS", "浦蓝线", PidsLineStatusView.Style.GOOD, Optional.empty()),
+              statusRow(
+                  "A1",
+                  "中央线",
+                  PidsLineStatusView.Style.AMBER,
+                  Optional.of(new Names("晚点", "Delayed")))));
+    }
+    if (layout.stopList().isPresent()) {
+      return renderer.renderStopList(
+          layout, stopListView(theme, countdown().arrival(), Optional.empty(), 6));
+    }
+    return renderer.render(layout, platformView(theme, rows));
+  }
 
   @Test
   void rendersAtTheLayoutSizeDeterministically() throws Exception {
@@ -783,6 +919,8 @@ class PidsRendererTest {
     assertEquals(256, first.getHeight());
     // 停站表无终点下面一行时从 64 起，每站 24；圆点竖条在 4–12，竖线在 7–9
     assertTrue(countColor(first, 4, 88, 9, 24, PidsTheme.DARK.amber()) > 0, "第二站是经由站");
+    assertTrue(countColor(first, 20, 99, 80, 1, PidsTheme.DARK.amber()) >= 20, "经由标签的下沿完整留一像素");
+    assertEquals(0, countColor(first, 20, 100, 80, 1, PidsTheme.DARK.amber()), "下沿不进入副语言行");
     assertTrue(countColor(first, 100, 236, 24, 12, PidsTheme.DARK.text()) > 0, "两页时写页码");
     assertTrue(countColor(first, 4, 229, 9, 5, WS) > 0, "后面还有站：向下的箭头");
     assertEquals(0, countColor(last, 4, 229, 9, 5, WS), "最后一页没有箭头");
@@ -893,6 +1031,11 @@ class PidsRendererTest {
 
   private static PidsStopListView stopListView(
       Arrival arrival, Optional<Label> status, int stopCount) {
+    return stopListView(PidsTheme.DARK, arrival, status, stopCount);
+  }
+
+  private static PidsStopListView stopListView(
+      PidsTheme theme, Arrival arrival, Optional<Label> status, int stopCount) {
     List<PidsStopListView.Stop> stops = new ArrayList<>();
     for (int i = 0; i < stopCount; i++) {
       PidsStopListView.Kind kind =
@@ -907,7 +1050,7 @@ class PidsRendererTest {
           new PidsStopListView.Stop(new Names("站" + i, "Stop " + i), kind, WS, WS, List.of()));
     }
     return new PidsStopListView(
-        PidsTheme.DARK,
+        theme,
         "21:40",
         List.of("2"),
         Optional.of(
@@ -1104,8 +1247,13 @@ class PidsRendererTest {
 
   private static PidsLineStatusView statusView(
       boolean roomy, int page, int pages, PidsLineStatusView.Row... rows) {
+    return statusView(PidsTheme.DARK, roomy, page, pages, rows);
+  }
+
+  private static PidsLineStatusView statusView(
+      PidsTheme theme, boolean roomy, int page, int pages, PidsLineStatusView.Row... rows) {
     return new PidsLineStatusView(
-        PidsTheme.DARK,
+        theme,
         "21:40",
         new Names("线路运行状况", "Service status"),
         new Names("南城铁路", "SURcentral"),

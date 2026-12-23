@@ -18,6 +18,8 @@ import org.fetarute.fetaruteTCAddon.display.pids.render.PidsTheme;
  * @param bandColors 线路色带：本站台停靠线路的颜色，色带按条数等分；为空时用面板色
  * @param rows 到发行，按到站先后排列，条数不超过布局行数
  * @param labels 固定文案
+ * @param pageNumber 当前到发页，从 1 起算
+ * @param pageCount 过滤后的总页数，空屏也为 1
  * @param emptyMessages 到发表空行依次写的话：第一个空行写第一条，以此类推，写完为止；缺省只写“暂无后续列车”。 开放叫车时，没有车写“暂无后续列车”与叫车提示，
  *     后面还有车可乘时空行只写叫车提示，只剩终到、通过的车时写“暂无后续列车，可右键本屏叫车”
  */
@@ -30,7 +32,22 @@ public record PidsView(
     List<Integer> bandColors,
     List<Row> rows,
     Labels labels,
-    List<Names> emptyMessages) {
+    List<Names> emptyMessages,
+    int pageNumber,
+    int pageCount) {
+
+  public PidsView(
+      PidsTheme theme,
+      String clock,
+      List<String> platforms,
+      Optional<Names> station,
+      List<LineChip> lines,
+      List<Integer> bandColors,
+      List<Row> rows,
+      Labels labels,
+      List<Names> emptyMessages) {
+    this(theme, clock, platforms, station, lines, bandColors, rows, labels, emptyMessages, 1, 1);
+  }
 
   public PidsView {
     Objects.requireNonNull(theme, "theme");
@@ -135,9 +152,19 @@ public record PidsView(
    * @param color 色牌底色；回库时为空心框色
    * @param lineColor 屏底色带使用的原线路色，不随工程车警示色变化
    * @param hollow 空心（取消、回库）
+   * @param secondaryType 用于副语言行的种别名，未指定时为空串
    */
   public record Badge(
-      String code, Optional<String> type, int color, boolean hollow, int lineColor) {
+      String code,
+      Optional<String> type,
+      int color,
+      boolean hollow,
+      int lineColor,
+      String secondaryType) {
+    public Badge(String code, Optional<String> type, int color, boolean hollow, int lineColor) {
+      this(code, type, color, hollow, lineColor, "");
+    }
+
     /** 普通色牌直接沿用线路色。 */
     public Badge(String code, Optional<String> type, int color, boolean hollow) {
       this(code, type, color, hollow, color);
@@ -146,21 +173,43 @@ public record PidsView(
     public Badge {
       Objects.requireNonNull(code, "code");
       type = type == null ? Optional.empty() : type;
+      Objects.requireNonNull(secondaryType, "secondaryType");
     }
   }
 
   /**
    * 终点。
    *
-   * @param names 名称
+   * @param terminus 纯终点或特殊用途文案
+   * @param brand 可选双语特急爱称，包含表定编号
    * @param tone 色调；{@link Tone#MUTED} 时中英文都用次要色
    * @param struck 划掉（取消）
    * @param remark 此刻英文那一格改写的备注；不轮到备注、或这一行没有备注时为空
    */
-  public record Destination(Names names, Tone tone, boolean struck, Optional<Remark> remark) {
+  public record Destination(
+      Names terminus, Tone tone, boolean struck, Optional<Remark> remark, Optional<Names> brand) {
+    public Destination(Names terminus, Tone tone, boolean struck, Optional<Remark> remark) {
+      this(terminus, tone, struck, remark, Optional.empty());
+    }
+
+    /** Classic 的两行。保留旧配置的副行爱称；有译名时各语言独立显示，模板仍能直接读取纯终点。 */
+    public Names names() {
+      if (brand.isEmpty()) {
+        return terminus;
+      }
+      Names title = brand.get();
+      boolean bilingual = !title.secondary().isBlank();
+      String primary =
+          bilingual ? terminus.primary() + " · " + title.primary() : terminus.primary();
+      String secondary = bilingual ? title.secondary() : title.primary();
+      return new Names(
+          primary,
+          secondary + (terminus.secondary().isBlank() ? "" : " · " + terminus.secondary()));
+    }
 
     public Destination {
-      Objects.requireNonNull(names, "names");
+      Objects.requireNonNull(terminus, "terminus");
+      Objects.requireNonNull(brand, "brand");
       Objects.requireNonNull(tone, "tone");
       remark = remark == null ? Optional.empty() : remark;
     }

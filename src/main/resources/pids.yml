@@ -11,7 +11,7 @@ enabled: true
 # trip 为时刻表车次号，务必加引号。指定班次覆盖交路规则；省略 trip 则用于整条交路。
 # 特急 name 只填爱称，编号按同表同交路内的特急计划发车顺序自动追加。
 #   - {route: "OP:A1:R1", trip: "T103", kind: MAINTENANCE}
-#   - {route: "OP:A1:X01", kind: LIMITED_EXPRESS, name: "海风"}
+#   - {route: "OP:A1:X01", kind: LIMITED_EXPRESS, name: "海风", name-secondary: "Umikaze"}
 special-services: []
 
 render:

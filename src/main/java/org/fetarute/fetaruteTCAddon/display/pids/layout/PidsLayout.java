@@ -9,8 +9,8 @@ import java.util.Optional;
  * 站台屏布局：画布尺寸与一组内置组件的摆放。
  *
  * <p>坐标与尺寸均为地图像素，原点在左上角；一块地图 {@value #TILE}×{@value
- * #TILE}。组件种类是固定的（站台号、时钟、线路色带、站名、换乘条、到发表、停站表、线路运行状况、站场图与图例、信号员控制台的列车表与操作按钮），
- * 布局只决定它们的位置、尺寸、字号与行数；新的视觉形式需要新增组件类型。
+ * #TILE}。组件种类是固定的（站台号、时钟、线路色带、站名、换乘条、到发表、停站表、线路运行状况、站场图与图例、信号员控制台的列车表与操作按钮）， XML
+ * 样式还可将基础组件编译为带数据绑定的像素绘制指令。
  *
  * @param id 布局 ID（文件名去掉扩展名）
  * @param name 显示名
@@ -96,7 +96,14 @@ public record PidsLayout(
 
   /** 到发表最多显示的行数。 */
   public int rowCapacity() {
-    return departures().map(Departures::rowCapacity).orElse(0);
+    int bound =
+        widgets.stream()
+            .filter(PidsElement.class::isInstance)
+            .map(PidsElement.class::cast)
+            .mapToInt(element -> element.index() + 1)
+            .max()
+            .orElse(0);
+    return Math.max(bound, departures().map(Departures::rowCapacity).orElse(0));
   }
 
   /** 停站表组件；不是停站屏时为空。 */
@@ -141,9 +148,21 @@ public record PidsLayout(
     return trainList().isPresent() || signalButtons().isPresent();
   }
 
+  /** XML 自定义到发表分页。每轮按过滤后的实际行数计算页数。 */
+  public record Pagination(int rows, int seconds) implements Widget {}
+
+  public Optional<Pagination> pagination() {
+    return widgets.stream()
+        .filter(Pagination.class::isInstance)
+        .map(Pagination.class::cast)
+        .findFirst();
+  }
+
   /** 组件。 */
   public sealed interface Widget
-      permits Platform,
+      permits PidsElement,
+          Pagination,
+          Platform,
           Clock,
           LineBand,
           StationTitle,

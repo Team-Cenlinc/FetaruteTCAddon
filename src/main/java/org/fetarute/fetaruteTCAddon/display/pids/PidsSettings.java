@@ -583,7 +583,12 @@ public record PidsSettings(
         } else if ("LIMITED_EXPRESS".equalsIgnoreCase(kind.strip())
             && rule.get("name") instanceof String name
             && !name.isBlank()) {
-          service = new PidsSpecialService.LimitedExpress(name);
+          service =
+              new PidsSpecialService.LimitedExpress(
+                  name,
+                  Optional.ofNullable(rule.get("name-secondary"))
+                      .filter(String.class::isInstance)
+                      .map(String.class::cast));
         } else {
           logger.warning("pids.yml special-services 类型无效或缺少特急爱称，已忽略 " + route);
           continue;

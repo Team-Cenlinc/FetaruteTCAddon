@@ -112,12 +112,16 @@ public record PidsRow(
 
   /** 仅载客阶段显示爱称，避免回库行被误认作运营特急。 */
   public Optional<String> expressName() {
+    return express().map(PidsSpecialService.LimitedExpress::name);
+  }
+
+  /** 运行阶段可显示的双语爱称，回库时不继承上一趟的品牌。 */
+  public Optional<PidsSpecialService.LimitedExpress> express() {
     return outOfService
         ? Optional.empty()
         : specialService
             .filter(PidsSpecialService.LimitedExpress.class::isInstance)
-            .map(PidsSpecialService.LimitedExpress.class::cast)
-            .map(PidsSpecialService.LimitedExpress::name);
+            .map(PidsSpecialService.LimitedExpress.class::cast);
   }
 
   /** 不是越站的行。 */

@@ -1,0 +1,8 @@
+<screen name="站场图 3×5" rows="3" cols="5">
+  <station-title x="8" y="4" width="480" sizes="24,20" secondary="12" gap="8" />
+  <clock x="628" y="8" align="right" />
+  <yard x="0" y="32" width="640" height="268" inset="6" label="10" />
+  <yard-legend x="0" y="300" width="640" height="84" note="10">
+    <label size="12" secondary="10" gap="6" />
+  </yard-legend>
+</screen>
