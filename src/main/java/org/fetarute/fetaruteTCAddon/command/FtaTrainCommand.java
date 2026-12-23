@@ -917,7 +917,7 @@ public final class FtaTrainCommand {
             "command.train.debug.signal",
             Map.of(
                 "current", diag.currentSignal().name(),
-                "effective", diag.effectiveSignal().name(),
+                "effective", diag.lookaheadSignal().name(),
                 "launch", diag.allowLaunch() ? "✓" : "✗",
                 "destination_blocked", diag.destinationPresentWhileBlocked() ? "yes" : "no",
                 "retained_destination", diag.retainedDestination(),

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -17,8 +18,10 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.SingleLineSectionInfo;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingCoverage;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -31,6 +34,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache.RouteE
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache.RouteRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 /** 三角区最小合成图。核对候选图长不代表实际列车能从任意入口转向任意出口。 */
 class SectionPlanTest {
@@ -99,6 +103,47 @@ class SectionPlanTest {
         RouteId.of(code),
         Arrays.stream(names.split(" ")).map(NodeId::of).toList(),
         Optional.empty());
+  }
+
+  /** 试用和点名限速都核对原图最后一条边，不能漏掉覆盖视图下的联锁和桥链。 */
+  @Test
+  void pilotRejectsInterlockingBridgeAndMissingEdge() {
+    line("WSD WP1 JBS", 100, 150);
+    var candidate = plan("WSD", "JBS", Map.of(UUID.randomUUID(), route("DS", "WSD JBS")));
+    var graph = Mockito.mock(SimpleRailGraph.class);
+    for (var edge : candidate.edges()) {
+      Mockito.when(graph.findEdge(edge)).thenReturn(Optional.of(edges.get(edge)));
+    }
+    var last = candidate.edges().getLast();
+    assertTrue(candidate.independent(graph, () -> {}));
+    var world = UUID.randomUUID();
+    assertFalse(candidate.supportsMoving(graph, world, () -> {}));
+    var physical = Mockito.mock(RailInterlockingState.class);
+    Mockito.when(graph.interlockingState()).thenReturn(physical);
+    Mockito.when(physical.worldId()).thenReturn(Optional.of(world));
+    Mockito.when(physical.coverage()).thenReturn(new RailInterlockingCoverage(2, 2, true));
+    Mockito.when(physical.expectedEdges()).thenReturn(Set.copyOf(candidate.edges()));
+    assertTrue(candidate.supportsMoving(graph, world, () -> {}));
+    assertFalse(candidate.supportsMoving(graph, UUID.randomUUID(), () -> {}));
+    Mockito.when(graph.zoneKeysForEdge(last)).thenReturn(Set.of("zone"));
+    assertFalse(candidate.independent(graph, () -> {}));
+    assertFalse(candidate.supportsMoving(graph, world, () -> {}));
+    Mockito.when(graph.zoneKeysForEdge(last)).thenReturn(Set.of());
+    var section =
+        new SingleLineSectionInfo(
+            "bridge:test",
+            last.a(),
+            last.b(),
+            List.of(last.a(), last.b()),
+            List.of(last.a(), last.b()),
+            List.of(),
+            true);
+    Mockito.when(graph.sectionInfoForEdge(last)).thenReturn(Optional.of(section));
+    assertFalse(candidate.independent(graph, () -> {}));
+    assertFalse(candidate.supportsMoving(graph, world, () -> {}));
+    Mockito.when(graph.sectionInfoForEdge(last)).thenReturn(Optional.empty());
+    Mockito.when(graph.findEdge(last)).thenReturn(Optional.empty());
+    assertFalse(candidate.independent(graph, () -> {}));
   }
 
   @Test

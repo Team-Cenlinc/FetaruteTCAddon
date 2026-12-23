@@ -352,7 +352,6 @@ public final class FetaruteTCAddon extends JavaPlugin {
     initSignaller();
     initStationMaster();
 
-    sectionDiagnostics = new SectionDiagnostics(this);
     registerCommands();
     getServer()
         .getConsoleSender()
@@ -369,7 +368,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
    */
   @Override
   public void onDisable() {
-    getSectionDiagnostics().ifPresent(SectionDiagnostics::stop);
+    getSectionDiagnostics().ifPresent(SectionDiagnostics::shutdown);
     // 信号员先下岗：结算要用驾驶模块（写记录、发奖励）；它出错不能拖住后面的关闭
     if (signallerModule != null) {
       try {
@@ -1670,6 +1669,8 @@ public final class FetaruteTCAddon extends JavaPlugin {
             storageManager,
             new TrainConfigResolver(),
             runtimeDispatchDiagnostics());
+    sectionDiagnostics = new SectionDiagnostics(this);
+    sectionDiagnostics.restore(runtimeDispatchService);
     // Smart 等待图规划放到后台线程：主线程只拼输入、下一轮取回结论再复核执行
     runtimeDispatchService.smartPlanner().useBackgroundExecutor();
     // 停靠事件的唯一出口：时刻表、HUD 在站判定、公开 API 事件都从这里按名字挂载。

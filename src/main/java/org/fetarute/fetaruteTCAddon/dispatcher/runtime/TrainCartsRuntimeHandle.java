@@ -138,7 +138,7 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
   }
 
   /** 车上有驾驶员（含 ATO）。 */
-  private boolean hasDriver() {
+  public boolean hasDriver() {
     return driverControlled() || authority.hasDriver(group.getProperties().getTrainName());
   }
 

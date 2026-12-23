@@ -908,8 +908,7 @@ final class SectionAuthorityReplay {
   }
 
   private int edgeAt(double point) {
-    int i = java.util.Collections.binarySearch(ends, point);
-    return i < 0 ? -i - 1 : i;
+    return SectionPlan.edgeAt(ends, point);
   }
 
   /** 只接受本轮完整、有向的硬窗口。拒绝漏边、换向、跳点及用预览或解锁资源拼出的授权。 */

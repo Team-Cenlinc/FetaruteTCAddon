@@ -36,8 +36,12 @@ final class ShadowReplay {
   }
 
   ShadowReplay(Executor executor, boolean compare) {
+    this(executor, compare, false);
+  }
+
+  ShadowReplay(Executor executor, boolean compare, boolean supervised) {
     this.executor = Objects.requireNonNull(executor);
-    comparison = compare ? Optional.of(new WaitComparison.Totals()) : Optional.empty();
+    comparison = compare ? Optional.of(new WaitComparison.Totals(supervised)) : Optional.empty();
   }
 
   Optional<WaitComparison.Totals> comparison() {
@@ -81,7 +85,7 @@ final class ShadowReplay {
       return false;
     }
     var result = frame.evaluate();
-    guard.check(stamp, result, budget);
+    guard.check(stamp, result, budget, frame.stopMargin());
     accept(result, budget.clock().getAsLong());
     return true;
   }

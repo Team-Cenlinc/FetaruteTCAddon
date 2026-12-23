@@ -40,7 +40,65 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableServi
 final class TrainObservations {
   static final int SAMPLE_TICKS = 4;
   private final Map<MinecartGroup, ObservedConsist> observed = new IdentityHashMap<>();
+  // 同一帧已定位的首车，批量收紧时不再为每个目标遍历整组选区。
+  private final Map<UUID, MinecartGroup> sampledGroups = new HashMap<>();
+  private final Map<MinecartGroup, ShadowFrame.Train> handedOver = new IdentityHashMap<>();
+  // 尾车轮轴离开轨道表后，车尾模型仍可能压住选区终点。仅端部空间查询保留本批已交接车辆的 UUID。
+  private final Set<UUID> exitCars = new HashSet<>();
+  private double exit;
   private final SectionIndex index;
+
+  /** 前车已取得出口整边并且尾部连续两轮出清。剔除该车，保留其余车辆的采样基线。 */
+  void handover(ShadowFrame.Train train, double exit) {
+    var group = sampledGroups.remove(train.headId());
+    if (group == null || observed.remove(group) == null) {
+      throw new IllegalStateException("handover group");
+    }
+    handedOver.put(group, train);
+    exitCars.addAll(train.cars());
+    this.exit = exit;
+    previous = previous.stream().filter(t -> !t.headId().equals(train.headId())).toList();
+  }
+
+  /** 按刚刚封存的首车实体绑定，不允许从同名车替补。 */
+  TrainCartsRuntimeHandle handle(ShadowFrame.Train train) {
+    var group = sampledGroups.get(train.headId());
+    if (group == null || !observed.get(group).cars().equals(train.cars())) {
+      throw new IllegalStateException("section-identity");
+    }
+    return new TrainCartsRuntimeHandle(group);
+  }
+
+  /** 只忽略仍在固定出口向外运行的原编组，折返、拆编或重新进入时中断共享。 */
+  private boolean downstream(MinecartGroup group) {
+    if (handedOver.isEmpty()) {
+      return false;
+    }
+    var train = handedOver.get(group);
+    if (train == null) {
+      return false;
+    }
+    if (group.size() != train.cars().size()
+        || !train.headId().equals(existingCart(group.head()).getUUID())) {
+      throw new IllegalArgumentException("handover consist");
+    }
+    var tail = group.tail();
+    var cart = existingCart(tail);
+    var tracked = tail.getRailTracker().getRail();
+    if (!train.cars().getLast().equals(cart.getUUID())
+        || tracked == null
+        || tracked.disconnected
+        || !inside(tracked.state)) {
+      throw new IllegalArgumentException("handover tail");
+    }
+    var position = position(tail);
+    if (!(position.direction() > 1e-6)
+        || !(position.metres() - ObservedConsist.padding(cart) > exit)) {
+      throw new IllegalArgumentException("handover reentry");
+    }
+    return true;
+  }
+
   private final SectionPlan plan;
   private final Function<String, Optional<RouteProgressEntry>> progress;
   private final World world;
@@ -134,6 +192,7 @@ final class TrainObservations {
       long begin,
       Budget budget,
       boolean supervise) {
+    sampledGroups.clear();
     fixed.ifPresent(FixedReplay::reset);
     var last = previous;
     previous = List.of();
@@ -152,10 +211,13 @@ final class TrainObservations {
             index,
             budget,
             group -> {
-              if (!observed.containsKey(group)) {
+              if (!downstream(group) && !observed.containsKey(group)) {
                 observed.put(group, new ObservedConsist(group, world, budget));
               }
             });
+    if (!handedOver.isEmpty()) {
+      handedOver.keySet().removeIf(group -> !present.contains(group));
+    }
     var iterator = observed.entrySet().iterator();
     boolean waiting = false;
     while (iterator.hasNext()) {
@@ -201,6 +263,7 @@ final class TrainObservations {
       var train = read(group, consist, binding, entry, movement.get(), properties, budget);
       if (fixed.isPresent()) {
         fixed.get().capture(train, movement.get(), now);
+        sampledGroups.put(train.headId(), group);
         budget.check();
       }
       geometryChanged |= consist.consumeGeometryChange();
@@ -219,6 +282,7 @@ final class TrainObservations {
     }
     budget.check();
     if (!current.isEmpty()) {
+      members.addAll(exitCars);
       index.checkEnds(world, members, budget);
       budget.check();
     }
@@ -256,15 +320,14 @@ final class TrainObservations {
 
   /** 仅在管理员点名试验时使用本轮已经核验的编组，不按车名从全局注册表重找列车。 */
   Optional<BrakeTrial.Target> target(ShadowFrame.Train train, Budget budget) {
-    for (var item : observed.entrySet()) {
-      budget.check();
-      if (item.getValue().cars().equals(train.cars())) {
-        return fixed
-            .flatMap(replay -> replay.token(train.headId()))
-            .map(token -> new BrakeTrial.Target(new TrainCartsRuntimeHandle(item.getKey()), token));
-      }
+    budget.check();
+    var group = sampledGroups.get(train.headId());
+    if (group == null || !observed.get(group).cars().equals(train.cars())) {
+      return Optional.empty();
     }
-    return Optional.empty();
+    return fixed
+        .flatMap(replay -> replay.token(train.headId()))
+        .map(token -> new BrakeTrial.Target(new TrainCartsRuntimeHandle(group), token));
   }
 
   /** 按原编组对象查本轮已核验成员，避免每 tick 再扫选区或跳到同车名的新实体。 */
@@ -284,9 +347,7 @@ final class TrainObservations {
     }
     budget.check();
     var lookup = RailLookup.forWorldIfInitialized(world);
-    if (lookup == null
-        || !lookup.isValidForWorld(world)
-        || !sameGroups(lookup, index, observed.keySet(), budget)) {
+    if (lookup == null || !lookup.isValidForWorld(world) || !currentGroups(lookup, budget)) {
       return false;
     }
     Instant now = Instant.now();
@@ -303,6 +364,15 @@ final class TrainObservations {
     return true;
   }
 
+  private boolean currentGroups(WorldRailLookup lookup, Budget budget) {
+    if (handedOver.isEmpty()) {
+      return sameGroups(lookup, index, observed.keySet(), budget);
+    }
+    var actual = candidates(lookup, index, budget);
+    actual.removeIf(this::downstream);
+    return actual.size() == observed.size() && actual.containsAll(observed.keySet());
+  }
+
   /** TC 的编组按对象身份比较，连同进出选区和同名替换一起核对。 */
   static boolean sameGroups(
       WorldRailLookup lookup, SectionIndex index, Set<MinecartGroup> expected, Budget budget) {
@@ -312,6 +382,7 @@ final class TrainObservations {
 
   /** 丢帧后必须重新建立连续基线，保留尚未出清的实体。 */
   void invalidate() {
+    sampledGroups.clear();
     fixed.ifPresent(FixedReplay::reset);
     previous = List.of();
   }
@@ -449,6 +520,21 @@ final class TrainObservations {
     return cart;
   }
 
+  /** 正式采样与已交接列车的尾端复核共用实测路径及方向判定。 */
+  private SectionIndex.Position position(MinecartMember<?> member) {
+    var tracked = member.getRailTracker().getRail();
+    var state = tracked.state;
+    return index
+        .locate(
+            SectionSurvey.pos(state.railBlock()),
+            tracked.cachedPath != null
+                ? tracked.cachedPath
+                : state.clone().loadRailLogic().getPath(),
+            state.positionLocation().toVector(),
+            state.motionVector())
+        .orElseThrow(() -> new IllegalArgumentException("projection"));
+  }
+
   private ShadowFrame.Train read(
       MinecartGroup group,
       ObservedConsist consist,
@@ -490,16 +576,7 @@ final class TrainObservations {
       if (!consist.cars().get(carIndex).equals(cart.getUUID())) {
         throw new IllegalArgumentException("tracker");
       }
-      var position =
-          index
-              .locate(
-                  rail,
-                  tracked.cachedPath != null
-                      ? tracked.cachedPath
-                      : state.clone().loadRailLogic().getPath(),
-                  state.positionLocation().toVector(),
-                  state.motionVector())
-              .orElseThrow(() -> new IllegalArgumentException("projection " + name));
+      var position = position(member);
       if (!(position.metres() < previousCenter) || !(position.direction() > 1e-6)) {
         throw new IllegalArgumentException("direction " + name);
       }

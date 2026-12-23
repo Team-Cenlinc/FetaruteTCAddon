@@ -31,6 +31,26 @@ class TrainLaunchManagerSpeedRampTest {
     return SpeedEnvelope.empty().withHold(traveled -> bps);
   }
 
+  /** 同一 tick 较晚的信号、推进点和补牵引不得覆盖共享上界。失联要清除旧斜坡并硬停。 */
+  @Test
+  void sharedAuthorityCapsSignalAndProgressAndStopsOnLoss() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(.5);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), .5);
+    manager.setSectionLimit(name -> 6);
+    signalTick(manager, train, limit, 22, approachHold(12));
+    assertTrue(limit.properties().getSpeedLimit() <= 6 / TICKS);
+    assertTrue(contextFreeProceed(manager, train, limit, 22).finalTargetBps() <= 6);
+    manager.setSectionLimit(name -> 0);
+    var stopped = contextFreeProceed(manager, train, limit, 22);
+    assertEquals("section_stop", stopped.finalLimiterSource());
+    assertEquals(0, limit.properties().getSpeedLimit());
+    assertEquals(0, ramp.size());
+    manager.setSectionLimit(null);
+    assertEquals(0, limit.properties().getSpeedLimit());
+  }
+
   @Test
   void contextFreeProceedDoesNotLiftAboveTheApproachHold() {
     // 实服 2026-09-27 SURC-MT-LP-5410：进站限速 10 bps 时过节点，推进放行把限速抬回 22.22 bps，下一拍信号 tick 再砍回 10。

@@ -53,6 +53,28 @@ class SectionSurveyTest {
   }
 
   @Test
+  void sharedBendRejectsOtherOwners() {
+    var next = EdgeId.undirected(b.id(), node(4).id());
+    var branch = EdgeId.undirected(b.id(), node(6).id());
+    assertTrue(SectionSurvey.sharedBy(Set.of(edge, next), edge, next));
+    assertFalse(SectionSurvey.sharedBy(Set.of(edge, next, branch), edge, next));
+    assertFalse(SectionSurvey.sharedBy(Set.of(edge, branch), edge, next));
+    assertFalse(SectionSurvey.sharedBy(Set.of(edge), edge, next));
+  }
+
+  @Test
+  void sharedBendRequiresThePhysicalExitToTheMarker() {
+    var rail = new RailBlockPos(-407, 76, 1128);
+    var shape = Rail.Shape.SOUTH_EAST;
+    assertTrue(SectionSurvey.connectedBend(rail, shape, rail.offset(0, 0, 1)));
+    assertTrue(SectionSurvey.connectedBend(rail, shape, rail.offset(1, 0, 0)));
+    assertFalse(SectionSurvey.connectedBend(rail, shape, rail.offset(0, 0, -1)));
+    assertFalse(SectionSurvey.connectedBend(rail, shape, rail.offset(1, 0, 1)));
+    assertFalse(SectionSurvey.connectedBend(rail, shape, rail.offset(1, 1, 0)));
+    assertFalse(SectionSurvey.connectedBend(rail, Rail.Shape.EAST_WEST, rail.offset(1, 0, 0)));
+  }
+
+  @Test
   void unloadedAnchorDoesNotCauseWorldRead() {
     var survey = new SectionSurvey(world, graph, plan);
     assertTrue(

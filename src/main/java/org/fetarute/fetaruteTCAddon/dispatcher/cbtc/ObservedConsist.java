@@ -138,7 +138,7 @@ final class ObservedConsist {
     return result;
   }
 
-  private static double padding(CartProperties cart) {
+  static double padding(CartProperties cart) {
     var model = cart.getModel();
     if (model == null) {
       throw new IllegalArgumentException("handover length");

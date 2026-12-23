@@ -1,0 +1,366 @@
+package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
+
+import com.bergerkiller.bukkit.tc.properties.CartPropertiesStore;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.HashSet;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import org.bukkit.scheduler.BukkitTask;
+import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager.MovementOwnership;
+
+/**
+ * 与正式占用管理器同寿命，不依赖玩家在线或诊断计时器存活。后台只串行保存不可变的名单。 启动先封锁后水合；任何失败只撤销运动资格。看门狗只在有名单时运行，失联时按车辆 UUID
+ * 查找迟加载实体，不扫描全服，不因超时而移除占用。
+ */
+final class SectionTraffic {
+  private final FetaruteTCAddon plugin;
+  private final SimpleOccupancyManager ledger;
+  private final RuntimeDispatchService runtime;
+  private final SectionRoster.Journal journal;
+  private Optional<SharedSection> section = Optional.empty();
+  private Optional<BukkitTask> watchdog = Optional.empty();
+  private CompletableFuture<Void> storage = CompletableFuture.completedFuture(null);
+  private boolean armed;
+  private boolean frontClear;
+  private final Set<UUID> stopped = new HashSet<>();
+
+  SectionTraffic(
+      FetaruteTCAddon plugin, SimpleOccupancyManager ledger, RuntimeDispatchService runtime) {
+    this.plugin = plugin;
+    this.ledger = ledger;
+    this.runtime = runtime;
+    journal = new SectionRoster.Journal(plugin.getDataFolder().toPath());
+    try {
+      journal
+          .read()
+          .ifPresent(
+              r -> {
+                install(Optional.of(new SharedSection(r, System::nanoTime)), ledger.version());
+                plugin
+                    .getLoggerManager()
+                    .warn("CBTC 恢复封锁，待重新踏勘 " + r.nodes() + " " + r.members().size());
+                stopLoaded();
+              });
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  private void install(Optional<SharedSection> next, long stamp) {
+    if (!ledger.exchangeSectionFence(stamp, section.map(s -> s), next.map(s -> s))) {
+      throw new IllegalStateException("section-ledger");
+    }
+    attach(next);
+  }
+
+  private void attach(Optional<SharedSection> next) {
+    section = next;
+    stopped.clear();
+    if (next.isPresent()) {
+      var value = next.get();
+      runtime.setSectionProtection(value::coversTrain, value::speed);
+      if (watchdog.isEmpty()) {
+        watchdog =
+            Optional.of(plugin.getServer().getScheduler().runTaskTimer(plugin, this::check, 1, 1));
+      }
+    } else {
+      runtime.setSectionProtection(null, null);
+      watchdog.ifPresent(BukkitTask::cancel);
+      watchdog = Optional.empty();
+    }
+  }
+
+  private void persist(Optional<SectionRoster> next) {
+    storage =
+        storage.thenRunAsync(
+            () -> {
+              try {
+                journal.replace(next);
+              } catch (IOException e) {
+                throw new UncheckedIOException(e);
+              }
+            });
+  }
+
+  /** 先登记禁止放行，落盘成功且收到下一份完整帧才可共享。重启恢复要求原名单、同服同图同方向。 */
+  void arm(SectionRoster proposal, long stamp, TrainObservations.Budget budget) {
+    if (!storage.isDone() || storage.isCompletedExceptionally()) {
+      throw new IllegalArgumentException("section-storage");
+    }
+    if (section.isPresent()) {
+      var old = section.get();
+      if (old.active() || !old.roster().sameSection(proposal)) {
+        throw new IllegalArgumentException("section-recovery");
+      }
+    }
+    var gate =
+        section
+            .map(old -> new SharedSection(old.roster(), System::nanoTime))
+            .orElseGet(() -> new SharedSection(proposal, System::nanoTime));
+    for (var resource : gate.resources()) {
+      budget.check();
+      for (var owner : ledger.claimsOn(resource)) {
+        if (!gate.member(owner.trainName())) {
+          throw new IllegalArgumentException("section-occupied");
+        }
+      }
+    }
+    budget.check();
+    if (ledger.version() != stamp) {
+      throw new IllegalArgumentException("section-stale");
+    }
+    boolean first = section.isEmpty();
+    install(Optional.of(gate), stamp);
+    if (first) {
+      persist(Optional.of(proposal));
+    }
+    armed = true;
+    frontClear = false;
+  }
+
+  /** 仅插件停用时等待已经提交的存储任务，禁止在信号循环内等待文件系统。 */
+  void finish() {
+    try {
+      storage.get(3, java.util.concurrent.TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    } catch (java.util.concurrent.ExecutionException
+        | java.util.concurrent.TimeoutException failure) {
+      plugin.getLoggerManager().warn("CBTC 封锁记录同步失败，重启后需核查原名单 " + failure);
+    }
+  }
+
+  boolean occupied() {
+    return section.isPresent();
+  }
+
+  String mode() {
+    return section.map(s -> s.fresh() ? "SHARING" : "LOCKED").orElse("FIXED");
+  }
+
+  void freeze() {
+    armed = false;
+    section.ifPresent(SharedSection::freeze);
+    if (plugin.isEnabled() && plugin.getServer().isPrimaryThread()) {
+      stopLoaded();
+    }
+  }
+
+  private void check() {
+    if (section.isEmpty()) {
+      return;
+    }
+    var gate = section.get();
+    if (gate.active() && (!gate.fresh() || storage.isCompletedExceptionally())) {
+      armed = false;
+      gate.freeze();
+      plugin.getLoggerManager().warn("CBTC 区间监督超时或存储失效，保留封锁");
+    }
+    if (!gate.active()) {
+      stopLoaded();
+    }
+  }
+
+  private void stopLoaded() {
+    if (section.isEmpty()) {
+      return;
+    }
+    for (var member : section.get().roster().members()) {
+      for (var id : member.cars()) {
+        try {
+          var cart = CartPropertiesStore.getByUUID(id);
+          if (cart == null || cart.getTrainProperties() == null) {
+            continue;
+          }
+          var group = cart.getTrainProperties().getHolder();
+          if (group == null || group.isUnloaded() || !group.isValid()) {
+            continue;
+          }
+          var handle = new TrainCartsRuntimeHandle(group);
+          var head = TrainObservations.existingCart(group.head()).getUUID();
+          if (!stopped.contains(head)
+              || handle.isMoving()
+              || handle.properties().getSpeedLimit() > 0) {
+            runtime.stopSectionTrain(handle);
+            stopped.add(head);
+          }
+          if (group.size() == member.cars().size()
+              && member.name().equals(handle.properties().getTrainName())) {
+            break;
+          }
+        } catch (RuntimeException | LinkageError failure) {
+          plugin.getLoggerManager().warn("CBTC 停车重试 " + member.name() + " " + failure);
+        }
+      }
+    }
+  }
+
+  /** 同一主线程帧内完成所有车辆身份复核，再发布跟驰许可。没有斜坡时也必须直接夹紧实际速度。 */
+  boolean advance(
+      ShadowFrame source,
+      MovingAuthority.Batch batch,
+      TrainObservations observations,
+      TickSupervision guard,
+      double fraction,
+      java.util.function.BooleanSupplier current,
+      TrainObservations.Budget budget) {
+    var gate = section.orElseThrow();
+    if (!armed
+        || gate.revoked()
+        || (gate.active() && !gate.fresh())
+        || storage.isCompletedExceptionally()) {
+      throw new IllegalStateException("section-storage");
+    }
+    if (!gate.active()) {
+      if (!storage.isDone()) {
+        return true;
+      }
+      storage.join();
+    }
+    var handles = new java.util.ArrayList<TrainCartsRuntimeHandle>(batch.grants().size());
+    for (var grant : batch.grants()) {
+      budget.check();
+      var h = observations.handle(grant.train());
+      if (!h.isValid()
+          || h.hasDriver()
+          || !h.worldId().equals(gate.roster().world())
+          || !h.properties().getTrainName().equals(grant.train().name())) {
+        throw new IllegalArgumentException("section-control");
+      }
+      handles.add(h);
+    }
+    if (batch.version() != ledger.version()) {
+      throw new IllegalArgumentException("section-stamp");
+    }
+    gate.bind(current);
+    gate.renew(source, batch, fraction, budget);
+    stopped.clear();
+    for (int i = 0; i < handles.size(); i++) {
+      budget.check();
+      var h = handles.get(i);
+      var train = batch.grants().get(i).train();
+      double limit = gate.speed(train.name());
+      if (!gate.fresh() || batch.version() != ledger.version()) {
+        throw new IllegalArgumentException("section-invalidated");
+      }
+      if (limit <= 0) {
+        if (h.isMoving() || h.properties().getSpeedLimit() > 0) {
+          runtime.stopSectionTrain(h);
+        }
+      } else if (h.properties().getSpeedLimit() > limit / 20) {
+        h.properties().setSpeedLimit(limit / 20);
+      }
+    }
+    budget.check();
+    if (!gate.fresh() || batch.version() != ledger.version()) {
+      throw new IllegalArgumentException("section-invalidated");
+    }
+    boolean wasClear = frontClear;
+    frontClear =
+        batch.grants().getFirst().train().tail()
+            > gate.roster().ends().get(gate.roster().exit() - 1);
+    if (!wasClear
+        || !frontClear
+        || !storage.isDone()
+        || !canHandover(gate.roster(), batch, ledger)) {
+      return true;
+    }
+    var front = batch.grants().getFirst().train();
+    // 正式下游占用已经取得。只释放已双帧出清的本车内部足迹，不碰他车和下游窗口。
+    var cleared = gate.resources();
+    var token =
+        source.fixedReplay().orElseThrow().evidence().get(front.headId()).token().orElseThrow();
+    if (token.resources().stream().anyMatch(cleared::contains)) {
+      return true;
+    }
+    // 令牌仍压住出口时每帧都可能来到这里，等真正可交接后再构造下一批的索引。
+    Optional<SharedSection> next = Optional.empty();
+    if (handles.size() > 2) {
+      var remaining = new SharedSection(gate.roster().following(), System::nanoTime);
+      remaining.inherit(gate);
+      next = Optional.of(remaining);
+    }
+    budget.check();
+    if (!gate.fresh()
+        || !ledger.handoverSection(
+            batch.version(), gate, next.map(s -> s), front.name(), cleared)) {
+      throw new IllegalStateException("section-exit");
+    }
+    attach(next);
+    armed = next.isPresent();
+    frontClear = false;
+    persist(next.map(SharedSection::roster));
+    if (next.isPresent()) {
+      guard.handover(front);
+    }
+    observations.handover(front, gate.roster().ends().get(gate.roster().exit() - 1));
+    plugin.getLoggerManager().info("CBTC 已交还固定闭塞 " + front.name());
+    return next.isPresent();
+  }
+
+  /** 出口整边必须是独占的真实行车许可。只剩一列时还须确认其车体由正式资源覆盖。 */
+  static boolean canHandover(
+      SectionRoster roster, MovingAuthority.Batch batch, SimpleOccupancyManager ledger) {
+    var front = batch.grants().getFirst();
+    if (front.tail() <= roster.ends().get(roster.exit() - 1)
+        || front.train().fixed() == SignalAspect.STOP) {
+      return false;
+    }
+    int last = batch.grants().size() == 2 ? 2 : 1;
+    for (int k = 0; k < last; k++) {
+      var grant = batch.grants().get(k);
+      int head = SectionPlan.edgeAt(roster.ends(), grant.train().head());
+      if (head >= roster.ends().size()) {
+        return false;
+      }
+      // 车头正压接缝时，和逐帧监督一样要求两侧都有正式保护。
+      int lastEdge = SectionPlan.lastCoveredEdge(roster.ends(), grant.train().head());
+      for (int i = SectionPlan.edgeAt(roster.ends(), grant.tail()); i <= lastEdge; i++) {
+        var edge =
+            OccupancyResource.forEdge(
+                EdgeId.undirected(
+                    NodeId.of(roster.nodes().get(i)), NodeId.of(roster.nodes().get(i + 1))));
+        var claims = ledger.claimsOn(edge);
+        boolean internal = i > 0 && i < roster.exit();
+        if (k > 0
+            && claims.stream()
+                .anyMatch(
+                    c ->
+                        !c.trainName().equals(grant.train().name())
+                            && !(internal && c.trainName().equals(front.train().name())))) {
+          return false;
+        }
+        if (claims.stream()
+            .noneMatch(
+                c ->
+                    c.trainName().equals(grant.train().name())
+                        && (c.role() == ClaimRole.MOVEMENT_REQUIRED
+                            || c.role() == ClaimRole.PHYSICAL_FOOTPRINT
+                            || c.role() == ClaimRole.PROTECTIVE_RETAIN
+                            || c.role() == ClaimRole.HOLD_ONLY))) {
+          return false;
+        }
+        if (k == 0
+            && (claims.size() != 1
+                || (i == head
+                    && ledger.movementOwnership(edge, grant.train().name())
+                        != MovementOwnership.REQUIRED))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+}

@@ -46,6 +46,10 @@ final class SectionWatch implements Listener {
   private long membershipVersion;
 
   /** 生成和传送可能先于 TC 更新轨道成员表。只撤销这一帧，下一轮仍须重新采样。 */
+  boolean unchanged(long expected) {
+    return !changed && membershipVersion == expected;
+  }
+
   long membershipVersion() {
     return membershipVersion;
   }

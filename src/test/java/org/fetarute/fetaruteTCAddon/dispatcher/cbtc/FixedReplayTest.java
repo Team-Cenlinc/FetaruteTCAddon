@@ -155,6 +155,20 @@ class FixedReplayTest {
     assertEquals(1, guard.stats().interruptions());
   }
 
+  /** 区间出口附近只有旁路计算出 STOP 时，不能把车头前移记成固定信号停车或越过准行终点。 */
+  @Test
+  void shadowStopMotionIsReportedSeparately() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(hard("T1", resources)), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    var first = observed(1, 309, SignalAspect.PROCEED);
+    assertEquals(SignalAspect.STOP, first.predictions().getFirst().aspect());
+    guard.check(manager.version(), first, at(1));
+    guard.check(manager.version(), observed(2, 309.5, SignalAspect.PROCEED), at(2));
+    assertEquals(1, guard.stats().afterShadowStop());
+    assertEquals(0, guard.stats().afterFixedStop());
+    assertEquals(0, guard.stats().overruns());
+  }
+
   /** 相邻两帧才核对旧终点。长间隔、缺帧、重启和预算中断均不得沿用旧建议。 */
   @Test
   void supervisionTracksPreviousStopWithoutBridgingGapsOrRestarts() {
@@ -164,11 +178,15 @@ class FixedReplayTest {
     guard.check(v, observed(1, 100, SignalAspect.STOP), at(1));
     guard.check(v, observed(2, 100.5, SignalAspect.STOP), at(2));
     assertEquals(2, guard.stats().consecutive());
-    assertEquals(1, guard.stats().overruns());
+    assertEquals(0, guard.stats().overruns());
+    assertEquals(1, guard.stats().afterFixedStop());
+    assertEquals(0, guard.stats().afterShadowStop());
     assertEquals(2, guard.stats().braking());
     guard.check(v, observed(4, 101, SignalAspect.STOP), at(4));
     assertEquals(1, guard.stats().consecutive());
-    assertEquals(1, guard.stats().overruns());
+    assertEquals(0, guard.stats().overruns());
+    assertEquals(1, guard.stats().afterFixedStop());
+    assertEquals(0, guard.stats().afterShadowStop());
     var restarted = SimpleOccupancyManager.forReplay(List.of(hard("T1", resources)), List.of());
     assertFalse(guard.current(restarted, 200_000_000L));
     assertThrows(IllegalStateException.class, () -> guard.begin(restarted));
@@ -495,6 +513,87 @@ class FixedReplayTest {
   private void accept(ShadowReplay replay, ShadowFrame batch) {
     replay.offer(batch);
     replay.poll(batch.sampledAt() + 1, () -> compare.current(Instant.EPOCH, budget));
+  }
+
+  /** 逐 tick 试用按真实时间计算可提前起步窗口，超时、跳帧和断样都不能补算。 */
+  @Test
+  void pilotComparesEveryTickButNeverBridgesAStall() {
+    var replay = new ShadowReplay(task -> fail(), true, true);
+    var totals = replay.comparison().orElseThrow();
+    block(owned(edge, "T1"));
+    var first = pair(1, 50, 120).evaluate();
+    totals.accept(first);
+    totals.accept(pair(2, 100, 120.5).evaluate());
+    assertEquals(.05, totals.all.potential());
+    assertEquals(.05, totals.longFront.potential());
+    totals.accept(pair(3, 250, 121).evaluate());
+    totals.accept(pair(5, 300, 121.5).evaluate());
+    assertEquals(.05, totals.all.seconds());
+    totals.resetContinuity();
+    totals.accept(pair(6, 350, 122).evaluate());
+    assertEquals(.05, totals.all.seconds());
+    assertEquals(SignalAspect.STOP, first.predictions().getLast().aspect());
+  }
+
+  /** 只在固定账本核验成功后计入同边跟驰、长编组和净距。拒绝帧不影响已采集的计数。 */
+  @Test
+  void sharedEdgeCoverageIsAtomicAndReadOnly() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    var version = manager.version();
+    var leader = car(2, 200, 64, 0, "front");
+    var follower = car(3, 110, 10, 0, "rear");
+    var fixed = new FixedReplay(ends, (name, now) -> fail());
+    fixed.capture(leader, plan(leader), Instant.EPOCH);
+    fixed.capture(follower, plan(follower), Instant.EPOCH);
+    var frame =
+        new ShadowFrame(
+            1, 50000000L, 640, 2, 8, List.of(follower, leader), Optional.of(fixed.snapshot()));
+    var replay = new ShadowReplay(task -> fail(), true, true);
+    assertTrue(replay.supervise(frame, guard, version, at(1)));
+    var accepted = guard.coverage();
+    assertEquals(1, accepted.sharedEdges());
+    assertEquals(1, accepted.longConsists());
+    assertEquals(26, accepted.minimumGap().orElseThrow());
+    assertEquals(version, manager.version());
+    assertTrue(manager.snapshotClaims().isEmpty());
+    assertTrue(manager.acquire(hard("another", resources)).allowed());
+    assertThrows(
+        IllegalArgumentException.class, () -> guard.check(version, frame.evaluate(), at(1)));
+    assertEquals(accepted, guard.coverage());
+    assertFalse(guard.current(manager, 50000000L));
+  }
+
+  /** 允许的毫米级投影回摆不应重复计算同一次出清。 */
+  @Test
+  void tailJitterDoesNotDoubleCount() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    for (int tick = 1; tick <= 4; tick++) {
+      guard.check(
+          manager.version(),
+          observed(tick, tick % 2 == 0 ? 320.253 : 320.25, SignalAspect.STOP),
+          at(tick));
+    }
+    assertEquals(1, guard.coverage().tailCrossings());
+  }
+
+  /** 车尾压线不出清，跨帧中断也不能补记一次越界。 */
+  @Test
+  void countRearClearanceOnlyAfterTheBoundary() {
+    var manager = SimpleOccupancyManager.forReplay(List.of(), List.of());
+    var guard = new TickSupervision(manager, section, ends);
+    var version = manager.version();
+    guard.check(version, observed(1, 320, SignalAspect.STOP), at(1));
+    guard.check(version, observed(2, 320.25, SignalAspect.STOP), at(2));
+    assertEquals(0, guard.coverage().tailCrossings());
+    guard.check(version, observed(3, 320.5, SignalAspect.STOP), at(3));
+    assertEquals(1, guard.coverage().tailCrossings());
+    guard.interrupt();
+    guard.check(version, observed(4, 320.25, SignalAspect.STOP), at(4));
+    guard.check(version, observed(6, 320.5, SignalAspect.STOP), at(6));
+    assertEquals(1, guard.coverage().tailCrossings());
+    assertEquals(3, guard.coverage().longest());
   }
 
   @Test

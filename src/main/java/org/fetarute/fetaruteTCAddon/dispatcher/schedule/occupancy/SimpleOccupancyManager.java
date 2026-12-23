@@ -74,6 +74,66 @@ public final class SimpleOccupancyManager
       switcherQueueSignatures = new LinkedHashMap<>();
   private final AtomicLong version = new AtomicLong();
 
+  private volatile Optional<SectionFence> sectionFence = Optional.empty();
+
+  /** 与 acquire 共用账本锁。禁止过期会话拆除新会话的保护。 */
+  public synchronized boolean exchangeSectionFence(
+      long expectedVersion, Optional<SectionFence> previous, Optional<SectionFence> next) {
+    if (version.get() != expectedVersion || sectionFence.orElse(null) != previous.orElse(null)) {
+      return false;
+    }
+    sectionFence = Objects.requireNonNull(next);
+    version.incrementAndGet();
+    return true;
+  }
+
+  /** 已取得独占下游后，原子撤掉前车已出清的内区资源并交给剩余车组。 不按拆分别名匹配，不碰固定下游、冲突队列和别车 claim，账本完全提交后才发布一次释放事件。 */
+  public synchronized boolean handoverSection(
+      long expectedVersion,
+      SectionFence previous,
+      Optional<SectionFence> next,
+      String owner,
+      Set<OccupancyResource> cleared) {
+    if (version.get() != expectedVersion
+        || sectionFence.orElse(null) != previous
+        || !previous.member(owner)
+        || !previous.fresh()
+        || next.filter(f -> f.member(owner)).isPresent()
+        || cleared.stream()
+            .anyMatch(r -> r.kind() == ResourceKind.CONFLICT || !previous.protects(r))) {
+      return false;
+    }
+    List<OccupancyResource> released = new ArrayList<>();
+    for (var resource : cleared) {
+      var row = claims.get(resource);
+      if (row != null && row.removeIf(claim -> claim.trainName().equals(owner))) {
+        released.add(resource);
+        if (row.isEmpty()) {
+          claims.remove(resource);
+        }
+      }
+    }
+    sectionFence = next;
+    previous.revoke();
+    version.incrementAndGet();
+    if (!released.isEmpty()) {
+      selfOwnedStaleRetainCandidates.remove(TrainNameNormalizer.normalizeKey(owner));
+      publishReleasedEvent(owner, List.copyOf(released), clockNow());
+    }
+    return true;
+  }
+
+  /** 监督时只认可当前受保护的内部资源上的实名成员，不能用来签发行车许可。 */
+  public boolean sectionMember(OccupancyResource resource, String name) {
+    var fence = sectionFence.orElse(null);
+    return fence != null && fence.protects(resource) && fence.member(name);
+  }
+
+  private boolean sectionDenied(OccupancyRequest request) {
+    var fence = sectionFence.orElse(null);
+    return fence != null && !fence.permits(request);
+  }
+
   /** 同股道列车对的豁免；拆挂服务启用时接入，停用时恢复为 {@link CoLocationPolicy#NONE}。 */
   private volatile CoLocationPolicy coLocationPolicy = CoLocationPolicy.NONE;
 
@@ -538,6 +598,7 @@ public final class SimpleOccupancyManager
     Map<OccupancyResource, List<OccupancyQueueEntry>> previousQueues = snapshotQueueEntries();
     Map<String, DeadlockReleaseLock> previousReleaseLocks =
         new LinkedHashMap<>(deadlockReleaseLocks);
+    sectionFence.ifPresent(SectionFence::revoke);
     claims.clear();
     claims.putAll(nextClaims);
     queues.clear();
@@ -675,6 +736,16 @@ public final class SimpleOccupancyManager
     return coLocatedPartner(request, resource, claim);
   }
 
+  /** 两个准入循环已在同一账本锁内核过整条路径，逐持有者只核对车对。 */
+  private boolean admissionPartner(
+      OccupancyRequest request, OccupancyResource resource, OccupancyClaim claim) {
+    var fence = sectionFence.orElse(null);
+    if (fence != null && fence.protects(resource)) {
+      return fence.shares(request, resource, claim);
+    }
+    return coLocatedPartner(request, resource, claim);
+  }
+
   /** 这条别的列车的占用是同股道列车对的共用占用、且请求方正背向对方走：不挡请求方。策略出错时按挡处理。 */
   private boolean coLocatedPartner(
       OccupancyRequest request, OccupancyResource resource, OccupancyClaim claim) {
@@ -682,6 +753,10 @@ public final class SimpleOccupancyManager
       return false;
     }
     try {
+      var fence = sectionFence.orElse(null);
+      if (fence != null && fence.protects(resource)) {
+        return fence.permits(request) && fence.shares(request, resource, claim);
+      }
       return coLocationPolicy.exempts(request, resource, claim);
     } catch (RuntimeException ex) {
       return false;
@@ -744,6 +819,13 @@ public final class SimpleOccupancyManager
       return ReconstructionResult.rejected("field-resources-empty:" + fieldRequest.trainName());
     }
 
+    var fence = sectionFence.orElse(null);
+    if (fence != null
+        && (fence.coversTrain(fieldRequest.trainName())
+            || resources.stream().anyMatch(fence::protects))) {
+      // 单列迟加载水合也会重写正式实占，不得继续使用水合前的跟驰许可。
+      fence.revoke();
+    }
     Set<OccupancyResource> previousResources =
         claims.entrySet().stream()
             .filter(
@@ -802,6 +884,10 @@ public final class SimpleOccupancyManager
   @Override
   public synchronized OccupancyDecision canEnter(OccupancyRequest request) {
     Objects.requireNonNull(request, "request");
+    if (sectionDenied(request)) {
+      return new OccupancyDecision(
+          false, request.now(), SignalAspect.STOP, List.of(), false, "section-fenced");
+    }
     Instant now = request.now();
     purgeExpiredQueueEntries(now);
     waitingOnClaimOwners.remove(TrainNameNormalizer.normalizeKey(request.trainName()));
@@ -837,7 +923,7 @@ public final class SimpleOccupancyManager
           }
           continue;
         }
-        if (coLocatedPartner(request, resource, claim)) {
+        if (admissionPartner(request, resource, claim)) {
           continue;
         }
         if (singleRegionOppositeOrUnknownExternalBarrier(request, resource, claim)) {
@@ -1027,6 +1113,10 @@ public final class SimpleOccupancyManager
     Objects.requireNonNull(request, "request");
     Set<OccupancyResource> continuationEntitlements =
         continuationQueueEntitlements == null ? Set.of() : continuationQueueEntitlements;
+    if (sectionDenied(request)) {
+      return new OccupancyDecision(
+          false, request.now(), SignalAspect.STOP, List.of(), false, "section-fenced");
+    }
     Instant now = request.now();
     List<OccupancyClaim> blockers = new ArrayList<>();
     for (OccupancyResource resource : request.resourceList()) {
@@ -1060,7 +1150,7 @@ public final class SimpleOccupancyManager
           }
           continue;
         }
-        if (coLocatedPartner(request, resource, claim)) {
+        if (admissionPartner(request, resource, claim)) {
           continue;
         }
         if (singleRegionOppositeOrUnknownExternalBarrier(request, resource, claim)) {
@@ -1315,6 +1405,11 @@ public final class SimpleOccupancyManager
             "conflict-release-unscoped-blocker:" + unscopedBlocker.get().resource());
       }
     }
+    // 预判不能兑换成持久通行权，事件回调或耗时仲裁后再核验一次。
+    if (sectionDenied(request)) {
+      return new OccupancyDecision(
+          false, now, SignalAspect.STOP, List.of(), false, "section-expired");
+    }
     Set<OccupancyResource> blockedResources =
         decision.conflictRelease()
             ? resolveBlockedResourcesForPartialAcquire(request, decision, now)
@@ -1434,6 +1529,10 @@ public final class SimpleOccupancyManager
     Objects.requireNonNull(nextAuthority, "nextAuthority");
     if (!nextAuthority.hasMovementRequiredResources()) {
       return handoffRejected(nextAuthority, "authority-handoff-missing-hard-authority", List.of());
+    }
+    var fence = sectionFence.orElse(null);
+    if (fence != null && fence.coversTrain(nextAuthority.trainName())) {
+      return handoffRejected(nextAuthority, "section-fenced", List.of());
     }
     DetachedAuthorityState detached = detachAuthorityState(nextAuthority.trainName());
     if (detached.claims().isEmpty()) {
@@ -1628,6 +1727,11 @@ public final class SimpleOccupancyManager
   /** 原子迁移 claim、queue、道岔签名与冲突释放锁的列车 owner。 */
   @Override
   public synchronized boolean migrateAuthorityOwner(String currentTrainName, String nextTrainName) {
+    var fence = sectionFence.orElse(null);
+    if (fence != null
+        && (fence.coversTrain(currentTrainName) || fence.coversTrain(nextTrainName))) {
+      return false;
+    }
     if (currentTrainName == null
         || currentTrainName.isBlank()
         || nextTrainName == null
@@ -1724,6 +1828,9 @@ public final class SimpleOccupancyManager
     if (owners != null) {
       for (var owner : owners) {
         if (!owner.trainName().equals(trainName)) {
+          if (sectionMember(resource, trainName) && sectionMember(resource, owner.trainName())) {
+            continue;
+          }
           return MovementOwnership.FOREIGN;
         }
         if (owner.role() == ClaimRole.MOVEMENT_REQUIRED) {
@@ -1746,7 +1853,8 @@ public final class SimpleOccupancyManager
   /** 校验硬资源的 owner、角色与单线方向仍与待发布授权一致。 */
   @Override
   public synchronized boolean holdsHardAuthority(OccupancyRequest authority) {
-    if (authority == null) {
+    // 最终发信号前也要复核。旧的硬占用保留用于防护，不能在掉帧或撤权后重新兑现。
+    if (authority == null || sectionDenied(authority)) {
       return false;
     }
     boolean foundHardAuthority = false;
@@ -3509,6 +3617,10 @@ public final class SimpleOccupancyManager
       return 0;
     }
     waitingOnClaimOwners.remove(TrainNameNormalizer.normalizeKey(trainName));
+    var fence = sectionFence.orElse(null);
+    if (fence != null && fence.coversTrain(trainName)) {
+      fence.revoke();
+    }
     int removed = 0;
     List<OccupancyResource> releasedResources = new ArrayList<>();
     Iterator<Map.Entry<OccupancyResource, List<OccupancyClaim>>> iterator =
@@ -3567,6 +3679,11 @@ public final class SimpleOccupancyManager
     }
     if (trainName != null && trainName.isPresent()) {
       String expected = trainName.get();
+      var active = sectionFence.orElse(null);
+      if (active != null && active.coversTrain(expected) && !active.member(expected)) {
+        // 普通账本按逻辑名匹配，不能允许别名删除仍在共享中的实体占用。
+        return false;
+      }
       list.stream()
           .filter(
               claim ->
@@ -3593,6 +3710,10 @@ public final class SimpleOccupancyManager
         publishReleasedEvent(expected, List.of(resource), clockNow());
       }
       return removed;
+    }
+    var fence = sectionFence.orElse(null);
+    if (fence != null && fence.protects(resource)) {
+      fence.revoke();
     }
     // 全量释放：先收集被驱逐的列车名，再逐一清理队列条目
     List<String> evictedTrains = new ArrayList<>();

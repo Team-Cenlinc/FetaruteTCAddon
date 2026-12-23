@@ -1686,6 +1686,62 @@ class TrainHealthMonitorTest {
     verify(dispatchService, never()).destroyTrainByName(anyString(), anyString());
   }
 
+  /** WSD 四道等 MT 让出咽喉，07:46:03 放行后八秒仍在同一条边，不能按已停滞 63 秒派恢复。 */
+  @Test
+  void departureGateWaitDoesNotAgeNewlyReleasedTrain() {
+    Instant start = Instant.parse("2026-12-22T23:45:08Z");
+    var trains = Set.of("train1");
+    monitor.setProgressStuckThreshold(Duration.ofSeconds(60));
+    monitor.setProgressStopGraceThreshold(Duration.ofSeconds(120));
+    when(dispatchService.getTrainState("train1"))
+        .thenReturn(Optional.of(state("train1", 11, SignalAspect.STOP, 0)));
+    when(dispatchService.getActiveStopState("train1"))
+        .thenReturn(
+            Optional.of(
+                RuntimeStopState.plannedStop(
+                    "train1",
+                    "DEPARTURE_GATE_HOLD",
+                    "autostation_dwell@wsd",
+                    RuntimeStopState.ReleaseCondition.PLANNED_STOP_COMPLETED,
+                    RuntimeStopState.RetryTrigger.DWELL_OR_DOOR_EVENT,
+                    start)));
+    monitor.check(trains, start);
+    monitor.check(trains, start.plusSeconds(52));
+    when(dispatchService.getActiveStopState("train1")).thenReturn(Optional.empty());
+    when(dispatchService.getTrainState("train1"))
+        .thenReturn(Optional.of(state("train1", 11, SignalAspect.PROCEED, 0.5)));
+    monitor.check(trains, start.plusSeconds(55));
+    assertEquals(0, monitor.check(trains, start.plusSeconds(63)).progressStuckCount());
+    verify(dispatchService, never()).refreshSignalByName("train1");
+    assertEquals(1, monitor.check(trains, start.plusSeconds(119)).progressStuckCount());
+  }
+
+  /** 放行后车仍停着，给足原来的起步时间；真正无法起步仍会报警。 */
+  @Test
+  void departureGateReleaseStartsTheStationaryTimer() {
+    Instant start = Instant.parse("2026-12-22T23:45:08Z");
+    var trains = Set.of("train1");
+    when(dispatchService.getTrainState("train1"))
+        .thenReturn(Optional.of(state("train1", 11, SignalAspect.STOP, 0)));
+    when(dispatchService.getActiveStopState("train1"))
+        .thenReturn(
+            Optional.of(
+                RuntimeStopState.plannedStop(
+                    "train1",
+                    "DEPARTURE_GATE_HOLD",
+                    "autostation_dwell@wsd",
+                    RuntimeStopState.ReleaseCondition.PLANNED_STOP_COMPLETED,
+                    RuntimeStopState.RetryTrigger.DWELL_OR_DOOR_EVENT,
+                    start)));
+    monitor.check(trains, start);
+    when(dispatchService.getActiveStopState("train1")).thenReturn(Optional.empty());
+    when(dispatchService.getTrainState("train1"))
+        .thenReturn(Optional.of(state("train1", 11, SignalAspect.PROCEED, 0)));
+    assertEquals(0, monitor.check(trains, start.plusSeconds(55)).stallCount());
+    assertEquals(0, monitor.check(trains, start.plusSeconds(84)).stallCount());
+    assertEquals(1, monitor.check(trains, start.plusSeconds(90)).stallCount());
+  }
+
   /** 站序错位即使超过长期清车阈值也不代为解锁，纠正后从第一拍重新计时。 */
   @Test
   void startupStationHoldIsNotAStuckTrain() {
@@ -1702,6 +1758,24 @@ class TrainHealthMonitorTest {
     assertEquals(0, monitor.check(trains, now.plusSeconds(2005)).progressStuckCount());
     verify(dispatchService, never()).refreshSignalByName("train1");
     verify(dispatchService, never()).destroyTrainByName(anyString(), anyString());
+  }
+
+  /** 普通红灯短暂转绿仍须检测原有停滞，避免信号反复变化拖延解锁。 */
+  @Test
+  void ordinaryStopDoesNotResetStuckAgeOnRelease() {
+    Instant start = Instant.parse("2026-12-22T23:45:08Z");
+    var trains = Set.of("train1");
+    monitor.setProgressStuckThreshold(Duration.ofSeconds(60));
+    when(dispatchService.getTrainState("train1"))
+        .thenReturn(Optional.of(state("train1", 11, SignalAspect.STOP, 0)));
+    when(dispatchService.getActiveStopState("train1"))
+        .thenReturn(Optional.of(stopBehind("train2", start.toString())));
+    monitor.check(trains, start);
+    when(dispatchService.getActiveStopState("train1")).thenReturn(Optional.empty());
+    when(dispatchService.getTrainState("train1"))
+        .thenReturn(Optional.of(state("train1", 11, SignalAspect.PROCEED, 0.5)));
+    monitor.check(trains, start.plusSeconds(55));
+    assertEquals(1, monitor.check(trains, start.plusSeconds(63)).progressStuckCount());
   }
 
   @Test

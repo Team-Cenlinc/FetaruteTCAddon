@@ -221,6 +221,21 @@ public final class ControlDiagnosticsTest {
     assertTrue(snapshot.containsKey("train3"));
   }
 
+  /** WSD 出站前瞻先判绿，随后道岔风险要求限速。诊断不可用较早的绿灯覆盖最终指令。 */
+  @Test
+  void finalSignalSurvivesEarlierLookahead() {
+    var empty = OptionalLong.empty();
+    var diag =
+        new ControlDiagnostics.Builder()
+            .trainName("DS")
+            .lookahead(
+                new SignalLookahead.LookaheadResult(empty, empty, empty, SignalAspect.PROCEED))
+            .currentSignal(SignalAspect.PROCEED_WITH_CAUTION)
+            .build();
+    assertEquals(SignalAspect.PROCEED_WITH_CAUTION, diag.currentSignal());
+    assertEquals(SignalAspect.PROCEED, diag.lookaheadSignal());
+  }
+
   @Test
   void builderWithLookahead() {
     SignalLookahead.LookaheadResult lookahead =

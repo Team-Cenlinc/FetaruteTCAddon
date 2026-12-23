@@ -10573,6 +10573,36 @@ public final class RuntimeDispatchService {
     return Optional.of(latest.movementPlan());
   }
 
+  private java.util.function.Predicate<String> sectionMember;
+
+  /** 仅在本服存在封闭试验或尚未出清的恢复记录时安装。 */
+  public void setSectionProtection(
+      java.util.function.Predicate<String> member,
+      java.util.function.ToDoubleFunction<String> limit) {
+    sectionMember = member;
+    runtimeTrainController.setSectionLimit(limit);
+  }
+
+  /** 保护期间健康监控不得重发牵引、裁撤列车或清除其占用。 */
+  public boolean isSectionProtected(String name) {
+    return sectionMember != null && sectionMember.test(name);
+  }
+
+  /** 共享试验的紧急制动复用原有令牌撤销和硬停车，保留目的地、进度与实占。 */
+  public void stopSectionTrain(RuntimeTrainHandle train) {
+    if (train == null || !train.isValid()) {
+      return;
+    }
+    var properties = train.properties();
+    String name = properties.getTrainName();
+    if (train instanceof TrainCartsRuntimeHandle tc && tc.hasDriver()) {
+      train.stopHard();
+    }
+    applySafetyStateUnavailableStop(
+        train, properties, name, null, -1, clockNow(), "cbtc-section", "fresh-section-authority");
+    markRecoverableHoldForRetry(name);
+  }
+
   /** 封闭试验只向原斜坡附加本帧的正限速。主线程再次确认授权与实际目标一致，禁止以车名重新查找另一台车。 写入前调用 current 复核本轮预算和现场版本，控制权或证据变化时直接拒绝。 */
   public SpeedLimitRamp.Tightening tightenSupervisedLimit(
       RuntimeTrainHandle train,

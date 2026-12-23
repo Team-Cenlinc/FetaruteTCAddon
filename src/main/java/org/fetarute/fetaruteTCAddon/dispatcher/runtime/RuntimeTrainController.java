@@ -26,6 +26,10 @@ public final class RuntimeTrainController {
 
   private final TrainLaunchManager launchManager;
 
+  void setSectionLimit(java.util.function.ToDoubleFunction<String> limit) {
+    launchManager.setSectionLimit(limit);
+  }
+
   /** 试验仅收紧正限速，缺少可用斜坡时交回原控制链。 */
   SpeedLimitRamp.Tightening tightenAutomaticLimit(
       RuntimeTrainHandle train,
@@ -214,7 +218,10 @@ public final class RuntimeTrainController {
       return;
     }
     if (properties != null) {
-      properties.setSpeedLimit(Math.max(0.0, speedBlocksPerTick));
+      properties.setSpeedLimit(
+          Math.min(
+              launchManager.sectionLimit(properties) / TICKS_PER_SECOND,
+              Math.max(0.0, speedBlocksPerTick)));
     }
   }
 
@@ -239,6 +246,9 @@ public final class RuntimeTrainController {
       return;
     }
     if (launchManager.authority().isDriverControlled(properties)) {
+      return;
+    }
+    if (Double.isFinite(launchManager.sectionLimit(properties))) {
       return;
     }
     double targetBpt = toBlocksPerTick(config.capped(targetBps));

@@ -16,6 +16,8 @@ import java.util.OptionalDouble;
 import java.util.UUID;
 import org.bukkit.Server;
 import org.bukkit.World;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
@@ -85,6 +87,56 @@ class SectionDiagnosticsTest {
       verify(plugin, never()).getRailGraphService();
       verify(plugin, never()).getRuntimeDispatchService();
     }
+  }
+
+  /** 控制台可无人值守试用，但不能借代理发送者身份接手，换世界实例立即终止。 */
+  @Test
+  void consolePilotRechecksWorldAndCannotBeHijacked() {
+    var plugin = mock(FetaruteTCAddon.class);
+    var server = mock(Server.class);
+    var console = mock(ConsoleCommandSender.class);
+    var sender = mock(CommandSender.class);
+    var world = mock(World.class);
+    var id = UUID.randomUUID();
+    var scheduler = mock(BukkitScheduler.class);
+    var task = mock(BukkitTask.class);
+    var routes = mock(RouteDefinitionCache.class);
+    var graphs = mock(RailGraphService.class);
+    when(plugin.getServer()).thenReturn(server);
+    when(plugin.getLocaleManager()).thenReturn(mock(LocaleManager.class));
+    when(plugin.getLoggerManager()).thenReturn(mock(LoggerManager.class));
+    when(plugin.getRouteDefinitionCache()).thenReturn(Optional.of(routes));
+    when(plugin.getRailGraphService()).thenReturn(graphs);
+    when(server.getConsoleSender()).thenReturn(console);
+    when(server.getWorld("Towny")).thenReturn(world);
+    when(server.getScheduler()).thenReturn(scheduler);
+    when(world.getUID()).thenReturn(id);
+    when(graphs.captureTrackSource(id)).thenReturn(new TrackSourceStamp(id, 1));
+    when(graphs.getSnapshot(world))
+        .thenReturn(
+            Optional.of(
+                new RailGraphService.RailGraphSnapshot(SimpleRailGraph.empty(), Instant.EPOCH)));
+    when(scheduler.runTaskTimer(eq(plugin), any(Runnable.class), eq(1L), eq(1L))).thenReturn(task);
+    var diagnostics = new SectionDiagnostics(plugin);
+    var a = NodeId.of("A");
+    var b = NodeId.of("B");
+    diagnostics.pilot(console, "Towny", a, b);
+    diagnostics.pilot(sender, "Towny", a, b);
+    verifyNoInteractions(graphs, scheduler);
+    when(console.hasPermission("fetarute.admin")).thenReturn(true);
+    when(console.hasPermission("fetarute.graph.query")).thenReturn(true);
+    diagnostics.pilot(console, "Towny", a, b);
+    diagnostics.pilot(console, "Towny", a, b);
+    diagnostics.execute(sender, "clear");
+    diagnostics.leave(UUID.randomUUID());
+    verify(task, never()).cancel();
+    var tick = ArgumentCaptor.forClass(Runnable.class);
+    verify(scheduler).runTaskTimer(eq(plugin), tick.capture(), eq(1L), eq(1L));
+    when(server.getWorld(id)).thenReturn(mock(World.class));
+    tick.getValue().run();
+    verify(task).cancel();
+    verify(plugin, never()).getRuntimeDispatchService();
+    verify(plugin, never()).getOccupancyManager();
   }
 
   @Test

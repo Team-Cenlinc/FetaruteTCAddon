@@ -66,6 +66,18 @@ public final class TrainLaunchManager {
   private static final int SPEED_COMMAND_PRUNE_INTERVAL = 256;
 
   private final SpeedLimitRamp speedLimitRamp;
+  private java.util.function.ToDoubleFunction<String> sectionLimit;
+
+  /** 仅在共享区间受保护时安装。所有执行路径均在最后一次速度写入前核对。 */
+  void setSectionLimit(java.util.function.ToDoubleFunction<String> limit) {
+    sectionLimit = limit;
+  }
+
+  double sectionLimit(TrainProperties properties) {
+    return sectionLimit == null
+        ? Double.POSITIVE_INFINITY
+        : sectionLimit.applyAsDouble(properties.getTrainName());
+  }
 
   /** 列车的物理控制权：驾驶员控制的列车不写限速、不发车，只把决定交给驾驶员。 */
   private final ControlAuthority authority;
@@ -238,6 +250,14 @@ public final class TrainLaunchManager {
       return new ControlApplicationResult(
           targetBps, OptionalDouble.empty(), Math.max(0.0, targetBps), "none");
     }
+    if (sectionLimit(properties) <= 0) {
+      releaseSpeedRamp(train);
+      properties.setSpeedLimit(0);
+      if (train != null) {
+        train.stopHard();
+      }
+      return new ControlApplicationResult(targetBps, OptionalDouble.of(0), 0, "section_stop");
+    }
     if (authority.isDriverControlled(properties)) {
       return publishDriverDirective(
           train,
@@ -292,6 +312,7 @@ public final class TrainLaunchManager {
             Math.min(
                 curveSpeed, speedLimitRamp.ownedLimitBps(train, properties).orElse(curveSpeed));
       }
+      curveSpeed = Math.min(curveSpeed, sectionLimit(properties));
       boolean automaticBraking =
           curveSpeed >= 0.001 * TICKS_PER_SECOND
               && train != null
@@ -355,6 +376,7 @@ public final class TrainLaunchManager {
     double adjustedBps =
         applySpeedCommandRateLimit(
             properties, heldBps, config, runtimeSettings, tractionIssued, tractionIssued);
+    adjustedBps = Math.min(adjustedBps, sectionLimit(properties));
     double targetBpt = toBlocksPerTick(adjustedBps);
     properties.setSpeedLimit(targetBpt);
     if (speedEnvelope == null) {

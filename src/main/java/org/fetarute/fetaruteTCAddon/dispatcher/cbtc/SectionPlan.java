@@ -14,6 +14,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphSectionSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailEdgeCostModels;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -21,6 +22,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache.RouteEntry;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResourceResolver;
 
 /** 选区在现有图上的候选路径。只读计算，不调用占用预览或办理进路。 路径中的普通区间点可以出现在交路里，也可以只在图里；按实际有向边匹配两种写法。 */
 record SectionPlan(
@@ -40,6 +42,49 @@ record SectionPlan(
   /** 没有已确认的正向区段或存在反向共用的可能时，只允许查看预览。 */
   boolean canObserve() {
     return !routes.isEmpty() && reverse.isEmpty();
+  }
+
+  /** 实测累计里程的左侧边。位置正好在节点时保留前一条边，避免车尾压线提前释放。 */
+  static int edgeAt(List<Double> ends, double distance) {
+    int i = java.util.Collections.binarySearch(ends, distance);
+    return i < 0 ? -i - 1 : i;
+  }
+
+  /** 覆盖范围的远端压在接缝时，两侧都要有保护。选区最后一个节点没有下一条边。 */
+  static int lastCoveredEdge(List<Double> ends, double position) {
+    int edge = edgeAt(ends, position);
+    return edge + 1 < ends.size() && position >= ends.get(edge) ? edge + 1 : edge;
+  }
+
+  /** 核验原图上的全部边资源。覆盖视图可能未透传冲突组接口，不能只在包装图上判断。 */
+  boolean independent(RailGraph graph, Runnable check) {
+    if (!canObserve() || edges.isEmpty()) {
+      return false;
+    }
+    for (var edge : edges) {
+      check.run();
+      var rail = graph.findEdge(edge);
+      if (rail.isEmpty()
+          || OccupancyResourceResolver.resourcesForEdge(graph, rail.get()).size() != 1) {
+        return false;
+      }
+    }
+    check.run();
+    return true;
+  }
+
+  /** 实车启用还须有本世界完整的物理联锁证据。旧图没有单线或足迹数据时不能以空冲突表放行。 */
+  boolean supportsMoving(RailGraph graph, UUID world, Runnable check) {
+    if (!(graph instanceof RailGraphSectionSupport)
+        || !(graph instanceof RailGraphInterlockingSupport support)) {
+      return false;
+    }
+    var state = support.interlockingState();
+    return state != null
+        && state.worldId().filter(world::equals).isPresent()
+        && state.coverage().complete()
+        && state.expectedEdges().containsAll(edges)
+        && independent(graph, check);
   }
 
   /** 站点只可作为边界，内部只接受普通区间点和既有自动闭塞点。 */

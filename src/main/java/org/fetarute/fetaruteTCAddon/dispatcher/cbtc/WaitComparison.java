@@ -239,7 +239,20 @@ final class WaitComparison {
     final Counter all = new Counter();
     final Counter longFront = new Counter();
     final Counter longRear = new Counter();
+    private final int cadence;
+    private final long maxGap;
     private long unattributed;
+
+    Totals() {
+      this(false);
+    }
+
+    /** 普通回放每四 tick 一次，分段试用逐 tick 采样，后者也遵守封闭试验的失联上限。 */
+    Totals(boolean supervised) {
+      cadence = supervised ? 1 : TrainObservations.SAMPLE_TICKS;
+      maxGap = supervised ? BrakeTrial.MAX_GAP_NANOS : ShadowFrame.MAX_AGE_NANOS;
+    }
+
     private long sequence;
     private long sampledAt;
     private Map<UUID, Sample> previous = Map.of();
@@ -254,9 +267,7 @@ final class WaitComparison {
 
     void accept(ShadowFrame.Result result) {
       long elapsed = result.sampledAt() - sampledAt;
-      if (result.sequence() - sequence == TrainObservations.SAMPLE_TICKS
-          && elapsed > 0
-          && elapsed < ShadowFrame.MAX_AGE_NANOS) {
+      if (result.sequence() - sequence == cadence && elapsed > 0 && elapsed < maxGap) {
         for (var item : result.waits().entrySet()) {
           var sample = item.getValue();
           var prior = previous.get(item.getKey());
@@ -284,7 +295,7 @@ final class WaitComparison {
       sampledAt = result.sampledAt();
     }
 
-    private static boolean longTrain(ShadowFrame.Train train) {
+    static boolean longTrain(ShadowFrame.Train train) {
       return train.head() - train.tail() >= 64;
     }
   }

@@ -382,8 +382,11 @@ final class SectionSurvey {
       if (!first.contains(cell) && !second.contains(cell)) {
         throw problem("off-path", rail);
       }
-      if (!end && cells.isPresent() && !edges.containsAll(cells.get().edgesForCell(cell))) {
-        throw problem("overlap", rail);
+      if (!end && cells.isPresent()) {
+        var owners = cells.get().edgesForCell(cell);
+        if (!edges.containsAll(owners) && !sharedBend(rail, cell, edges, owners, cells.get())) {
+          throw problem("overlap", rail);
+        }
       }
     }
   }
@@ -408,6 +411,69 @@ final class SectionSurvey {
         throw problem("switcher", rail);
       }
     }
+  }
+
+  /** 斜向普通轨在牌下转弯时，前后两边的足迹可能共用连续三个轨道格。正走先核对归属，反走时用完整 的正向轨迹核对顺序，不能按空间距离把平行线、隔空交叉或第三条边解释为同一中间牌。 */
+  private boolean sharedBend(
+      RailBlockPos rail,
+      RailFootprintCell cell,
+      Set<EdgeId> edges,
+      Set<EdgeId> owners,
+      RailInterlockingState state) {
+    if (index.tcc() || edges.size() != 1 || !railCell(rail).equals(cell)) {
+      return false;
+    }
+    int current = reversing ? target : target - 1;
+    for (int i = Math.max(1, current); i <= Math.min(current + 1, plan.edges().size() - 1); i++) {
+      if (!sharedBy(owners, plan.edges().get(i - 1), plan.edges().get(i))) {
+        continue;
+      }
+      var anchor = anchors.get(i);
+      if (!owners.equals(state.edgesForCell(railCell(anchor)))) {
+        return false;
+      }
+      if (!reversing) {
+        return true;
+      }
+      int pos = index.size() - 1 - reverseSteps;
+      int step = i == current ? -1 : 1;
+      if (pos < 0 || pos >= index.size() || pos + step < 0 || pos + step >= index.size()) {
+        return false;
+      }
+      var next = index.at(pos + step).rail();
+      if (next.equals(anchor)) {
+        return connectedBend(rail, shapes.get(rail), anchor)
+            || connectedBend(anchor, shapes.get(anchor), rail);
+      }
+      int second = pos + 2 * step;
+      return second >= 0
+          && second < index.size()
+          && index.at(second).rail().equals(anchor)
+          && owners.equals(state.edgesForCell(railCell(next)))
+          && connectedBend(next, shapes.get(next), rail)
+          && connectedBend(next, shapes.get(next), anchor);
+    }
+    return false;
+  }
+
+  private static RailFootprintCell railCell(RailBlockPos rail) {
+    return new RailFootprintCell(rail.x(), rail.y(), rail.z());
+  }
+
+  static boolean sharedBy(Set<EdgeId> owners, EdgeId before, EdgeId after) {
+    return owners.size() == 2 && owners.contains(before) && owners.contains(after);
+  }
+
+  /** 只认同高且沿弯轨出口一步可达的轨道格。 */
+  static boolean connectedBend(RailBlockPos rail, Rail.Shape shape, RailBlockPos anchor) {
+    return switch (shape) {
+      case SOUTH_EAST, SOUTH_WEST, NORTH_EAST, NORTH_WEST -> FACES.stream()
+          .anyMatch(
+              face ->
+                  connects(shape, face)
+                      && rail.offset(face.getModX(), 0, face.getModZ()).equals(anchor));
+      default -> false;
+    };
   }
 
   private void checkPiece(RailPiece piece, RailBlockPos rail) {
