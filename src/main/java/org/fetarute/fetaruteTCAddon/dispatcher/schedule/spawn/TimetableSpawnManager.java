@@ -1428,7 +1428,7 @@ public final class TimetableSpawnManager
   }
 
   /** 运营票的交路意图：它属于哪个 duty、是第几班。没有 duty 的票（不应出现）没有意图，按普通票处理。 */
-  private static Optional<TicketIntent> intentOf(TimetableService.DueTrip due) {
+  public static Optional<TicketIntent> intentOf(TimetableService.DueTrip due) {
     return due.trip()
         .dutyId()
         .flatMap(
