@@ -9,6 +9,7 @@ import java.awt.font.FontRenderContext;
 import java.awt.image.BufferedImage;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -17,13 +18,16 @@ import java.util.Set;
 import java.util.logging.Logger;
 import javax.imageio.ImageIO;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsGlyphForm;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsSettings;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt;
+import org.fetarute.fetaruteTCAddon.display.pids.campaign.anniversary.AnniversaryCampaign;
 import org.fetarute.fetaruteTCAddon.display.pids.fixtures.PidsFixtures;
 import org.fetarute.fetaruteTCAddon.display.pids.fixtures.SignalboxFixtures;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsElement;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.map.PidsMapPalette;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsBulletinView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsCampaignView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDivisionView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsFollowingView;
@@ -42,6 +46,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Label;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.PlatformCell;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Tone;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsVocabulary;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -148,15 +153,123 @@ class PidsRendererTest {
                 PidsFixtures.builtInLayout(id), dark ? PidsTheme.DARK : PidsTheme.LIGHT, rows);
         var current = classicFrame(layout, registry.theme(layout, dark), rows);
         assertArrayEquals(pixels(legacy), pixels(current), id);
-        int[] rgb = pixels(current);
-        for (int i = 0; i < rgb.length; i++) {
-          rgb[i] = 0xff000000 | palette.rgb(palette.code(rgb[i] & 0xffffff));
-        }
-        current.setRGB(0, 0, current.getWidth(), current.getHeight(), rgb, 0, current.getWidth());
-        ImageIO.write(
-            current, "png", output.resolve(id + (dark ? "-dark" : "-light") + ".png").toFile());
+        writePreview(current, palette, output.resolve(id + (dark ? "-dark" : "-light") + ".png"));
       }
     }
+  }
+
+  private static void writePreview(BufferedImage current, PidsMapPalette palette, Path path)
+      throws Exception {
+    int[] rgb = pixels(current);
+    for (int i = 0; i < rgb.length; i++) {
+      rgb[i] = 0xff000000 | palette.rgb(palette.code(rgb[i] & 0xffffff));
+    }
+    current.setRGB(0, 0, current.getWidth(), current.getHeight(), rgb, 0, current.getWidth());
+    ImageIO.write(current, "png", path.toFile());
+  }
+
+  /** 横屏六类副页与竖屏四类副页在两套色板下均应与无模板时逐像素相同。 */
+  @Test
+  void classicSlidePreview(@TempDir Path dir) throws Exception {
+    var registry =
+        new PidsLayoutRegistry(
+            dir.resolve("layouts"),
+            getClass().getClassLoader()::getResourceAsStream,
+            Logger.getAnonymousLogger());
+    registry.reload();
+    var output = Files.createDirectories(Path.of("build/reports/pids/slides"));
+    var vocabulary = new PidsVocabulary(SignalboxFixtures.language("zh_CN"));
+    for (String id : List.of("platform-1x3", "platform-2x1")) {
+      var layout = registry.find(id).orElseThrow();
+      for (boolean dark : List.of(true, false)) {
+        var theme = registry.theme(layout, dark);
+        var before = slideFrames(PidsFixtures.builtInLayout(id), theme, vocabulary);
+        var after = slideFrames(layout, theme, vocabulary);
+        for (var frame : after.entrySet()) {
+          assertArrayEquals(
+              pixels(before.get(frame.getKey())), pixels(frame.getValue()), id + frame.getKey());
+          writePreview(
+              frame.getValue(),
+              PidsMapPalette.minecraft(),
+              output.resolve(id + "-" + frame.getKey() + (dark ? "-dark" : "-light") + ".png"));
+        }
+      }
+    }
+  }
+
+  private java.util.Map<String, BufferedImage> slideFrames(
+      PidsLayout layout, PidsTheme theme, PidsVocabulary v) {
+    var result = new java.util.LinkedHashMap<String, BufferedImage>();
+    var band = List.of(WS);
+    for (var notice : List.of(PidsNotice.ORDER, PidsNotice.PASSING)) {
+      result.put(
+          notice.warning() ? "passing" : "courtesy",
+          renderer.renderNotice(
+              layout,
+              new PidsNoticeView(
+                  theme, notice, v.noticeTitle(notice), v.noticeBody(notice), band)));
+    }
+    var title = new Names("站台变更", "Platform change");
+    var label = v.bulletinLabel(true);
+    var pages =
+        renderer
+            .typesetBulletin(
+                layout,
+                label,
+                title,
+                new Names(
+                    "前往大港城的列车改在 4 站台发车。", "Trains to The Port City now leave from Platform 4."))
+            .pages();
+    result.put(
+        "bulletin",
+        renderer.renderBulletin(
+            layout,
+            new PidsBulletinView(theme, true, label, title, pages.get(0), 0, pages.size(), band)));
+    var date = LocalDate.of(2026, 12, 1);
+    var art =
+        new AnniversaryCampaign()
+            .art(v, new PidsSettings.CampaignSettings.Period(date, date.plusDays(30)));
+    result.put(
+        "campaign", renderer.renderCampaign(layout, new PidsCampaignView(theme, art, "", band)));
+    if (layout.tileCols() > 1) {
+      var badge = new Badge("WS", Optional.of("快速"), WS, false);
+      var arrival = countdown().arrival();
+      var front = Optional.of(PidsVacancyView.Front.RIGHT);
+      var end = new Names("大港城", "The Port City");
+      var other = new Names("松林", "Pines");
+      var cars =
+          List.of(
+              new PidsVacancyView.Car(PidsVacancyView.Level.FEW, 0),
+              new PidsVacancyView.Car(PidsVacancyView.Level.SOME, 3),
+              new PidsVacancyView.Car(PidsVacancyView.Level.MANY, 8),
+              new PidsVacancyView.Car(PidsVacancyView.Level.NONE, 0));
+      result.put(
+          "vacancy",
+          renderer.renderVacancy(
+              layout,
+              new PidsVacancyView(
+                  theme, badge, end, arrival, cars, front, v.vacancyLabels(), band)));
+      var segments =
+          List.of(
+              new PidsDivisionView.Segment(
+                  4, v.divisionSegment(true, 4, Optional.of(end), Optional.empty()), false),
+              new PidsDivisionView.Segment(
+                  4, v.divisionSegment(false, 4, Optional.of(other), Optional.empty()), true));
+      result.put(
+          "division",
+          renderer.renderDivision(
+              layout,
+              new PidsDivisionView(
+                  theme,
+                  badge,
+                  v.divisionTitle(Optional.of(new Names("海湾", "Bay"))),
+                  arrival,
+                  segments,
+                  front,
+                  v.vacancyLabels().minutes(),
+                  band)));
+    }
+    return result;
   }
 
   /** 逐类调用生产绘制器，控制台与只读站场图共享同一组轨道和列车。 */

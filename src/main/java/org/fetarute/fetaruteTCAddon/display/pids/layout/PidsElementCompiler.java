@@ -14,11 +14,18 @@ final class PidsElementCompiler {
       Set.of("text", "rect", "line", "row", "column", "stack", "repeat", "spacer");
   private final PidsStyleSheet sheet;
   private final List<Map<String, Object>> target;
+  private final Optional<PidsSlide.Kind> slide;
   private int budget = 1024;
   private boolean paged;
   private boolean repeated;
 
   PidsElementCompiler(PidsStyleSheet sheet, List<Map<String, Object>> target) {
+    this(sheet, target, Optional.empty());
+  }
+
+  PidsElementCompiler(
+      PidsStyleSheet sheet, List<Map<String, Object>> target, Optional<PidsSlide.Kind> slide) {
+    this.slide = slide;
     this.sheet = sheet;
     this.target = target;
   }
@@ -47,7 +54,8 @@ final class PidsElementCompiler {
       int gap = take(attrs, "gap", 0);
       int count = 1;
       if (repeat) {
-        if (index >= 0
+        if (slide.isPresent()
+            || index >= 0
             || !"{departures}".equals(attrs.remove("items"))
             || !value(attrs, "as", "train").equals("train")) {
           throw new IllegalArgumentException("repeat 仅支持一层 {departures}，变量名 train");
@@ -117,7 +125,12 @@ final class PidsElementCompiler {
         height = size;
         var align =
             PidsElement.Align.valueOf(value(attrs, "align", "left").toUpperCase(Locale.ROOT));
-        text = Optional.of(PidsElement.compile(value(attrs, "value", body), align, index >= 0));
+        String source = value(attrs, "value", body);
+        text =
+            Optional.of(
+                slide.isPresent()
+                    ? PidsElement.compile(source, align, slide.get()::allows)
+                    : PidsElement.compile(source, align, index >= 0));
       } else if (tag.equals("line")) {
         if (width == 0) {
           width = 1;
@@ -155,7 +168,7 @@ final class PidsElementCompiler {
           PidsElement.Condition.valueOf(
               value(attrs, "when", "always").toUpperCase(Locale.ROOT).replace('-', '_'));
       if (when != PidsElement.Condition.ALWAYS
-          && ((index < 0) != (when == PidsElement.Condition.EMPTY))) {
+          && (slide.isPresent() || (index < 0) != (when == PidsElement.Condition.EMPTY))) {
         throw new IllegalArgumentException("条件与绑定范围不符 " + when);
       }
       target.add(Map.of("element", new PidsElement(x, y, width, height, index, when, color, text)));

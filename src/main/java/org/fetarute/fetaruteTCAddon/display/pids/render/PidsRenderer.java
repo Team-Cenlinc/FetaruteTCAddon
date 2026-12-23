@@ -8,10 +8,13 @@ import java.awt.Shape;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsElement;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.ArrivalStyle;
@@ -23,6 +26,10 @@ import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.HighlightArra
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.PlatformStyle;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.RowStyle;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.TextStyle;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsSlide;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsSlide.Cars;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsSlide.Kind;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsSlide.Part;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsBulletinView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsCampaignView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDivisionView;
@@ -63,12 +70,6 @@ public final class PidsRenderer {
 
   /** 空位页：到站分钟数字号。像素字体只有 10、12 的倍数，40 号数字墨迹高 28 像素，与终点两行合起来最接近。 */
   private static final int VACANCY_NUMBER = 40;
-
-  /** 空位页：车厢行顶边、车厢高与车厢间距。 */
-  private static final int VACANCY_TRAIN_TOP = 44;
-
-  private static final int VACANCY_CAR_HEIGHT = 24;
-  private static final int VACANCY_CAR_GAP = 4;
 
   /** 空位页：车厢最宽按这么多节铺满算，编组短时不拉宽、整列居中。 */
   private static final int VACANCY_FULL_TRAIN = 8;
@@ -113,9 +114,6 @@ public final class PidsRenderer {
   private static final int NOTICE_BLOCK = 64;
 
   private static final int NOTICE_ICON = 48;
-
-  /** 宣传页标题字号（仿粗体）。 */
-  private static final int NOTICE_TITLE = 24;
 
   private static final int NOTICE_INSET = 8;
   private static final int NOTICE_GAP = 4;
@@ -289,37 +287,34 @@ public final class PidsRenderer {
     int content = band.map(PidsLayout.LineBand::y).orElse(layout.height());
     boolean withBody = layout.tileCols() >= 3;
     PidsTheme theme = view.theme();
-    if (layout.tileCols() == 1) {
-      return paint(
-          width,
-          layout.height(),
-          theme,
-          layout.boldFrom(),
-          p -> {
-            drawPortraitNotice(p, view, width, content);
-            band.ifPresent(found -> drawLineBand(p, found, view.bandColors()));
-          });
-    }
-    return paint(
-        width,
-        layout.height(),
+    Kind kind = view.notice().warning() ? Kind.PASSING : Kind.COURTESY;
+    return slide(
+        layout,
+        kind,
         theme,
-        layout.boldFrom(),
-        p -> {
+        view.bandColors(),
+        names(Map.of("title", view.title(), "body", view.body())),
+        (p, layer) -> {
+          var notice = (PidsSlide.Notice) layer;
+          int titleSize = notice.titleSize();
+          if (layout.tileCols() == 1) {
+            drawPortraitNotice(p, view, width, content, titleSize);
+            return;
+          }
           int blockColor = view.notice().warning() ? theme.amber() : theme.info();
-          int blockX = (TILE - NOTICE_BLOCK) / 2;
+          int blockX = (notice.right() ? width - TILE : 0) + (TILE - NOTICE_BLOCK) / 2;
           int blockY = (content - NOTICE_BLOCK) / 2;
           p.fill(blockX, blockY, NOTICE_BLOCK, NOTICE_BLOCK, blockColor);
           int inset = (NOTICE_BLOCK - NOTICE_ICON) / 2;
           drawNoticeIcon(
               p, view.notice(), blockX + inset, blockY + inset, PidsTheme.textOn(blockColor));
 
-          int titleX = TILE + NOTICE_INSET;
+          int titleX = (notice.right() ? 0 : TILE) + NOTICE_INSET;
           int titleWidth = width - TILE * (withBody ? 2 : 1) - NOTICE_INSET * 2;
-          int titleTop = (content - (NOTICE_TITLE + NOTICE_GAP + CARD_TEXT)) / 2;
+          int titleTop = (content - (titleSize + NOTICE_GAP + CARD_TEXT)) / 2;
           p.text(
-              p.ellipsize(view.title().primary(), NOTICE_TITLE, titleWidth),
-              NOTICE_TITLE,
+              p.ellipsize(view.title().primary(), titleSize, titleWidth),
+              titleSize,
               titleX,
               titleTop,
               theme.text());
@@ -327,12 +322,12 @@ public final class PidsRenderer {
               p.ellipsizeWords(view.title().secondary(), CARD_TEXT, titleWidth),
               CARD_TEXT,
               titleX,
-              titleTop + NOTICE_TITLE + NOTICE_GAP,
+              titleTop + titleSize + NOTICE_GAP,
               theme.muted(),
               false);
 
           if (withBody) {
-            int bodyX = width - TILE + NOTICE_INSET;
+            int bodyX = width - (notice.right() ? 2 : 1) * TILE + NOTICE_INSET;
             int bodyWidth = TILE - NOTICE_INSET * 2;
             List<String> lines =
                 wordLines(view.body().secondary(), CARD_SMALL, bodyWidth, NOTICE_BODY_LINES, p);
@@ -351,7 +346,6 @@ public final class PidsRenderer {
               lineTop += CARD_SMALL + 2;
             }
           }
-          band.ifPresent(found -> drawLineBand(p, found, view.bandColors()));
         });
   }
 
@@ -363,23 +357,33 @@ public final class PidsRenderer {
   public BufferedImage renderCampaign(PidsLayout layout, PidsCampaignView view) {
     Objects.requireNonNull(layout, "layout");
     Objects.requireNonNull(view, "view");
-    Optional<PidsLayout.LineBand> own = lineBand(layout);
-    PidsLayout.LineBand band =
-        own.orElseGet(
-            () ->
-                new PidsLayout.LineBand(
-                    0, layout.height() - CAMPAIGN_BAND, layout.width(), CAMPAIGN_BAND));
-    return paint(
-        layout.width(),
-        layout.height(),
+    var band = lineBand(layout).orElseGet(() -> campaignBand(layout));
+    return slide(
+        layout,
+        Kind.CAMPAIGN,
         view.theme(),
-        layout.boldFrom(),
-        p -> {
-          view.art().paint(p, layout.width(), band.y());
-          if (own.isPresent() || !view.bandColors().isEmpty()) {
-            drawLineBand(p, band, view.bandColors());
+        view.bandColors(),
+        key -> {
+          if (key.equals("clock")) {
+            return view.clock();
           }
-          if (!view.clock().isEmpty()) {
+          if (!(view.art() instanceof PidsCampaignArt.Captioned copy)) {
+            return "";
+          }
+          return switch (key) {
+            case "brand" -> copy.brand();
+            case "period" -> copy.period();
+            case "title.primary" -> copy.title().primary();
+            case "title.secondary" -> copy.title().secondary();
+            case "body.primary" -> copy.body().primary();
+            case "body.secondary" -> copy.body().secondary();
+            default -> throw new IllegalArgumentException("未知活动字段 " + key);
+          };
+        },
+        (p, layer) -> {
+          if (layer == Part.CAMPAIGN_ART) {
+            view.art().paint(p, layout.width(), band.y());
+          } else if (!view.clock().isEmpty()) {
             layout.widgets().stream()
                 .filter(PidsLayout.Clock.class::isInstance)
                 .map(PidsLayout.Clock.class::cast)
@@ -426,16 +430,88 @@ public final class PidsRenderer {
   public BufferedImage renderBulletin(PidsLayout layout, PidsBulletinView view) {
     Objects.requireNonNull(layout, "layout");
     Objects.requireNonNull(view, "view");
-    Optional<PidsLayout.LineBand> band = lineBand(layout);
+    var fields = names(Map.of("label", view.label(), "title", view.title()));
+    return slide(
+        layout,
+        Kind.BULLETIN,
+        view.theme(),
+        view.bandColors(),
+        key ->
+            switch (key) {
+              case "page.number" -> Integer.toString(view.index() + 1);
+              case "page.count" -> Integer.toString(view.pages());
+              default -> fields.apply(key);
+            },
+        (p, layer) -> {
+          var painter = new PidsBulletinPainter(p);
+          if (layer == Part.BULLETIN_HEADER) {
+            painter.drawHeader(layout, view);
+          } else {
+            painter.drawBody(layout, view);
+          }
+        });
+  }
+
+  /** 基础组件与自适应组件共用画布，副页只看本次快照，不能修改轮播状态。 */
+  private BufferedImage slide(
+      PidsLayout layout,
+      Kind kind,
+      PidsTheme theme,
+      List<Integer> colors,
+      Function<String, String> fields,
+      BiConsumer<Painter, PidsSlide.Layer> draw) {
     return paint(
         layout.width(),
         layout.height(),
-        view.theme(),
+        theme,
         layout.boldFrom(),
         p -> {
-          new PidsBulletinPainter(p).draw(layout, view);
-          band.ifPresent(found -> drawLineBand(p, found, view.bandColors()));
+          for (var layer : layout.slides().get(kind).layers()) {
+            if (layer instanceof PidsElement e) {
+              drawPrimitive(p, e, Optional.empty(), text -> text.resolve(fields));
+            } else if (layer == Part.LINE_BAND) {
+              var band = lineBand(layout);
+              if (band.isPresent()) {
+                drawLineBand(p, band.get(), colors);
+              } else if (kind == Kind.CAMPAIGN && !colors.isEmpty()) {
+                drawLineBand(p, campaignBand(layout), colors);
+              }
+            } else {
+              draw.accept(p, layer);
+            }
+          }
         });
+  }
+
+  private static PidsLayout.LineBand campaignBand(PidsLayout layout) {
+    return new PidsLayout.LineBand(
+        0, layout.height() - CAMPAIGN_BAND, layout.width(), CAMPAIGN_BAND);
+  }
+
+  /** 名称取自主副语言对，缺少副名时不重复主名。 */
+  private static Function<String, String> names(Map<String, Names> values) {
+    return key -> {
+      Names pair = values.get(key.substring(0, key.lastIndexOf('.')));
+      return key.endsWith(".primary") ? pair.primary() : pair.secondary();
+    };
+  }
+
+  private static Function<String, String> trainFields(
+      PidsView.Badge badge, Arrival arrival, Names minutes, int count, Map<String, Names> labels) {
+    var fields = new java.util.HashMap<>(labels);
+    fields.put("type", new Names(badge.type().orElse(""), badge.secondaryType()));
+    fields.put("status", arrival.status().map(Label::text).orElse(new Names("", "")));
+    fields.put("minutes", minutes);
+    var localized = names(fields);
+    return key ->
+        switch (key) {
+          case "line.code" -> badge.code();
+          case "cars.count" -> Integer.toString(count);
+          case "eta.minutes" -> arrival.mode() == PidsView.ArrivalMode.COUNTDOWN
+              ? Integer.toString(arrival.minutes())
+              : "";
+          default -> localized.apply(key);
+        };
   }
 
   /** 按字逐个排、放不下就换行（站名、编号这类不按空格断的行）；一个字也放不下时照样占一行。 */
@@ -463,7 +539,8 @@ public final class PidsRenderer {
    *
    * @param content 色带顶边（没有色带时为画布高）
    */
-  private void drawPortraitNotice(Painter p, PidsNoticeView view, int width, int content) {
+  private void drawPortraitNotice(
+      Painter p, PidsNoticeView view, int width, int content, int titleSize) {
     PidsTheme theme = p.theme();
     int textWidth = width - NOTICE_INSET * 2;
     List<String> body =
@@ -472,7 +549,7 @@ public final class PidsRenderer {
     int height =
         NOTICE_BLOCK
             + NOTICE_INSET
-            + NOTICE_TITLE
+            + titleSize
             + NOTICE_GAP
             + CARD_TEXT
             + NOTICE_INSET
@@ -490,12 +567,12 @@ public final class PidsRenderer {
 
     int y = top + NOTICE_BLOCK + NOTICE_INSET;
     p.textCentered(
-        p.ellipsize(view.title().primary(), NOTICE_TITLE, textWidth),
-        NOTICE_TITLE,
+        p.ellipsize(view.title().primary(), titleSize, textWidth),
+        titleSize,
         center,
         y,
         theme.text());
-    y += NOTICE_TITLE + NOTICE_GAP;
+    y += titleSize + NOTICE_GAP;
     regularCentered(
         p, p.ellipsizeWords(view.title().secondary(), CARD_TEXT, textWidth), CARD_TEXT, center, y);
     y += CARD_TEXT + NOTICE_INSET;
@@ -534,7 +611,6 @@ public final class PidsRenderer {
     Objects.requireNonNull(layout, "layout");
     Objects.requireNonNull(view, "view");
     int width = layout.width();
-    Optional<PidsLayout.LineBand> band = lineBand(layout);
     BadgeStyle badgeStyle =
         layout
             .departures()
@@ -542,50 +618,68 @@ public final class PidsRenderer {
             .map(d -> d.rows().get(0).badge())
             .orElse(VACANCY_BADGE);
     boolean frontRight = view.front().filter(PidsVacancyView.Front.RIGHT::equals).isPresent();
-    return paint(
-        width,
-        layout.height(),
+    var labels = view.labels();
+    var fields =
+        trainFields(
+            view.badge(),
+            view.arrival(),
+            labels.minutes(),
+            view.cars().size(),
+            Map.of(
+                "destination",
+                view.destination(),
+                "advice",
+                labels.advice(),
+                "many",
+                labels.many(),
+                "some",
+                labels.some(),
+                "few",
+                labels.few()));
+    return slide(
+        layout,
+        Kind.VACANCY,
         view.theme(),
-        layout.boldFrom(),
-        p -> {
-          int left = VACANCY_INSET;
-          int right = width - VACANCY_INSET;
-          drawBadgeAt(p, left, VACANCY_TOP, badgeStyle, view.badge());
-          int destinationRight =
-              drawStackedArrival(
-                  p,
-                  view.arrival(),
-                  view.labels().minutes(),
-                  new TextStyle(CARD_TITLE, CARD_SMALL, 2),
-                  VACANCY_NUMBER,
-                  NOTICE_GAP,
-                  0,
-                  right,
-                  VACANCY_TOP);
-          int destX = left + badgeStyle.width() + VACANCY_INSET;
-          int destWidth = destinationRight - VACANCY_INSET - destX;
-          p.text(
-              p.ellipsize(view.destination().primary(), CARD_TITLE, destWidth),
-              CARD_TITLE,
-              destX,
-              VACANCY_TOP,
-              p.theme.text());
-          p.regular(
-              p.ellipsizeWords(view.destination().secondary(), CARD_SMALL, destWidth),
-              CARD_SMALL,
-              destX,
-              VACANCY_TOP + CARD_TITLE + 2,
-              p.theme.muted(),
-              false);
-          drawTrain(p, view.cars(), frontRight, left, right);
-          p.fill(
-              left,
-              VACANCY_TRAIN_TOP + VACANCY_CAR_HEIGHT + VACANCY_PLATFORM_GAP,
-              right - left,
-              VACANCY_PLATFORM,
-              p.theme.muted());
-          drawVacancyFoot(p, view.labels(), left, right);
-          band.ifPresent(found -> drawLineBand(p, found, view.bandColors()));
+        view.bandColors(),
+        fields,
+        (p, layer) -> {
+          if (layer == Part.TRAIN_HEADER) {
+            int left = VACANCY_INSET;
+            int right = width - VACANCY_INSET;
+            drawBadgeAt(p, left, VACANCY_TOP, badgeStyle, view.badge());
+            int destinationRight =
+                drawStackedArrival(
+                    p,
+                    view.arrival(),
+                    view.labels().minutes(),
+                    new TextStyle(CARD_TITLE, CARD_SMALL, 2),
+                    VACANCY_NUMBER,
+                    NOTICE_GAP,
+                    0,
+                    right,
+                    VACANCY_TOP);
+            int destX = left + badgeStyle.width() + VACANCY_INSET;
+            int destWidth = destinationRight - VACANCY_INSET - destX;
+            p.text(
+                p.ellipsize(view.destination().primary(), CARD_TITLE, destWidth),
+                CARD_TITLE,
+                destX,
+                VACANCY_TOP,
+                p.theme.text());
+            p.regular(
+                p.ellipsizeWords(view.destination().secondary(), CARD_SMALL, destWidth),
+                CARD_SMALL,
+                destX,
+                VACANCY_TOP + CARD_TITLE + 2,
+                p.theme.muted(),
+                false);
+          } else if (layer == Part.LEGEND) {
+            drawVacancyFoot(p, labels, VACANCY_INSET, width - VACANCY_INSET);
+          } else if (layer instanceof Cars cars) {
+            int left = cars.inset(), right = width - left;
+            drawTrain(p, view.cars(), frontRight, left, right, cars);
+            drawPlatformLine(p, cars, width);
+          }
         });
   }
 
@@ -603,7 +697,6 @@ public final class PidsRenderer {
     Objects.requireNonNull(layout, "layout");
     Objects.requireNonNull(view, "view");
     int width = layout.width();
-    Optional<PidsLayout.LineBand> band = lineBand(layout);
     BadgeStyle badgeStyle =
         layout
             .departures()
@@ -611,59 +704,77 @@ public final class PidsRenderer {
             .map(d -> d.rows().get(0).badge())
             .orElse(VACANCY_BADGE);
     boolean frontRight = view.front().filter(PidsVacancyView.Front.RIGHT::equals).isPresent();
-    return paint(
-        width,
-        layout.height(),
+    var fields =
+        trainFields(
+            view.badge(),
+            view.arrival(),
+            view.minutes(),
+            view.cars(),
+            Map.of("title", view.title()));
+    return slide(
+        layout,
+        Kind.DIVISION,
         view.theme(),
-        layout.boldFrom(),
-        p -> {
-          int left = VACANCY_INSET;
-          int right = width - VACANCY_INSET;
-          // 色牌、标题（中英两行）与多久到达（中英两行）三者上下居中对齐
-          int arrivalHeight = CARD_TITLE + 2 + CARD_SMALL;
-          int headerHeight = Math.max(badgeStyle.height(), arrivalHeight);
-          int center = VACANCY_TOP + headerHeight / 2;
-          drawBadgeAt(p, left, center - badgeStyle.height() / 2, badgeStyle, view.badge());
-          int titleRight =
-              drawStackedArrival(
-                  p,
-                  view.arrival(),
-                  view.minutes(),
-                  new TextStyle(CARD_TITLE, CARD_SMALL, 2),
-                  VACANCY_NUMBER,
-                  NOTICE_GAP,
-                  0,
-                  right,
-                  center - arrivalHeight / 2);
-          int titleX = left + badgeStyle.width() + VACANCY_INSET;
-          int titleWidth = titleRight - VACANCY_INSET - titleX;
-          int titleSize =
-              p.width(view.title().primary(), CARD_TITLE) <= titleWidth ? CARD_TITLE : CARD_TEXT;
-          boolean english = !view.title().secondary().isBlank();
-          int titleHeight = titleSize + (english ? 2 + CARD_SMALL : 0);
-          int titleTop = center - titleHeight / 2;
-          p.text(
-              p.ellipsize(view.title().primary(), titleSize, titleWidth),
-              titleSize,
-              titleX,
-              titleTop,
-              p.theme.text());
-          if (english) {
-            p.regular(
-                p.ellipsizeWords(view.title().secondary(), CARD_SMALL, titleWidth),
-                CARD_SMALL,
+        view.bandColors(),
+        fields,
+        (p, layer) -> {
+          if (layer == Part.TRAIN_HEADER) {
+            int left = VACANCY_INSET;
+            int right = width - VACANCY_INSET;
+            // 色牌、标题（中英两行）与多久到达（中英两行）三者上下居中对齐
+            int arrivalHeight = CARD_TITLE + 2 + CARD_SMALL;
+            int headerHeight = Math.max(badgeStyle.height(), arrivalHeight);
+            int center = VACANCY_TOP + headerHeight / 2;
+            drawBadgeAt(p, left, center - badgeStyle.height() / 2, badgeStyle, view.badge());
+            int titleRight =
+                drawStackedArrival(
+                    p,
+                    view.arrival(),
+                    view.minutes(),
+                    new TextStyle(CARD_TITLE, CARD_SMALL, 2),
+                    VACANCY_NUMBER,
+                    NOTICE_GAP,
+                    0,
+                    right,
+                    center - arrivalHeight / 2);
+            int titleX = left + badgeStyle.width() + VACANCY_INSET;
+            int titleWidth = titleRight - VACANCY_INSET - titleX;
+            int titleSize =
+                p.width(view.title().primary(), CARD_TITLE) <= titleWidth ? CARD_TITLE : CARD_TEXT;
+            boolean english = !view.title().secondary().isBlank();
+            int titleHeight = titleSize + (english ? 2 + CARD_SMALL : 0);
+            int titleTop = center - titleHeight / 2;
+            p.text(
+                p.ellipsize(view.title().primary(), titleSize, titleWidth),
+                titleSize,
                 titleX,
-                titleTop + titleSize + 2,
-                p.theme.muted(),
-                false);
+                titleTop,
+                p.theme.text());
+            if (english) {
+              p.regular(
+                  p.ellipsizeWords(view.title().secondary(), CARD_SMALL, titleWidth),
+                  CARD_SMALL,
+                  titleX,
+                  titleTop + titleSize + 2,
+                  p.theme.muted(),
+                  false);
+            }
+          } else if (layer instanceof Cars cars) {
+            int left = cars.inset(), right = width - left;
+            var spans =
+                drawDividedTrain(
+                    p, view.segments(), view.badge().color(), frontRight, left, right, cars);
+            int below = drawPlatformLine(p, cars, width);
+            drawSegmentLabels(p, view.segments(), spans, below, left, right);
           }
-          List<int[]> spans =
-              drawDividedTrain(p, view.segments(), view.badge().color(), frontRight, left, right);
-          int platformTop = VACANCY_TRAIN_TOP + VACANCY_CAR_HEIGHT + VACANCY_PLATFORM_GAP;
-          p.fill(left, platformTop, right - left, VACANCY_PLATFORM, p.theme.muted());
-          drawSegmentLabels(p, view.segments(), spans, platformTop + VACANCY_PLATFORM, left, right);
-          band.ifPresent(found -> drawLineBand(p, found, view.bandColors()));
         });
+  }
+
+  /** 车厢行与站台线共用边距，返回分段括号的起点。 */
+  private int drawPlatformLine(Painter p, Cars cars, int width) {
+    int y = cars.y() + cars.height() + VACANCY_PLATFORM_GAP;
+    p.fill(cars.inset(), y, width - 2 * cars.inset(), VACANCY_PLATFORM, p.theme.muted());
+    return y + VACANCY_PLATFORM;
   }
 
   /**
@@ -677,33 +788,34 @@ public final class PidsRenderer {
       int color,
       boolean frontRight,
       int left,
-      int right) {
+      int right,
+      Cars style) {
     int count = segments.stream().mapToInt(PidsDivisionView.Segment::cars).sum();
     List<int[]> spans = new ArrayList<>();
     if (count <= 0) {
       return spans;
     }
     int available = right - left;
-    int gap = VACANCY_CAR_GAP;
+    int gap = style.gap();
     int widest = (available - (VACANCY_FULL_TRAIN - 1) * gap) / VACANCY_FULL_TRAIN;
     int carWidth = Math.min(widest, (available - (count - 1) * gap) / count);
     if (carWidth < 6) {
       gap = 1;
       carWidth = (available - (count - 1) * gap) / count;
     }
-    if (carWidth < 2) {
-      return spans;
-    }
     // 已经拆开的两段之间留空：占三节之间的间距，从车厢宽度里匀出来
     int splits = (int) segments.stream().filter(PidsDivisionView.Segment::gapBefore).count();
-    int split = gap * 3;
+    int split = Math.max(1, gap) * 3;
     if (splits > 0) {
       carWidth = Math.min(carWidth, (available - (count - 1) * gap - splits * split) / count);
     }
+    if (carWidth < 2) {
+      return spans;
+    }
     int trainWidth = count * carWidth + (count - 1) * gap + splits * split;
     int start = left + (available - trainWidth) / 2;
-    int top = VACANCY_TRAIN_TOP;
-    int height = VACANCY_CAR_HEIGHT;
+    int top = style.y();
+    int height = style.height();
     int background = p.theme.background();
     // 空心段只有 1 像素描边：线路色与底色对比不够（浅色主题上的浅色线路）时改用正文色
     int stroke = contrast(color, background) >= 3.0 ? color : p.theme.text();
@@ -805,7 +917,7 @@ public final class PidsRenderer {
       order.add(i);
     }
     order.sort(java.util.Comparator.comparingInt(i -> spans.get(i)[0]));
-    int top = VACANCY_FOOT_TOP;
+    int top = below + DIVISION_BRACKET_GAP + DIVISION_BRACKET + 8;
     int cursor = left;
     for (int n = 0; n < order.size(); n++) {
       int i = order.get(n);
@@ -909,10 +1021,18 @@ public final class PidsRenderer {
    * 节铺满时的宽度，编组短时整列居中。
    */
   private void drawTrain(
-      Painter p, List<PidsVacancyView.Car> cars, boolean frontRight, int left, int right) {
+      Painter p,
+      List<PidsVacancyView.Car> cars,
+      boolean frontRight,
+      int left,
+      int right,
+      Cars style) {
     int count = cars.size();
+    if (count == 0) {
+      return;
+    }
     int available = right - left;
-    int gap = VACANCY_CAR_GAP;
+    int gap = style.gap();
     int widest = (available - (VACANCY_FULL_TRAIN - 1) * gap) / VACANCY_FULL_TRAIN;
     int carWidth = Math.min(widest, (available - (count - 1) * gap) / count);
     if (carWidth < 6) {
@@ -923,8 +1043,8 @@ public final class PidsRenderer {
       return;
     }
     int start = left + (available - (count * carWidth + (count - 1) * gap)) / 2;
-    int top = VACANCY_TRAIN_TOP;
-    int height = VACANCY_CAR_HEIGHT;
+    int top = style.y();
+    int height = style.height();
     for (int i = 0; i < count; i++) {
       int x = start + (frontRight ? count - 1 - i : i) * (carWidth + gap);
       PidsVacancyView.Car car = cars.get(i);
@@ -954,13 +1074,20 @@ public final class PidsRenderer {
             VACANCY_WINDOW_HEIGHT,
             hollow ? color : background);
       }
-      String seats = hollow ? "-" : Integer.toString(car.vacant());
-      if (p.width(seats, CARD_TEXT) <= carWidth - 2) {
+      String vacant = hollow ? "-" : Integer.toString(car.vacant());
+      var label = style.label();
+      String seats = label.resolve(i + 1, vacant);
+      int size = label.size();
+      if (p.width(seats, size) > carWidth - 2) {
+        seats = vacant;
+        size = CARD_TEXT;
+      }
+      if (p.width(seats, size) <= carWidth - 2) {
         p.textCentered(
             seats,
-            CARD_TEXT,
+            size,
             x + carWidth / 2,
-            top + (height - CARD_TEXT) / 2,
+            top + (height - size) / 2,
             hollow ? p.theme.muted() : PidsTheme.textOn(color));
       }
     }
@@ -1292,6 +1419,14 @@ public final class PidsRenderer {
     if (!element.visible(view, row)) {
       return;
     }
+    drawPrimitive(p, element, row, text -> text.resolve(view, row));
+  }
+
+  private void drawPrimitive(
+      Painter p,
+      PidsElement element,
+      Optional<PidsView.Row> row,
+      Function<PidsElement.Text, String> resolve) {
     int color =
         switch (element.color()) {
           case "text" -> p.theme.text();
@@ -1319,7 +1454,7 @@ public final class PidsRenderer {
     }
     var text = element.text().get();
     int size = element.height();
-    String value = p.ellipsize(text.resolve(view, row), size, element.width());
+    String value = p.ellipsize(resolve.apply(text), size, element.width());
     if (value.isEmpty()) {
       return;
     }

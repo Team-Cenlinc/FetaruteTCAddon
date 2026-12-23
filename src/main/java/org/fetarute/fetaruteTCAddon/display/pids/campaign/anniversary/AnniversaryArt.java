@@ -14,7 +14,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
  * @param period 活动月份
  */
 record AnniversaryArt(String brand, Names title, Names body, String period)
-    implements PidsCampaignArt {
+    implements PidsCampaignArt.Captioned {
 
   AnniversaryArt {
     Objects.requireNonNull(brand, "brand");

@@ -50,7 +50,13 @@ final class PidsBulletinPainter {
         p.width(label.primary(), LABEL), p.regularWidth(label.secondary(), LABEL_SECONDARY));
   }
 
-  void draw(PidsLayout layout, PidsBulletinView view) {
+  /** 正文块沿用发布时的分页结果，竖屏标题也在这些块内。 */
+  void drawBody(PidsLayout layout, PidsBulletinView view) {
+    drawBlocks(
+        view.page(), PidsBulletinTypesetter.landscape(layout) ? LANDSCAPE_BODY_TOP : PORTRAIT_TOP);
+  }
+
+  void drawHeader(PidsLayout layout, PidsBulletinView view) {
     if (PidsBulletinTypesetter.landscape(layout)) {
       drawLandscape(layout, view);
     } else {
@@ -85,7 +91,6 @@ final class PidsBulletinPainter {
         LANDSCAPE_SECONDARY_TOP,
         theme.muted(),
         false);
-    drawBlocks(view.page(), LANDSCAPE_BODY_TOP);
   }
 
   private void drawPortrait(PidsLayout layout, PidsBulletinView view) {
@@ -99,7 +104,7 @@ final class PidsBulletinPainter {
         PORTRAIT_CHIP_TOP + 15,
         theme.muted(),
         false);
-    drawBlocks(view.page(), PORTRAIT_TOP);
+
     String page = view.pageLabel();
     if (!page.isEmpty()) {
       p.regularRight(

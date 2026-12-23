@@ -48,7 +48,8 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
         if (entry.isDirectory()) {
           continue;
         }
-        if (!path.matches("pack\\.xml|style\\.css|pages/[a-z0-9][a-z0-9_-]{0,47}\\.xml")
+        if (!path.matches(
+                "pack\\.xml|style\\.css|slides/(?:[1-9][0-9]?x[1-9][0-9]?/)?[a-z]+\\.xml|pages/[a-z0-9][a-z0-9_-]{0,47}\\.xml")
             || files.putIfAbsent(path, data) != null) {
           throw new IOException("不支持或重复的路径 " + path);
         }
@@ -66,6 +67,24 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
       throw new IOException("pack.xml 需要 style、format=1 与有效 id");
     }
     var sheet = new PidsStyleSheet(new String(files.remove("style.css"), StandardCharsets.UTF_8));
+    Map<String, Map<PidsSlide.Kind, PidsSlide>> slides = new LinkedHashMap<>();
+    for (var path : List.copyOf(files.keySet())) {
+      if (!path.startsWith("slides/")) {
+        continue;
+      }
+      String size = path.substring(0, path.lastIndexOf('/') + 1);
+      try {
+        var kind =
+            PidsSlide.Kind.valueOf(
+                path.substring(size.length(), path.length() - 4)
+                    .toUpperCase(java.util.Locale.ROOT));
+        slides
+            .computeIfAbsent(size, k -> new java.util.EnumMap<>(PidsSlide.Kind.class))
+            .put(kind, PidsSlide.compile(kind, xml(files.remove(path)), sheet));
+      } catch (IllegalArgumentException | IOException ex) {
+        throw new IOException(path + " " + ex.getMessage(), ex);
+      }
+    }
     Map<String, PidsLayout> pages = new LinkedHashMap<>();
     for (var file : files.entrySet()) {
       String path = file.getKey();
@@ -81,7 +100,22 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
                   + " · "
                   + (root.hasAttribute("name") ? root.getAttribute("name") : local));
         }
-        PidsLayout layout = page(key, root, sheet);
+        PidsLayout base = page(key, root, sheet);
+        var selected = new java.util.EnumMap<>(base.slides());
+        selected.putAll(slides.getOrDefault("slides/", Map.of()));
+        selected.putAll(
+            slides.getOrDefault(
+                "slides/" + base.tileRows() + "x" + base.tileCols() + "/", Map.of()));
+        selected.forEach((kind, slide) -> slide.validate(kind, base));
+        PidsLayout layout =
+            new PidsLayout(
+                base.id(),
+                base.name(),
+                base.tileRows(),
+                base.tileCols(),
+                base.boldFrom(),
+                base.widgets(),
+                selected);
         add(pages, layout);
         if ("true".equals(root.getAttribute("mirror"))) {
           add(pages, PidsLayoutRegistry.mirror(key + "-right", layout));

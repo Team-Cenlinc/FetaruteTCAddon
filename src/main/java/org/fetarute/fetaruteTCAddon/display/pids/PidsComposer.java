@@ -282,6 +282,9 @@ public final class PidsComposer {
   /** 线路运行状况屏的内容标识：视图含当前页号。 */
   record LineStatusKey(PidsLayout layout, PidsLineStatusView view) {}
 
+  /** 不同布局可为同一条宣传或通过提示选择不同的副页。 */
+  record NoticeKey(PidsLayout layout, PidsNoticeView view) {}
+
   /** 活动页的内容标识。 */
   record CampaignKey(PidsLayout layout, PidsCampaignView view) {}
 
@@ -841,7 +844,8 @@ public final class PidsComposer {
     PidsNoticeView notice =
         new PidsNoticeView(
             theme, which, vocabulary.noticeTitle(which), vocabulary.noticeBody(which), bandColors);
-    return new PidsContent(notice, () -> renderer.renderNotice(layout, notice));
+    return new PidsContent(
+        new NoticeKey(layout, notice), () -> renderer.renderNotice(layout, notice));
   }
 
   /** 2×1 停站屏：下一班的停站表（停站多时翻页）、后续列车页、宣传页依次轮换；通过列车临近时锁定安全提示页。 */

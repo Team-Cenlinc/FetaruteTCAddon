@@ -6,7 +6,7 @@
 
 1. 复制 Classic 目录，把 `pack.xml` 改为 `<style format="1" id="sur" name="SUR Central" />`。ID 用 1–32 个小写字母、数字、下划线或连字符，以字母或数字开头，不能包含连续两个连字符。
 2. 在 `pages/` 只保留 [platform-1x3.xml](../../src/main/pids-style/classic/pages/platform-1x3.xml)。改 `style.css` 的 `.dark` 中的 `background`，或修改 `.row-lead` 的 `panel`。改变列宽时同步修改相邻列的起点。
-3. 在副本根目录执行 `zip -X ../sur.zip pack.xml style.css pages/*.xml`。三个入口直接位于 ZIP 根目录，避免附带父目录、编辑器缓存或系统隐藏文件。
+3. 在副本根目录执行 `zip -X -r ../sur.zip pack.xml style.css pages slides`。未使用副页时省略 slides。所有入口直接位于 ZIP 根目录，避免附带父目录、编辑器缓存或系统隐藏文件。
 4. 放入 `plugins/FetaruteTCAddon/pids/style/`，执行 `/fta reload`。用 `/fta pids give sur--platform-1x3` 领取安装纸，或对已有同尺寸站台屏执行 `/fta pids set <屏幕> layout sur--platform-1x3`。换回原版使用 `platform-1x3`。站台号在右的版本加 `-right`。
 5. 切换白天和夜间外观，检查长站名、工程车、通过和取消。确认没有遮住禁乘提示。已有翻页组合仍按各页的布局 ID 选择样式。
 
@@ -38,11 +38,58 @@ clock { size: 20px; }
 
 组件名选择器会影响同名的所有节点。类选择器通过 `class="row-lead"` 引用，可用空格分隔多个类。优先级从低到高为组件名、类、XML 属性。同级按 CSS 文件顺序覆盖。属性名与原布局的组件参数一致。像素值可写整数或带 px，字号仍受像素字体限制。颜色使用 #RRGGBB，.dark 和 .light 中省略的颜色继承对应默认值，最终由地图调色板量化。
 
-这是面向铁路组件的声明式格式。当前没有浏览器盒模型、任意表达式、脚本、外部资源、图片、动画和自定义字体。工程车临站整屏警示、宣传页、测试卡等专页沿用内置绘制逻辑。涉及页面和状态的扩展应保持禁乘提示与点击区域有效。
+这是面向铁路组件的声明式格式。当前没有浏览器盒模型、任意表达式、脚本、外部资源、图片、动画和自定义字体。工程车等禁乘列车的临站整屏警示与设备测试卡仍由内置逻辑绘制。
+
+## 自定义轮播副页
+
+[Classic 的六个副页](../../src/main/pids-style/classic/slides/) 各自对应一种已有状态。副页与主页共用 CSS 和色板。运行时先确定该显示哪类内容，再用当前布局所属的包绘制。写一个模板不会新增轮播时段，也不会改变进站、停靠、通过和重要公告的优先级。2×1 停站屏仍按停站表规则翻页，不会多出车厢页。
+
+同一类模板按尺寸、通用模板、内置默认值的顺序选择。例如 1×3 横屏先用 `slides/1x3/courtesy.xml`，没有时用 `slides/courtesy.xml`。2×1 的目录名为 `2x1`。镜像页继承同尺寸副页。旧包不需要新增文件。
+
+| 文件 | 可用自适应组件 | 可绑定数据 |
+| --- | --- | --- |
+| courtesy.xml | notice 图标、标题与说明 | 双语 title、body |
+| passing.xml | 必须以 notice 开头，后面只能跟可选的 line-band，确保安全提示不会被覆盖 | 由 notice 保留双语提示 |
+| bulletin.xml | bulletin-header 标签和页码，必需的 bulletin-body 分页正文 | 双语 label、title 和 page.number、page.count |
+| campaign.xml | campaign-art 原活动画面，clock 沿用主页时钟 | clock、brand、period、双语 title 和 body。纯图形活动没有文案字段值 |
+| vacancy.xml | train-header、必需的 car-list、legend 提示与图例 | 双语 destination、advice、many、some、few 及车厢页公共字段 |
+| division.xml | train-header、必需的 car-list，含分段括号与去向 | 双语 title 及车厢页公共字段 |
+
+副页根元素为 `<slide>`。自适应组件放在根下，按 XML 顺序绘制。各页都可用 `<line-band/>` 继承主页色带。除通过页外可混排 text、rect、line、row、column、stack、spacer，不支持到发循环或到发行条件。通用模板的固定坐标要能放进采用该模板的各个布局。公告正文沿用发布时的分页区域，横屏从 y=46、竖屏从 y=44 起排，竖屏标题已含在正文中。自定义页眉请预留正文空间。
+
+例如将下列文件放在 `slides/1x3/courtesy.xml`，按标题和说明分组，各自先显示主语言，再显示副语言。所有文案来自 `pids.board.notice`，切换语言时不必重做样式。
+
+```xml
+<slide>
+  <rect width="6" height="120" color="info"/>
+  <column x="18" y="12" gap="6">
+    <text width="352" size="24">{title.primary}</text>
+    <text width="352" color="muted">{title.secondary}</text>
+    <text width="352">{body.primary}</text>
+    <text width="352" color="muted">{body.secondary}</text>
+  </column>
+  <line-band/>
+</slide>
+```
+
+`notice` 支持 `icon-side="left|right"` 和 `title-size="12|20|24"`。竖屏图标居中。车厢页都可以读取 `{line.code}`、`{cars.count}`、`{eta.minutes}` 和双语 type、status、minutes。倒计时以外的状态没有分钟数。主副语言分别使用 `.primary` 与 `.secondary`。使用语言文件提供文案时，单节车厢对应主副语言的 `-one`、`-one-secondary` 两个键。站名取站点数据，公告取运营方输入。活动可以实现 `PidsCampaignArt.Captioned` 提供排版所需的文案。
+
+```xml
+<slide>
+  <train-header/>
+  <car-list y="44" inset="8" height="24" gap="4"/>
+  <legend/>
+  <line-band/>
+</slide>
+```
+
+车厢行上缘为 y，左右边距 inset 为 0–48，车高 height 为 12–64，车间距 gap 为 0–16，均以像素计，也可写在 CSS 类中。空位页沿用 TC 座位状态和空位数，未配置座位的车厢为空心。可在 `car-list` 中放入一个 `<car color="{car.level.color}"><text size="10">#{car.number} {car.vacant}</text></car>`。车号由车头起算，字号可选 10、12、20 或 24，不能大于车高。文字过宽时优先保留空位数。分行、解挂后和联挂时，车厢图随实际朝向绘制，并保留实心、空心、虚线和去向。分段说明跟随车厢行，车底以下需留 44 像素。
+
+`./gradlew test --tests '*PidsRendererTest.classicSlidePreview'` 对比 Classic 与默认组件的日夜像素，输出 20 张地图色板预览到 `build/reports/pids/slides/`。
 
 ## 加载与验证
 
-启动或 `/fta reload` 时编译，帧刷新不解析文件。只接收 pack.xml、style.css 和 pages/*.xml，禁用 DTD 和外部实体。每包最多 64 项、展开总量 1 MiB，每份 XML 至多 512 个元素、深度 16，CSS 至多 512 条规则。解析或布局校验失败会记录警告，同路径重载保留最近一次可用包。删除 ZIP 后重载卸载，缺失页面沿用原同尺寸回退。重启不保留内存中的上次版本。
+启动或 `/fta reload` 时编译，帧刷新不解析文件。只接收 pack.xml、style.css、pages/*.xml 和下文列出的 slides 模板，禁用 DTD 和外部实体。每包最多 64 项、展开总量 1 MiB，每份 XML 至多 512 个元素、深度 16，CSS 至多 512 条规则。解析或布局校验失败会记录警告，同路径重载保留最近一次可用包。删除 ZIP 后重载卸载，缺失页面沿用原同尺寸回退。重启不保留内存中的上次版本。
 
 执行 `./gradlew test --tests '*PidsStylePackTest' --tests '*PidsRendererTest.classicPixelPreview'` 可验证内置包的布局和日夜配色，并将 13 种布局的 26 张日夜预览写到 `build/reports/pids/`。预览使用固定测试数据，先逐像素比较新旧 RGB，再输出地图量化后的 PNG。修改 Classic 源文件的外观会使基准对比失败，制作独立变体请复制后改 ID。
 

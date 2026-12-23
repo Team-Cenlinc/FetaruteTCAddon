@@ -3,6 +3,8 @@ package org.fetarute.fetaruteTCAddon.display.pids.layout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
@@ -23,7 +25,7 @@ public record PidsElement(
     Condition condition,
     String color,
     Optional<Text> text)
-    implements PidsLayout.Widget {
+    implements PidsLayout.Widget, PidsSlide.Layer {
   public enum Condition {
     ALWAYS,
     EMPTY,
@@ -46,27 +48,22 @@ public record PidsElement(
     }
 
     public String resolve(PidsView view, Optional<Row> train) {
+      return resolve(key -> Field.find(key).resolve(view, train));
+    }
+
+    /** 按当前页面的白名单读取字段，字段内容不作为 XML 或模板再次解析。 */
+    public String resolve(Function<String, String> fields) {
       StringBuilder result = new StringBuilder();
       for (Part part : parts) {
-        result.append(part.resolve(view, train));
+        result.append(part.field() ? fields.apply(part.value()) : part.value());
       }
       return result.toString();
     }
   }
 
-  public sealed interface Part permits Literal, Field {
-    String resolve(PidsView view, Optional<Row> train);
-  }
+  public record Part(String value, boolean field) {}
 
-  private record Literal(String value) implements Part {
-    @Override
-    public String resolve(PidsView view, Optional<Row> train) {
-      return value;
-    }
-  }
-
-  /** 主副语言跟随数据本身，副名缺失时留空，避免复制主语言。 */
-  private enum Field implements Part {
+  private enum Field {
     UNIT("minutes.primary"),
     UNIT_SECONDARY("minutes.secondary"),
     PAGE("page.number"),
@@ -95,7 +92,16 @@ public record PidsElement(
       this.key = key;
     }
 
-    @Override
+    private static final java.util.Map<String, Field> BY_KEY =
+        java.util.Arrays.stream(values())
+            .collect(
+                java.util.stream.Collectors.toUnmodifiableMap(f -> f.key, Function.identity()));
+
+    static Field find(String name) {
+      return Optional.ofNullable(BY_KEY.get(name))
+          .orElseThrow(() -> new IllegalArgumentException("未知绑定 " + name));
+    }
+
     public String resolve(PidsView view, Optional<Row> train) {
       return switch (this) {
         case UNIT -> view.labels().minutes().primary();
@@ -148,6 +154,18 @@ public record PidsElement(
 
   /** 编译 XML 文字及白名单字段，行外禁止引用班次。 */
   public static Text compile(String value, Align align, boolean inRow) {
+    return compile(
+        value,
+        align,
+        name -> {
+          if (!inRow && name.startsWith("train.")) {
+            throw new IllegalArgumentException("train 只能在 repeat 中使用");
+          }
+          return Field.BY_KEY.containsKey(name);
+        });
+  }
+
+  static Text compile(String value, Align align, Predicate<String> allowed) {
     if (value.isBlank() || value.length() > 512) {
       throw new IllegalArgumentException("text 需要 1–512 字符");
     }
@@ -159,17 +177,13 @@ public record PidsElement(
         throw new IllegalArgumentException("绑定括号不匹配 " + value);
       }
       if (matcher.group(1) == null) {
-        parts.add(new Literal(matcher.group()));
+        parts.add(new Part(matcher.group(), false));
       } else {
         String name = matcher.group(1).strip();
-        if (!inRow && name.startsWith("train.")) {
-          throw new IllegalArgumentException("train 只能在 repeat 中使用");
+        if (!allowed.test(name)) {
+          throw new IllegalArgumentException("当前页面不支持绑定 " + name);
         }
-        parts.add(
-            java.util.Arrays.stream(Field.values())
-                .filter(f -> f.key.equals(name))
-                .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("未知绑定 " + name)));
+        parts.add(new Part(name, true));
       }
       pos = matcher.end();
     }

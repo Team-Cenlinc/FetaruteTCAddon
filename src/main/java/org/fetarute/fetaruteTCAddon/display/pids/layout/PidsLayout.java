@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.display.pids.layout;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -17,10 +18,23 @@ import java.util.Optional;
  * @param tileRows 地图行数
  * @param tileCols 地图列数
  * @param boldFrom 主文字从这个字号起仿粗体（向右错 1 像素再画一次）；0 表示不加粗。像素字体只有一种字重，大字靠它拉开层级； 12 的中文笔画太密，加粗会糊
+ * @param slides 轮播副页，参与帧缓存键，镜像布局继承同一套副页
  * @param widgets 组件，按绘制先后排列
  */
 public record PidsLayout(
-    String id, String name, int tileRows, int tileCols, int boldFrom, List<Widget> widgets) {
+    String id,
+    String name,
+    int tileRows,
+    int tileCols,
+    int boldFrom,
+    List<Widget> widgets,
+    Map<PidsSlide.Kind, PidsSlide> slides) {
+
+  /** YAML 和未提供副页的旧样式沿用原版组件顺序。 */
+  public PidsLayout(
+      String id, String name, int tileRows, int tileCols, int boldFrom, List<Widget> widgets) {
+    this(id, name, tileRows, tileCols, boldFrom, widgets, PidsSlide.defaults());
+  }
 
   /** 一块地图的边长（像素）。 */
   public static final int TILE = 128;
@@ -32,6 +46,7 @@ public record PidsLayout(
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(name, "name");
     widgets = List.copyOf(widgets);
+    slides = Map.copyOf(slides);
   }
 
   /** 画布宽度（像素）。 */
@@ -79,7 +94,7 @@ public record PidsLayout(
             id + " 有不支持左右对调的组件: " + widget.getClass().getSimpleName());
       }
     }
-    return new PidsLayout(mirroredId, mirroredName, tileRows, tileCols, boldFrom, out);
+    return new PidsLayout(mirroredId, mirroredName, tileRows, tileCols, boldFrom, out, slides);
   }
 
   private static Align opposite(Align align) {

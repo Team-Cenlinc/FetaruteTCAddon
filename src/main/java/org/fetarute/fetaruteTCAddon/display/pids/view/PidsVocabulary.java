@@ -14,7 +14,7 @@ import org.fetarute.fetaruteTCAddon.drive.crew.CallerRole;
 import org.fetarute.fetaruteTCAddon.signaller.console.SignalboxState;
 
 /**
- * 站台屏文案。中英文同时显示，每条文案取两个键：{@code <键>} 为中文，{@code <键>-secondary} 为英文。
+ * 站台屏文案。主副语言同时显示。{@code <键>} 为主语言，{@code <键>-secondary} 为副语言，单节车厢两种语言都取 {@code -one} 变体。
  *
  * <p>文案来自语言文件 {@code pids.board.*}，按纯文本读取；含 {@code <minutes>} 等占位符的条目由这里替换。
  */
@@ -358,7 +358,7 @@ public final class PidsVocabulary {
   private Names filled(String key, String variant, int cars, Names end, Names place) {
     String secondary = text.apply(PREFIX + key + variant + SECONDARY);
     return new Names(
-        fill(primary(key), end.primary(), cars, place.primary()),
+        fill(primary(key + variant), end.primary(), cars, place.primary()),
         fill(secondary, secondaryOrPrimary(end), cars, secondaryOrPrimary(place)));
   }
 

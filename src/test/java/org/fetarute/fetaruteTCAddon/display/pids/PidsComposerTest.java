@@ -225,7 +225,7 @@ class PidsComposerTest {
 
     PidsContent content = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
 
-    PidsNoticeView notice = assertInstanceOf(PidsNoticeView.class, content.key());
+    PidsNoticeView notice = assertInstanceOf(PidsComposer.NoticeKey.class, content.key()).view();
     assertEquals(PidsNotice.ORDER, notice.notice());
     assertEquals("先下后上", notice.title().primary());
     now = roundStart();
@@ -507,7 +507,8 @@ class PidsComposerTest {
     PidsContent content = composer.content(Optional.of(screen.id()), 128, 256).orElseThrow();
 
     assertEquals(
-        PidsNotice.PASSING, assertInstanceOf(PidsNoticeView.class, content.key()).notice());
+        PidsNotice.PASSING,
+        assertInstanceOf(PidsComposer.NoticeKey.class, content.key()).view().notice());
     assertEquals(256, content.image().get().getHeight());
   }
 
@@ -567,7 +568,7 @@ class PidsComposerTest {
             row("MT", 120));
 
     assertInstanceOf(
-        PidsNoticeView.class,
+        PidsComposer.NoticeKey.class,
         composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key());
   }
 
@@ -579,7 +580,7 @@ class PidsComposerTest {
     now = roundStart().plusSeconds(13);
     rows = List.of(arriving("5"), row("MT", 120));
     assertInstanceOf(
-        PidsNoticeView.class,
+        PidsComposer.NoticeKey.class,
         composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key(),
         "别的站台的进站车不算");
 
@@ -655,7 +656,8 @@ class PidsComposerTest {
     PidsContent content = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
 
     assertEquals(
-        PidsNotice.PASSING, assertInstanceOf(PidsNoticeView.class, content.key()).notice());
+        PidsNotice.PASSING,
+        assertInstanceOf(PidsComposer.NoticeKey.class, content.key()).view().notice());
   }
 
   /** 2×1 停站屏：取本站台下一班可以上车的车（通过车不算）。 */
@@ -890,8 +892,9 @@ class PidsComposerTest {
 
   private PidsNotice noticeOn(PidsScreen screen, int width, int height) {
     return assertInstanceOf(
-            PidsNoticeView.class,
+            PidsComposer.NoticeKey.class,
             composer.content(Optional.of(screen.id()), width, height).orElseThrow().key())
+        .view()
         .notice();
   }
 

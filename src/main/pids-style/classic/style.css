@@ -58,3 +58,6 @@ clock { size: 20px; }
 .status-roomy { width: 156px; height: 48px; inset: 8px; size: 24px; secondary: 12px; gap: 2px; }
 .badge-compact { width: 74px; height: 34px; code: 20px; }
 .status-compact { width: 156px; height: 42px; inset: 8px; size: 20px; secondary: 12px; gap: 2px; }
+
+/* 空位与解挂页采用同一车厢几何，车头朝向随站台变化。 */
+.consist { y: 44px; inset: 8px; height: 24px; gap: 4px; }

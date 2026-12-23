@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.display.pids.campaign;
 
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsCanvas;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
 
 /**
  * 一项活动的画面：文案等内容加画法。
@@ -8,6 +9,17 @@ import org.fetarute.fetaruteTCAddon.display.pids.render.PidsCanvas;
  * <p>实现须按值比较（用 record）：屏幕内容不变时不重绘，靠的就是 {@code equals}。
  */
 public interface PidsCampaignArt {
+
+  /** 有本地化文案的活动可由样式包重新排版。纯图形活动继续使用原画。 */
+  interface Captioned extends PidsCampaignArt {
+    String brand();
+
+    Names title();
+
+    Names body();
+
+    String period();
+  }
 
   /**
    * 画在色带以上的区域；色带、时钟与底色由渲染器负责。

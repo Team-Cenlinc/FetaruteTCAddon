@@ -1149,6 +1149,7 @@ class PidsViewBuilderTest {
           Map.entry("pids.board.join.own-arriving", "本列车 <cars> 节，进站后挂上"),
           Map.entry("pids.board.join.own-arriving-secondary", "This train · <cars> cars arriving"),
           Map.entry("pids.board.join.standing", "已在站台的 <cars> 节"),
+          Map.entry("pids.board.join.standing-one", "已在站台的 <cars> 节"),
           Map.entry("pids.board.join.standing-one-secondary", "<cars> car already here"),
           Map.entry("pids.board.join.joining", "即将挂上 <cars> 节"),
           Map.entry("pids.board.join.joining-secondary", "<cars> more cars joining"));
