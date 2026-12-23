@@ -722,6 +722,7 @@ public final class RuntimeDispatchService {
   private record ControlSpeedOverrides(
       OptionalDouble approachLimitBps,
       OptionalDouble movementAuthorityLimitBps,
+      OptionalLong followingDistance,
       ApproachControl approachControl,
       AuthorityEnd authorityEnd,
       BlockedDestinationDiagnostic blockedDestination,
@@ -741,6 +742,7 @@ public final class RuntimeDispatchService {
       return new ControlSpeedOverrides(
           OptionalDouble.empty(),
           OptionalDouble.empty(),
+          OptionalLong.empty(),
           ApproachControl.none(),
           AuthorityEnd.none(),
           BlockedDestinationDiagnostic.none(),
@@ -7213,11 +7215,10 @@ public final class RuntimeDispatchService {
                     .flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode))
             .request(request)
             .decision(decision, request));
-    // 被挡刹车后的恢复期里周期 tick 只给了注意信号：过节点的推进放行不把它抬回绿灯（见 holdCautionWhileRecovering）。
+    // 推进点只有当前窗口，无法证明恢复原速后仍可通行。等完整信号预判再恢复绿灯。
+    BrakingRecovery recovery = brakingRecoveries.get(normalizeTrainKey(trainName));
     SignalAspect progressAspect =
-        brakingRecoveries.containsKey(normalizeTrainKey(trainName))
-                && currentPhysicalAspect(trainName, SignalAspect.PROCEED)
-                    == SignalAspect.PROCEED_WITH_CAUTION
+        recovery != null && recovery.routeId().equals(route.id())
             ? SignalAspect.PROCEED_WITH_CAUTION
             : SignalAspect.PROCEED;
     updateSignalOrWarn(trainName, progressAspect, now, finalAuthorization);
@@ -15764,18 +15765,19 @@ public final class RuntimeDispatchService {
             .movementPlanSnapshot()
             .or(() -> context.request().movementPlanSnapshot())
             .orElse(null);
+    TrainConfig motionConfig = trainConfigResolver.resolve(properties, configManager.current());
+    Optional<ForwardOccupancy> forwardDistance =
+        forwardTrainDistance(
+            trainName, route, currentIndex, graph, forwardScanPlan, advisoryContext.request());
     SignalAspect nextAspect =
-        adjustSignalForForwardTrains(
-            trainName,
-            route,
-            currentIndex,
-            graph,
-            forwardScanPlan,
-            advisoryContext.request(),
-            baseAspect,
-            train.currentSpeedBlocksPerTick() * SPEED_TICKS_PER_SECOND,
-            trainConfigResolver.resolve(properties, configManager.current()).decelBps2(),
-            runtimeSettings);
+        forwardDistance.isPresent()
+            ? distanceToForwardTrainSignal(
+                forwardDistance.get().signalDistance(),
+                train.currentSpeedBlocksPerTick() * SPEED_TICKS_PER_SECOND,
+                motionConfig.decelBps2(),
+                runtimeSettings,
+                baseAspect)
+            : baseAspect;
     SignalAspect lastAspect = progressEntry.lastSignal();
     Optional<RouteStop> nextRouteStop = Optional.empty();
     boolean stopAtNextWaypoint = false;
@@ -15842,7 +15844,6 @@ public final class RuntimeDispatchService {
     SignalLookahead.EdgeSpeedResolver edgeSpeedResolver =
         createEdgeSpeedResolver(train.worldId(), stationStopCoordinator.lineSpeedFactor(trainName));
     // 制动曲线只在速度曲线启用时参与（与前瞻同一开关）；加减速取本车车种，与编表按默认车种一致（未打车种标签时）。
-    TrainConfig motionConfig = trainConfigResolver.resolve(properties, configManager.current());
     // 自动运行的舒适减速度（train.ato-brake-fraction），与编表、到站预测同一个比例。
     SpeedCurve speedCurve =
         runtimeSettings.speedCurveEnabled()
@@ -15968,28 +15969,33 @@ public final class RuntimeDispatchService {
     nextAspect =
         stageSignalAspectForAuthorityAndAdvisory(
             trainName, nextAspect, decision, advisoryDecision, advisoryPreview.risks());
-    nextAspect =
-        holdCautionWhileRecovering(
-            trainName,
-            train,
-            nextAspect,
-            graph,
-            runtimeSettings,
-            route,
-            effectiveNodes,
-            directionContextNodes,
-            currentIndex,
-            now,
-            priorityResolution.priority(),
-            motionConfig.decelBps2(),
-            resolveEdgeSpeedLimit(
-                train,
-                graph,
-                currentNodeOpt.get(),
-                nextNode.orElse(null),
-                configManager.current(),
-                speedCurve,
-                stationStopCoordinator.lineSpeedFactor(trainName)));
+    // 恢复预判才需要额外解析一次边限速，正常巡航跳过整段查图。
+    if (nextAspect == SignalAspect.PROCEED
+        && !brakingRecoveries.isEmpty()
+        && brakingRecoveries.containsKey(normalizeTrainKey(trainName))) {
+      nextAspect =
+          holdCautionWhileRecovering(
+              trainName,
+              train,
+              nextAspect,
+              graph,
+              runtimeSettings,
+              route,
+              effectiveNodes,
+              directionContextNodes,
+              currentIndex,
+              now,
+              priorityResolution.priority(),
+              motionConfig.decelBps2(),
+              resolveEdgeSpeedLimit(
+                  train,
+                  graph,
+                  currentNodeOpt.get(),
+                  nextNode.orElse(null),
+                  configManager.current(),
+                  speedCurve,
+                  stationStopCoordinator.lineSpeedFactor(trainName)));
+    }
     if (runtimeSettings.speedCurveEnabled()) {
       if (stopAtNextWaypoint) {
         // STOP/TERM waypoint：不使用到下一节点距离，避免提前刹停在牌子前。
@@ -17072,6 +17078,15 @@ public final class RuntimeDispatchService {
         new ControlSpeedOverrides(
             approachOverrideBps,
             movementAuthorityLimitBps,
+            forwardDistance.isPresent()
+                    && nextAspect == SignalAspect.PROCEED
+                    && speedCurve != null
+                    && !runtimeTrainController.isDriverControlled(properties)
+                ? forwardDistance
+                    .get()
+                    .distanceFromHead(
+                        currentNodeOpt.get(), headProgressBlocks, approachControl.distanceBlocks())
+                : OptionalLong.empty(),
             approachControl,
             authorityEnd,
             resolveBlockedDestinationDiagnostic(properties, nextAspect, true, decision),
@@ -17950,7 +17965,7 @@ public final class RuntimeDispatchService {
    * <ul>
    *   <li>制动距离 + STOP 跟驰余量内有车 → STOP
    *   <li>制动距离 + CAUTION 跟驰余量内有车 → CAUTION
-   *   <li>扫描范围内更远处有车 → PROCEED_WITH_CAUTION
+   *   <li>扫描范围内更远处有车 → 保持原信号，距离另供提前减速
    *   <li>超过扫描范围或无车 → 保持原信号
    * </ul>
    *
@@ -17958,63 +17973,72 @@ public final class RuntimeDispatchService {
    * @param route 线路定义
    * @param currentIndex 当前站点索引
    * @param graph 调度图
-   * @param baseAspect 基础信号（由 canEnter 决定）
-   * @return 调整后的信号
+   * @return 与原信号判定共用的节点起算距离，未发现前车时为空
    */
-  private SignalAspect adjustSignalForForwardTrains(
+  private Optional<ForwardOccupancy> forwardTrainDistance(
       String trainName,
       RouteDefinition route,
       int currentIndex,
       RailGraph graph,
       MovementPlanSnapshot plan,
-      OccupancyRequest scanRequest,
-      SignalAspect baseAspect,
-      double currentSpeedBps,
-      double decelBps2,
-      ConfigManager.RuntimeSettings runtimeSettings) {
+      OccupancyRequest scanRequest) {
     if (trainName == null
         || trainName.isBlank()
         || route == null
         || graph == null
         || occupancyManager == null
         || plan == null) {
-      return baseAspect;
+      return Optional.empty();
     }
     List<NodeId> scanNodes = plan.expandedPathNodes();
     List<DirectedTraversalContext.DirectedEdge> scanEdgesList = plan.directedEdges();
     if (currentIndex < 0 || scanNodes.isEmpty() || scanEdgesList.isEmpty()) {
-      return baseAspect;
+      return Optional.empty();
     }
     int edgeLimit = Math.min(FORWARD_TRAIN_SCAN_MAX_EDGES, scanEdgesList.size());
     long distanceBlocks = 0L;
     for (int edgeIndex = 0; edgeIndex < edgeLimit; edgeIndex++) {
       DirectedTraversalContext.DirectedEdge directedEdge = scanEdgesList.get(edgeIndex);
+      long entryDistance = distanceBlocks;
       distanceBlocks += forwardScanEdgeLength(graph, directedEdge);
-      NodeId toNode = edgeIndex + 1 < scanNodes.size() ? scanNodes.get(edgeIndex + 1) : null;
-
-      // 检查目标节点是否被其他列车占用
-      if (toNode != null) {
-        OccupancyResource nodeResource = OccupancyResource.forNode(toNode);
-        Optional<OccupancyClaim> nodeClaim = occupancyManager.getClaim(nodeResource);
-        if (nodeClaim.isPresent()
-            && !shouldIgnoreForwardScanClaim(
-                trainName, route, currentIndex, scanRequest, nodeResource, nodeClaim.get())) {
-          return distanceToForwardTrainSignal(
-              distanceBlocks, currentSpeedBps, decelBps2, runtimeSettings, baseAspect);
-        }
-      }
-
+      // 先查边。前车同时压着边和出口节点时，只能把入口当作预减速边界。
       OccupancyResource edgeResource = OccupancyResource.forEdge(directedEdge.edgeId());
       Optional<OccupancyClaim> edgeClaim = occupancyManager.getClaim(edgeResource);
       if (edgeClaim.isPresent()
           && !shouldIgnoreForwardScanClaim(
               trainName, route, currentIndex, scanRequest, edgeResource, edgeClaim.get())) {
-        return distanceToForwardTrainSignal(
-            distanceBlocks, currentSpeedBps, decelBps2, runtimeSettings, baseAspect);
+        return Optional.of(
+            new ForwardOccupancy(
+                scanNodes.getFirst(), distanceBlocks, entryDistance, edgeClaim.get()));
+      }
+      if (edgeIndex + 1 < scanNodes.size()) {
+        OccupancyResource nodeResource = OccupancyResource.forNode(scanNodes.get(edgeIndex + 1));
+        Optional<OccupancyClaim> nodeClaim = occupancyManager.getClaim(nodeResource);
+        if (nodeClaim.isPresent()
+            && !shouldIgnoreForwardScanClaim(
+                trainName, route, currentIndex, scanRequest, nodeResource, nodeClaim.get())) {
+          return Optional.of(
+              new ForwardOccupancy(
+                  scanNodes.getFirst(), distanceBlocks, distanceBlocks, nodeClaim.get()));
+        }
       }
     }
+    return Optional.empty();
+  }
 
-    return baseAspect;
+  /** 同一次扫描的两个距离。信号保持既有的边末端口径，预减速按实际占用的近端量距。 仅在车头取样同源且占用位于计划停车点之前时使用，不接纳排队或预览资源。 */
+  record ForwardOccupancy(
+      NodeId origin, long signalDistance, long boundaryDistance, OccupancyClaim claim) {
+    OptionalLong distanceFromHead(NodeId current, long headProgress, OptionalLong plannedStop) {
+      if (!origin.equals(current)
+          || !OccupancyClaimEvidence.obstructs(claim.role(), claim.resource())) {
+        return OptionalLong.empty();
+      }
+      long remaining = Math.max(0L, boundaryDistance - Math.max(0L, headProgress));
+      return plannedStop.isPresent() && remaining >= plannedStop.getAsLong()
+          ? OptionalLong.empty()
+          : OptionalLong.of(remaining);
+    }
   }
 
   /**
@@ -19064,6 +19088,7 @@ public final class RuntimeDispatchService {
         new ControlSpeedOverrides(
             OptionalDouble.empty(),
             OptionalDouble.empty(),
+            OptionalLong.empty(),
             ApproachControl.none(),
             authorityEnd,
             blockedDestination,
@@ -19358,10 +19383,12 @@ public final class RuntimeDispatchService {
         new ControlSpeedOverrides(
             OptionalDouble.empty(),
             OptionalDouble.empty(),
+            OptionalLong.empty(),
             ApproachControl.none(),
             authorityEnd,
             blockedDestination,
-            debugResources));
+            debugResources),
+        StopControlMode.BRAKING_WITHIN_AUTHORITY);
   }
 
   /**
@@ -20811,7 +20838,10 @@ public final class RuntimeDispatchService {
           nextNode,
           null,
           false,
-          braking.stopDistanceBlocks());
+          braking.stopDistanceBlocks(),
+          null,
+          null,
+          StopControlMode.BRAKING_WITHIN_AUTHORITY);
     }
   }
 
@@ -28818,9 +28848,11 @@ public final class RuntimeDispatchService {
       case PROCEED -> base = proceedBase;
       case PROCEED_WITH_CAUTION, CAUTION -> {
         caution = resolveCautionSpeedDecision(worldId, nextNode);
-        base = caution.speedBps();
-        limiterSource =
-            "component".equals(caution.source()) ? "component_caution" : "config_caution";
+        base = Math.min(proceedBase, caution.speedBps());
+        if (caution.speedBps() <= proceedBase) {
+          limiterSource =
+              "component".equals(caution.source()) ? "component_caution" : "config_caution";
+        }
       }
       case STOP -> {
         base = 0.0;
@@ -28869,7 +28901,9 @@ public final class RuntimeDispatchService {
       }
     }
     // 信号降级（CAUTION）与移动授权给出的上限：不随距离变化，登记为保持约束（见下）。
-    double signalCap = aspect == SignalAspect.PROCEED ? Double.POSITIVE_INFINITY : base;
+    // 慢速边比黄灯更严时也保留黄灯本身，过边后可解除旧边限速，但不能直接恢复巡航。
+    double signalCap =
+        aspect == SignalAspect.PROCEED ? Double.POSITIVE_INFINITY : caution.speedBps();
     if (overrides.movementAuthorityLimitBps().isPresent()) {
       double authorityLimit = overrides.movementAuthorityLimitBps().getAsDouble();
       if (Double.isFinite(authorityLimit) && authorityLimit >= 0.0) {
@@ -28880,11 +28914,29 @@ public final class RuntimeDispatchService {
         }
       }
     }
-    if (aspect != SignalAspect.STOP && signalCap < proceedBase - 1.0e-6) {
-      // 过节点的推进放行只按边限速与天花板放行，不知道这两项；不挡住就会每过一个节点把车抬回线路速度、下一周期再硬截回来。
-      // 下一周期按完整判定重新登记，信号恢复即解除。
-      double heldCap = signalCap;
-      envelope = envelope.withHold(traveled -> heldCap);
+    if (aspect != SignalAspect.STOP) {
+      envelope = envelope.withSignalCap(signalCap);
+    }
+    // 沿已扫描到的前车距离预先降到注意速度。只叠加限速，绝不据此停车、放宽信号或延伸授权。
+    if (aspect == SignalAspect.PROCEED
+        && speedCurve != null
+        && overrides.followingDistance().isPresent()) {
+      double cautionBps = resolveCautionSpeedDecision(worldId, nextNode).speedBps();
+      if (Double.isFinite(cautionBps) && cautionBps > 0.0) {
+        long margin = runtimeLookaheadMinDistanceBlocks(configManager.current().runtimeSettings());
+        SpeedEnvelope.Constraint following =
+            SpeedEnvelope.following(
+                overrides.followingDistance().getAsLong(),
+                margin,
+                cautionBps,
+                speedCurve.decelBps2());
+        envelope = envelope.withHold(following);
+        double cap = following.limitBps(0.0);
+        if (cap < target) {
+          target = cap;
+          limiterSource = "following_curve";
+        }
+      }
     }
     OptionalDouble edgeLookaheadLimit = OptionalDouble.empty();
     if (lookahead != null && !lookahead.edgeSpeedConstraints().isEmpty() && speedCurve != null) {

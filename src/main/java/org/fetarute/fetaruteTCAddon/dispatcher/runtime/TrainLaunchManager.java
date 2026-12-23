@@ -260,10 +260,10 @@ public final class TrainLaunchManager {
     }
 
     if (aspect == SignalAspect.STOP) {
-      speedLimitRamp.release(train);
       StopControlMode resolvedStopMode =
           stopMode == null ? StopControlMode.BRAKING_TO_PLANNED_STOP : stopMode;
       if (resolvedStopMode == StopControlMode.HARD_STOP) {
+        speedLimitRamp.release(train);
         rememberSpeedCommand(properties, 0.0);
         properties.setSpeedLimit(0.0);
         if (train == null) {
@@ -284,13 +284,41 @@ public final class TrainLaunchManager {
       // STOP 是闭塞硬约束，但控车仍按剩余授权距离做制动曲线；距离缺失或已到停车点时才硬停。
       double curveSpeed =
           Math.max(0.0, resolveStopSpeed(train, config, distanceOpt, runtimeSettings));
+      boolean heldStop = resolvedStopMode == StopControlMode.BRAKING_WITHIN_AUTHORITY;
+      if (heldStop && curveSpeed > 0.0) {
+        // TC 的速度向量可能高于被斜坡截住的实际位移；重新量距、跨边都不能借 STOP 抬速。
+        curveSpeed = Math.min(curveSpeed, speedLimitRamp.holdLimitBps(train).orElse(curveSpeed));
+        curveSpeed =
+            Math.min(
+                curveSpeed, speedLimitRamp.ownedLimitBps(train, properties).orElse(curveSpeed));
+      }
+      boolean automaticBraking =
+          curveSpeed >= 0.001 * TICKS_PER_SECOND
+              && train != null
+              && train.isMoving()
+              && train.stopCurveRemainingBlocks().isEmpty();
       rememberSpeedCommand(properties, curveSpeed);
       double curveSpeedBpt = toBlocksPerTick(curveSpeed);
       properties.setSpeedLimit(curveSpeedBpt);
+      if (heldStop
+          && automaticBraking
+          && runtimeSettings.speedCurveType() == SpeedCurveType.PHYSICS
+          && Math.abs(properties.getSpeedLimit() - curveSpeedBpt) < 1.0e-9) {
+        double usable = distanceOpt.orElseThrow() - runtimeSettings.speedCurveEarlyBrakeBlocks();
+        speedLimitRamp.armStop(
+            train,
+            properties,
+            curveSpeed,
+            SpeedEnvelope.braking(
+                usable, 0.0, config.decelBps2() * runtimeSettings.speedCurveFactor()),
+            speedRampTtlTicks(runtimeSettings));
+      } else {
+        speedLimitRamp.release(train);
+      }
       if (train != null) {
         if (curveSpeedBpt < 0.001) {
           train.stop();
-        } else if (train.isMoving() && train.stopCurveRemainingBlocks().isEmpty()) {
+        } else if (automaticBraking) {
           train.accelerateTo(curveSpeedBpt, decelBpt2);
         }
       }
@@ -316,6 +344,7 @@ public final class TrainLaunchManager {
         heldBps = hold.getAsDouble();
       }
     }
+    heldBps = speedLimitRamp.capResidualVelocity(train, properties, heldBps);
     boolean resumeTraction = !allowLaunch && shouldResumeTraction(train, toBlocksPerTick(heldBps));
     // 先前要求过发车却没发出去：这一拍信号虽未变化，仍按发车处理（见 TAG_LAUNCH_OWED）。
     boolean launchOwed = train != null && !train.isMoving() && hasLaunchOwed(properties);

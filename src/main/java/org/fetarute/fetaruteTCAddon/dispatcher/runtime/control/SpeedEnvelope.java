@@ -144,6 +144,11 @@ public final class SpeedEnvelope {
         manual);
   }
 
+  /** 保留本轮信号与移动授权中较严的上限，直到下一轮完整判定。上限即使高于当前慢速边，也可能约束下一条快边。 没有上限的巡航不创建约束或新包络。 */
+  public SpeedEnvelope withSignalCap(double capBps) {
+    return Double.isFinite(capBps) && capBps >= 0.0 ? withHold(traveled -> capBps) : this;
+  }
+
   /**
    * 追加进站限速：对自动运行与 {@link #withHold} 相同；人工驾驶不受它限制（见 {@link #manual}）。
    *
@@ -361,6 +366,16 @@ public final class SpeedEnvelope {
     double distance = Math.max(0.0, distanceBlocks);
     double endSquared = endSpeedBps * endSpeedBps;
     return traveled -> Math.sqrt(endSquared + 2.0 * decelBps2 * Math.max(0.0, distance - traveled));
+  }
+
+  /**
+   * 以前车当前占用为静止边界，沿自动运行的舒适减速度提前收速。 只负责从线路速度过渡到注意速度，低于注意速度的限制仍由信号和硬授权给出。
+   * 距离从车头起算，按常数时间求值，不为长区间建立逐格采样表。
+   */
+  public static Constraint following(
+      long headDistance, long margin, double cautionBps, double decelBps2) {
+    Constraint stop = braking((double) headDistance - margin, 0.0, decelBps2);
+    return traveled -> Math.max(cautionBps, stop.limitBps(traveled));
   }
 
   /**

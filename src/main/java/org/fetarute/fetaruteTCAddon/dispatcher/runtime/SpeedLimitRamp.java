@@ -2,9 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
-import java.util.ArrayList;
 import java.util.IdentityHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.function.BooleanSupplier;
@@ -116,6 +114,34 @@ public final class SpeedLimitRamp {
       SpeedEnvelope envelope,
       int ttlTicks,
       double accelBpt2) {
+    register(train, properties, commandedBps, envelope, ttlTicks, accelBpt2, false);
+  }
+
+  /** 沿已核实的授权边界继续降速。过节点时的无上下文命令须继承此上限； 完整的新授权可替换它。该登记没有补牵引权，也不向封闭试验提供写入口。 */
+  void armStop(
+      RuntimeTrainHandle train,
+      TrainProperties properties,
+      double commandedBps,
+      SpeedEnvelope.Constraint curve,
+      int ttlTicks) {
+    register(
+        train,
+        properties,
+        commandedBps,
+        SpeedEnvelope.empty().withHold(curve),
+        ttlTicks,
+        0.0,
+        true);
+  }
+
+  private void register(
+      RuntimeTrainHandle train,
+      TrainProperties properties,
+      double commandedBps,
+      SpeedEnvelope envelope,
+      int ttlTicks,
+      double accelBpt2,
+      boolean stopping) {
     Object key = keyOf(train);
     if (key == null
         || properties == null
@@ -135,13 +161,15 @@ public final class SpeedLimitRamp {
     entries.put(
         key,
         new Entry(
+            key,
             train,
             properties,
             envelope,
             Math.max(0.0, commandedBps),
             written,
             ttlTicks,
-            Double.isFinite(accelBpt2) && accelBpt2 > 0.0 ? accelBpt2 : 0.0));
+            Double.isFinite(accelBpt2) && accelBpt2 > 0.0 ? accelBpt2 : 0.0,
+            stopping));
   }
 
   /** 仅供封闭试验叠加正限速。没有原斜坡、实例已换或外部改写时拒绝，不能接管停车、牵引或重建斜坡。 */
@@ -160,6 +188,8 @@ public final class SpeedLimitRamp {
     Object key = keyOf(train);
     var entry = entries.get(key);
     if (entry == null
+        || entry.stopping
+        || entry.holdOnly
         || entry.properties != properties
         || !Double.isFinite(capBps)
         || capBps <= 0
@@ -193,6 +223,30 @@ public final class SpeedLimitRamp {
     stopIfIdle();
   }
 
+  /** 只读车上仍由斜坡持有的上限，包含 P3 已经写入的收紧值。 */
+  OptionalDouble ownedLimitBps(RuntimeTrainHandle train, TrainProperties properties) {
+    Entry entry = entries.get(keyOf(train));
+    return entry != null && entry.properties == properties && entry.stillOwnsSpeedLimit()
+        ? OptionalDouble.of(entry.lastWrittenBpt * TICKS_PER_SECOND)
+        : OptionalDouble.empty();
+  }
+
+  /** 斜坡已截速而 TC 仍保留较高的速度向量时，先让原控车动作将向量收至当前上限。 只在确实发生过下调的登记上检查；新命令更严格时当拍执行。 */
+  double capResidualVelocity(
+      RuntimeTrainHandle train, TrainProperties properties, double requestedBps) {
+    Entry entry = entries.get(keyOf(train));
+    if (entry == null
+        || entry.properties != properties
+        || !entry.lowered
+        || requestedBps <= entry.lastWrittenBpt * TICKS_PER_SECOND
+        || !entry.stillOwnsSpeedLimit()) {
+      return requestedBps;
+    }
+    return train.currentSpeedBlocksPerTick() > entry.lastWrittenBpt + WRITE_STEP_BPT
+        ? entry.lastWrittenBpt * TICKS_PER_SECOND
+        : requestedBps;
+  }
+
   /**
    * 该车保持约束此刻给出的上限（blocks/s），供没有速度上下文的控车调用封顶。
    *
@@ -213,7 +267,13 @@ public final class SpeedLimitRamp {
       stopIfIdle();
       return OptionalDouble.empty();
     }
+    if (entry.released) {
+      return OptionalDouble.of(entry.lastWrittenBpt * TICKS_PER_SECOND);
+    }
     double hold = entry.envelope.holdLimitBps(entry.traveledBlocks);
+    if (entry.stopping) {
+      hold = Math.min(hold, entry.lastWrittenBpt * TICKS_PER_SECOND);
+    }
     return Double.isFinite(hold) ? OptionalDouble.of(hold) : OptionalDouble.empty();
   }
 
@@ -238,9 +298,7 @@ public final class SpeedLimitRamp {
     return OptionalDouble.of(entry.envelope.originBlocks() + entry.traveledBlocks);
   }
 
-  /**
-   * 控车路径在没有新包络的情况下改写了限速后调用：写入值不高于斜坡已写入值时认下，避免被当作外部改写而退出；更高则撤销登记—— 斜坡只降不升，留着它会在下一 tick 把刚抬高的限速压回去。
-   */
+  /** 无新包络的推进放行写入限速后调用。提速时弃用上一条边的命令，只沿仍有效的保持约束继续降速， 防止一个调度周期内连续过多个节点时丢失信号上限。超出约束的写入不接管。 */
   public void acknowledgeWrite(RuntimeTrainHandle train, TrainProperties properties) {
     Object key = keyOf(train);
     if (key == null || properties == null) {
@@ -252,11 +310,23 @@ public final class SpeedLimitRamp {
     }
     double written = properties.getSpeedLimit();
     if (!Double.isFinite(written) || written > entry.lastWrittenBpt + FOREIGN_WRITE_TOLERANCE_BPT) {
-      entries.remove(key);
-      stopIfIdle();
-      return;
+      double hold = entry.envelope.holdLimitBps(entry.traveledBlocks);
+      if (entry.stopping
+          || !Double.isFinite(written)
+          || !Double.isFinite(hold)
+          || written > hold / TICKS_PER_SECOND + FOREIGN_WRITE_TOLERANCE_BPT) {
+        entries.remove(key);
+        stopIfIdle();
+        return;
+      }
+      entry.holdOnly = true;
+      entry.lowered = false;
     }
     entry.lastWrittenBpt = written;
+    // 推进已重新获准，旧停车点不再有效。只保持此刻的限速，直到完整信号重算或原登记过期。
+    if (entry.stopping) {
+      entry.released = true;
+    }
   }
 
   /**
@@ -267,21 +337,29 @@ public final class SpeedLimitRamp {
    */
   public void tick() {
     if (!entries.isEmpty()) {
-      List<Map.Entry<Object, Entry>> snapshot = new ArrayList<>(entries.entrySet());
-      for (Map.Entry<Object, Entry> slot : snapshot) {
-        Entry entry = slot.getValue();
-        if (entries.get(slot.getKey()) != entry) {
+      // 只复制引用，避免每 tick 为每列车另外构造 Map.Entry。
+      for (Entry entry : entries.values().toArray(Entry[]::new)) {
+        Object key = entry.key;
+        if (entries.get(key) != entry) {
           continue;
         }
         boolean keep;
         try {
-          keep = entry.step();
+          keep = entry.step(entries);
+          // 先核对同步属性回调没有替换登记，再清掉被零限速截住的旧速度向量。
+          if (entry.stopping
+              && entry.lastWrittenBpt == 0.0
+              && entries.get(key) == entry
+              && entry.train.isValid()
+              && entry.properties.getSpeedLimit() == 0.0) {
+            entry.train.stop();
+          }
         } catch (RuntimeException ex) {
           LOGGER.log(Level.WARNING, "逐 tick 限速斜坡出错，撤销该车登记", ex);
           keep = false;
         }
         if (!keep) {
-          entries.remove(slot.getKey(), entry);
+          entries.remove(key, entry);
         }
       }
     }
@@ -342,23 +420,33 @@ public final class SpeedLimitRamp {
       value = "EI_EXPOSE_REP2",
       justification = "只保存 TrainCarts 列车句柄与属性对象的引用用于逐 tick 控车，不复制也不对外暴露")
   private static final class Entry {
+    private final Object key;
     private final RuntimeTrainHandle train;
     private final TrainProperties properties;
     private final SpeedEnvelope envelope;
     private final double commandedBps;
     private final double accelBpt2;
+    private final boolean stopping;
     private double lastWrittenBpt;
     private double traveledBlocks;
     private int remainingTicks;
 
+    private boolean released;
+    private boolean lowered;
+    private boolean holdOnly;
+
     private Entry(
+        Object key,
         RuntimeTrainHandle train,
         TrainProperties properties,
         SpeedEnvelope envelope,
         double commandedBps,
         double lastWrittenBpt,
         int remainingTicks,
-        double accelBpt2) {
+        double accelBpt2,
+        boolean stopping) {
+      this.key = key;
+      this.stopping = stopping;
       this.train = train;
       this.properties = properties;
       this.envelope = envelope;
@@ -381,28 +469,47 @@ public final class SpeedLimitRamp {
     /**
      * @return 是否继续保留
      */
-    private boolean step() {
+    private boolean step(Map<Object, Entry> entries) {
       if (--remainingTicks < 0 || !stillOwnsSpeedLimit()) {
         return false;
+      }
+      if (released) {
+        return true;
       }
       // 实体速度向量在被限速截住后并不缩短（TrainCarts 只截本步位移），直接读会高估；实际位移不超过当前限速。
       double speedBpt = train.currentSpeedBlocksPerTick();
       double movedBpt =
           Double.isFinite(speedBpt) && speedBpt > 0.0 ? Math.min(speedBpt, lastWrittenBpt) : 0.0;
       traveledBlocks += movedBpt;
-      double limitBps = Math.min(commandedBps, envelope.limitBps(traveledBlocks));
-      lower(limitBps);
-      holdSpeed(speedBpt);
+      double limitBps =
+          holdOnly
+              ? envelope.holdLimitBps(traveledBlocks)
+              : Math.min(commandedBps, envelope.limitBps(traveledBlocks));
+      if (lower(limitBps) && (entries.get(key) != this || !Double.isFinite(lastWrittenBpt))) {
+        return false;
+      }
+      if (stopping) {
+        return lastWrittenBpt > 0.0;
+      }
+      if (!holdOnly) {
+        holdSpeed(speedBpt);
+      }
       return true;
     }
 
     private boolean lower(double limitBps) {
       double limitBpt = Math.max(0.0, limitBps / TICKS_PER_SECOND);
-      if (!Double.isFinite(limitBps) || limitBpt > lastWrittenBpt - WRITE_STEP_BPT) {
+      if (!Double.isFinite(limitBps)
+          || limitBpt > lastWrittenBpt - WRITE_STEP_BPT
+              && !(stopping && limitBpt == 0.0 && lastWrittenBpt > 0.0)) {
         return false;
       }
       properties.setSpeedLimit(limitBpt);
-      lastWrittenBpt = properties.getSpeedLimit();
+      // 回调内的其他写入不能被本轮登记认领，尤其不能补牵引到回调改写后的上限。
+      lowered = true;
+      double actual = properties.getSpeedLimit();
+      lastWrittenBpt =
+          Math.abs(actual - limitBpt) <= FOREIGN_WRITE_TOLERANCE_BPT ? actual : Double.NaN;
       return true;
     }
 
