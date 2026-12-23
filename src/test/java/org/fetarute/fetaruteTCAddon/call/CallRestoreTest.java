@@ -408,6 +408,30 @@ class CallRestoreTest {
     assertTrue(!service.allowsDepotSpawn(ticketOnRoute()), "车库要让给表定出库，不改走车库");
   }
 
+  /** 交路缓存重建时看不到车库，不能把未知状态解释成加开可以抢先出库。 */
+  @Test
+  void manualExtraWaitsForDepotDefinition() {
+    var service = new CallService(plugin);
+    var call = ticketOnRoute();
+    var extra =
+        new SpawnTicket(
+            call.id(),
+            call.service(),
+            T,
+            T,
+            T,
+            0,
+            0L,
+            Optional.empty(),
+            Optional.empty(),
+            Optional.of(OnDemandTrip.formatExtra(new CallTag(call.id(), PPK).format())),
+            TripSource.ON_DEMAND,
+            0);
+    when(plugin.getRouteDefinitionCache()).thenReturn(Optional.empty());
+    assertTrue(!service.allowsDepotSpawn(extra));
+    assertTrue(service.allowsDepotSpawn(call));
+  }
+
   /** 表定出库在 3 分钟开外：车库照常出车（对照）。 */
   @Test
   void aLaterTimetableDepartureDoesNotBlockTheDepot() {

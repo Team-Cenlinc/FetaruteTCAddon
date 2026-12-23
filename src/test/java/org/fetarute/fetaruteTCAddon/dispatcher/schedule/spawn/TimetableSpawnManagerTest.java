@@ -123,6 +123,7 @@ class TimetableSpawnManagerTest {
     SpawnTicket create =
         fixture.manager.pollDueTickets(fixture.provider, DAY.plusSeconds(8 * 3600 - 180)).get(0);
     fixture.manager.requeue(create);
+    assertEquals(fixture.manager.snapshotQueue().size(), fixture.manager.queuedTicketCount());
     fixture.manager.pollDueTickets(fixture.provider, create.dueAt().plusSeconds(301));
     var display = table.legTrip(table.duties().get(0), RouteOperationType.CREATE).orElseThrow();
     assertTrue(

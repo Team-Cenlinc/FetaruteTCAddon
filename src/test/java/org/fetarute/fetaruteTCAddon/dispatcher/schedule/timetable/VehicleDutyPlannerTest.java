@@ -110,6 +110,11 @@ class VehicleDutyPlannerTest {
             TIMETABLE, trips, hubLegs(), limits, Map.of(), Map.of(fed, Set.of(feeder)));
 
     assertTrue(dutyHolding(fifo, "B1").tripIds().contains(id("X1")), "不声明接续：最早就绪的 B 接");
+    VehicleDutyPlanner.Result both =
+        VehicleDutyPlanner.plan(
+            TIMETABLE, trips, hubLegs(), limits, Map.of(), Map.of(fed, Set.of(feeder, back)));
+    assertTrue(dutyHolding(both, "X1").tripIds().contains(id("F1")), "都能回库且同为指定喂车时缩短占台");
+    assertEquals(1, dutyHolding(both, "B1").tripCount());
     VehicleDuty withX = dutyHolding(preferred, "X1");
     assertTrue(withX.tripIds().contains(id("F1")), "声明接续：喂车 route 的 F 接");
     assertEquals(1, dutyHolding(preferred, "B1").tripCount(), "B 不再接班，照常回库");

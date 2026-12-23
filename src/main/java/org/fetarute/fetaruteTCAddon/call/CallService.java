@@ -2410,7 +2410,22 @@ public final class CallService {
       return true;
     }
     UUID routeId = ticket.service().routeId();
-    return depotOf(routeId).isEmpty() || !depotYieldsToTimetable(routeId, Instant.now());
+    // 加开跳过软拥堵评分，缺失车库定义时不能当作已确认无图定出库。
+    Optional<String> depot = depotOf(routeId);
+    if (depot.isEmpty()) {
+      return !ticket.manualExtra();
+    }
+    if (ticket.manualExtra()) {
+      PendingCall call = pending.get(ticket.id());
+      if (call != null
+          && ExtraTrips.Key.parse(call.directionKey())
+              .filter(
+                  key -> routeId.equals(key.routeId()) && sameYard(depot.get(), key.depotNode()))
+              .isEmpty()) {
+        return false;
+      }
+    }
+    return !depotYieldsToTimetable(depot.get(), timetableDepotDepartures(Instant.now()));
   }
 
   /**
@@ -2418,16 +2433,16 @@ public final class CallService {
    * #DEPOT_YIELD_AHEAD} 之后有表定出库。叫来的车先出库、在库里被闭塞扣住时，表定那一班就生成不了。
    */
   private boolean depotYieldsToTimetable(UUID routeId, Instant now) {
+    // 站牌按多个候选方向询问，窗口内没有表定出库时不必查交路。
     List<String> departures = timetableDepotDepartures(now);
-    if (departures.isEmpty()) {
-      return false;
-    }
-    Optional<String> own = depotOf(routeId);
-    if (own.isEmpty()) {
-      return false;
-    }
+    return !departures.isEmpty()
+        && depotOf(routeId).filter(depot -> depotYieldsToTimetable(depot, departures)).isPresent();
+  }
+
+  /** 发车前直接使用刚校验过的车库定义，避免重复读取交路。 */
+  private static boolean depotYieldsToTimetable(String own, List<String> departures) {
     for (String depot : departures) {
-      if (sameDepot(own.get(), depot)) {
+      if (sameDepot(own, depot)) {
         return true;
       }
     }

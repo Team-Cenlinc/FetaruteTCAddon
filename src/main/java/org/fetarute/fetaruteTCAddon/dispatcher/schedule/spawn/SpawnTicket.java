@@ -180,6 +180,11 @@ public record SpawnTicket(
     return serviceTripId.map(id -> id.startsWith(TIMETABLE_TRIP_PREFIX)).orElse(false);
   }
 
+  /** 仅管理员加开同时具备叫车来源和加开标记，普通叫车仍按原拥堵策略办理。 */
+  public boolean manualExtra() {
+    return source == TripSource.ON_DEMAND && OnDemandTrip.isExtra(serviceTripId);
+  }
+
   /**
    * 创建重试票据。
    *

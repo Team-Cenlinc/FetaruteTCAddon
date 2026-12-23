@@ -716,7 +716,10 @@ final class ReservationScheduler {
           break;
         }
       }
-      for (int later = 0; !found && later <= in.maxWaitSeconds(); later++) {
+      // 单股道终点没有旁线可等，不能为找回库空档把占台延伸到下一车的停留里。
+      // 保留最早回库时刻及完整走行占用，由已有复排和终检判断路径冲突是否可解。
+      boolean stub = terminal.isPresent() && stubGroups.contains(terminal.get().group());
+      for (int later = 0; !stub && !found && later <= in.maxWaitSeconds(); later++) {
         if (free(cells, nominal + later, d)) {
           chosen = nominal + later;
           found = true;

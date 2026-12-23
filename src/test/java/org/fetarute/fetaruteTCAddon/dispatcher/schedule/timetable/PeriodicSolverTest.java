@@ -16,6 +16,62 @@ class PeriodicSolverTest {
   private static final TimetableConflictChecker.Footprints FOOTPRINTS =
       new TimetableConflictChecker.Footprints(TimetableConflictChecker.GraphIndex.of(null));
 
+  /** 走行超过两个超周期，前几圈的到达仍应在当前周期接上同股道发车。 */
+  @Test
+  void longRunFeedsTheSinglePlatformAcrossCycles() {
+    UUID inbound = route("in");
+    UUID outbound = route("out");
+    var stub = Optional.of(new TimetableConflictChecker.Platform("OP:S:X:1", "OP:S:X", false));
+    var index = new TimetableConflictChecker.GraphIndex(null, Map.of("OP:S:X", 1), Map.of());
+    var arriving =
+        new PeriodicSolver.Shape(
+            inbound,
+            "",
+            List.of(),
+            new int[0],
+            new int[0],
+            320,
+            Optional.empty(),
+            stub,
+            10,
+            true,
+            true,
+            false,
+            List.of());
+    var departing =
+        new PeriodicSolver.Shape(
+            outbound,
+            "",
+            List.of(),
+            new int[0],
+            new int[0],
+            25,
+            stub,
+            Optional.empty(),
+            0,
+            true,
+            false,
+            false,
+            List.of());
+    var input =
+        new PeriodicSolver.Input(
+            List.of(flow("in", 100, inbound), flow("out", 100, outbound)),
+            Map.of(inbound, arriving, outbound, departing),
+            new TimetableConflictChecker.Footprints(index),
+            5,
+            60,
+            0,
+            Map.of("in", 0, "out", 35),
+            4,
+            List.of(),
+            0,
+            java.util.Set.of("in", "out"),
+            60);
+    var solution = PeriodicSolver.solve(input);
+    assertEquals(0, solution.stranded());
+    assertEquals(java.util.Set.of(inbound), solution.feeders().get(outbound));
+  }
+
   @Test
   void twoFlowsOnOneTrackAreStaggered() {
     UUID a = route("a");

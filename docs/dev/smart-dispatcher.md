@@ -230,6 +230,10 @@ Step 1 recovery 核心 trace：
 - `SMART_STATION_DEPARTURE_HELD`
 - `SMART_ALREADY_INSIDE_REGION_BYPASS_ENTRY_GATE`
 
+### 全局快照的发车队列
+
+`pendingLayover` 是等折返接车的票数，`backlog` 是发车队列和时刻表重试队列里的票数（包括尚未到出车时间的票）。两者都是全网瞬时计数，不能据此判断某条线路晚点或某个车库堵塞。装配发车服务时一起更新计数来源，诊断读取队列大小，不复制票据，不参与放行。
+
 ## Step 1：Downstream congestion gate
 
 发车、离站、depot 出口与 destination reissue 前会检查 follower 是否将进入 stuck leader 所在的 single conflict / throat / downstream blocked region。若 follower 仍在 station/depot/entry 且没有安全 hold point，ENFORCE 下不创建进入 blocked region 的 destination。

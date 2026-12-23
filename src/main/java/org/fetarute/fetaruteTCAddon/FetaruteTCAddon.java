@@ -2777,11 +2777,16 @@ public final class FetaruteTCAddon extends JavaPlugin {
     // 按表运行的交路上叫车票只接叫来的车；车库要让给表定出库时叫车票不从车库出车
     simpleAssigner.setTimetableRoute(dutyTimetable == null ? null : dutyTimetable::managed);
     simpleAssigner.setOnDemandDepotGate(
-        ticket -> getCallService().map(calls -> calls.allowsDepotSpawn(ticket)).orElse(true));
+        ticket ->
+            getCallService()
+                .map(calls -> calls.allowsDepotSpawn(ticket))
+                .orElseGet(() -> !ticket.manualExtra()));
     // 折返车的保留只在那一单还没派出时算数
     simpleAssigner.setCallReservationLive(
         callId -> getCallService().map(calls -> calls.reservationLive(callId)).orElse(true));
     runtimeDispatchService.setLayoverListener(spawnTicketAssigner::onLayoverRegistered);
+    runtimeDispatchService.setSpawnTicketCounts(
+        simpleAssigner::pendingLayoverCount, spawnManager::queuedTicketCount);
     // 多模车：出车、接续时按交路起点换模并升弓，到达或经过交路节点时按交路备注 POWER 换模
     org.fetarute.fetaruteTCAddon.dispatcher.power.PowerModeSwitcher power = powerModeSwitcher();
     // 解编 DECP：与换模并在同一个交路节点监听上，多停的秒数相加

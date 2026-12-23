@@ -30,6 +30,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
@@ -267,6 +268,13 @@ public final class RuntimeDispatchService {
   private final DispatchPriorityResolver dispatchPriorityResolver;
   private final RuntimeTrainController runtimeTrainController = new RuntimeTrainController();
   private final Consumer<String> debugLogger;
+
+  /** 发车服务可单独重建，两个诊断计数必须来自同一次装配。 */
+  private record SpawnTicketCounts(IntSupplier pending, IntSupplier queued) {
+    static final SpawnTicketCounts EMPTY = new SpawnTicketCounts(() -> 0, () -> 0);
+  }
+
+  private volatile SpawnTicketCounts spawnCounts = SpawnTicketCounts.EMPTY;
   private Consumer<LayoverRegistry.LayoverCandidate> layoverListener = candidate -> {};
   private RouteNodeListener routeNodeListener = RouteNodeListener.NONE;
   private Runnable startupRecoveryRequestedListener = () -> {};
@@ -1785,6 +1793,12 @@ public final class RuntimeDispatchService {
     this.layoverListener = listener != null ? listener : candidate -> {};
   }
 
+  /** 重建发车服务时一起换掉两个计数来源。仅诊断启用时读取，不参与控车与进路决策。 */
+  public void setSpawnTicketCounts(IntSupplier pending, IntSupplier queued) {
+    this.spawnCounts =
+        new SpawnTicketCounts(Objects.requireNonNull(pending), Objects.requireNonNull(queued));
+  }
+
   /** 注册到达/经过交路节点的回调（多模车换模）；传入 {@code null} 恢复为空操作。 */
   public void setRouteNodeListener(RouteNodeListener listener) {
     this.routeNodeListener = listener != null ? listener : RouteNodeListener.NONE;
@@ -2148,6 +2162,7 @@ public final class RuntimeDispatchService {
           occupancyManager instanceof OccupancyQueueSupport queueSupport
               ? queueSupport.snapshotQueues().size()
               : 0;
+      SpawnTicketCounts counts = spawnCounts;
       smartDispatcherController.traceGlobalSnapshot(
           new SmartDispatcherController.GlobalRailwayStateSnapshot(
               capturedAt,
@@ -2161,8 +2176,8 @@ public final class RuntimeDispatchService {
               movementInhibitors.size(),
               occupancyVersion(),
               progressRegistry.version(),
-              0,
-              0,
+              counts.pending().getAsInt(),
+              counts.queued().getAsInt(),
               List.copyOf(trainIds)));
     }
     traceBlockingStateSnapshot(progress, liveClaims, capturedAt);

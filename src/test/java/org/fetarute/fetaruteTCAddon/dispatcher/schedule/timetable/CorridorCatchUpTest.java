@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
@@ -52,6 +53,43 @@ class CorridorCatchUpTest {
     assertEquals(130, run.aheadSeconds());
     assertEquals(40, run.behindSeconds());
     assertEquals(0, run.behindFrom());
+  }
+
+  /** 连续同股道上快车追过慢车，即使每一格只短时重叠也不能判成可吸收。 */
+  @Test
+  void sameTrackReversalIsNotAnAbsorbableWait() {
+    UUID local = add(chain, "LOCAL", List.of(A, B, C, D, E), 30);
+    UUID rapid = add(chain, "RAPID", List.of(A, E), 0);
+    var corridors = catchUp(chain);
+    assertTrue(corridors.reversesOrder(local, rapid, 45));
+    assertTrue(
+        !corridors.reversesOrder(local, rapid, 0) && !corridors.reversesOrder(local, rapid, 100));
+    var report =
+        new TimetableConflictChecker.Report(
+            List.of(
+                new TimetableConflictChecker.Conflict(
+                    TimetableConflictChecker.Kind.PLATFORM,
+                    "platform:" + C,
+                    "L",
+                    "R",
+                    50,
+                    80,
+                    65,
+                    66,
+                    Optional.empty(),
+                    Optional.empty())));
+    var residuals =
+        ConflictAbsorption.classify(
+            report,
+            Map.of("L", "", "R", ""),
+            List.of(
+                new TimetableConflictChecker.Movement("L", local, 0),
+                new TimetableConflictChecker.Movement("R", rapid, 45)),
+            profiles,
+            TimetableConflictChecker.GraphIndex.of(chain),
+            SEPARATION,
+            300);
+    assertEquals(ConflictAbsorption.Verdict.ORDER_REVERSAL, residuals.get(0).verdict());
   }
 
   /** 同一站不同股道出发：出站那条边各走各的，到 B 汇合之后才共线，进入时刻都从 B 起算。 */
@@ -102,6 +140,24 @@ class CorridorCatchUpTest {
 
     assertEquals(2, runs.size(), runs.toString());
     assertTrue(runs.get(1).behindFrom() > runs.get(0).behindFrom(), runs.toString());
+    assertTrue(!catchUp(loop).reversesOrder(local, rapid, 45), "经不同股道待避允许换序");
+  }
+
+  /** 不足四个资源的共线段也要检查：在 B 汇入，经 C 同股道停站，再在 D 分开。 */
+  @Test
+  void reversalOnAShortSharedSegmentStillCounts() {
+    var a2 = "OP:S:A:2";
+    var e2 = "OP:S:E:2";
+    var graph =
+        graph(
+            List.of(A, a2, B, C, D, E, e2),
+            List.of(edge(A, B), edge(a2, B), edge(B, C), edge(C, D), edge(D, E), edge(D, e2)));
+    UUID local = add(graph, "LOCAL", List.of(A, C, E), 30);
+    UUID rapid = add(graph, "RAPID", List.of(a2, e2), 0);
+    var corridors = catchUp(graph);
+    assertTrue(corridors.reversesOrder(local, rapid, 15));
+    assertTrue(corridors.reversesOrder(rapid, local, -15));
+    assertTrue(!corridors.reversesOrder(local, rapid, 30));
   }
 
   /** 对开的两条交路走同一串股道但方向相反：资源次序反过来，不算共线。 */

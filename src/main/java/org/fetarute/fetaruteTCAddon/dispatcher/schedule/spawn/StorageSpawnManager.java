@@ -142,6 +142,11 @@ public final class StorageSpawnManager
   }
 
   @Override
+  public synchronized int queuedTicketCount() {
+    return queue.size();
+  }
+
+  @Override
   public synchronized List<SpawnTicket> snapshotQueue() {
     if (queue.isEmpty()) {
       return List.of();

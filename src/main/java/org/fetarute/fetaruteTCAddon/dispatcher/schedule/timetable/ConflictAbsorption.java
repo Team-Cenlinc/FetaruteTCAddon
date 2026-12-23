@@ -190,6 +190,8 @@ public final class ConflictAbsorption {
     EXTERNAL,
     /** 让车点是容量 1 的端点或它的进站单线：在这里等会堵死岔线。 */
     STUB_TERMINAL,
+    /** 同一段连续共用轨道内次序颠倒，表里没有实际的越行路径。 */
+    ORDER_REVERSAL,
     /** 预计等待超过单步上限。 */
     OVER_MAX_WAIT,
     /** 始发等待窗口内没有合格的空位。 */
@@ -516,6 +518,9 @@ public final class ConflictAbsorption {
             : context.isStubResource(conflict.resource());
     if (onStub) {
       return new Residual(conflict, mover, wait, waitingPoint, 0, Verdict.STUB_TERMINAL);
+    }
+    if (context.waitingCapacity().reversesOrder(conflict.first(), conflict.second())) {
+      return new Residual(conflict, mover, wait, waitingPoint, 0, Verdict.ORDER_REVERSAL);
     }
     // 3. 预算：与让车修复同一个上限。
     if (wait > maxWait) {

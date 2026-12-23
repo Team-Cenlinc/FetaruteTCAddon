@@ -12,7 +12,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
@@ -51,7 +51,8 @@ public final class TimetableSpawnManager
   private final TimetableService timetableService;
   private final Consumer<String> debugLogger;
 
-  private final ConcurrentLinkedQueue<SpawnTicket> retryQueue = new ConcurrentLinkedQueue<>();
+  // 诊断只取常数时间的 size；仍使用无界 FIFO 和非阻塞的 add/poll，不排空或复制队列。
+  private final LinkedBlockingQueue<SpawnTicket> retryQueue = new LinkedBlockingQueue<>();
 
   /** 本层出的票：归属、交路意图与到期时刻放在一起，派发成功或作废时整条移除。 */
   private final java.util.concurrent.ConcurrentMap<UUID, OwnedTicket> ownedTickets =
@@ -897,6 +898,11 @@ public final class TimetableSpawnManager
   @Override
   public SpawnPlan snapshotPlan() {
     return delegate.snapshotPlan();
+  }
+
+  @Override
+  public int queuedTicketCount() {
+    return delegate.queuedTicketCount() + retryQueue.size();
   }
 
   @Override

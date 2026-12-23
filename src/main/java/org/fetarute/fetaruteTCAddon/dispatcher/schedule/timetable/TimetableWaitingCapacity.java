@@ -21,6 +21,7 @@ final class TimetableWaitingCapacity {
   private final Map<String, TimetableConflictChecker.Resource> resources = new LinkedHashMap<>();
   private final Map<String, TimetableConflictChecker.Platform> origins;
   private final Map<String, Run> runs;
+  private final CorridorCatchUp corridors;
   private final TimetableConflictChecker.Footprints footprints;
   private final Function<String, String> vehicleOf;
   private final Set<String> endpointGroups;
@@ -165,13 +166,26 @@ final class TimetableWaitingCapacity {
       Map<String, TimetableConflictChecker.Platform> origins,
       Map<String, Run> runs,
       Set<String> endpointGroups,
+      Map<UUID, TimetableConflictChecker.RouteProfile> profiles,
       TimetableConflictChecker.GraphIndex index,
       Function<String, String> vehicleOf) {
     this.origins = Map.copyOf(origins);
     this.runs = Map.copyOf(runs);
+    this.corridors = new CorridorCatchUp(profiles, index, 0);
     this.endpointGroups = Set.copyOf(endpointGroups);
     this.footprints = new TimetableConflictChecker.Footprints(index);
     this.vehicleOf = vehicleOf;
+  }
+
+  /** 只在有残余冲突的两班之间查共线次序，沿用快慢车分析的有序足迹和交路对缓存。 两个独立共线段之间可经不同股道越行；同一段内先后颠倒则不能靠局部短等兑现。 */
+  boolean reversesOrder(String first, String second) {
+    Run a = runs.get(first);
+    Run b = runs.get(second);
+    if (a == null || b == null || a.profile().routeId().equals(b.profile().routeId())) {
+      return false;
+    }
+    return corridors.reversesOrder(
+        a.profile().routeId(), b.profile().routeId(), b.start() - a.start());
   }
 
   /** 从同一次成品表检查的全部运行与待命建立只读基础投影，邻表占用也必须包含在内。 */
@@ -212,6 +226,7 @@ final class TimetableWaitingCapacity {
             origins,
             runsOf(actual.movements(), profiles, origins),
             endpoints,
+            profiles,
             index == null ? TimetableConflictChecker.GraphIndex.of(null) : index,
             vehicleOf);
     TimetableConflictChecker.projectInto(
@@ -236,6 +251,7 @@ final class TimetableWaitingCapacity {
         origins,
         runs,
         endpointGroupsOf(all, known),
+        known,
         index == null ? TimetableConflictChecker.GraphIndex.of(null) : index,
         Function.identity());
   }
