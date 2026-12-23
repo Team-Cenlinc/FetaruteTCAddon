@@ -1,0 +1,36 @@
+<screen name="通勤铁路 1×3" rows="1" cols="3" single-platform="true" commuter="compact">
+  <!-- 空屏和副页保留底边线路色。到发主页用整块班次色覆盖它。 -->
+  <line-band x="0" y="124" width="384" height="4" />
+  <text x="12" y="42" width="360" size="24" min-size="12" align="center" when="empty">{empty.primary}</text>
+  <text x="12" y="74" width="360" align="center" color="muted" when="empty">{empty.secondary}</text>
+  <repeat items="{departures}" height="128" limit="1">
+    <rect width="210" height="128" color="{train.badge.color}" />
+    <rect x="210" y="124" width="174" height="4" color="background" />
+    <rect x="10" y="9" width="35" height="19" color="{train.badge.ink}" />
+    <text x="10" y="12" width="35" align="center" class="detail" color="{train.badge.color}">{train.line.code}</text>
+    <text x="53" y="9" width="43" class="next" color="{train.badge.ink}">{train.type.primary}</text>
+    <text x="100" y="15" width="100" class="detail" color="{train.badge.ink}">{train.type.secondary}</text>
+    <text x="10" y="34" width="190" class="lead" color="{train.badge.ink}">{train.destination.primary}</text>
+    <text x="11" y="68" width="188" class="detail" when="no-brand" color="{train.badge.ink}" overflow="words">{train.destination.secondary}</text>
+    <text x="11" y="64" width="188" size="10" when="brand" color="{train.badge.ink}" overflow="words">{train.destination.secondary}</text>
+    <text x="11" y="76" width="188" size="10" when="brand" color="{train.badge.ink}" overflow="words">{train.brand.primary}  {train.brand.secondary}</text>
+    <line x="11" y="88" width="188" color="{train.badge.ink}" />
+    <text x="10" y="95" width="88" class="lead" when="scheduled" color="{train.badge.ink}">{train.departure}</text>
+    <text x="10" y="95" width="88" class="lead" when="unscheduled" color="{train.badge.ink}">{train.eta.short}</text>
+    <text x="102" y="96" width="97" class="right detail" color="{train.badge.ink}">{train.status.primary}</text>
+    <text x="102" y="110" width="97" size="10" class="right" color="{train.badge.ink}">{train.status.secondary}</text>
+  </repeat>
+  <repeat items="{departures}" offset="1" limit="2" height="64" x="222" width="150">
+    <text y="4" width="60" class="next" when="scheduled">{train.departure}</text>
+    <text y="4" width="60" class="next" when="unscheduled">{train.eta.short}</text>
+    <text x="64" y="2" width="86" class="detail right" color="{train.status.color}">{train.status.primary}</text>
+    <text x="64" y="16" width="86" class="secondary right">{train.status.secondary}</text>
+    <text y="26" width="84" class="next">{train.destination.primary}</text>
+    <text y="48" width="84" class="secondary" overflow="words">{train.destination.secondary}</text>
+    <text x="88" y="34" width="62" class="detail right">{train.type.primary}</text>
+    <text x="88" y="48" width="62" class="right secondary">{train.type.secondary}</text>
+  </repeat>
+  <repeat items="{departures}" offset="2" limit="1" height="64" y="64">
+    <line x="222" width="150" color="outline" />
+  </repeat>
+</screen>

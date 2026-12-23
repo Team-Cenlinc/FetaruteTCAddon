@@ -21,6 +21,11 @@ public interface PidsCampaignArt {
     String period();
   }
 
+  /** 可嵌入横屏一行的活动图文，返回品牌文字使用的强调色。 */
+  interface Branded extends Captioned {
+    int paintLogo(PidsCanvas canvas, int x, int y, int size);
+  }
+
   /**
    * 画在色带以上的区域；色带、时钟与底色由渲染器负责。
    *

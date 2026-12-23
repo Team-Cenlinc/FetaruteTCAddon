@@ -13,11 +13,14 @@ import java.util.UUID;
 import java.util.logging.Logger;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.fetarute.fetaruteTCAddon.api.eta.EtaApi;
+import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.OnDemandTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableAssignment;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableRoutePlan;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableTestFixtures;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableTrip;
 import org.junit.jupiter.api.Test;
@@ -43,6 +46,25 @@ class PidsTripServicesTest {
   }
 
   private void publish(List<TimetableTrip> trips) {
+    var original = base.routePlans().get(0);
+    var plan =
+        new TimetableRoutePlan(
+            route,
+            original.routeCode(),
+            original.kind(),
+            1,
+            List.of(
+                new TimetableStop(
+                    1,
+                    Optional.of("B"),
+                    Optional.of("OP:S:B:1"),
+                    120,
+                    180,
+                    RouteStopPassType.STOP)),
+            original.originNodeId(),
+            original.terminalNodeId(),
+            Optional.empty(),
+            Optional.empty());
     Timetable table =
         new Timetable(
             base.id(),
@@ -55,13 +77,49 @@ class PidsTripServicesTest {
             base.zoneId(),
             14400,
             93600,
-            base.routePlans(),
+            List.of(plan),
             trips,
             List.of(),
             Optional.empty(),
             Instant.EPOCH,
             Instant.EPOCH);
     when(service.publishedTimetables()).thenReturn(List.of(table));
+  }
+
+  /** 本站发车偏移含停站时间。跨午夜票据按起点日历日计算，无效票据不能套用来车时刻。 */
+  @Test
+  void departureFollowsTicketWithoutSpecialRules() throws Exception {
+    var settings = settings("  []");
+    var late = trip("T-02", 86340);
+    publish(List.of(late));
+    var next = row(Optional.of("TIMETABLE-A-B-T-02-2027-01-01"));
+    when(next.stopSequence()).thenReturn(1);
+    assertEquals(
+        Optional.of(late.departureAt(LocalDate.of(2027, 1, 1), base.zoneId()).plusSeconds(180)),
+        services.departure(settings, next));
+    when(next.stopSequence()).thenReturn(2);
+    assertTrue(services.departure(settings, next).isEmpty());
+    when(next.stopSequence()).thenReturn(1);
+    var departure = Instant.parse("2027-01-02T00:02:00Z");
+    when(service.assignmentOf("car"))
+        .thenReturn(
+            Optional.of(
+                new TimetableAssignment(
+                    "car",
+                    base.id(),
+                    late.id(),
+                    late.tripCode(),
+                    route,
+                    Optional.empty(),
+                    LocalDate.EPOCH,
+                    Instant.EPOCH,
+                    0,
+                    0)));
+    when(service.plannedDepartureOf("car", 1)).thenReturn(Optional.of(departure));
+    when(next.serviceTripId()).thenReturn(Optional.empty());
+    assertEquals(Optional.of(departure), services.departure(settings, next));
+    when(next.serviceTripId()).thenReturn(Optional.of("other"));
+    assertTrue(services.departure(settings, next).isEmpty());
   }
 
   private EtaApi.BoardRow row(Optional<String> ticket) {

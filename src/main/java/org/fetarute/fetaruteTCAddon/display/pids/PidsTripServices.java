@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.display.pids;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -75,6 +76,51 @@ final class PidsTripServices {
         .or(() -> fallback);
   }
 
+  /** 本站表定发车时间。折返预告按下一班的票据取日历日，不得借用来车的当前绑定。 */
+  Optional<Instant> departure(PidsSettings settings, EtaApi.BoardRow row) {
+    if (row.stopSequence() < 0 || row.terminating() || row.passing() || row.outOfService()) {
+      return Optional.empty();
+    }
+    var service = source.get();
+    if (service.isEmpty()) {
+      return Optional.empty();
+    }
+    if (row.serviceTripId().isEmpty()) {
+      return row.trainName()
+          .filter(
+              name ->
+                  service
+                      .get()
+                      .assignmentOf(name)
+                      .filter(
+                          a ->
+                              routeIds.apply(row.routeId()).filter(a.routeId()::equals).isPresent())
+                      .isPresent())
+          .flatMap(name -> service.get().plannedDepartureOf(name, row.stopSequence()));
+    }
+    String id = row.serviceTripId().get();
+    return TimetableSpawnManager.boardTripKey(id)
+        .flatMap(key -> routeIds.apply(row.routeId()).map(route -> new ScheduleKey(route, key)))
+        .map(key -> index(settings, service.get()).schedules().get(key))
+        .flatMap(
+            schedule ->
+                schedule.departure(
+                    LocalDate.parse(id.substring(id.length() - 10)), row.stopSequence()));
+  }
+
+  private record ScheduleKey(UUID route, String key) {}
+
+  /** 普通票据末尾为发车日历日，出入库走行票则是服务日，跨午夜时由原时刻表换算。 */
+  private record Schedule(Timetable table, TimetableTrip trip) {
+    Optional<Instant> departure(LocalDate date, int sequence) {
+      LocalDate day =
+          table.isLegTrip(trip)
+              ? table.departureOnServiceDay(trip, date).atZone(table.zoneId()).toLocalDate()
+              : date;
+      return table.scheduledDeparture(trip, sequence, day);
+    }
+  }
+
   /** 取消与末班判定直接使用时刻表中的车次号，取消仍占用原来的特急编号。 */
   Optional<PidsSpecialService> scheduled(
       PidsSettings settings, String route, UUID table, String code) {
@@ -112,7 +158,8 @@ final class PidsTripServices {
       PidsSettings settings,
       List<Timetable> tables,
       Map<Ticket, PidsSpecialService> tickets,
-      Map<Trip, PidsSpecialService> trips) {}
+      Map<Trip, PidsSpecialService> trips,
+      Map<ScheduleKey, Schedule> schedules) {}
 
   /** 同表同交路按服务日内的计划发车顺序编号；同秒按车次号定序，跨午夜用时刻表自身的日期换算。 */
   private Index build(PidsSettings settings, List<Timetable> tables) {
@@ -123,7 +170,13 @@ final class PidsTripServices {
         .forEach(route -> routeIds.apply(route).ifPresent(id -> routes.put(id, route)));
     Map<Ticket, PidsSpecialService> tickets = new HashMap<>();
     Map<Trip, PidsSpecialService> trips = new HashMap<>();
+    Map<ScheduleKey, Schedule> schedules = new HashMap<>();
     for (Timetable table : tables) {
+      for (TimetableTrip trip : table.trips()) {
+        schedules.put(
+            new ScheduleKey(trip.routeId(), TimetableSpawnManager.boardTripKey(table, trip)),
+            new Schedule(table, trip));
+      }
       Map<UUID, Integer> counts = new HashMap<>();
       List<TimetableTrip> ordered =
           table.trips().stream()
@@ -148,6 +201,7 @@ final class PidsTripServices {
         tickets.put(new Ticket(route, TimetableSpawnManager.boardTripKey(table, trip)), value);
       }
     }
-    return new Index(settings, tables, Map.copyOf(tickets), Map.copyOf(trips));
+    return new Index(
+        settings, tables, Map.copyOf(tickets), Map.copyOf(trips), Map.copyOf(schedules));
   }
 }

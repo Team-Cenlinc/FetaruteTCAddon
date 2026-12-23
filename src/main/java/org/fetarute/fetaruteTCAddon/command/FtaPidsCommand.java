@@ -589,6 +589,15 @@ public final class FtaPidsCommand {
                   Map.of("layout", value, "size", screen.tileRows() + "×" + screen.tileCols())));
       return Optional.empty();
     }
+    var limit = PidsPlatformSelection.limit(layout.get());
+    if (limit.isPresent() && screen.platforms().size() > limit.getAsInt()) {
+      sender.sendMessage(
+          locale()
+              .component(
+                  "command.pids.set.too-many-platforms",
+                  Map.of("max", Integer.toString(limit.getAsInt()))));
+      return Optional.empty();
+    }
     return Optional.of(
         screen.withLayouts(
             PidsScreenPages.withPrimary(screen, layout.get(), service.layouts()), service.now()));

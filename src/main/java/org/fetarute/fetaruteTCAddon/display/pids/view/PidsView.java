@@ -307,10 +307,33 @@ public record PidsView(
    * @param destination 终点
    * @param platform 站台
    * @param arrival 到站与状态
+   * @param departure 本站表定发车时刻，按屏幕时区格式化
    */
-  public record Row(Badge badge, Destination destination, PlatformCell platform, Arrival arrival) {
+  public record Row(
+      Badge badge,
+      Destination destination,
+      PlatformCell platform,
+      Arrival arrival,
+      Optional<String> departure,
+      Optional<Names> via) {
+    /** 普通到发行无需查询经由站。 */
+    public Row(
+        Badge badge,
+        Destination destination,
+        PlatformCell platform,
+        Arrival arrival,
+        Optional<String> departure) {
+      this(badge, destination, platform, arrival, departure, Optional.empty());
+    }
+
+    /** 未关联时刻表的行不显示表定时间。 */
+    public Row(Badge badge, Destination destination, PlatformCell platform, Arrival arrival) {
+      this(badge, destination, platform, arrival, Optional.empty());
+    }
 
     public Row {
+      Objects.requireNonNull(via, "via");
+      Objects.requireNonNull(departure, "departure");
       Objects.requireNonNull(badge, "badge");
       Objects.requireNonNull(destination, "destination");
       Objects.requireNonNull(platform, "platform");
@@ -336,5 +359,27 @@ public record PidsView(
       Names headerLine,
       Names headerDestination,
       Names headerPlatform,
-      Names headerArrival) {}
+      Names headerArrival,
+      java.util.Map<String, Names> commuter) {
+    public Labels {
+      commuter = java.util.Map.copyOf(commuter);
+    }
+
+    /** 保留只提供经典表头的视图。 */
+    public Labels(
+        Names platform,
+        Names minutes,
+        Names noMoreTrains,
+        Names line,
+        Names destination,
+        Names track,
+        Names arrival) {
+      this(platform, minutes, noMoreTrains, line, destination, track, arrival, java.util.Map.of());
+    }
+
+    /** 经典视图没有提供的扩展标题留空。 */
+    public Names caption(String key) {
+      return commuter.getOrDefault(key, new Names("", ""));
+    }
+  }
 }

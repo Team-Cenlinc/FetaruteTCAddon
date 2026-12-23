@@ -52,7 +52,23 @@ public final class PidsVocabulary {
         names("header.line"),
         names("header.destination"),
         names("header.platform"),
-        names("header.arrival"));
+        names("header.arrival"),
+        java.util.stream.Stream.of(
+                "departures",
+                "departure",
+                "service",
+                "status",
+                "next",
+                "front",
+                "seats",
+                "total",
+                "stops",
+                "safe",
+                "incoming",
+                "change")
+            .collect(
+                java.util.stream.Collectors.toUnmodifiableMap(
+                    Function.identity(), k -> names("commuter." + k))));
   }
 
   /** 叫车提示：“可右键本屏叫车”。 */

@@ -109,6 +109,22 @@ public record PidsLayout(
         .findFirst();
   }
 
+  /** XML 与原生列都能声明站台号。待定班次的提示由站台列或状态栏中的一处承担。 */
+  public boolean hasPlatformColumn() {
+    return departures().flatMap(table -> table.columns().platform()).isPresent()
+        || binds("train.platform");
+  }
+
+  /** 只有引用经由字段的模板才需要查找首班的经由站。 */
+  public boolean binds(String field) {
+    return widgets.stream()
+        .filter(PidsElement.class::isInstance)
+        .map(PidsElement.class::cast)
+        .flatMap(e -> e.text().stream())
+        .flatMap(t -> t.parts().stream())
+        .anyMatch(part -> part.field() && field.equals(part.value()));
+  }
+
   /** 到发表最多显示的行数。 */
   public int rowCapacity() {
     int bound =
@@ -166,6 +182,27 @@ public record PidsLayout(
   /** XML 自定义到发表分页。每轮按过滤后的实际行数计算页数。 */
   public record Pagination(int rows, int seconds) implements Widget {}
 
+  /** 不显示站台号的单站台屏，仍受站台选择和轮播约束。 */
+  public record SinglePlatform() implements Widget {}
+
+  /** 通勤屏的原生组合组件。横屏到发行仍由 XML 排版，副页共享紧凑表头。 */
+  public enum Commuter implements Widget {
+    COMPACT,
+    NUMBERED,
+    ISLAND,
+    PORTRAIT
+  }
+
+  /** 由样式包声明，改包名或布局名不影响画法。 */
+  public boolean has(Commuter kind) {
+    return widgets.contains(kind);
+  }
+
+  /** 横向单站台屏使用带本班、后续班次的副页。 */
+  public boolean compact() {
+    return has(Commuter.COMPACT) || has(Commuter.NUMBERED);
+  }
+
   public Optional<Pagination> pagination() {
     return widgets.stream()
         .filter(Pagination.class::isInstance)
@@ -177,6 +214,8 @@ public record PidsLayout(
   public sealed interface Widget
       permits PidsElement,
           Pagination,
+          SinglePlatform,
+          Commuter,
           Platform,
           Clock,
           LineBand,
@@ -635,6 +674,7 @@ public record PidsLayout(
    * @param detailX 说明列的左缘
    * @param roomy 大行
    * @param compact 小行
+   * @param ruled 用细线分行、双语表头上下排列，异常状态保留文字色而不整块反白
    */
   public record LineStatus(
       int x,
@@ -652,7 +692,8 @@ public record PidsLayout(
       int statusX,
       int detailX,
       StatusRow roomy,
-      StatusRow compact)
+      StatusRow compact,
+      boolean ruled)
       implements Widget {
 
     public LineStatus {

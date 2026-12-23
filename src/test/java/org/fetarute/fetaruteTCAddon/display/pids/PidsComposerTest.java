@@ -217,6 +217,54 @@ class PidsComposerTest {
     assertEquals(PidsTheme.DARK, theme(screen), "世界未加载时取深色");
   }
 
+  /** 不画站台号仍然只服务所选站台，轮播期间禁乘列车必须抢占。 */
+  @Test
+  void commuterKeepsLineColorAndPlatformPriority() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--platform-1x3", 1, 3);
+    var work = PidsSpecialService.Maintenance.INSTANCE;
+    rows = List.of(row("WS", 60));
+    for (long tick : List.of(6000L, 18000L)) {
+      worldTime = OptionalLong.of(tick);
+      var frame = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+      assertInstanceOf(PidsComposer.LiveKey.class, frame.key());
+      assertEquals(0x70deee, frame.image().get().getRGB(0, 0) & 0xffffff);
+    }
+    settings = withSlides(12, 4);
+    now = roundStart().plusSeconds(13);
+    rows = rows();
+    assertInstanceOf(
+        PidsComposer.NoticeKey.class,
+        composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key());
+    rows = List.of(special(work, PidsRow.Status.ARRIVING, true, false));
+    assertInstanceOf(
+        PidsComposer.MaintenanceKey.class,
+        composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key());
+  }
+
+  /** 正式合成入口应按尺寸选择通勤组件。单侧工程车不能把另一侧站台的正常班次盖住。 */
+  @Test
+  void commuterRendersBoundScreensAndKeepsIslandWarningsLocal() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--island-1x3", 1, 3);
+    registry.put(screen.withBinding(screen.station(), Set.of("3", "4"), Set.of(), NOW));
+    rows =
+        List.of(
+            special(PidsSpecialService.Maintenance.INSTANCE, PidsRow.Status.ARRIVING, true, false),
+            arriving("4"));
+    var image = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().image().get();
+    assertEquals(0x70deee, image.getRGB(192, 0) & 0xffffff);
+    assertEquals(PidsTheme.DARK.background(), image.getRGB(50, 0) & 0xffffff);
+    rows = List.of(arriving("3"));
+    var portrait = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--platform-2x1", 2, 1);
+    var stops = composer.content(Optional.of(portrait.id()), 128, 256).orElseThrow().image().get();
+    assertEquals(0x70deee, stops.getRGB(0, 0) & 0xffffff);
+    var numbered = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--platform-1x3-a", 1, 3);
+    var arrival = composer.content(Optional.of(numbered.id()), 384, 128).orElseThrow();
+    assertEquals(0x70deee, arrival.image().get().getRGB(84, 8) & 0xffffff);
+    rows = List.of(passing("3"));
+    var warning = composer.content(Optional.of(numbered.id()), 384, 128).orElseThrow();
+    assertEquals(PidsTheme.DARK.amber(), warning.image().get().getRGB(0, 0) & 0xffffff);
+  }
+
   @Test
   void platformScreensRotateCourtesyPagesWithTheSameBand() {
     settings = withSlides(12, 4);

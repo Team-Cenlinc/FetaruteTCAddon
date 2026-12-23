@@ -21,12 +21,14 @@ import java.util.stream.Collectors;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletin;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletinBoard;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaign;
+import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaigns;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsElement;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.map.PidsContent;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsBulletinTypesetter;
+import org.fetarute.fetaruteTCAddon.display.pids.render.PidsCommuterPainter;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsRenderer;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsTheme;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
@@ -262,7 +264,8 @@ public final class PidsComposer {
   record LiveKey(PidsLayout layout, PidsView view) {}
 
   /** 单站台工程车提示，文案与尺寸共同决定缓存帧。 */
-  record MaintenanceKey(PidsLayout layout, List<Names> labels) {
+  record MaintenanceKey(
+      PidsLayout layout, List<Names> labels, String track, PidsView.Labels captions) {
     MaintenanceKey {
       labels = List.copyOf(labels);
     }
@@ -283,7 +286,21 @@ public final class PidsComposer {
   record LineStatusKey(PidsLayout layout, PidsLineStatusView view) {}
 
   /** 不同布局可为同一条宣传或通过提示选择不同的副页。 */
-  record NoticeKey(PidsLayout layout, PidsNoticeView view) {}
+  record NoticeKey(PidsLayout layout, PidsNoticeView view, Optional<PidsView> board) {}
+
+  /** 副页与到发数据共同决定像素，换班时即使活动内容不变也要重绘。 */
+  private record PanelKey(PidsLayout layout, PidsView board, Object content) {}
+
+  private record IslandKey(
+      PidsLayout layout, PidsTheme theme, List<PidsCommuterPainter.Side> sides) {}
+
+  private record PortraitKey(
+      PidsLayout layout,
+      PidsStopListView stops,
+      PidsView.Row lead,
+      List<PidsView.Row> following,
+      int pages,
+      PidsView.Labels captions) {}
 
   /** 活动页的内容标识。 */
   record CampaignKey(PidsLayout layout, PidsCampaignView view) {}
@@ -757,12 +774,13 @@ public final class PidsComposer {
             screen.platforms(),
             platformLabels,
             layout.rowCapacity(),
-            layout.departures().map(d -> d.columns().platform().isPresent()).orElse(false),
+            layout.hasPlatformColumn(),
             Optional.of(placement(screen)),
             PidsCarousel.remarks(station, now, settings.get().render(), rotating),
             callsOf(screen, layout));
     // 已确定股道的禁乘列车抢占单站台屏，包括自定义页面；多站台到发表保留其他班次。
-    if ((rotating
+    if (!layout.has(PidsLayout.Commuter.ISLAND)
+        && (rotating
             || layout.stopList().isPresent()
             || layout.widgets().stream().anyMatch(PidsElement.class::isInstance))
         && screen.platforms().size() == 1) {
@@ -772,17 +790,15 @@ public final class PidsComposer {
             && onThisPlatform(screen, row)
             && (row.status() == PidsRow.Status.ARRIVING
                 || row.status() == PidsRow.Status.BOARDING)) {
-          String action =
-              row.passing()
-                  ? "passing"
-                  : row.status() == PidsRow.Status.BOARDING ? "stopped" : "arriving";
-          List<Names> labels =
-              List.of(
-                  restrictedLabel(row.purposeKey().orElseThrow(), "train"),
-                  restrictedLabel("maintenance", "warning"),
-                  restrictedLabel(row.purposeKey().orElseThrow(), action));
+          var labels = workLabels(row);
+          var captions = vocabulary.labels();
+          String track = row.platform();
           return new PidsContent(
-              new MaintenanceKey(layout, labels), () -> renderer.renderMaintenance(layout, labels));
+              new MaintenanceKey(layout, labels, track, captions),
+              () ->
+                  layout.compact()
+                      ? new PidsCommuterPainter(renderer, layout, captions).warning(track, labels)
+                      : renderer.renderMaintenance(layout, labels));
         }
       }
     }
@@ -790,8 +806,16 @@ public final class PidsComposer {
     if (stopList.isPresent()) {
       return stopList(screen, layout, stopList.get(), snapshot, request, now);
     }
-    PidsView view = views.build(request, round);
+    boolean island = layout.has(PidsLayout.Commuter.ISLAND);
+    PidsView view =
+        views.build(
+            request,
+            round,
+            layout.binds("train.via.primary") || layout.binds("train.via.secondary"));
+    var compact = new PidsCommuterPainter(renderer, layout, view.labels());
     if (rotating) {
+      var sides = island ? islandSides(screen, request) : List.<PidsCommuterPainter.Side>of();
+      boolean alert = sides.stream().anyMatch(side -> !side.warning().isEmpty());
       List<Posting> postings = postings(screen, layout, station, now);
       Optional<PidsCarousel.Slide> slide =
           carousel.page(
@@ -799,33 +823,92 @@ public final class PidsComposer {
               station,
               new PidsCarousel.Signals(
                   passingSoon(screen, snapshot),
-                  views.hasCarPage(request),
-                  arrivingHere(screen, snapshot),
+                  !island && views.hasCarPage(request),
+                  island
+                      ? sides.stream()
+                          .anyMatch(
+                              side ->
+                                  !side.board().rows().isEmpty()
+                                      && side.board().rows().get(0).arrival().mode()
+                                          == PidsView.ArrivalMode.HIGHLIGHT)
+                      : arrivingHere(screen, snapshot),
                   courtesy(request),
                   schedule(now).activeIds(),
                   postings.stream().map(Posting::info).toList()),
               now,
               settings.get().render());
+      PidsContent home =
+          island
+              ? new PidsContent(
+                  new IslandKey(layout, request.theme(), sides),
+                  () -> compact.island(request.theme(), sides))
+              : new PidsContent(new LiveKey(layout, view), () -> renderer.render(layout, view));
+      if (island && (alert || slide.isEmpty())) {
+        return home;
+      }
       if (slide.isPresent() && slide.get() instanceof PidsCarousel.Slide.Notice page) {
+        if (layout.compact()) {
+          var which = page.notice();
+          var notice =
+              new PidsNoticeView(
+                  view.theme(),
+                  which,
+                  vocabulary.noticeTitle(which),
+                  vocabulary.noticeBody(which),
+                  view.bandColors());
+          var key = new NoticeKey(layout, notice, Optional.of(view));
+          if (which.warning()) {
+            return new PidsContent(
+                key,
+                () ->
+                    compact.warning(
+                        String.join("/", view.platforms()),
+                        List.of(notice.title(), notice.body())));
+          }
+          if (!view.rows().isEmpty()) {
+            return new PidsContent(
+                key,
+                () ->
+                    compact.message(view, notice.title(), notice.body(), Optional.empty(), false));
+          }
+        }
         return notice(layout, view.theme(), view.bandColors(), page.notice());
       }
       if (slide.isPresent() && slide.get() instanceof PidsCarousel.Slide.Campaign page) {
         return campaign(layout, view.theme(), view.bandColors(), "", page.id(), schedule(now))
-            .orElseGet(
-                () ->
-                    new PidsContent(
-                        new LiveKey(layout, view), () -> renderer.render(layout, view)));
+            .map(
+                content -> {
+                  if (layout.compact()
+                      && !view.rows().isEmpty()
+                      && content.key() instanceof CampaignKey key
+                      && key.view().art() instanceof PidsCampaignArt.Branded art) {
+                    return new PidsContent(
+                        new PanelKey(layout, view, key),
+                        () ->
+                            compact.message(
+                                view, art.title(), art.body(), Optional.of(art), false));
+                  }
+                  return content;
+                })
+            .orElse(home);
       }
       if (slide.isPresent() && slide.get() instanceof PidsCarousel.Slide.Bulletin page) {
-        Optional<PidsContent> bulletin =
-            bulletin(layout, view.theme(), view.bandColors(), postings, page);
-        if (bulletin.isPresent()) {
-          return bulletin.get();
-        }
-        return new PidsContent(new LiveKey(layout, view), () -> renderer.render(layout, view));
+        return bulletin(layout, view.theme(), view.bandColors(), postings, page).orElse(home);
       }
       // 车厢页时段：下一班要分行时先放分行页（乘客要按去向选车厢），否则放空位页
       Optional<Object> cars = slide.isPresent() ? views.carPage(request) : Optional.empty();
+      if (layout.compact() && cars.isPresent()) {
+        var lead = views.carLead(request);
+        if (lead.isPresent()) {
+          var key = new PanelKey(layout, view, List.of(cars.get(), lead.get()));
+          if (cars.get() instanceof PidsDivisionView parts) {
+            return new PidsContent(key, () -> compact.division(view, lead.get(), parts));
+          }
+          if (cars.get() instanceof PidsVacancyView seats) {
+            return new PidsContent(key, () -> compact.seats(view, lead.get(), seats));
+          }
+        }
+      }
       if (cars.isPresent() && cars.get() instanceof PidsDivisionView parts) {
         return new PidsContent(
             new DivisionKey(layout, parts), () -> renderer.renderDivision(layout, parts));
@@ -835,7 +918,58 @@ public final class PidsComposer {
             new VacancyKey(layout, seats), () -> renderer.renderVacancy(layout, seats));
       }
     }
+    if (layout.compact() && !view.rows().isEmpty()) {
+      var first = view.rows().get(0);
+      boolean changed = first.platform().changed() && !first.platform().hollow();
+      if (changed || views.arriving(request)) {
+        var title = view.labels().caption(changed ? "change" : "incoming");
+        return new PidsContent(
+            new PanelKey(layout, view, title),
+            () ->
+                compact.message(
+                    view, title, view.labels().caption("safe"), Optional.empty(), changed));
+      }
+    }
     return new PidsContent(new LiveKey(layout, view), () -> renderer.render(layout, view));
+  }
+
+  /** 按本侧站台独立判定禁乘与通过，临近另一侧的列车不会触发本侧警示。 */
+  private List<PidsCommuterPainter.Side> islandSides(
+      PidsScreen screen, PidsViewBuilder.Request request) {
+    return views.sides(request).stream()
+        .map(
+            side -> {
+              var alert =
+                  side.snapshot().rows().stream()
+                      .filter(
+                          row ->
+                              row.restricted()
+                                  && (row.status() == PidsRow.Status.ARRIVING
+                                      || row.status() == PidsRow.Status.BOARDING))
+                      .findFirst()
+                      .map(this::workLabels)
+                      .orElseGet(
+                          () ->
+                              passingSoon(screen, side.snapshot())
+                                  ? List.of(
+                                      vocabulary.noticeTitle(PidsNotice.PASSING),
+                                      vocabulary.noticeBody(PidsNotice.PASSING))
+                                  : List.of());
+              return new PidsCommuterPainter.Side(views.build(side), alert);
+            })
+        .toList();
+  }
+
+  /** 双站台与单站台共用禁乘列车的作业状态判定。 */
+  private List<Names> workLabels(PidsRow row) {
+    String action =
+        row.passing()
+            ? "passing"
+            : row.status() == PidsRow.Status.BOARDING ? "stopped" : "arriving";
+    return List.of(
+        restrictedLabel(row.purposeKey().orElseThrow(), "train"),
+        restrictedLabel("maintenance", "warning"),
+        restrictedLabel(row.purposeKey().orElseThrow(), action));
   }
 
   /** 宣传页或安全提示页，色带与主页相同。 */
@@ -845,7 +979,8 @@ public final class PidsComposer {
         new PidsNoticeView(
             theme, which, vocabulary.noticeTitle(which), vocabulary.noticeBody(which), bandColors);
     return new PidsContent(
-        new NoticeKey(layout, notice), () -> renderer.renderNotice(layout, notice));
+        new NoticeKey(layout, notice, Optional.empty()),
+        () -> renderer.renderNotice(layout, notice));
   }
 
   /** 2×1 停站屏：下一班的停站表（停站多时翻页）、后续列车页、宣传页依次轮换；通过列车临近时锁定安全提示页。 */
@@ -892,6 +1027,26 @@ public final class PidsComposer {
         return campaign.get();
       }
       slide = new PidsCarousel.StopListSlide.Stops(0);
+    }
+    if (layout.has(PidsLayout.Commuter.PORTRAIT)
+        && full.train().isPresent()
+        && !(slide instanceof PidsCarousel.Slide.Notice)) {
+      var lead = views.stopLead(request).orElseThrow();
+      var stops =
+          slide instanceof PidsCarousel.StopListSlide.Stops part
+              ? full.withPage(part.page())
+              : full;
+      var next =
+          slide instanceof PidsCarousel.StopListSlide.Following
+              ? views.following(request, 2).trains()
+              : List.<PidsView.Row>of();
+      int total = pages + (!arrivingHere(screen, snapshot) && views.hasFollowing(request) ? 1 : 0);
+      var captions = vocabulary.labels();
+      return new PidsContent(
+          new PortraitKey(layout, stops, lead, next, total, captions),
+          () ->
+              new PidsCommuterPainter(renderer, layout, captions)
+                  .portrait(stops, lead, next, total));
     }
     return switch (slide) {
       case PidsCarousel.StopListSlide.Stops stops -> {

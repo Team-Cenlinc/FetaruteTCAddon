@@ -202,12 +202,14 @@ tasks.named("jar") {
 }
 
 // 示例包和插件使用同一份可编辑源文件，避免手工打包后示例落后。
-def classicStyle = tasks.register('classicStyle', Zip) {
-    from('src/main/pids-style/classic')
-    destinationDirectory = layout.buildDirectory.dir('pids')
-    archiveFileName = 'classic.zip'
-    preserveFileTimestamps = false
-    reproducibleFileOrder = true
+def bundledStyles = ['classic', 'commuter'].collect { style ->
+    tasks.register("${style}Style", Zip) {
+        from("src/main/pids-style/${style}")
+        destinationDirectory = layout.buildDirectory.dir('pids')
+        archiveFileName = "${style}.zip"
+        preserveFileTimestamps = false
+        reproducibleFileOrder = true
+    }
 }
 
 // 独立绑定示例只进测试资源，验证外部 ZIP 安装流程，不替换玩家已有布局。
@@ -224,7 +226,7 @@ processTestResources {
 }
 
 processResources {
-    from(classicStyle) { into 'pids/style' }
+    from(bundledStyles) { into 'pids/style' }
     def props = [
             version: version,
             gitCommit: gitCommit,

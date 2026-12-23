@@ -52,7 +52,7 @@ final class PidsElementCompiler {
     if (tag.equals("row") || tag.equals("column") || tag.equals("stack") || tag.equals("repeat")) {
       boolean repeat = tag.equals("repeat");
       int gap = take(attrs, "gap", 0);
-      int count = 1;
+      int count = 1, offset = 0;
       if (repeat) {
         if (slide.isPresent()
             || index >= 0
@@ -61,6 +61,10 @@ final class PidsElementCompiler {
           throw new IllegalArgumentException("repeat 仅支持一层 {departures}，变量名 train");
         }
         count = take(attrs, "limit", 0);
+        offset = take(attrs, "offset", 0);
+        if (offset + count > 32 || (offset != 0 && attrs.containsKey("page-seconds"))) {
+          throw new IllegalArgumentException("offset + limit 不得超过 32，分页时 offset 必须为 0");
+        }
         if (paged || (repeated && attrs.containsKey("page-seconds"))) {
           throw new IllegalArgumentException("分页布局仅允许一个 repeat");
         }
@@ -85,7 +89,7 @@ final class PidsElementCompiler {
       for (int i = 0; i < count; i++) {
         int cursorX = 0, cursorY = repeat ? i * (height + gap) : 0;
         for (Element child : children) {
-          Extent childSize = emit(child, x + cursorX, y + cursorY, repeat ? i : index);
+          Extent childSize = emit(child, x + cursorX, y + cursorY, repeat ? offset + i : index);
           if (repeat && childSize.height() > height) {
             throw new IllegalArgumentException("repeat 子组件超出单行高度");
           }
@@ -123,14 +127,25 @@ final class PidsElementCompiler {
           throw new IllegalArgumentException("text 高度由 size 指定，限 10 或 12 的整数倍且不超过 120");
         }
         height = size;
+        int minSize = take(attrs, "min-size", size);
+        if (minSize > size || minSize < 10 || !PidsFonts.supports(minSize)) {
+          throw new IllegalArgumentException("min-size 必须为不超过 size 的有效字号");
+        }
+        boolean words =
+            switch (value(attrs, "overflow", "ellipsis")) {
+              case "ellipsis" -> false;
+              case "words" -> true;
+              default -> throw new IllegalArgumentException("overflow 只能为 ellipsis 或 words");
+            };
         var align =
             PidsElement.Align.valueOf(value(attrs, "align", "left").toUpperCase(Locale.ROOT));
         String source = value(attrs, "value", body);
         text =
             Optional.of(
-                slide.isPresent()
-                    ? PidsElement.compile(source, align, slide.get()::allows)
-                    : PidsElement.compile(source, align, index >= 0));
+                (slide.isPresent()
+                        ? PidsElement.compile(source, align, slide.get()::allows)
+                        : PidsElement.compile(source, align, index >= 0))
+                    .withOverflow(minSize, words));
       } else if (tag.equals("line")) {
         if (width == 0) {
           width = 1;

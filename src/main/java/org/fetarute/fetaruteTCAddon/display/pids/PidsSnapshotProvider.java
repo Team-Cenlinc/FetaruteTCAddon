@@ -314,7 +314,8 @@ public final class PidsSnapshotProvider {
             && row.trainName()
                 .filter(train -> skippedRows.skipped(train, row.routeId(), row.stopSequence()))
                 .isPresent(),
-        tripServices.resolve(settings.get(), row));
+        tripServices.resolve(settings.get(), row),
+        tripServices.departure(settings.get(), row));
   }
 
   private static PidsRow.Division division(EtaApi.Division division) {
@@ -480,7 +481,8 @@ public final class PidsSnapshotProvider {
         Optional.empty(),
         false,
         tripServices.scheduled(
-            settings.get(), routeCode, departure.timetableId(), departure.tripCode()));
+            settings.get(), routeCode, departure.timetableId(), departure.tripCode()),
+        Optional.of(departure.plannedDeparture()));
   }
 
   /** 动态站台停靠：时刻表里的节点只是占位股道，取消的班次从没选过台，不能写成站台号；编表排了计划站台时写计划站台。 */

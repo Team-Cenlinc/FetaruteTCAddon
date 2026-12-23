@@ -133,8 +133,10 @@ class PidsScreenPagesTest {
     PidsScreenPages.Edit refused = PidsScreenPages.togglePage(status, "station-3x5", layouts);
     assertEquals(Outcome.NEED_STATION, refused.outcome());
     assertEquals(List.of("status-3x5"), refused.layoutIds(), "不成功时不变");
-    assertTrue(
-        PidsScreenPages.candidates(status, layouts).isEmpty(), "没绑车站时菜单不列到发布局（另一个可组合的只有到发布局）");
+    assertEquals(
+        List.of("commuter--status-3x5"),
+        ids(PidsScreenPages.candidates(status, layouts)),
+        "只绑运营商时允许组合另一套状态屏，不能加车站出发表");
     assertEquals(
         List.of("status-3x5"),
         ids(PidsScreenPages.resolve(operatorOnly("status-3x5", "station-3x5"), layouts)),
@@ -169,7 +171,7 @@ class PidsScreenPagesTest {
   @Test
   void candidatesAreTheOtherCombinableLayoutsOfTheSameSize() {
     assertEquals(
-        List.of("status-3x5", "board-b"),
+        List.of("status-3x5", "commuter--station-3x5", "commuter--status-3x5", "board-b"),
         ids(PidsScreenPages.candidates(screen(3, 5, "station-3x5"), layouts)));
     assertTrue(PidsScreenPages.candidates(screen(1, 3, "platform-1x3"), layouts).isEmpty());
   }

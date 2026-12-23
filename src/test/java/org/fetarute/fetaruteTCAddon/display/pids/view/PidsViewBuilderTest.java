@@ -38,6 +38,29 @@ class PidsViewBuilderTest {
   private final PidsViewBuilder builder =
       new PidsViewBuilder(new MapDirectory(), new PidsVocabulary(PidsViewBuilderTest::text));
 
+  /** 3 号站牌在 4 号东边。改变看屏方向应交换左右两列，改站台的车只在新站台出现。 */
+  @Test
+  void islandUsesPhysicalOrderAndFiltersEachTrack() {
+    for (int right : List.of(1, -1)) {
+      var request =
+          new PidsViewBuilder.Request(
+              new PidsSnapshot(STATION, NOW, List.of(changed(PidsRow.Status.EN_ROUTE, "3", "4"))),
+              NOW,
+              ZoneId.of("Asia/Shanghai"),
+              PidsTheme.DARK,
+              Set.of("3", "4"),
+              List.of("3", "4"),
+              2,
+              false,
+              Optional.of(new PidsViewBuilder.Placement(WORLD, right, 0)));
+      var sides = builder.sides(request);
+      int east = right == 1 ? 1 : 0;
+      assertEquals(List.of("3"), sides.get(east).platformLabels());
+      assertEquals(1, builder.build(sides.get(east)).rows().size());
+      assertTrue(builder.build(sides.get(1 - east)).rows().isEmpty());
+    }
+  }
+
   @Test
   void runningRowsShowMinutesAndDelayTiers() {
     List<PidsView.Row> rows =
@@ -1200,6 +1223,8 @@ class PidsViewBuilderTest {
         return Optional.empty();
       }
       return switch (nodeId) {
+        case "SURC:S:NTA:3" -> Optional.of(new GraphApi.Position(15, 64, 0));
+        case "SURC:S:NTA:4" -> Optional.of(new GraphApi.Position(-15, 64, 0));
         case "SURC:S:NTA:1" -> Optional.of(new GraphApi.Position(0, 64, 0));
         case "SURC:S:BBB:1" -> Optional.of(new GraphApi.Position(100, 64, 0));
         default -> Optional.empty();

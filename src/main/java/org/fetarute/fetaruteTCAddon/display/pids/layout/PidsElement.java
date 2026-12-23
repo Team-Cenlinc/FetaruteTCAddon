@@ -32,7 +32,9 @@ public record PidsElement(
     BRAND,
     NO_BRAND,
     CANCELLED,
-    COUNTDOWN
+    COUNTDOWN,
+    SCHEDULED,
+    UNSCHEDULED
   }
 
   public enum Align {
@@ -42,7 +44,12 @@ public record PidsElement(
   }
 
   /** 固定文字与白名单字段分段编译，运行中的站名、爱称等不会被二次解释为模板。 */
-  public record Text(List<Part> parts, Align align) {
+  public record Text(List<Part> parts, Align align, int minimum, boolean wordOverflow) {
+    /** 普通文本保持逐字省略；副语言可按单词边界省略。 */
+    Text withOverflow(int size, boolean words) {
+      return new Text(parts, align, size, words);
+    }
+
     public Text {
       parts = List.copyOf(parts);
     }
@@ -68,6 +75,22 @@ public record PidsElement(
     UNIT_SECONDARY("minutes.secondary"),
     PAGE("page.number"),
     PAGES("page.count"),
+    HEADER_LINE("header.line.primary"),
+    HEADER_LINE_SECONDARY("header.line.secondary"),
+    HEADER_DESTINATION("header.destination.primary"),
+    HEADER_DESTINATION_SECONDARY("header.destination.secondary"),
+    HEADER_PLATFORM("header.platform.primary"),
+    HEADER_PLATFORM_SECONDARY("header.platform.secondary"),
+    HEADER_DEPARTURES("header.departures.primary"),
+    HEADER_DEPARTURES_SECONDARY("header.departures.secondary"),
+    HEADER_DEPARTURE("header.departure.primary"),
+    HEADER_DEPARTURE_SECONDARY("header.departure.secondary"),
+    HEADER_SERVICE("header.service.primary"),
+    HEADER_SERVICE_SECONDARY("header.service.secondary"),
+    HEADER_STATUS("header.status.primary"),
+    HEADER_STATUS_SECONDARY("header.status.secondary"),
+    HEADER_VIA("train.via.primary"),
+    HEADER_VIA_SECONDARY("train.via.secondary"),
     CLOCK("clock"),
     STATION("station.primary"),
     STATION_SECONDARY("station.secondary"),
@@ -82,6 +105,8 @@ public record PidsElement(
     BRAND("train.brand.primary"),
     BRAND_SECONDARY("train.brand.secondary"),
     PLATFORM("train.platform"),
+    DEPARTURE("train.departure"),
+    ETA_SHORT("train.eta.short"),
     MINUTES("train.eta.minutes"),
     STATUS("train.status.primary"),
     STATUS_SECONDARY("train.status.secondary");
@@ -108,6 +133,22 @@ public record PidsElement(
         case UNIT_SECONDARY -> view.labels().minutes().secondary();
         case PAGE -> Integer.toString(view.pageNumber());
         case PAGES -> Integer.toString(view.pageCount());
+        case HEADER_LINE -> view.labels().headerLine().primary();
+        case HEADER_LINE_SECONDARY -> view.labels().headerLine().secondary();
+        case HEADER_DESTINATION -> view.labels().headerDestination().primary();
+        case HEADER_DESTINATION_SECONDARY -> view.labels().headerDestination().secondary();
+        case HEADER_PLATFORM -> view.labels().platform().primary();
+        case HEADER_PLATFORM_SECONDARY -> view.labels().platform().secondary();
+        case HEADER_DEPARTURES -> view.labels().caption("departures").primary();
+        case HEADER_DEPARTURES_SECONDARY -> view.labels().caption("departures").secondary();
+        case HEADER_DEPARTURE -> view.labels().caption("departure").primary();
+        case HEADER_DEPARTURE_SECONDARY -> view.labels().caption("departure").secondary();
+        case HEADER_SERVICE -> view.labels().caption("service").primary();
+        case HEADER_SERVICE_SECONDARY -> view.labels().caption("service").secondary();
+        case HEADER_STATUS -> view.labels().caption("status").primary();
+        case HEADER_STATUS_SECONDARY -> view.labels().caption("status").secondary();
+        case HEADER_VIA -> train.orElseThrow().via().map(Names::primary).orElse("");
+        case HEADER_VIA_SECONDARY -> train.orElseThrow().via().map(Names::secondary).orElse("");
         case CLOCK -> view.clock();
         case STATION -> view.station().map(Names::primary).orElse("");
         case STATION_SECONDARY -> view.station().map(Names::secondary).orElse("");
@@ -129,6 +170,12 @@ public record PidsElement(
             .map(Names::secondary)
             .orElse("");
         case PLATFORM -> train.orElseThrow().platform().number();
+        case DEPARTURE -> train.orElseThrow().departure().orElse("");
+        case ETA_SHORT -> train
+            .map(Row::arrival)
+            .filter(a -> a.mode() == PidsView.ArrivalMode.COUNTDOWN)
+            .map(a -> a.minutes() + " " + view.labels().minutes().primary())
+            .orElse("--");
         case MINUTES -> train
             .map(Row::arrival)
             .filter(a -> a.mode() == PidsView.ArrivalMode.COUNTDOWN)
@@ -187,7 +234,7 @@ public record PidsElement(
       }
       pos = matcher.end();
     }
-    return new Text(parts, align);
+    return new Text(parts, align, 0, false);
   }
 
   /** 空班次连同底板一起跳过，取消、到站与倒计时按实际显示模式判断。 */
@@ -198,6 +245,8 @@ public record PidsElement(
       case BRAND -> row.orElseThrow().destination().brand().isPresent();
       case NO_BRAND -> row.orElseThrow().destination().brand().isEmpty();
       case CANCELLED -> row.orElseThrow().destination().struck();
+      case SCHEDULED -> row.orElseThrow().departure().isPresent();
+      case UNSCHEDULED -> row.orElseThrow().departure().isEmpty();
       case COUNTDOWN -> row.orElseThrow().arrival().mode() == PidsView.ArrivalMode.COUNTDOWN;
     };
   }

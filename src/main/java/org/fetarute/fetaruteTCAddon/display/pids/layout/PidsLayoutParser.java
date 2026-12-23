@@ -307,7 +307,8 @@ public final class PidsLayoutParser {
         columns.optInt("status", 288),
         columns.optInt("detail", 452),
         statusRow(node.child("roomy"), ROOMY),
-        statusRow(node.child("compact"), COMPACT));
+        statusRow(node.child("compact"), COMPACT),
+        node.optBool("ruled", false));
   }
 
   /** 一种行样式；没写的键取 {@code fallback} 的值。 */

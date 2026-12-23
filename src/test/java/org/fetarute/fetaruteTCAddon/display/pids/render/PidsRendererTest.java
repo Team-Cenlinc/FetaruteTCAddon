@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.logging.Logger;
 import javax.imageio.ImageIO;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsGlyphForm;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsPlatformSelection;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSettings;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.anniversary.AnniversaryCampaign;
@@ -193,6 +194,365 @@ class PidsRendererTest {
               PidsMapPalette.minecraft(),
               output.resolve(id + "-" + frame.getKey() + (dark ? "-dark" : "-light") + ".png"));
         }
+      }
+    }
+  }
+
+  /** 同一班车昼夜切换时主区逐像素相同，后续两班独立布局，六类副页保留线路色。 */
+  @Test
+  void commuterPreview(@TempDir Path dir) throws Exception {
+    var registry =
+        new PidsLayoutRegistry(
+            dir.resolve("layouts"),
+            getClass().getClassLoader()::getResourceAsStream,
+            Logger.getAnonymousLogger());
+    registry.reload();
+    var layout = registry.find("commuter--platform-1x3").orElseThrow();
+    assertEquals(3, layout.rowCapacity());
+    assertEquals(1, PidsPlatformSelection.limit(layout).orElseThrow());
+    assertTrue(PidsPlatformSelection.hasCarousel(layout));
+    var output = Files.createDirectories(Path.of("build/reports/pids/commuter"));
+    var v = new PidsVocabulary(SignalboxFixtures.language("zh_CN"));
+    var first =
+        new PidsView.Row(
+            new Badge("WS", Optional.of("快速"), WS, false, WS, "Rapid"),
+            new Destination(new Names("大港城", "The Port City"), Tone.NORMAL, false),
+            countdown().platform(),
+            new Arrival(
+                ArrivalMode.HIGHLIGHT,
+                0,
+                Tone.NORMAL,
+                Optional.of(Label.of(v.boarding(), Tone.NORMAL))),
+            Optional.of("07:43"));
+    var second =
+        new PidsView.Row(
+            new Badge("WS", Optional.of("各停"), WS, false, WS, "Local"),
+            new Destination(new Names("海湾", "Bay"), Tone.NORMAL, false),
+            first.platform(),
+            countdown().arrival(),
+            Optional.of("07:52"));
+    var third =
+        new PidsView.Row(
+            new Badge("WS", Optional.of("特急"), WS, false, WS, "Ltd. Express"),
+            new Destination(
+                new Names("北松林", "North Pine"),
+                Tone.NORMAL,
+                false,
+                Optional.empty(),
+                Optional.of(new Names("海风 01", "Umikaze 01"))),
+            first.platform(),
+            new Arrival(
+                ArrivalMode.COUNTDOWN,
+                12,
+                Tone.NORMAL,
+                Optional.of(Label.of(v.late(3), Tone.AMBER))),
+            Optional.of("08:06"));
+    var longName =
+        new PidsView.Row(
+            new Badge("SUR", Optional.of("特急"), 0x365172, false, 0x365172, "Ltd. Express"),
+            new Destination(
+                new Names("大港城国际机场第二航站楼", "The Port City International Airport Terminal Two"),
+                Tone.NORMAL,
+                false,
+                Optional.empty(),
+                third.destination().brand()),
+            first.platform(),
+            third.arrival(),
+            third.departure());
+    var palette = PidsMapPalette.minecraft();
+    var dark = registry.theme(layout, true);
+    var light = registry.theme(layout, false);
+    for (boolean night : List.of(true, false)) {
+      var theme = registry.theme(layout, night);
+      String suffix = night ? "-dark.png" : "-light.png";
+      var via =
+          new PidsView.Row(
+              first.badge(),
+              first.destination(),
+              new PlatformCell("3", false),
+              first.arrival(),
+              first.departure(),
+              Optional.of(new Names("经由 海湾", "via Bay")));
+      var other =
+          new PidsView.Row(
+              new Badge("NL", Optional.of("各停"), 0xD87F33, false, 0xD87F33, "Local"),
+              new Destination(third.destination().terminus(), Tone.NORMAL, false),
+              new PlatformCell("4", false),
+              second.arrival(),
+              Optional.of("07:48"));
+      var board =
+          new PidsView(
+              theme,
+              "07:41",
+              List.of("3"),
+              Optional.of(new Names("壑湖站", "Hor Huu")),
+              List.of(),
+              List.of(WS),
+              List.of(via, second, third),
+              v.labels());
+      var statusLayout = registry.find("commuter--status-3x5").orElseThrow();
+      var statusWidget = statusLayout.lineStatus().orElseThrow();
+      assertEquals(6, statusWidget.rowsPerPage(statusWidget.compact()));
+      var normal =
+          new PidsLineStatusView.Row(
+              new PidsView.LineChip("WS", WS, new Names("浦蓝线", "Pulan Line")),
+              new Names("运行正常", "Good service"),
+              PidsLineStatusView.Style.GOOD,
+              Optional.empty());
+      var late =
+          new PidsLineStatusView.Row(
+              new PidsView.LineChip("NL", 0xD87F33, new Names("北松林线", "North Pine Line")),
+              new Names("延误", "Delayed"),
+              PidsLineStatusView.Style.AMBER,
+              Optional.of(new Names("约 6 分钟", "About 6 min")));
+      var closed =
+          new PidsLineStatusView.Row(
+              new PidsView.LineChip("AP", 0x365172, new Names("机场线", "Airport Line")),
+              new Names("暂停运行", "Suspended"),
+              PidsLineStatusView.Style.RED,
+              Optional.of(new Names("线路检修", "Track maintenance")));
+      var service =
+          renderer.renderLineStatus(
+              statusLayout,
+              rotating(
+                  statusView(theme, false, 0, 2, normal, late, closed),
+                  List.of("SURC", "SURN"),
+                  0));
+      assertEquals(WS, rgb(service, 14, 93));
+      assertEquals(theme.background(), rgb(service, 278, 133));
+      assertTrue(countColor(service, 278, 132, 145, 49, theme.amber()) > 0);
+      assertTrue(countColor(service, 278, 182, 145, 49, theme.red()) > 0);
+      // 无论轮播项有多少，都要保留中央留白和时钟间距。
+      var plain = renderer.renderLineStatus(statusLayout, statusView(theme, false, 0, 2, normal));
+      var crowded =
+          renderer.renderLineStatus(
+              statusLayout,
+              rotating(
+                  statusView(theme, false, 0, 11, normal),
+                  List.of("SURC", "SURN", "OP".repeat(60), "SURW"),
+                  2));
+      for (var frame : List.of(service, crowded)) {
+        assertArrayEquals(
+            plain.getRGB(560, 0, 80, 46, null, 0, 80), frame.getRGB(560, 0, 80, 46, null, 0, 80));
+        assertEquals(204 * 46, countColor(frame, 218, 0, 204, 46, theme.background()));
+        assertEquals(8 * 46, countColor(frame, 552, 0, 8, 46, theme.background()));
+      }
+      writePreview(service, palette, output.resolve("status-3x5" + suffix));
+      var opposite =
+          new PidsView(
+              theme,
+              "07:41",
+              List.of("4"),
+              Optional.empty(),
+              List.of(),
+              List.of(WS),
+              List.of(other, third),
+              v.labels());
+      var hall =
+          new PidsView(
+              theme,
+              "07:41",
+              List.of(),
+              board.station(),
+              List.of(),
+              List.of(WS),
+              List.of(
+                  via,
+                  other,
+                  second,
+                  new PidsView.Row(
+                      new Badge("NL", Optional.of("快速"), 0xD87F33, false, 0xD87F33, "Rapid"),
+                      new Destination(new Names("新笛矢", "Neo Fueya"), Tone.NORMAL, false),
+                      other.platform(),
+                      third.arrival(),
+                      Optional.of("08:02")),
+                  new PidsView.Row(
+                      third.badge(),
+                      new Destination(
+                          via.destination().terminus(),
+                          Tone.NORMAL,
+                          false,
+                          Optional.empty(),
+                          third.destination().brand()),
+                      via.platform(),
+                      second.arrival(),
+                      third.departure()),
+                  new PidsView.Row(
+                      new Badge("AP", Optional.of("各停"), 0x365172, false, 0x365172, "Local"),
+                      new Destination(
+                          new Names("国际机场", "International Airport"), Tone.NORMAL, false),
+                      new PlatformCell("5", false),
+                      second.arrival(),
+                      Optional.of("08:12"))),
+              v.labels());
+      for (String id : List.of("platform-1x3-a", "platform-1x4", "station-3x5")) {
+        var page = registry.find("commuter--" + id).orElseThrow();
+        var frame = renderer.render(page, id.startsWith("station") ? hall : board);
+        if (page.tileRows() == 1) {
+          assertEquals(WS, rgb(frame, 0, 0));
+        } else {
+          assertEquals(theme.background(), rgb(frame, 0, 0));
+          assertEquals(204 * 46, countColor(frame, 218, 0, 204, 46, theme.background()));
+          assertEquals(WS, rgb(frame, 100, 92));
+        }
+        writePreview(frame, palette, output.resolve(id + suffix));
+      }
+      for (String id : List.of("island-1x3", "island-1x4")) {
+        var page = registry.find("commuter--" + id).orElseThrow();
+        var painter = new PidsCommuterPainter(renderer, page, v.labels());
+        var frame =
+            painter.island(
+                theme,
+                List.of(
+                    new PidsCommuterPainter.Side(board, List.of()),
+                    new PidsCommuterPainter.Side(opposite, List.of())));
+        assertEquals(2, PidsPlatformSelection.limit(page).orElseThrow());
+        assertEquals(WS, rgb(frame, 50, 0));
+        assertEquals(other.badge().color(), rgb(frame, page.width() - 51, 0));
+        assertEquals(theme.background(), rgb(frame, page.width() - 50, 0));
+        writePreview(frame, palette, output.resolve(id + suffix));
+      }
+      var portrait = registry.find("commuter--platform-2x1").orElseThrow();
+      var vertical = new PidsCommuterPainter(renderer, portrait, v.labels());
+      assertEquals(4, portrait.stopList().orElseThrow().rowsPerPage(false));
+      var list = stopListView(theme, via.arrival(), Optional.empty(), 4);
+      var stops = vertical.portrait(list, via, List.of(), 2);
+      var next = vertical.portrait(list, via, List.of(second, third), 2);
+      assertArrayEquals(
+          stops.getRGB(0, 0, 128, 102, null, 0, 128), next.getRGB(0, 0, 128, 102, null, 0, 128));
+      writePreview(stops, palette, output.resolve("stops" + suffix));
+      writePreview(next, palette, output.resolve("following" + suffix));
+      var compact =
+          new PidsCommuterPainter(
+              renderer, registry.find("commuter--platform-1x3-a").orElseThrow(), v.labels());
+      var date = LocalDate.of(2026, 12, 1);
+      var art =
+          (org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt.Branded)
+              new AnniversaryCampaign()
+                  .art(v, new PidsSettings.CampaignSettings.Period(date, date.plusDays(30)));
+      var promo = compact.message(board, art.title(), art.body(), Optional.of(art), false);
+      writePreview(promo, palette, output.resolve("compact-promo" + suffix));
+      writePreview(
+          compact.message(
+              board,
+              v.labels().caption("incoming"),
+              v.labels().caption("safe"),
+              Optional.empty(),
+              false),
+          palette,
+          output.resolve("compact-arrival" + suffix));
+      writePreview(
+          compact.message(
+              board,
+              v.noticeTitle(PidsNotice.ORDER),
+              v.noticeBody(PidsNotice.ORDER),
+              Optional.empty(),
+              false),
+          palette,
+          output.resolve("compact-order" + suffix));
+      writePreview(
+          compact.message(
+              board, v.platformChanged(), v.labels().platform(), Optional.empty(), true),
+          palette,
+          output.resolve("compact-change" + suffix));
+      var work =
+          compact.warning(
+              "3",
+              List.of(
+                  v.restrictedTrain("maintenance"),
+                  new Names("禁止乘坐", "Do not board"),
+                  new Names("即将通过", "Passing soon")));
+      assertEquals(PidsTheme.DARK.amber(), rgb(work, 0, 0));
+      writePreview(work, palette, output.resolve("compact-work" + suffix));
+      var front = Optional.of(PidsVacancyView.Front.RIGHT);
+      var cars =
+          java.util.stream.IntStream.of(0, 1, 2, 3, 5, 6, 8, -1)
+              .mapToObj(
+                  n ->
+                      new PidsVacancyView.Car(
+                          n < 0
+                              ? PidsVacancyView.Level.NONE
+                              : n < 2
+                                  ? PidsVacancyView.Level.FEW
+                                  : n < 5 ? PidsVacancyView.Level.SOME : PidsVacancyView.Level.MANY,
+                          Math.max(0, n)))
+              .toList();
+      var seats =
+          compact.seats(
+              board,
+              via,
+              new PidsVacancyView(
+                  theme,
+                  via.badge(),
+                  via.destination().names(),
+                  via.arrival(),
+                  cars,
+                  front,
+                  v.vacancyLabels(),
+                  List.of(WS)));
+      assertEquals(theme.outline(), rgb(seats, 9, 64));
+      assertEquals(theme.red(), rgb(seats, 374, 64));
+      writePreview(seats, palette, output.resolve("compact-seats" + suffix));
+      var parts =
+          List.of(
+              new PidsDivisionView.Segment(
+                  4,
+                  v.divisionSegment(
+                      true, 4, Optional.of(via.destination().terminus()), Optional.empty()),
+                  false),
+              new PidsDivisionView.Segment(
+                  4,
+                  v.divisionSegment(
+                      false, 4, Optional.of(other.destination().terminus()), Optional.empty()),
+                  true));
+      writePreview(
+          compact.division(
+              board,
+              via,
+              new PidsDivisionView(
+                  theme,
+                  via.badge(),
+                  v.divisionTitle(Optional.of(second.destination().terminus())),
+                  via.arrival(),
+                  parts,
+                  front,
+                  v.labels().minutes(),
+                  List.of(WS))),
+          palette,
+          output.resolve("compact-split" + suffix));
+    }
+    for (var sample :
+        java.util.Map.of(
+                "board",
+                List.of(first, second, third),
+                "overflow",
+                List.of(longName, longName, countdown()),
+                "empty",
+                List.<PidsView.Row>of(),
+                "single",
+                List.of(countdown()))
+            .entrySet()) {
+      var night = renderer.render(layout, platformView(dark, sample.getValue()));
+      var day = renderer.render(layout, platformView(light, sample.getValue()));
+      if (!sample.getValue().isEmpty()) {
+        assertEquals(sample.getValue().get(0).badge().color(), rgb(day, 0, 0));
+        assertArrayEquals(
+            day.getRGB(0, 0, 210, 128, null, 0, 210), night.getRGB(0, 0, 210, 128, null, 0, 210));
+      }
+      assertEquals(light.background(), rgb(day, 383, 0));
+      assertEquals(dark.background(), rgb(night, 383, 0));
+      writePreview(day, palette, output.resolve(sample.getKey() + "-light.png"));
+      writePreview(night, palette, output.resolve(sample.getKey() + "-dark.png"));
+    }
+    for (boolean night : List.of(true, false)) {
+      var slides = slideFrames(layout, registry.theme(layout, night), v);
+      assertEquals(6, slides.size());
+      for (var frame : slides.entrySet()) {
+        assertEquals(WS, rgb(frame.getValue(), 0, 127), frame.getKey());
+        writePreview(
+            frame.getValue(),
+            palette,
+            output.resolve(frame.getKey() + (night ? "-dark.png" : "-light.png")));
       }
     }
   }

@@ -57,12 +57,24 @@ final class PidsLineStatusPainter {
     this.theme = painter.theme();
   }
 
-  void draw(PidsLayout.LineStatus widget, PidsLineStatusView view) {
+  void draw(PidsLayout layout, PidsLayout.LineStatus widget, PidsLineStatusView view) {
     int left = widget.x() + widget.inset();
     int right = widget.x() + widget.width() - widget.inset();
-    p.inline(
-        view.title(), widget.title(), left, widget.y(), right - left, theme.text(), theme.muted());
-    drawOperator(widget, view, left, right);
+    if (widget.ruled()) {
+      drawMasthead(layout, widget, view, left, right);
+    } else {
+      if (widget.title().size() > 0) {
+        p.inline(
+            view.title(),
+            widget.title(),
+            left,
+            widget.y(),
+            right - left,
+            theme.text(),
+            theme.muted());
+      }
+      drawOperator(widget, view, left, right);
+    }
     StatusRow row = view.roomy() ? widget.roomy() : widget.compact();
     drawHeader(widget, row, view.labels());
     if (view.rows().isEmpty()) {
@@ -76,6 +88,78 @@ final class PidsLineStatusPainter {
     }
   }
 
+  /** 细线表头中间可留白，标题字号为零时隐藏整组页名。标签先扣掉时钟的实际像素和间距，放不下就只显示当前运营商。 */
+  private void drawMasthead(
+      PidsLayout layout,
+      PidsLayout.LineStatus widget,
+      PidsLineStatusView view,
+      int left,
+      int right) {
+    int column = (right - left) / 3;
+    int center = (left + right) / 2;
+    int height = widget.headerY() - 12;
+    int top = widget.y();
+    var operator = widget.operator();
+    int size =
+        p.width(view.operator().primary(), operator.size()) > column - PAGE_GAP
+            ? Math.min(12, operator.size())
+            : operator.size();
+    stacked(
+        view.operator(),
+        operator,
+        size,
+        left,
+        top + widget.operatorY(),
+        height - widget.operatorY(),
+        column - PAGE_GAP,
+        theme.text(),
+        theme.muted());
+    var title = widget.title();
+    if (title.size() > 0) {
+      int y =
+          top
+              + (height
+                      - title.size()
+                      - (title.hasSecondary() ? title.gap() + title.secondarySize() : 0))
+                  / 2;
+      p.textCentered(
+          p.ellipsize(view.title().primary(), title.size(), column),
+          title.size(),
+          center,
+          y,
+          theme.text());
+      if (title.hasSecondary()) {
+        p.textCentered(
+            p.ellipsizeWords(view.title().secondary(), title.secondarySize(), column),
+            title.secondarySize(),
+            center,
+            y + title.size() + title.gap(),
+            theme.muted());
+      }
+    }
+    int end =
+        layout.widgets().stream()
+            .filter(PidsLayout.Clock.class::isInstance)
+            .map(PidsLayout.Clock.class::cast)
+            .filter(clock -> clock.align() == PidsLayout.Align.RIGHT)
+            .mapToInt(clock -> clock.x() - p.width(view.clock(), clock.size()) - 3 * PAGE_GAP)
+            .min()
+            .orElse(right);
+    int start = right - column + PAGE_GAP;
+    int tabSize = widget.header().size();
+    int tabY = top + (height - tabSize) / 2;
+    if (end <= start) {
+      return;
+    }
+    if (view.rotating() && drawRotation(view, start, end, tabY, tabSize, end - start).isPresent()) {
+      return;
+    }
+    if (view.pages() > 1) {
+      p.textRight(
+          p.ellipsize(pageText(view), tabSize, end - start), tabSize, end, tabY, theme.text());
+    }
+  }
+
   /** 运营商名；多于一页时右侧写页码，按运营商轮播时右侧画轮播标签，运营商名让出它们的位置。 */
   private void drawOperator(
       PidsLayout.LineStatus widget, PidsLineStatusView view, int left, int right) {
@@ -83,7 +167,9 @@ final class PidsLineStatusPainter {
     int size = widget.operator().size();
     int end = right;
     OptionalInt tags =
-        view.rotating() ? drawRotation(view, left, right, top, size) : OptionalInt.empty();
+        view.rotating()
+            ? drawRotation(view, left, right, top, size, (right - left) / 2)
+            : OptionalInt.empty();
     if (tags.isPresent()) {
       end = tags.getAsInt() - PAGE_GAP;
     } else if (view.pages() > 1) {
@@ -107,7 +193,7 @@ final class PidsLineStatusPainter {
    * @return 标签的左缘；正在显示的那家一个标签也放不下这一行时不画，为空（照不轮播写页码）
    */
   private OptionalInt drawRotation(
-      PidsLineStatusView view, int left, int right, int top, int size) {
+      PidsLineStatusView view, int left, int right, int top, int size, int budget) {
     List<String> codes = view.rotation();
     int current = view.rotationIndex();
     int[] widths = new int[codes.size()];
@@ -121,7 +207,7 @@ final class PidsLineStatusPainter {
     if (widths[current] > right - left) {
       return OptionalInt.empty();
     }
-    if (total > (right - left) / 2) {
+    if (total > budget) {
       from = current;
       to = current + 1;
       total = widths[current];
@@ -167,6 +253,10 @@ final class PidsLineStatusPainter {
     int top = widget.y() + widget.headerY();
     int x = widget.x();
     int statusX = widget.statusX() + row.statusInset();
+    if (widget.ruled()) {
+      p.fill(x, top - 7, widget.width(), 1, theme.outline());
+      p.fill(x, widget.rowsTop() - 1, widget.width(), 1, theme.outline());
+    }
     header(labels.line(), widget, x + widget.inset(), top, widget.statusX() - widget.inset());
     header(labels.status(), widget, x + statusX, top, widget.detailX() - statusX);
     header(
@@ -178,12 +268,25 @@ final class PidsLineStatusPainter {
   }
 
   private void header(Names names, PidsLayout.LineStatus widget, int x, int top, int maxWidth) {
+    if (widget.ruled()) {
+      stacked(
+          names,
+          widget.header(),
+          widget.header().size(),
+          x,
+          top,
+          widget.rowsTop() - top - 1,
+          maxWidth,
+          theme.muted(),
+          theme.muted());
+      return;
+    }
     p.inline(names, widget.header(), x, top, maxWidth, theme.muted(), theme.muted());
   }
 
   private void drawEmpty(PidsLayout.LineStatus widget, StatusRow row, Names empty) {
     int top = widget.rowsTop();
-    p.fill(widget.x(), top, widget.width(), row.height(), theme.panel());
+    rowBackground(widget, row, top);
     stacked(
         empty,
         row.status(),
@@ -196,9 +299,18 @@ final class PidsLineStatusPainter {
         theme.muted());
   }
 
+  /** 分隔线画在行内末像素，最后一行和空状态都不会越过组件下沿。 */
+  private void rowBackground(PidsLayout.LineStatus widget, StatusRow row, int top) {
+    if (widget.ruled()) {
+      p.fill(widget.x(), top + row.height() - 1, widget.width(), 1, theme.outline());
+    } else {
+      p.fill(widget.x(), top, widget.width(), row.height(), theme.panel());
+    }
+  }
+
   private void drawRow(PidsLayout.LineStatus widget, StatusRow row, int top, Row line) {
     int x = widget.x();
-    p.fill(x, top, widget.width(), row.height(), theme.panel());
+    rowBackground(widget, row, top);
     drawBadge(row, x + widget.inset(), top + (row.height() - row.badgeHeight()) / 2, line.line());
     drawName(
         row,
@@ -257,7 +369,7 @@ final class PidsLineStatusPainter {
           case RED -> OptionalInt.of(theme.red());
           case GOOD, MUTED -> OptionalInt.empty();
         };
-    if (block.isPresent()) {
+    if (block.isPresent() && !widget.ruled()) {
       p.fill(
           left,
           rowTop + (row.height() - row.statusHeight()) / 2,
@@ -285,7 +397,7 @@ final class PidsLineStatusPainter {
         rowTop,
         row.height(),
         widget.detailX() - widget.statusX() - row.statusInset() - COLUMN_GAP,
-        line.style() == PidsLineStatusView.Style.GOOD ? theme.green() : theme.muted(),
+        block.orElse(line.style() == PidsLineStatusView.Style.GOOD ? theme.green() : theme.muted()),
         theme.muted());
   }
 

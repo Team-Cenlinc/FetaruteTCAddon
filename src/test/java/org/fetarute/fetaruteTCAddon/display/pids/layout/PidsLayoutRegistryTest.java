@@ -64,7 +64,18 @@ class PidsLayoutRegistryTest {
   void builtInLayoutsLoadAndTheDirectoryIsCreatedEmpty() throws Exception {
     registry.reload();
 
-    assertEquals(PidsLayoutRegistry.BUILT_IN, registry.all().stream().map(PidsLayout::id).toList());
+    var expected = new ArrayList<>(PidsLayoutRegistry.BUILT_IN);
+    expected.addAll(
+        List.of(
+            "commuter--island-1x3",
+            "commuter--island-1x4",
+            "commuter--platform-1x3",
+            "commuter--platform-1x3-a",
+            "commuter--platform-1x4",
+            "commuter--platform-2x1",
+            "commuter--station-3x5",
+            "commuter--status-3x5"));
+    assertEquals(expected, registry.all().stream().map(PidsLayout::id).toList());
     assertTrue(Files.isDirectory(directory));
     try (var files = Files.list(directory)) {
       assertEquals(0, files.count(), "内置布局不写出到目录");

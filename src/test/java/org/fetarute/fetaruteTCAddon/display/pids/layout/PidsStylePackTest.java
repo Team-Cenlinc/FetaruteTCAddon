@@ -104,6 +104,11 @@ class PidsStylePackTest {
             "<text width='80'>{clock</text>",
             "<text width='80' color='{train.line.color}'>A</text>",
             "<text width='80' size='11'>A</text>",
+            "<text width='80' overflow='scroll'>A</text>",
+            "<text width='80' min-size='20'>A</text>",
+            "<text width='80' min-size='11'>A</text>",
+            "<repeat items='{departures}' offset='31' limit='2' height='20'><text width='20'>X</text></repeat>",
+            "<repeat items='{departures}' offset='1' limit='1' height='20' page-seconds='5'><text width='20'>X</text></repeat>",
             "<repeat items='{departures}' limit='2' height='20' page-seconds='0'><rect width='1' height='1'/></repeat>",
             "<repeat items='{departures}' limit='2' height='20'><repeat items='{departures}' limit='1' height='20'><text width='10'>X</text></repeat></repeat>",
             "<column y='120'><text width='20'>{clock}</text></column>")) {

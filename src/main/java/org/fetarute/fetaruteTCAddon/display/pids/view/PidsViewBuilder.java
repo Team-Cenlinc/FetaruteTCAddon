@@ -271,6 +271,81 @@ public final class PidsViewBuilder {
     }
   }
 
+  /** 将两股道投影到观看者右轴。缺少站牌坐标时按站台号稳定排列，背面反序。 */
+  public List<Request> sides(Request request) {
+    var station = request.snapshot().station();
+    var placement = request.placement().orElseThrow();
+    var tracks = new ArrayList<>(request.platformLabels());
+    if (tracks.size() == 2) {
+      var positions =
+          tracks.stream()
+              .map(
+                  track ->
+                      directory
+                          .nodePosition(
+                              placement.worldId(),
+                              station.operatorCode() + ":S:" + station.stationCode() + ":" + track)
+                          .map(at -> at.x() * placement.rightX() + at.z() * placement.rightZ()))
+              .toList();
+      double delta =
+          positions
+              .get(1)
+              .flatMap(right -> positions.get(0).map(left -> (double) (right - left)))
+              .orElse(0.0);
+      if (delta < 0 || (delta == 0 && placement.rightX() + placement.rightZ() < 0)) {
+        java.util.Collections.reverse(tracks);
+      }
+    }
+    return tracks.stream()
+        .limit(2)
+        .map(
+            track -> {
+              var snapshot = request.snapshot();
+              var rows =
+                  live(request)
+                      .filter(r -> !r.platformPending() && track.equals(r.platform()))
+                      .toList();
+              return new Request(
+                  new PidsSnapshot(station, snapshot.takenAt(), rows),
+                  request.now(),
+                  request.zone(),
+                  request.theme(),
+                  Set.of(track),
+                  List.of(track),
+                  2,
+                  false,
+                  request.placement(),
+                  false,
+                  request.calls());
+            })
+        .toList();
+  }
+
+  /** 竖屏分页始终保留同一可乘班次，后续页也不拿取消班次替代它。 */
+  public Optional<PidsView.Row> stopLead(Request request) {
+    var rows = platformRows(request);
+    int index = nextIndex(rows);
+    return index < 0 ? Optional.empty() : Optional.of(row(rows.get(index), request));
+  }
+
+  /** 车厢副页跳过已改站台的车，确保时间与编组属于同一班。 */
+  public Optional<PidsView.Row> carLead(Request request) {
+    return firstRideable(request, shown(request)).map(train -> row(train, request));
+  }
+
+  /** 只有真正驶入该站台的首班客车才能触发进站画面。 */
+  public boolean arriving(Request request) {
+    return shown(request).stream()
+        .findFirst()
+        .filter(PidsRow::rideable)
+        .filter(
+            row ->
+                !row.platformPending()
+                    && !row.movedAwayFrom(request.platforms())
+                    && row.status() == PidsRow.Status.ARRIVING)
+        .isPresent();
+  }
+
   /** 构建视图。 */
   public PidsView build(Request request) {
     return build(request, OptionalLong.empty());
@@ -278,6 +353,11 @@ public final class PidsViewBuilder {
 
   /** 仅对声明分页的到发表取当前窗口。先筛选再分页，避免空页；只为当前页查站名和生成文案。 */
   public PidsView build(Request request, OptionalLong round) {
+    return build(request, round, false);
+  }
+
+  /** 宽屏可单独查询首班的第一个经由站，不受备注轮换时相影响。 */
+  public PidsView build(Request request, OptionalLong round, boolean withVia) {
     int capacity = request.capacity();
     boolean paged = round.isPresent() && capacity > 0;
     List<PidsRow> all = paged ? atPlatformFirst(filtered(request)) : shown(request);
@@ -286,6 +366,36 @@ public final class PidsViewBuilder {
     int from = index * capacity;
     var shownRows = paged ? all.subList(from, Math.min(from + capacity, all.size())) : all;
     List<PidsView.Row> rows = shownRows.stream().map(row -> row(row, request)).toList();
+    if (withVia && !shownRows.isEmpty()) {
+      var first = shownRows.get(0);
+      var via =
+          remarks
+              .journey(first)
+              .flatMap(trip -> remarks.via(first, trip).stream().findFirst())
+              .map(
+                  id -> {
+                    var station = stationNames(id, PidsRemarks.code(id));
+                    var tag = vocabulary.stopListLabels().via();
+                    return new Names(
+                        tag.primary() + " " + station.primary(),
+                        station.secondary().isBlank()
+                            ? ""
+                            : tag.secondary() + " " + station.secondary());
+                  });
+      if (via.isPresent()) {
+        var lead = rows.get(0);
+        rows = new ArrayList<>(rows);
+        rows.set(
+            0,
+            new PidsView.Row(
+                lead.badge(),
+                lead.destination(),
+                lead.platform(),
+                lead.arrival(),
+                lead.departure(),
+                via));
+      }
+    }
     return new PidsView(
         request.theme(),
         CLOCK.format(request.now().atZone(request.zone())),
@@ -1187,7 +1297,8 @@ public final class PidsViewBuilder {
         badge(row, cancelled, request.theme()),
         destination(row, cancelled, request),
         new PlatformCell(row.platform(), cancelled || row.platformPending(), changed),
-        changed ? platformChanged(row, request, arrival) : arrival);
+        changed ? platformChanged(row, request, arrival) : arrival,
+        row.plannedDeparture().map(at -> clock(at, request.zone())));
   }
 
   /** 站台变更的行。换到本站台（或统屏、多站台屏上看得到新站台）的写“站台变更”，进站、停靠中照旧反白；原定停本站台、现在改去别处的写“改至 N 站台”， 不写“进站”——车不来这里。 */

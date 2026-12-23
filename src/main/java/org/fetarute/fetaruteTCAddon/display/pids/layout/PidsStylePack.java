@@ -184,6 +184,35 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
       widget.put("type", child.getTagName());
       widgets.add(widget);
     }
+    if (root.hasAttribute("single-platform")) {
+      if (!"true".equals(root.getAttribute("single-platform"))
+          || widgets.stream().anyMatch(w -> "platform".equals(w.get("type")))
+          || widgets.stream()
+              .noneMatch(w -> w.get("element") instanceof PidsElement e && e.index() >= 0)) {
+        throw new IllegalArgumentException("single-platform 仅适用于无站台号组件的到发循环，值为 true");
+      }
+      widgets.add(Map.of("element", new PidsLayout.SinglePlatform()));
+    }
+    if (root.hasAttribute("commuter")) {
+      var mode =
+          PidsLayout.Commuter.valueOf(
+              root.getAttribute("commuter").toUpperCase(java.util.Locale.ROOT));
+      boolean horizontal =
+          "1".equals(root.getAttribute("rows"))
+              && java.util.Set.of("3", "4").contains(root.getAttribute("cols"));
+      boolean valid =
+          switch (mode) {
+            case ISLAND -> horizontal && widgets.isEmpty();
+            case PORTRAIT -> "2".equals(root.getAttribute("rows"))
+                && "1".equals(root.getAttribute("cols"))
+                && widgets.stream().anyMatch(w -> "stop-list".equals(w.get("type")));
+            case COMPACT, NUMBERED -> horizontal && root.hasAttribute("single-platform");
+          };
+      if (!valid) {
+        throw new IllegalArgumentException("通勤组件与屏幕尺寸或内容不匹配");
+      }
+      widgets.add(Map.of("element", mode));
+    }
     data.put("widgets", widgets);
     var parsed = PidsLayoutParser.parseMap(id, data);
     return parsed

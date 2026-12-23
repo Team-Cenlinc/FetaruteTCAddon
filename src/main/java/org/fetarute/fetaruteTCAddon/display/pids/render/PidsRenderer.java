@@ -763,7 +763,7 @@ public final class PidsRenderer {
             int left = cars.inset(), right = width - left;
             var spans =
                 drawDividedTrain(
-                    p, view.segments(), view.badge().color(), frontRight, left, right, cars);
+                    p, view.segments(), view.badge().color(), frontRight, left, right, cars, false);
             int below = drawPlatformLine(p, cars, width);
             drawSegmentLabels(p, view.segments(), spans, below, left, right);
           }
@@ -782,14 +782,15 @@ public final class PidsRenderer {
    *
    * @return 各段在屏幕上的左右缘（与 {@code segments} 同序）
    */
-  private List<int[]> drawDividedTrain(
+  List<int[]> drawDividedTrain(
       Painter p,
       List<PidsDivisionView.Segment> segments,
       int color,
       boolean frontRight,
       int left,
       int right,
-      Cars style) {
+      Cars style,
+      boolean numbered) {
     int count = segments.stream().mapToInt(PidsDivisionView.Segment::cars).sum();
     List<int[]> spans = new ArrayList<>();
     if (count <= 0) {
@@ -850,7 +851,19 @@ public final class PidsRenderer {
         p.fill(x + carWidth - 1, top, 1, 1, background);
         p.fill(x, top + height - 1, 1, 1, background);
         p.fill(x + carWidth - 1, top + height - 1, 1, 1, background);
-        if (index == 0) {
+        if (numbered) {
+          String number = Integer.toString(index + 1);
+          if (p.width(number, 12) <= carWidth - 2) {
+            p.textCentered(
+                number,
+                12,
+                x + carWidth / 2,
+                top + (height - 12) / 2,
+                segment.style() == PidsDivisionView.Style.SOLID
+                    ? PidsTheme.textOn(color)
+                    : p.theme.text());
+          }
+        } else if (index == 0) {
           int windowWidth = Math.min(VACANCY_WINDOW_WIDTH, carWidth / 4);
           int windowX =
               frontRight
@@ -893,7 +906,7 @@ public final class PidsRenderer {
   }
 
   /** 站台线下方每段一个括号，括号下写这一段开往哪里；相邻两段挤不下时从左往右依次让开，仍放不下就省略。 */
-  private void drawSegmentLabels(
+  void drawSegmentLabels(
       Painter p,
       List<PidsDivisionView.Segment> segments,
       List<int[]> spans,
@@ -1093,7 +1106,7 @@ public final class PidsRenderer {
     }
   }
 
-  private static int levelColor(PidsTheme theme, PidsVacancyView.Level level) {
+  static int levelColor(PidsTheme theme, PidsVacancyView.Level level) {
     return switch (level) {
       case MANY -> theme.green();
       case SOME -> theme.amber();
@@ -1216,7 +1229,7 @@ public final class PidsRenderer {
     return lines;
   }
 
-  private BufferedImage paint(
+  BufferedImage paint(
       int width, int height, PidsTheme theme, int boldFrom, Consumer<Painter> body) {
     BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
     Graphics2D g = image.createGraphics();
@@ -1279,7 +1292,7 @@ public final class PidsRenderer {
             if (widget instanceof PidsLayout.Clock clock) {
               drawClock(p, clock, view.clock());
             } else if (widget instanceof PidsLayout.LineStatus status) {
-              new PidsLineStatusPainter(p).draw(status, view);
+              new PidsLineStatusPainter(p).draw(layout, status, view);
             }
           }
         });
@@ -1454,7 +1467,17 @@ public final class PidsRenderer {
     }
     var text = element.text().get();
     int size = element.height();
-    String value = p.ellipsize(resolve.apply(text), size, element.width());
+    String source = resolve.apply(text);
+    // 按实际像素字体逐档缩小，固定原盒子的中心线，最小字号仍过宽才省略。
+    while (size > text.minimum() && text.minimum() > 0 && p.width(source, size) > element.width()) {
+      do {
+        size--;
+      } while (size > text.minimum() && !PidsFonts.supports(size));
+    }
+    String value =
+        text.wordOverflow()
+            ? p.ellipsizeWords(source, size, element.width())
+            : p.ellipsize(source, size, element.width());
     if (value.isEmpty()) {
       return;
     }
@@ -1467,13 +1490,13 @@ public final class PidsRenderer {
         };
     var clip = p.g.getClip();
     try {
-      p.g.clipRect(element.x(), element.y(), element.width(), size);
+      p.g.clipRect(element.x(), element.y(), element.width(), element.height());
       Font font = p.font(value, size);
       p.textAtBaseline(
           value,
           font,
           element.x() + offset,
-          element.y() + fonts.fittedBaseline(font, value),
+          element.y() + (element.height() - size) / 2 + fonts.fittedBaseline(font, value),
           color,
           p.bold(size));
     } finally {
