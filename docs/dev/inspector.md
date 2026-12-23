@@ -48,8 +48,14 @@
 
 - `drive/hud/InspectionMarks`：每个点一个发光小方块（`ClientBlockDisplay`）和一个看不见的点击范围（`ClientInteraction`，发包的 `Interaction` 实体），都只发给本人，服务器上没有实体。琥珀色未敲、白色已敲、黄色在修、绿色已处理。
 - 车头一道发光标线（`CrewMarks#showStand`），设防护之前车身闪烁（`CrewMarks#showCars`）。
-- 客户端点到点击范围照常发 `IN_USE_ENTITY`：`DrivePacketListener` 只读不取消，把实体编号经 `CrewHotbar#onUseEntity` 交给 `InspectorHotbar`，切回主线程按编号认点（`InspectionMarks#pointAt`）。
+- 客户端点到点击范围照常发 `IN_USE_ENTITY`：`DrivePacketListener` 当班时先取消实体交互包，仅读取右键 INTERACT_AT，把实体编号经 `CrewHotbar#onUseEntity` 交给 `InspectorHotbar`，切回主线程按编号认点（`InspectionMarks#pointAt`）。
 - 兜底：模型的 `HITBOX` 附件可能抢点击。点到车厢或空气时按视线找点（`WorkOrder#inSight`，3.5 格、30 度以内）。按住时准星略偏不算换点。
+
+### 防误击
+
+列检员从上岗到下岗全程拦截实体点击，覆盖休息、空槽、切换工具、复盘和创造模式。先取消数据包再解码，左键和无法识别的动作都不触发检车。右键继续走检查点编号与视线定位。普通玩家和其他岗位保留各自的交互逻辑。共享数据包监听器未就绪时停用列检。
+
+TrainCarts 可能先把模型点击转成对矿车的攻击。`DriveListener` 在 Paper 攻击前事件拦截列检员，再通过实体伤害、载具伤害和载具销毁事件保护车辆。按攻击者的当班状态判断，不扫描编组，不影响系统回收车辆。
 
 ## 敲击与处置
 
@@ -115,6 +121,8 @@
 
 4. 两人同库打开任务板，验证点击不传送、离库宽限期不接新车、空检和部分敲检不发薪。核对 `stats` 与班次结算。
 5. 用没有常驻岗位权限的账号完成练习、考试，尝试答错、超时、放弃和重复点击。核对临时权限、发证、下岗与站长任务板互不干扰。
+
+6. 用创造和生存玩家分别左击矿车与附件，切换检车锤、处理工具、防护和空槽连点，确认车厢数、伤害值及作业进度不变。右键检车应正常。下岗后再用一次性测试矿车验证普通交互恢复。
 
 ## 已知限制
 

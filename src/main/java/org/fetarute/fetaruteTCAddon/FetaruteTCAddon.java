@@ -932,6 +932,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
   /** 列检员：守车库，出库前沿车检查。只在内存里，重启与重载即下岗。列检是附加功能，初始化失败只停用它。 */
   private void initInspector() {
     stopInspector();
+    // 列检员贴着车身操作。缺少输入拦截时不能让真实手持物参与检车。
+    if (driveSessionManager == null || !driveSessionManager.hotbarReady()) {
+      getLogger().warning("岗位数据包监听不可用，列检已停用");
+      return;
+    }
     InspectorModule module = null;
     try {
       module = new InspectorModule(this);

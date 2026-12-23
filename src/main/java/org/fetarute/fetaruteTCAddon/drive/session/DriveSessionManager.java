@@ -866,7 +866,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         && crewHotbarOf(playerId).filter(crew -> crew.allowsBlockUse(heldSlot)).isPresent();
   }
 
-  /** 玩家的快捷栏被驾驶物品或岗位按钮（车掌、站长）占着：一样要保护。 */
+  /** 玩家的快捷栏被驾驶物品或岗位按钮（车掌、站长、列检员）占着：一样要保护。 */
   public boolean isProtected(UUID playerId) {
     return active.containsKey(playerId) || crewHotbarOf(playerId).isPresent();
   }
@@ -1392,6 +1392,18 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       return session.menuTopSize();
     }
     return crewHotbarOf(playerId).map(crew -> crew.menuTopSize(playerId)).orElse(0);
+  }
+
+  /** 只有共享监听器正常注册后才允许启用依赖实体点击拦截的岗位。 */
+  public boolean hotbarReady() {
+    return packetsReady;
+  }
+
+  /** 网络线程仅查列检快捷栏的并发登记，不读取手持槽位、实体或作业单。 */
+  @Override
+  public boolean isInspecting(UUID playerId) {
+    CrewHotbar current = inspectorHotbar;
+    return current != null && current.isOnDuty(playerId);
   }
 
   @Override
