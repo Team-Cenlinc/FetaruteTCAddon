@@ -817,26 +817,26 @@ public final class PidsComposer {
       var sides = island ? islandSides(screen, request) : List.<PidsCommuterPainter.Side>of();
       boolean alert = sides.stream().anyMatch(side -> !side.warning().isEmpty());
       List<Posting> postings = postings(screen, layout, station, now);
-      Optional<PidsCarousel.Slide> slide =
-          carousel.page(
-              screen.id(),
-              station,
-              new PidsCarousel.Signals(
-                  passingSoon(screen, snapshot),
-                  !island && views.hasCarPage(request),
-                  island
-                      ? sides.stream()
-                          .anyMatch(
-                              side ->
-                                  !side.board().rows().isEmpty()
-                                      && side.board().rows().get(0).arrival().mode()
-                                          == PidsView.ArrivalMode.HIGHLIGHT)
-                      : arrivingHere(screen, snapshot),
-                  courtesy(request),
-                  schedule(now).activeIds(),
-                  postings.stream().map(Posting::info).toList()),
-              now,
-              settings.get().render());
+      var signals =
+          new PidsCarousel.Signals(
+              !island && passingSoon(screen, snapshot),
+              !island && views.hasCarPage(request),
+              island
+                  ? sides.stream()
+                      .anyMatch(
+                          side ->
+                              !side.board().rows().isEmpty()
+                                  && side.board().rows().get(0).arrival().mode()
+                                      == PidsView.ArrivalMode.HIGHLIGHT)
+                  : arrivingHere(screen, snapshot),
+              courtesy(request),
+              schedule(now).activeIds(),
+              postings.stream().map(Posting::info).toList());
+      var render = settings.get().render();
+      var slide =
+          island
+              ? carousel.rotation(screen.id(), station, signals, now, render)
+              : carousel.page(screen.id(), station, signals, now, render);
       PidsContent home =
           island
               ? new PidsContent(
@@ -939,6 +939,15 @@ public final class PidsComposer {
     return views.sides(request).stream()
         .map(
             side -> {
+              var platform =
+                  new PidsPlatformNode(side.snapshot().station(), side.platformLabels().getFirst());
+              boolean passing =
+                  carousel.pinned(
+                      screen.id(),
+                      Optional.of(platform),
+                      passingSoon(screen, side.snapshot()),
+                      request.now(),
+                      settings.get().render());
               var alert =
                   side.snapshot().rows().stream()
                       .filter(
@@ -950,7 +959,7 @@ public final class PidsComposer {
                       .map(this::workLabels)
                       .orElseGet(
                           () ->
-                              passingSoon(screen, side.snapshot())
+                              passing
                                   ? List.of(
                                       vocabulary.noticeTitle(PidsNotice.PASSING),
                                       vocabulary.noticeBody(PidsNotice.PASSING))

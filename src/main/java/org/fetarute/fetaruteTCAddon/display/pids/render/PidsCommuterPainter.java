@@ -309,7 +309,9 @@ public final class PidsCommuterPainter {
       center(r.badge().code(), 85, 10, 35, 20, PidsTheme.textOn(r.badge().color()));
       pair(type(r), 131, 5, 63, 20, t.text(), false);
       pair(r.destination().terminus(), 198, 5, width - 289, 20, t.text(), false);
-      if (layout.has(PidsLayout.Commuter.NUMBERED) && !r.platform().changed()) {
+      if (layout.has(PidsLayout.Commuter.NUMBERED)
+          && !r.platform().changed()
+          && !r.platform().hollow()) {
         platform(String.join("/", view.platforms()), width - 80, 8);
       } else {
         pair(status(r), width - 87, 7, 78, 12, tone(r), true);

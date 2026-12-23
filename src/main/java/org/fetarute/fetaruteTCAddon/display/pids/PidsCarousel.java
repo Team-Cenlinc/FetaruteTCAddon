@@ -39,7 +39,10 @@ public final class PidsCarousel {
   /** 屏幕久未刷新（没人看）时，停站屏一次最多补翻几页；再落后就从此刻起算。 */
   private static final int MAX_CATCH_UP = 32;
 
-  private final Map<UUID, Instant> pinnedUntil = new ConcurrentHashMap<>();
+  /** 整屏提示不指定股道。双站台按实际站台节点计时，左右换位也不会串台。 */
+  private record Pin(UUID screenId, Optional<PidsPlatformNode> platform) {}
+
+  private final Map<Pin, Instant> pinnedUntil = new ConcurrentHashMap<>();
   private final Map<UUID, SideSlot> sideSlots = new ConcurrentHashMap<>();
   private final Map<UUID, StopListState> stopLists = new ConcurrentHashMap<>();
 
@@ -199,9 +202,19 @@ public final class PidsCarousel {
       Signals signals,
       Instant now,
       PidsSettings.RenderSettings render) {
-    if (pinned(screenId, signals.passingSoon(), now, render)) {
+    if (pinned(screenId, Optional.empty(), signals.passingSoon(), now, render)) {
       return Optional.of(new Slide.Notice(PidsNotice.PASSING));
     }
+    return rotation(screenId, station, signals, now, render);
+  }
+
+  /** 公共副页轮播。双站台已在各栏处理通过警示，不读取旧布局留下的整屏锁定。 */
+  Optional<Slide> rotation(
+      UUID screenId,
+      PidsStationKey station,
+      Signals signals,
+      Instant now,
+      PidsSettings.RenderSettings render) {
     if (render.slideNoticeSeconds() <= 0) {
       return Optional.empty();
     }
@@ -341,7 +354,7 @@ public final class PidsCarousel {
       StopListPages pages,
       Instant now,
       PidsSettings.RenderSettings render) {
-    if (pinned(screenId, signals.passingSoon(), now, render)) {
+    if (pinned(screenId, Optional.empty(), signals.passingSoon(), now, render)) {
       return new Slide.Notice(PidsNotice.PASSING);
     }
     return stopLists
@@ -423,23 +436,27 @@ public final class PidsCarousel {
   }
 
   /** 此刻是否锁定在安全提示页：通过列车即将通过本屏的站台时锁定，从最后一次看到它起保持 {@code notice-pin-seconds}。 */
-  private boolean pinned(
-      UUID screenId, boolean passingSoon, Instant now, PidsSettings.RenderSettings render) {
-    Objects.requireNonNull(screenId, "screenId");
+  boolean pinned(
+      UUID screenId,
+      Optional<PidsPlatformNode> platform,
+      boolean passingSoon,
+      Instant now,
+      PidsSettings.RenderSettings render) {
+    var key = new Pin(Objects.requireNonNull(screenId, "screenId"), platform);
     if (passingSoon) {
       pinnedUntil.merge(
-          screenId,
+          key,
           now.plusSeconds(render.noticePinSeconds()),
           (old, next) -> next.isAfter(old) ? next : old);
     }
-    Instant pin = pinnedUntil.get(screenId);
+    Instant pin = pinnedUntil.get(key);
     if (pin == null) {
       return false;
     }
     if (now.isBefore(pin)) {
       return true;
     }
-    pinnedUntil.remove(screenId, pin);
+    pinnedUntil.remove(key, pin);
     return false;
   }
 

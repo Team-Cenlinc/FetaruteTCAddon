@@ -241,6 +241,73 @@ class PidsComposerTest {
         composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key());
   }
 
+  /** 通过车离开快照后仍只锁定原股道，两侧先后通过时各自到期。 */
+  @Test
+  void commuterIslandPinsEachPlatformIndependently() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--island-1x3", 1, 3);
+    registry.put(screen.withBinding(screen.station(), Set.of("3", "4"), Set.of(), NOW));
+    int pin = settings.render().noticePinSeconds();
+    int warning = PidsTheme.DARK.background();
+    int line = 0x70deee;
+    rows = List.of(passing("3"), arriving("4"));
+    assertIslandColors(screen, warning, line);
+    now = NOW.plusSeconds(1);
+    rows = List.of(arriving("3"), arriving("4"));
+    assertIslandColors(screen, warning, line);
+    now = NOW.plusSeconds(2);
+    rows = List.of(arriving("3"), passing("4"));
+    assertIslandColors(screen, warning, warning);
+    rows = List.of(arriving("3"), arriving("4"));
+    now = NOW.plusSeconds(pin);
+    assertIslandColors(screen, line, warning);
+    now = NOW.plusSeconds(pin + 2);
+    assertIslandColors(screen, line, line);
+  }
+
+  private void assertIslandColors(PidsScreen screen, int left, int right) {
+    var image = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().image().get();
+    assertEquals(left, image.getRGB(50, 0) & 0xffffff);
+    assertEquals(right, image.getRGB(192, 0) & 0xffffff);
+  }
+
+  /** 礼仪副页的右上角必须保留取消和待定提示，不能用屏幕绑定的站台号替代。 */
+  @Test
+  void commuterNumberedHeaderKeepsCancelledAndPendingStatus() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--platform-1x3-a", 1, 3);
+    settings = withSlides(12, 4);
+    now = roundStart().plusSeconds(13);
+    for (long time : List.of(6000L, 18000L)) {
+      worldTime = OptionalLong.of(time);
+      for (boolean pending : List.of(false, true)) {
+        rows =
+            List.of(
+                new PidsRow(
+                    pending ? PidsRow.Status.EN_ROUTE : PidsRow.Status.CANCELLED,
+                    "WS",
+                    "SURC:WS:R1",
+                    "TPC",
+                    Optional.of("SURC:TPC"),
+                    pending ? "-" : "3",
+                    now.plusSeconds(120),
+                    OptionalLong.empty(),
+                    2,
+                    false,
+                    false,
+                    false,
+                    Optional.empty(),
+                    pending,
+                    pending ? List.of("3", "4") : List.of()));
+        var frame = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+        var theme = assertInstanceOf(PidsComposer.NoticeKey.class, frame.key()).view().theme();
+        var header = frame.image().get().getRGB(297, 7, 78, 12, null, 0, 78);
+        int color = pending ? theme.amber() : theme.red();
+        assertTrue(
+            java.util.Arrays.stream(header).anyMatch(rgb -> (rgb & 0xffffff) == color),
+            pending ? "应显示站台待定" : "应显示取消");
+      }
+    }
+  }
+
   /** 正式合成入口应按尺寸选择通勤组件。单侧工程车不能把另一侧站台的正常班次盖住。 */
   @Test
   void commuterRendersBoundScreensAndKeepsIslandWarningsLocal() {
