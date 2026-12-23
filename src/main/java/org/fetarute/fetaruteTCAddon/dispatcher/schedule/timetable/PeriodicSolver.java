@@ -1598,7 +1598,8 @@ final class PeriodicSolver {
         arrivals = merged(arrivals, extraArrivals, Event.READY_ORDER);
         departures = merged(departures, extraDepartures, Event.ORDER);
       }
-      boolean single = input.footprints().index().platformCapacity().getOrDefault(group, 0) == 1;
+      int capacity = input.footprints().index().platformCapacity().getOrDefault(group, 0);
+      boolean constrained = capacity > 0;
       boolean[] used = new boolean[arrivals.size()];
       // 有车次从眼前开走了（被先到的车接走）：之后只能按闲置上限等，不再按"第一班"放宽。
       boolean[] passed = new boolean[arrivals.size()];
@@ -1632,10 +1633,10 @@ final class PeriodicSolver {
             queue.pollFirst();
           }
           if (queue != null && !queue.isEmpty()) {
-            // 单股道无法把先到车停在另一列车背后等下一班。能回库的旧车转入下方的回库投影，
-            // 回不了库的车仍保留，不能为了配对而丢掉它的占用。
-            while (single
-                && queue.size() > 1
+            // 超出股道数时才把可回库的早到车移入回库投影。保留容量以内的候选，
+            // 否则双股道的两次连续发车会在第一次发车时丢掉第二辆车。
+            while (constrained
+                && queue.size() > capacity
                 && arrivals.get(queue.peekFirst()).shape.returnsAtTerminal()) {
               queue.pollFirst();
             }
@@ -1661,7 +1662,7 @@ final class PeriodicSolver {
                 .ifPresent(
                     platform ->
                         addStay(
-                            single ? marks : soft,
+                            constrained ? marks : soft,
                             platform,
                             departure.time - create.ready(),
                             departure.time));
@@ -1678,9 +1679,9 @@ final class PeriodicSolver {
             && idleTooLong(departure.time - arrival.ready, passed[chosen])) {
           overIdle++;
         }
-        // 原地折返端要锚在最短折返：多等的秒数是代价，余量放到有车库的另一端。正线折返点（车停着挡道）总是锚定；没有回库线路的终点
+        // 已知容量的站场和正线折返点都计入待命秒数；股道数由资源环判定，不把多股道压成单股道。没有容量数据且没有回库线路的终点
         // （车调不走）看 anchorIdle，锚与不锚各解一次，由窗口两端落空的班数决定（见 solve）。
-        if (single
+        if (constrained
             || arrival.shape.blocksAtTerminal()
             || (anchorIdle && !arrival.shape.returnsAtTerminal())) {
           idle += Math.max(0, departure.time - arrival.ready);
@@ -1732,7 +1733,7 @@ final class PeriodicSolver {
               .terminal()
               .ifPresent(
                   terminal ->
-                      addStay(single ? marks : soft, terminal, arrival.time, arrival.ready));
+                      addStay(constrained ? marks : soft, terminal, arrival.time, arrival.ready));
           arrival.shape.back().ifPresent(back -> addLeg(soft, back, arrival.ready));
         } else {
           // 没有回库线路、又等不到下一班：车会卡在这里，派车只能取消它前面的班次。

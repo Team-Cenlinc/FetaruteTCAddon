@@ -689,7 +689,7 @@ final class ReservationScheduler {
       }
     }
 
-    /** 回库走行：在终点多停一会儿再走，只往后找；找不到按原时刻登记。 */
+    /** 回库走行只在容量允许的窗口内插空。股道用尽前仍找不到空档时，保留路径冲突交给复排与终检。 */
     private void placeReturn(int d, TimetableTrip last, UUID returnRoute) {
       TimetableConflictChecker.RouteProfile lastProfile = in.profiles().get(last.routeId());
       int departure = actual.getOrDefault(last.id(), nominalOf(last));
@@ -697,12 +697,13 @@ final class ReservationScheduler {
       int nominal = arrival + in.limits().turnaround().secondsFor(last.routeId());
       TimetableConflictChecker.RouteProfile profile = in.profiles().get(returnRoute);
       List<TimetableConflictChecker.Slot> cells = footprints.of(returnRoute, profile).slots();
-      // 先把暂定一直占着的停留截到最早回库，再找；找到更晚的就把停留延到那里。先找走行与多停的那一段站台都空着的时刻，
-      // 免得在终点上给自己造出一处站台冲突；找不到再只看走行——站台上的车多停一会儿，后车在站外等得了，走行撞上运营车往往让不掉。
+      // 先把暂定一直占着的停留截到最早回库，再找走行与延长停留都空着的时刻。
+      // 停留从同一个起点延长，一旦超出容量就不再向后试，否则会在两股道上排出三列待命车。
       closeStays(d, nominal);
       Optional<TimetableConflictChecker.Platform> terminal =
           lastProfile == null ? Optional.empty() : lastProfile.terminal();
       int chosen = nominal;
+      int latest = nominal;
       boolean found = false;
       for (int later = 0; later <= in.maxWaitSeconds(); later++) {
         if (later > 0
@@ -710,23 +711,21 @@ final class ReservationScheduler {
             && stayBlocked(terminal.get(), nominal, nominal + later, d)) {
           break;
         }
+        latest = nominal + later;
         if (free(cells, nominal + later, d)) {
           chosen = nominal + later;
           found = true;
           break;
         }
       }
-      // 单股道终点没有旁线可等，不能为找回库空档把占台延伸到下一车的停留里。
-      // 保留最早回库时刻及完整走行占用，由已有复排和终检判断路径冲突是否可解。
+      // 单股道仍按最早回库时刻；多股道遇到容量截断时最多等到最后可用秒。
+      // 保留实际选择时刻的完整走行占用，由已有复排和终检判断路径冲突是否可解。
       boolean stub = terminal.isPresent() && stubGroups.contains(terminal.get().group());
-      for (int later = 0; !stub && !found && later <= in.maxWaitSeconds(); later++) {
-        if (free(cells, nominal + later, d)) {
-          chosen = nominal + later;
-          found = true;
-        }
+      if (!found && !stub && latest - nominal < in.maxWaitSeconds()) {
+        chosen = latest;
       }
       if (!found && !inline.contains(d)) {
-        markUnabsorbable(cells, nominal, d);
+        markUnabsorbable(cells, chosen, d);
       }
       if (chosen > nominal && lastProfile != null) {
         int until = chosen;
@@ -1031,7 +1030,13 @@ final class ReservationScheduler {
     }
 
     private static int maxConcurrent(List<Occ> occs, int from, int to) {
-      List<int[]> events = new ArrayList<>();
+      // 两条预约都与查询窗口相交，只需判断彼此是否相交。保留每条进出站预约的出清余量。
+      if (occs.size() == 2) {
+        Occ a = occs.getFirst();
+        Occ b = occs.getLast();
+        return Math.max(a.start, b.start) < Math.min(a.end, b.end) ? 2 : 1;
+      }
+      List<int[]> events = new ArrayList<>(occs.size() * 2);
       for (Occ occ : occs) {
         events.add(new int[] {Math.max(from, occ.start), 1});
         events.add(new int[] {Math.min(to, occ.end), -1});

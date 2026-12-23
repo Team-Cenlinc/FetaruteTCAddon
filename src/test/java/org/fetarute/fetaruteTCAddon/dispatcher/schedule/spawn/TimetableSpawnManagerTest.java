@@ -15,10 +15,14 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
@@ -1733,5 +1737,113 @@ class TimetableSpawnManagerTest {
         Optional.empty(),
         DAY,
         DAY);
+  }
+
+  /** 复现实车同站两股道同时就绪：迟到的带客回库和正点快车共线，有条件才换序，原票与交路不变。 */
+  @Test
+  void readyRapidCanGoBeforeLatePassengerReturn() {
+    var base = timetable();
+    var slow = UUID.randomUUID();
+    var inbound = UUID.randomUUID();
+    int start = 8 * 3600;
+    var duty =
+        new VehicleDuty(
+            slow,
+            TIMETABLE,
+            1,
+            "D002",
+            "OP:D:DEP:1",
+            "OP:D:DEP:1",
+            Optional.of(CREATE_ROUTE),
+            Optional.of(RETURN_ROUTE),
+            List.of(inbound),
+            start - 150,
+            start + 580,
+            start + 740,
+            VehicleDuty.CloseReason.MAX_TRIPS);
+    var rows = new ArrayList<>(base.trips());
+    rows.add(
+        new TimetableTrip(inbound, TIMETABLE, ROUTE, 2, "R1-003", start + 30, Optional.of(slow)));
+    rows.add(
+        new TimetableTrip(
+            UUID.randomUUID(),
+            TIMETABLE,
+            RETURN_ROUTE,
+            3,
+            "RET-002",
+            start + 580,
+            Optional.of(slow)));
+    var plans =
+        List.of(
+            base.routePlan(CREATE_ROUTE).orElseThrow(),
+            corridorPlan(ROUTE, RouteOperationType.OPERATION, 35),
+            corridorPlan(RETURN_ROUTE, RouteOperationType.RETURN, 71));
+    var fixture =
+        fixture(base.withPlansTripsAndDuties(plans, rows, List.of(base.duties().getFirst(), duty)));
+    Instant now = DAY.plusSeconds(start + 600);
+    var manager = fixture.manager;
+    var ready = new ArrayList<SpawnTicket>();
+    for (var ticket : fixture.pollAll()) {
+      var intent = manager.ticketIntentOf(ticket).orElseThrow();
+      if (ticket.dueAt().isBefore(now.minusSeconds(20))) {
+        manager.onDispatched(ticket, intent.dutyId().equals(slow) ? "Local" : "Rapid");
+      } else if (!ticket.dueAt().isAfter(now)) {
+        ready.add(ticket);
+      }
+    }
+    assertEquals(2, ready.size());
+    fixture.service.setPendingTicketProbe(
+        intent -> {
+          throw new AssertionError("仲裁不得扫描待发队列");
+        });
+    var registry = new LayoverRegistry();
+    var one = new NodeId("OP:S:PPK:1");
+    var two = new NodeId("OP:S:PPK:2");
+    registry.register("Local", one.value(), one, now, Map.of());
+    registry.register("Rapid", two.value(), two, now.plusSeconds(1), Map.of());
+    assertEquals(ready, manager.orderReadyDepartures(ready, Function.identity(), registry, now));
+    registry.register("Rapid", two.value(), two, now, Map.of());
+    assertEquals(
+        List.of(ready.getLast(), ready.getFirst()),
+        manager.orderReadyDepartures(ready, Function.identity(), registry, now));
+    assertEquals(
+        ready,
+        manager.orderReadyDepartures(ready, Function.identity(), registry, now.plusSeconds(281)),
+        "晚点已过分配容差的慢车应优先疏解");
+    registry.register("Rapid", one.value(), one, now, Map.of());
+    assertEquals(
+        ready,
+        manager.orderReadyDepartures(ready, Function.identity(), registry, now),
+        "同股道不能由后车抢发");
+    registry.register("Rapid", two.value(), two, now, Map.of());
+    registry.register("Local", one.value(), one, now, Map.of("FTA_PRIORITY", "1"));
+    assertEquals(ready, manager.orderReadyDepartures(ready, Function.identity(), registry, now));
+    assertEquals(slow, manager.ticketIntentOf(ready.getFirst()).orElseThrow().dutyId());
+  }
+
+  private static TimetableRoutePlan corridorPlan(UUID id, RouteOperationType kind, int seconds) {
+    var stops =
+        List.of(
+            new TimetableStop(
+                0, Optional.of("PPK"), Optional.of("OP:S:PPK:1"), 0, 0, RouteStopPassType.STOP),
+            new TimetableStop(
+                1, Optional.of("RVS"), Optional.of("OP:S:RVS:2"), 18, 18, RouteStopPassType.PASS),
+            new TimetableStop(
+                2,
+                Optional.of("PTK"),
+                Optional.of("OP:S:PTK:2"),
+                seconds,
+                seconds,
+                RouteStopPassType.STOP));
+    return new TimetableRoutePlan(
+        id,
+        kind.name(),
+        kind,
+        1,
+        stops,
+        "OP:S:PPK:1",
+        "OP:S:PTK:2",
+        Optional.empty(),
+        Optional.empty());
   }
 }

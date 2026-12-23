@@ -20,6 +20,8 @@
 3) 不允许进入：保留当前位置保护资源 → 对 confirmed hard blocker 清空 TrainCarts destination route/destination → speedLimit=0 + hard stop → 清除 movement token；仅非物理 CONFLICT 的 protective-only retain 可进入同向/过期诊断，外车占用同一 EDGE/NODE 时仍按硬 blocker 处理
 4) 出站门控（站台/TERM）会额外检查优先级让行：若单线/道岔冲突队列存在更高优先级列车，则保持停站等待；若占用层返回 `allowed=true` 但没有 `conflictRelease` 标记且 blockers 中仍有其他列车的 NODE/EDGE 硬占用，则先回退 STOP，不会写入前向占用窗口。
 5) DYNAMIC 目标解析采用 `NOT_APPLICABLE / SELECTED / BLOCKED` 三态结果。`BLOCKED` 表示已经声明 DYNAMIC，但当前无法安全 materialize（例如容量耗尽、定义无效，或图、当前位置、占用证据缺失）：运行中列车保持 STOP、清除占位 destination，并撤回当前全部纯 queue entry；不得让声明占位节点进入可写的 `canEnter/acquire/queue` 链路。
+   仅当远端选台明确返回 `no-available-platform`，且下一节点是固定车站的 STOP 时，信号前瞻可把选台延到该站。本次授权和方向窗口截至固定停车站，仍需通过全套进路、占用和限速检查。紧邻动态目标、PASS、已选站台失效、图或证据缺失都保持原阻断。
+
 6) 所有运行时可写授权请求与 Depot spawn gate 共用 DYNAMIC materialization boundary：已选定的首个 DYNAMIC 目标是本轮授权终点；更远处尚未解析的 DYNAMIC 会在占位节点前截断；紧邻目标尚未解析时直接 fail-closed。普通 lookahead 与原子联锁扩展都不得越过该边界，spawn 成功后的首个 destination 也必须来自同一份实际节点序列。若紧邻 DYNAMIC 位于一条超过 `DynamicPlatformAllocator.ALLOCATION_EDGE_THRESHOLD` 的物理路径之后，分配器仍会在当前边界完成候选选择；否则 routeIndex 无法前进到预选窗口，会形成自锁。这项例外只创建站台预订，不能扩大硬授权、绕过占用判定或直接写入绿灯；未来 DYNAMIC 继续受预选距离限制。
 
 ## 出发授权入口
@@ -555,6 +557,11 @@ Java 11 起嵌套类访问外部类私有成员走 nestmate，也不会在外部
 - `CAUTION` / `PROCEED_WITH_CAUTION`：由更远 blocker 或移动授权降级触发。
 - `holdStopAtCurrentNode(...)`：统一处理门控等待、dwell、waypoint 停站三类“保持 STOP”场景，并刷新前向队列位次。
 - `recentBlockerTrains(...)`：健康监控只读 blocker 快照；过期后会自动失效，避免 stale 阻塞误触发修复。
+
+## 动态终点重启恢复
+
+动态终点实到时记录 `FTA_TERM_PLATFORM`，绑定当次进度时间戳和实停节点。新车初始化时清除。重启时逐节核对交路 UUID、终点索引、进度时间戳和实停记录，核对站台仍在允许范围，且完整车体覆盖的边只指向一个匹配站台。全车实占重建成功后才恢复到站和有效节点，待命登记沿用该股道，日志为 `SMART_DYNAMIC_TERMINAL_RESTORED`。不重播开关门、班次或 PIDS 事件。
+缺少标记的旧车、证据矛盾或存在多个候选时保留现场保护并扣停。核对实车位置和交路后再按既有启动保护流程校正，禁止用声明占位股道猜测实停股道。
 
 ## 健康修复使用有效节点（DYNAMIC 覆盖）
 - `forceRelaunchByName` 和 `reissueDestinationByName` 均使用 `resolveEffectiveNode` 获取 DYNAMIC 站台覆盖后的有效节点，确保修复操作将列车发往正确的站台而非 route 定义中的占位符节点。

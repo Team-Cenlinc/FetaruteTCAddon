@@ -1203,10 +1203,15 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     Map<String, Integer> selectedDepotsThisTick = new HashMap<>();
     if (!pendingLayoverTickets.isEmpty()) {
       refreshExpiredPendingTickets(provider, now, selectedDepotsThisTick);
-      tryDispatchPendingLayover(now, Optional.of(provider), Optional.empty());
+      if (!(spawnManager instanceof TimetableSpawnManager)) {
+        tryDispatchPendingLayover(now, Optional.of(provider), Optional.empty());
+      }
     }
     List<SpawnTicket> dueTickets = spawnManager.pollDueTickets(provider, now);
     if (dueTickets.isEmpty()) {
+      if (spawnManager instanceof TimetableSpawnManager) {
+        tryDispatchPendingLayover(now, Optional.of(provider), Optional.empty());
+      }
       return;
     }
     // 取出来的票已经不在队列里：处理途中抛异常而不给它去向，它就丢了，所属服务的 backlog 也永远降不回来。
@@ -1224,10 +1229,28 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       List<SpawnTicket> dueTickets,
       Map<String, Integer> selectedDepotsThisTick) {
     List<SpawnTicket> ordered;
+    Map<UUID, PendingLayoverDispatchEntry> pending = Map.of();
     try {
       ordered = orderDueTicketsWithRouteRotation(dueTickets);
       ordered = applyDepotDispatchCoordination(provider, ordered, selectedDepotsThisTick, now);
       ordered = orderDepotTicketsByLineDepotLoad(provider, ordered);
+      if (spawnManager instanceof TimetableSpawnManager scheduled) {
+        // 补发票可能已经在待命队列，而到点快车本轮才出票。一起排序，执行时各走原事务。
+        if (!pendingLayoverTickets.isEmpty()) {
+          pending = new LinkedHashMap<>();
+          List<SpawnTicket> combined =
+              new ArrayList<>(pendingLayoverTickets.size() + ordered.size());
+          for (var entry : buildPendingDispatchOrder(Optional.empty())) {
+            pending.put(entry.ticket().id(), entry);
+            combined.add(entry.ticket());
+          }
+          combined.addAll(ordered);
+          ordered = combined;
+        }
+        ordered =
+            scheduled.orderReadyDepartures(
+                ordered, java.util.function.Function.identity(), layoverRegistry, now);
+      }
     } catch (RuntimeException | LinkageError failure) {
       // 排序与车库仲裁出错时还没有哪张票被处理过：没有去向的原样放回队列，不计重试次数。
       for (SpawnTicket ticket : dueTickets) {
@@ -1245,10 +1268,17 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       if (ticket == null) {
         continue;
       }
+      var waiting = pending.get(ticket.id());
       try {
-        trySpawn(provider, now, ticket, selectedDepotsThisTick);
+        if (waiting != null) {
+          dispatchPendingLayover(now, Optional.of(provider), waiting);
+        } else {
+          trySpawn(provider, now, ticket, selectedDepotsThisTick);
+        }
       } catch (RuntimeException | LinkageError failure) {
-        settleFailedDueTicket(ticket, now, failure);
+        if (waiting == null) {
+          settleFailedDueTicket(ticket, now, failure);
+        }
         if (firstFailure == null) {
           firstFailure = failure;
         } else {
@@ -2818,14 +2848,24 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       return;
     }
     List<PendingLayoverDispatchEntry> dispatchOrder = buildPendingDispatchOrder(terminalFilter);
+    if (spawnManager instanceof TimetableSpawnManager scheduled) {
+      dispatchOrder =
+          scheduled.orderReadyDepartures(
+              dispatchOrder, PendingLayoverDispatchEntry::ticket, layoverRegistry, now);
+    }
     for (PendingLayoverDispatchEntry entry : dispatchOrder) {
-      SpawnTicket ticket = entry.ticket();
-      if (ticket == null || !pendingLayoverTickets.containsKey(ticket.id())) {
-        continue;
-      }
-      if (tryReuseLayover(providerOpt, ticket, entry.service(), entry.route(), now, true)) {
-        pendingLayoverTickets.remove(ticket.id());
-      }
+      dispatchPendingLayover(now, providerOpt, entry);
+    }
+  }
+
+  /** 排序后重新核对待命票仍在原队列中，允许前车回调在同一轮完成或撤销该票。 */
+  private void dispatchPendingLayover(
+      Instant now, Optional<StorageProvider> providerOpt, PendingLayoverDispatchEntry entry) {
+    SpawnTicket ticket = entry.ticket();
+    if (ticket != null
+        && pendingLayoverTickets.containsKey(ticket.id())
+        && tryReuseLayover(providerOpt, ticket, entry.service(), entry.route(), now, true)) {
+      pendingLayoverTickets.remove(ticket.id());
     }
   }
 

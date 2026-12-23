@@ -4,6 +4,9 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
+import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 
 /**
  * DYNAMIC 目标解析结果。
@@ -34,6 +37,19 @@ record DynamicResolution<T>(
         && (state != State.BLOCKED || blockedStopIndex.getAsInt() < 0)) {
       throw new IllegalArgumentException("受阻索引只能由 BLOCKED 携带且必须非负");
     }
+  }
+
+  /** 仅容量不足可延后选台。已选股道失效、图缺失、PASS 及紧邻目标仍立即等待。 */
+  boolean canApproachFixedStop(int index, Optional<RouteStop> next) {
+    return isBlocked()
+        && blockedStopIndex.orElse(-1) > index + 1
+        && "no-available-platform".equals(reason)
+        && next.filter(DynamicResolution::isFixedStop).isPresent();
+  }
+
+  /** 信号前瞻和实际授权窗口必须认同同一个固定停车点，PASS 与折返终到不参与。 */
+  static boolean isFixedStop(RouteStop stop) {
+    return stop.passType() == RouteStopPassType.STOP && !DynamicStopMatcher.isDynamicStop(stop);
   }
 
   static <T> DynamicResolution<T> notApplicable(String reason) {

@@ -283,7 +283,57 @@ final class CorridorCatchUp {
   }
 
   private boolean faster(Run run) {
-    return run.behindSeconds() < run.aheadSeconds() - separation;
+    return faster(run.aheadSeconds(), run.behindSeconds(), separation);
+  }
+
+  /** 后车在同一段走行上能追近一个完整裕量才算快车，供离线和待命队列共用。 */
+  static boolean faster(int aheadSeconds, int behindSeconds, int separation) {
+    return behindSeconds < aheadSeconds - separation;
+  }
+
+  /** 运行时只用已发布的具体股道时分判断两列已就绪车的尝试次序。连续两个同向同股道站点 才比较，中间遇到分线、待避、动态占位立即停止。不能据此共享资源或更改进路。 */
+  static boolean catchesOnDeparture(
+      List<TimetableStop> ahead,
+      List<TimetableStop> behind,
+      int margin,
+      Map<Integer, String> aheadPlatforms,
+      Map<Integer, String> behindPlatforms) {
+    int a = 1, b = 1;
+    int matches = 0;
+    String previous = "";
+    while (a < ahead.size() && b < behind.size()) {
+      TimetableStop first = ahead.get(a), second = behind.get(b);
+      if (first.nodeId().orElse("").regionMatches(true, 0, "DYNAMIC:", 0, 8)
+          || second.nodeId().orElse("").regionMatches(true, 0, "DYNAMIC:", 0, 8)) {
+        return false;
+      }
+      if (first.stationCode().isEmpty()) {
+        a++;
+        continue;
+      }
+      if (second.stationCode().isEmpty()) {
+        b++;
+        continue;
+      }
+      String node = aheadPlatforms.getOrDefault(first.stopSequence(), first.nodeId().orElse(""));
+      String other =
+          behindPlatforms.getOrDefault(second.stopSequence(), second.nodeId().orElse(""));
+      if (node.isBlank()
+          || !node.equals(other)
+          || !first.stationCode().equals(second.stationCode())
+          || !TimetableConflictChecker.groupOf(node).contains(":S:")
+          || node.equals(previous)) {
+        return false;
+      }
+      if (++matches >= 2
+          && faster(first.arrivalOffsetSeconds(), second.arrivalOffsetSeconds(), margin)) {
+        return true;
+      }
+      previous = node;
+      a++;
+      b++;
+    }
+    return false;
   }
 
   private List<Passage> passages(UUID routeId) {

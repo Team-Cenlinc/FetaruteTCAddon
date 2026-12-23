@@ -292,4 +292,35 @@ class CorridorCatchUpTest {
             TimetableConflictChecker.platformsOf(timing.stops(), stops, route.waypoints())));
     return id;
   }
+
+  /** 同批待命才比较下游走行时分，单点、不同股道、未选台以及恰好一个裕量不改变原排序。 */
+  @Test
+  void departureOrderNeedsTwoSharedStationsAndAUsefulGain() {
+    var origin = call(0, "PPK", "DYNAMIC:SURC:PPK:[1:2]", 0);
+    var next = call(1, "RVS", "SURC:S:RVS:2", 20);
+    var slow = List.of(origin, next, call(2, "PTK", "SURC:S:PTK:2", 80));
+    var fast = List.of(origin, next, call(2, "PTK", "SURC:S:PTK:2", 35));
+    assertTrue(CorridorCatchUp.catchesOnDeparture(slow, fast, 15, Map.of(), Map.of()));
+    assertTrue(
+        !CorridorCatchUp.catchesOnDeparture(slow, fast, 15, Map.of(1, "SURC:S:RVS:1"), Map.of()));
+    assertTrue(!CorridorCatchUp.catchesOnDeparture(fast, slow, 15, Map.of(), Map.of()));
+    for (var other :
+        List.of(
+            List.of(origin, next),
+            List.of(origin, next, call(2, "PTK", "SURC:S:PTK:1", 35)),
+            List.of(origin, next, call(2, "PTK", "SURC:S:PTK:2", 65)),
+            List.of(origin, origin, fast.getLast()))) {
+      assertTrue(!CorridorCatchUp.catchesOnDeparture(slow, other, 15, Map.of(), Map.of()));
+    }
+  }
+
+  private static TimetableStop call(int order, String code, String node, int arrival) {
+    return new TimetableStop(
+        order,
+        Optional.of(code),
+        Optional.of(node),
+        arrival,
+        arrival,
+        org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType.STOP);
+  }
 }

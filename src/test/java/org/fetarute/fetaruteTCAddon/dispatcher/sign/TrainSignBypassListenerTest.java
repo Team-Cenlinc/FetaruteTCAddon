@@ -11,6 +11,16 @@ import static org.mockito.Mockito.when;
 import com.bergerkiller.bukkit.tc.events.SignActionEvent;
 import com.bergerkiller.bukkit.tc.properties.CartProperties;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
+import com.bergerkiller.bukkit.tc.rails.RailLookup;
+import com.bergerkiller.bukkit.tc.signactions.SignAction;
+import com.bergerkiller.bukkit.tc.signactions.SignActionBlocker;
+import com.bergerkiller.bukkit.tc.signactions.SignActionDestroy;
+import com.bergerkiller.bukkit.tc.signactions.SignActionLauncher;
+import com.bergerkiller.bukkit.tc.signactions.SignActionProperties;
+import com.bergerkiller.bukkit.tc.signactions.SignActionStation;
+import com.bergerkiller.bukkit.tc.signactions.SignActionSwitcher;
+import com.bergerkiller.bukkit.tc.signactions.SignActionType;
+import com.bergerkiller.bukkit.tc.signactions.SignActionWait;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -155,6 +165,92 @@ final class TrainSignBypassListenerTest {
     assertFalse(TrainSignBypassListener.carriesBypassTag(train(Set.of("FTA_BYPASS_OFF"))));
     assertFalse(TrainSignBypassListener.carriesBypassTag(train()));
     assertFalse(TrainSignBypassListener.carriesBypassTag(null));
+  }
+
+  /** 不靠牌子文字猜测。覆盖车组进入、车厢模式、离站清动作和红石重新发车。 */
+  @Test
+  void managedTrainsIgnoreOnlyLocalNativeMotionControls() {
+    var listener = forTrain("FTA_ROUTE_ID=route");
+    for (var type :
+        List.of(
+            SignActionType.GROUP_ENTER, SignActionType.GROUP_LEAVE, SignActionType.REDSTONE_ON)) {
+      var event = localEvent(mock(SignActionStation.class));
+      when(event.getAction()).thenReturn(type);
+      listener.onSignActionEarly(event);
+      verify(event).setCancelled(true);
+    }
+    var launch = localEvent(mock(SignActionLauncher.class));
+    listener.onSignActionEarly(launch);
+    verify(launch).setCancelled(true);
+    when(launch.isTrainSign()).thenReturn(false);
+    when(launch.isCartSign()).thenReturn(true);
+    forTrain("FTA_ROUTE_CODE=R1").onSignActionLate(launch);
+    verify(launch, org.mockito.Mockito.times(2)).setCancelled(true);
+    for (String speed : List.of("maxspeed", " SpeedLimit ")) {
+      var event = localEvent(mock(SignActionProperties.class));
+      when(event.getLine(2)).thenReturn(speed);
+      forTrain("FTA_ROUTE=R1").onSignActionEarly(event);
+      verify(event).setCancelled(true);
+    }
+  }
+
+  /** 安全、运营和显示动作不参与自动旁路。没有交路的普通车、混合远控和其他属性照常生效。 */
+  @Test
+  void operationsAndUnmanagedTrainsAreUnaffected() {
+    var properties = tagged("FTA_ROUTE_ID=r");
+    var listener =
+        new TrainSignBypassListener(
+            message -> {}, event -> TrainSignBypassListener.shouldBypass(event, properties));
+    for (var action :
+        List.of(
+            SignAction.class,
+            SignActionWait.class,
+            SignActionBlocker.class,
+            SignActionSwitcher.class,
+            SignActionDestroy.class)) {
+      var event = localEvent(mock(action));
+      when(event.getLine(1)).thenReturn("launch");
+      listener.onSignActionEarly(event);
+      verify(event, never()).setCancelled(true);
+      verify(properties, never()).getTags();
+    }
+    var ordinary = localEvent(mock(SignActionLauncher.class));
+    forTrain("FTA_TRAIN_TYPE=EMU").onSignActionEarly(ordinary);
+    verify(ordinary, never()).setCancelled(true);
+    var property = localEvent(mock(SignActionProperties.class));
+    when(property.getLine(2)).thenReturn("destination");
+    var remote = localEvent(mock(SignActionLauncher.class));
+    when(remote.isTrainSign()).thenReturn(false);
+    when(remote.isRCSign()).thenReturn(true);
+    var build = localEvent(mock(SignActionLauncher.class));
+    when(build.getAction()).thenReturn(SignActionType.NONE);
+    for (var event : List.of(property, remote, build)) {
+      listener.onSignActionEarly(event);
+      verify(event, never()).setCancelled(true);
+    }
+  }
+
+  private static TrainSignBypassListener forTrain(String tag) {
+    var properties = tagged(tag);
+    return new TrainSignBypassListener(
+        message -> {}, event -> TrainSignBypassListener.shouldBypass(event, properties));
+  }
+
+  private static TrainProperties tagged(String tag) {
+    var properties = train(Set.of(tag));
+    when(properties.hasTags()).thenReturn(true);
+    when(properties.getTags()).thenReturn(List.of(tag));
+    return properties;
+  }
+
+  private static SignActionEvent localEvent(SignAction action) {
+    var event = mock(SignActionEvent.class);
+    var tracked = mock(RailLookup.TrackedSign.class);
+    when(tracked.getAction()).thenReturn(action);
+    when(event.getTrackedSign()).thenReturn(tracked);
+    when(event.isTrainSign()).thenReturn(true);
+    when(event.getAction()).thenReturn(SignActionType.GROUP_ENTER);
+    return event;
   }
 
   @SafeVarargs

@@ -6446,6 +6446,10 @@ public final class RuntimeDispatchService {
     Optional<RouteProgressRegistry.RouteProgressEntry> previous = progressRegistry.get(trainName);
     progressRegistry.recordArrival(
         trainName, routeUuid, route, currentIndex, currentNode, properties, now);
+    if (currentIndex == route.waypoints().size() - 1
+        && isDeclaredDynamicStop(route, currentIndex)) {
+      DynamicTerminalCheckpoint.save(properties, currentNode, now);
+    }
     invalidateTrainEta(trainName);
     if (previous
         .filter(
@@ -8477,6 +8481,13 @@ public final class RuntimeDispatchService {
       startupStationHolds.addAll(stagedStationHolds);
       for (var passage : stagedProgress) {
         passage.restore(progressRegistry, clockNow(), debugLogger);
+        if (passage instanceof DynamicTerminalCheckpoint terminal) {
+          forceRecordEffectiveNode(
+              terminal.previous().trainName(),
+              terminal.route(),
+              terminal.previous().currentIndex(),
+              terminal.node());
+        }
       }
       startupPhysicalFootprintGuards.clear();
       hydratedPhysicalOwnerIdentities.clear();
@@ -8693,6 +8704,16 @@ public final class RuntimeDispatchService {
     }
     // 仅现场重建核验。已经扣停的列车不能靠重复重建或丢失部分足迹自行解除。
     boolean stationHold = allowPassage && isStartupStationHeld(trainName);
+    if (allowPassage
+        && !stationHold
+        && currentIndex == route.waypoints().size() - 1
+        && isDeclaredDynamicStop(route, currentIndex)
+        && progressRegistry.arrivalNodeAt(trainName, currentIndex).isEmpty()) {
+      recoveredProgress =
+          DynamicTerminalCheckpoint.verify(
+              progress, route, properties, routeDefinitions, graph, bodyCoverage, now);
+      stationHold = recoveredProgress.isEmpty();
+    }
     if (!stationHold
         && fixedLeg
         && recoveredProgress.isEmpty()
@@ -23005,6 +23026,16 @@ public final class RuntimeDispatchService {
                   && provisionalDynamicIndex.getAsInt() == index)
               || readEffectiveNode(trainName, route, index, true).isPresent();
       int endExclusive = materialized ? index + 1 : index;
+      // 有明确停站义务时截在该站，绝不把站后的 PASS 或动态占位节点纳入提前授权。
+      if (!materialized
+          && index > currentIndex + 1
+          && routeDefinitions
+              .findStop(route.id(), currentIndex + 1)
+              .filter(DynamicResolution::isFixedStop)
+              .isPresent()
+          && isStationNode(movementNodes.get(currentIndex + 1))) {
+        endExclusive = currentIndex + 2;
+      }
       if (endExclusive <= currentIndex + 1) {
         debugLogger.accept(
             "DYNAMIC_AUTHORITY_BOUNDARY_BLOCKED train="
@@ -30054,6 +30085,14 @@ public final class RuntimeDispatchService {
         dynamicDestinationResolver.resolveSignalTickDestination(
             trainName, route, currentIndex, train.worldId(), currentNode, train.forwardDirection());
     if (!resolution.isSelected()) {
+      // 前瞻中的远站无空台，只允许按原授权链走到下一座固定停车站。
+      if (resolution.isBlocked()
+          && currentIndex + 1 < route.waypoints().size()
+          && resolution.canApproachFixedStop(
+              currentIndex, routeDefinitions.findStop(route.id(), currentIndex + 1))
+          && isStationNode(route.waypoints().get(currentIndex + 1))) {
+        return DynamicResolution.notApplicable("defer-unallocated-platform-at-fixed-stop");
+      }
       return resolution;
     }
     DynamicDestinationResolver.ResolvedDynamicDestination result =
