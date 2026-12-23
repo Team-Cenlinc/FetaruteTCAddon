@@ -3,12 +3,24 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.*;
 
+import com.bergerkiller.bukkit.common.entity.type.CommonMinecart;
+import com.bergerkiller.bukkit.common.wrappers.LongHashSet;
+import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
+import com.bergerkiller.bukkit.tc.controller.MinecartMember;
+import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
+import org.bukkit.NamespacedKey;
+import org.bukkit.World;
 import org.bukkit.block.BlockFace;
+import org.bukkit.entity.Minecart;
+import org.bukkit.persistence.PersistentDataContainer;
+import org.bukkit.persistence.PersistentDataType;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.junit.jupiter.api.DisplayName;
@@ -17,6 +29,54 @@ import org.junit.jupiter.api.Test;
 /** {@link TrainCartsRuntimeHandle} 的实时轨道足迹回归测试。 */
 @DisplayName("TrainCartsRuntimeHandle 实时轨道足迹")
 class TrainCartsRuntimeHandleTest {
+
+  /** 属性属于整列，实体可能分区块落盘。车头更新而车尾缺失或仍是旧版时不能采信。 */
+  @Test
+  void departureProofRequiresEveryLiveCartInTheSameWorld() {
+    MinecartGroup group;
+    try (var ignored = mockConstruction(LongHashSet.class)) {
+      group = mock(MinecartGroup.class);
+    }
+    var world = mock(World.class);
+    var properties = mock(TrainProperties.class);
+    when(group.getWorld()).thenReturn(world);
+    when(group.isValid()).thenReturn(true);
+    when(group.size()).thenReturn(2);
+    when(group.getProperties()).thenReturn(properties);
+    when(properties.size()).thenReturn(2);
+    var head = mock(PersistentDataContainer.class);
+    var tail = mock(PersistentDataContainer.class);
+    var carts = List.of(member(world, head), member(world, tail));
+    when(group.iterator()).thenAnswer(inv -> carts.iterator());
+    var handle = new TrainCartsRuntimeHandle(group);
+    handle.saveStationDepartureProof("current");
+    var key =
+        Objects.requireNonNull(NamespacedKey.fromString("fetarutetcaddon:station_departure_v1"));
+    verify(head).set(key, PersistentDataType.STRING, "current");
+    verify(tail).set(key, PersistentDataType.STRING, "current");
+    when(head.get(key, PersistentDataType.STRING)).thenReturn("current");
+    assertTrue(handle.stationDepartureProof().isEmpty());
+    when(tail.get(key, PersistentDataType.STRING)).thenReturn("old", "current");
+    assertTrue(handle.stationDepartureProof().isEmpty());
+    assertEquals(Optional.of("current"), handle.stationDepartureProof());
+    when(properties.size()).thenReturn(3);
+    assertTrue(handle.stationDepartureProof().isEmpty());
+    when(properties.size()).thenReturn(2);
+    when(group.getWorld()).thenReturn(mock(World.class));
+    assertTrue(handle.stationDepartureProof().isEmpty());
+  }
+
+  private static MinecartMember<?> member(World world, PersistentDataContainer data) {
+    MinecartMember<?> member = mock(MinecartMember.class);
+    CommonMinecart<?> wrapper = mock(CommonMinecart.class);
+    var cart = mock(Minecart.class);
+    doReturn(wrapper).when(member).getEntity();
+    doReturn(cart).when(wrapper).getEntity();
+    when(cart.getWorld()).thenReturn(world);
+    when(cart.isValid()).thenReturn(true);
+    when(cart.getPersistentDataContainer()).thenReturn(data);
+    return member;
+  }
 
   @Test
   @DisplayName("完整 tracked rail block 证据应在 RailPath 不可用时保守覆盖全部方块")

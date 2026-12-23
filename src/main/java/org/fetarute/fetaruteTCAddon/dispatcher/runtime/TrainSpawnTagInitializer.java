@@ -49,6 +49,7 @@ public final class TrainSpawnTagInitializer {
 
   private static final List<String> TRANSIENT_CONTROL_TAG_KEYS =
       List.of(
+          PassageCheckpoint.TAG,
           "FTA_LAST_LAUNCH_AT",
           "FTA_PENDING_LAUNCH_COMMAND",
           "FTA_LAUNCH_OWED",

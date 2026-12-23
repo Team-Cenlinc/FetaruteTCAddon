@@ -406,6 +406,11 @@ public final class AutoStopAligner {
      */
     double headToNode();
 
+    /** 只在车头确实欠标时查询。禁动、硬停车和有实际阻塞者的停车不能靠等待超时解除。 */
+    default boolean approachBlocked() {
+      return false;
+    }
+
     /**
      * 等太久还没到：只调一次，之后照常算停妥。
      *
@@ -446,6 +451,7 @@ public final class AutoStopAligner {
     private int pendingStillTicks;
     private int realignAttempts;
     private boolean gaveUpOnNode;
+    private int lastBlockedTick;
     private double lastOffset = Double.NaN;
 
     /**
@@ -537,13 +543,20 @@ public final class AutoStopAligner {
         return false;
       }
       double headToNode = nodeHold.headToNode();
+      boolean blocked =
+          headToNode > StopAlignment.SHORT_OF_SIGN_BLOCKS && nodeHold.approachBlocked();
+      // 解除扣停后重新给足对位窗口。累计等待仍用于日志，不用它把刚放行的列车直接判到站。
+      if (blocked) {
+        lastBlockedTick = waitedTicks;
+      }
       boolean canMoveOn =
-          alignment != null
+          !blocked
+              && alignment != null
               && realignAttempts < AUTO_REALIGN_ATTEMPTS
               && !probe.moving()
               && !probe.alignmentPending()
               && probe.speedLimit() >= MIN_REALIGN_SPEED_LIMIT;
-      switch (StopAlignment.shortOfSign(headToNode, waitedTicks, canMoveOn)) {
+      switch (StopAlignment.shortOfSign(headToNode, waitedTicks - lastBlockedTick, canMoveOn)) {
         case ARRIVED:
           return false;
         case GIVE_UP:

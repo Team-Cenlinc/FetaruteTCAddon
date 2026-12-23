@@ -14,10 +14,32 @@ import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class TrainTagHelperTest {
+
+  @Test
+  void proofReadsTheConsistOnceAndRejectsPartialOrConflictingIdentity() {
+    var keys = Set.of("FTA_ROUTE_INDEX", "FTA_TIMETABLE_DUTY");
+    var head = cart("FTA_ROUTE_INDEX=5", "UNRELATED=1");
+    var tail = cart("FTA_ROUTE_INDEX=5", "UNRELATED=2");
+    var properties = properties(List.of(head, tail));
+    assertEquals(
+        Optional.of(Map.of("FTA_ROUTE_INDEX", "5")), TrainTagHelper.uniformTags(properties, keys));
+    verify(properties, times(1)).iterator();
+    verify(properties, never()).getTags();
+    tail.add("FTA_TIMETABLE_DUTY=run");
+    assertEquals(Optional.empty(), TrainTagHelper.uniformTags(properties, keys));
+    head.add("FTA_TIMETABLE_DUTY=run");
+    tail.add("fta_route_index=6");
+    assertEquals(Optional.empty(), TrainTagHelper.uniformTags(properties, keys));
+    tail.remove("fta_route_index=6");
+    when(properties.size()).thenReturn(3);
+    assertEquals(Optional.empty(), TrainTagHelper.uniformTags(properties, keys));
+  }
 
   @Test
   void writeTagSkipsWhenEveryCartAlreadyHasSameValue() {
@@ -116,6 +138,7 @@ class TrainTagHelperTest {
     }
     TrainProperties properties = mock(TrainProperties.class);
     when(properties.iterator()).thenAnswer(inv -> cartProperties.iterator());
+    when(properties.size()).thenReturn(carts.size());
     when(properties.hasTags()).thenAnswer(inv -> carts.stream().anyMatch(t -> !t.isEmpty()));
     when(properties.getTags())
         .thenAnswer(

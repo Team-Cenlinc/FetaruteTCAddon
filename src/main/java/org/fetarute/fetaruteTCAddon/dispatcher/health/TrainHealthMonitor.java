@@ -862,6 +862,12 @@ public final class TrainHealthMonitor {
       }
       RuntimeDispatchService.TrainRuntimeState state = stateOpt.get();
 
+      // 站序矛盾需要人工核实。旧停滞年龄与恢复动作也不能带入纠正后的新交路。
+      if (dispatchService.isStartupStationHeld(trainName)) {
+        snapshots.remove(key);
+        recoveryStates.remove(key);
+        continue;
+      }
       TrainSnapshot prev = snapshots.get(key);
       RecoveryState recovery = recoveryStates.computeIfAbsent(key, unused -> new RecoveryState());
 

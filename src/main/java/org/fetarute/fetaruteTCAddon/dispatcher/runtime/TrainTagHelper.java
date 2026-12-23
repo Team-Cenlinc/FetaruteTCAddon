@@ -4,10 +4,13 @@ import com.bergerkiller.bukkit.tc.properties.CartProperties;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -122,7 +125,7 @@ public final class TrainTagHelper {
     String normalizedKey = key.trim();
     String normalizedValue = value == null ? "" : value.trim();
     String tag = normalizedKey + "=" + normalizedValue;
-    if (everyCartHasOnly(properties, normalizedKey.toLowerCase(Locale.ROOT), tag)) {
+    if (everyCartHasOnly(properties, normalizedKey, tag)) {
       return;
     }
     removeTagKey(properties, normalizedKey);
@@ -164,12 +167,56 @@ public final class TrainTagHelper {
   }
 
   /**
+   * 一次遍历核对整列的指定标签（传入大写键）。缺节、空值、同键多值或车厢之间不一致时拒绝整份记录。 可选键必须全列都有或全列都没有，必填键由调用方校验。仅用于事件核验，不在信号刷新路径构造映射。
+   */
+  static Optional<Map<String, String>> uniformTags(TrainProperties properties, Set<String> keys) {
+    int expected = properties.size();
+    if (expected <= 0) {
+      return Optional.empty();
+    }
+    int count = 0;
+    Map<String, String> first = Map.of();
+    Map<String, String> current = new HashMap<>();
+    for (var cart : properties) {
+      var tags = cart == null ? null : cart.getTags();
+      if (tags == null) {
+        return Optional.empty();
+      }
+      current.clear();
+      for (String raw : tags) {
+        if (raw == null) {
+          continue;
+        }
+        int separator = raw.indexOf('=');
+        var key =
+            (separator < 0 ? raw : raw.substring(0, separator)).trim().toUpperCase(Locale.ROOT);
+        if (!keys.contains(key)) {
+          continue;
+        }
+        if (separator != key.length() || !raw.startsWith(key)) {
+          return Optional.empty();
+        }
+        var value = raw.substring(separator + 1);
+        if (value.isBlank() || current.put(key, value) != null) {
+          return Optional.empty();
+        }
+      }
+      if (++count == 1) {
+        first = Map.copyOf(current);
+      } else if (!first.equals(current)) {
+        return Optional.empty();
+      }
+    }
+    return count == expected ? Optional.of(first) : Optional.empty();
+  }
+
+  /**
    * 每节车厢上该 key 的 tag 是否都恰好只有 {@code tag} 这一条（按原始字符串比较）。
    *
    * <p>逐节车厢看，不看整列的并集：并集只说明有车厢带着它，后挂上来的车厢可能没有；照常写一遍才能补齐，之后拆分出去的那一截才不会丢标签。 拿不到车厢时照常写。
    */
-  private static boolean everyCartHasOnly(
-      TrainProperties properties, String lowerCaseKey, String tag) {
+  static boolean everyCartHasOnly(TrainProperties properties, String key, String tag) {
+    String lowerCaseKey = key.toLowerCase(Locale.ROOT);
     Iterator<CartProperties> carts = properties.iterator();
     if (carts == null || !carts.hasNext()) {
       return false;

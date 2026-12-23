@@ -1686,6 +1686,24 @@ class TrainHealthMonitorTest {
     verify(dispatchService, never()).destroyTrainByName(anyString(), anyString());
   }
 
+  /** 站序错位即使超过长期清车阈值也不代为解锁，纠正后从第一拍重新计时。 */
+  @Test
+  void startupStationHoldIsNotAStuckTrain() {
+    var trains = Set.of("train1");
+    Instant now = Instant.parse("2026-12-22T23:45:08Z");
+    when(dispatchService.getTrainState("train1"))
+        .thenReturn(Optional.of(state("train1", 5, SignalAspect.STOP, 0)));
+    monitor.check(trains, now);
+    when(dispatchService.isStartupStationHeld("train1")).thenReturn(true);
+    assertEquals(0, monitor.check(trains, now.plusSeconds(2000)).progressStuckCount());
+    when(dispatchService.isStartupStationHeld("train1")).thenReturn(false);
+    when(dispatchService.getTrainState("train1"))
+        .thenReturn(Optional.of(state("train1", 5, SignalAspect.PROCEED, 0.5)));
+    assertEquals(0, monitor.check(trains, now.plusSeconds(2005)).progressStuckCount());
+    verify(dispatchService, never()).refreshSignalByName("train1");
+    verify(dispatchService, never()).destroyTrainByName(anyString(), anyString());
+  }
+
   @Test
   @DisplayName("进度停滞检测：进度长时间不推进")
   void progressStuckDetection() {

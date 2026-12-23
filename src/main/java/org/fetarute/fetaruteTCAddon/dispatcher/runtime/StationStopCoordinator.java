@@ -49,6 +49,7 @@ public final class StationStopCoordinator {
   private final Consumer<String> debugLogger;
   private final Supplier<Instant> clock;
   private final RouteDefinitionCache routeDefinitions;
+  private final RouteProgressRegistry progressRegistry;
   private final Predicate<TrainProperties> managedTrains;
   private final Function<TrainProperties, Optional<String>> trainNames;
   private final Function<TrainProperties, Optional<RouteDefinition>> routes;
@@ -122,6 +123,7 @@ public final class StationStopCoordinator {
       Consumer<String> debugLogger,
       Supplier<Instant> clock,
       RouteDefinitionCache routeDefinitions,
+      RouteProgressRegistry progressRegistry,
       Predicate<TrainProperties> managedTrains,
       Function<TrainProperties, Optional<String>> trainNames,
       Function<TrainProperties, Optional<RouteDefinition>> routes,
@@ -130,10 +132,57 @@ public final class StationStopCoordinator {
     this.clock = clock == null ? Instant::now : clock;
     this.calledTrainPacer = new CalledTrainPacer(this.debugLogger, this.clock);
     this.routeDefinitions = routeDefinitions;
+    this.progressRegistry = progressRegistry;
     this.managedTrains = managedTrains;
     this.trainNames = trainNames;
     this.routes = routes;
     this.routeUuids = routeUuids;
+  }
+
+  /** 停稳后、提交到站前取得本次会话专用的记录动作。只有最终放行路径才执行，失败不改变门控。 */
+  public Optional<Runnable> prepareDepartureProof(RuntimeTrainHandle train, NodeId node) {
+    try {
+      var properties = train.properties();
+      var entry = trainNames.apply(properties).flatMap(progressRegistry::get);
+      if (entry.isEmpty() || !entry.get().nextTarget().equals(Optional.of(node))) {
+        return Optional.empty();
+      }
+      return routes
+          .apply(properties)
+          .flatMap(
+              route ->
+                  StationDepartureCheckpoint.prepare(
+                      train,
+                      node,
+                      route,
+                      entry.get(),
+                      routeDefinitions,
+                      progressRegistry,
+                      debugLogger));
+    } catch (RuntimeException | LinkageError ex) {
+      debugLogger.accept("SMART_STATION_PROOF_PREPARE_FAILED node=" + node + " error=" + ex);
+      return Optional.empty();
+    }
+  }
+
+  /** 在开始对位时固定本次停站的下标，避免回环线路的旧任务在下一次同站停靠时重新生效。 */
+  public Optional<Integer> plannedStopIndex(MinecartGroup group, SignNodeDefinition definition) {
+    return resolveStop(group, definition).map(ResolvedStop::index);
+  }
+
+  /** 越站通知只能使用调度已提交的本次实际节点。被拒绝的旧事件不可把当前班次的另一站标为取消。 */
+  public OptionalInt confirmedArrivalIndex(TrainProperties properties, NodeId node) {
+    var entry = trainNames.apply(properties).flatMap(progressRegistry::get);
+    if (entry.isEmpty()) {
+      return OptionalInt.empty();
+    }
+    var arrived = entry.get();
+    int index = arrived.currentIndex();
+    if (!Optional.ofNullable(arrived.routeUuid()).equals(routeUuids.apply(properties))
+        || !progressRegistry.arrivalNodeAt(arrived.trainName(), index).equals(Optional.of(node))) {
+      return OptionalInt.empty();
+    }
+    return OptionalInt.of(index);
   }
 
   /** 注册停靠事件观察者；{@code null} 表示不再观察，调度行为在两种情况下完全一致。 */
@@ -1032,11 +1081,13 @@ public final class StationStopCoordinator {
     int currentIndex =
         RouteIndexResolver.resolveCurrentIndexWithDynamic(
             route, routeDefinitions, tagIndex, definition.nodeId());
-    if (currentIndex < 0) {
+    var routeUuid = routeUuids.apply(properties);
+    if (currentIndex < 0
+        || progressRegistry.rejectsEarlierArrival(
+            trainName, route, routeUuid, tagIndex, currentIndex, debugLogger)) {
       return Optional.empty();
     }
-    return Optional.of(
-        new ResolvedStop(trainName, route, routeUuids.apply(properties), currentIndex));
+    return Optional.of(new ResolvedStop(trainName, route, routeUuid, currentIndex));
   }
 
   private static String holdKey(String trainName) {

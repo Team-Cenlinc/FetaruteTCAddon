@@ -24,9 +24,11 @@ import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
 import java.util.function.Supplier;
 import org.bukkit.Bukkit;
+import org.bukkit.NamespacedKey;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
@@ -51,6 +53,52 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
 
   /** 调度下发的发车动作的标签：停站对位据此认出不是自己的对位动作。 */
   public static final String ACTION_TAG_LAUNCH = "fta_launch";
+
+  private static final NamespacedKey STATION_DEPARTURE =
+      Objects.requireNonNull(NamespacedKey.fromString("fetarutetcaddon:station_departure_v1"));
+
+  /** 与实体位置一起持久化，不触发区块加载或同步存盘。半写的编组在下次读取时会被拒绝。 */
+  @Override
+  public void saveStationDepartureProof(String proof) {
+    for (var cart : departureCarts()) {
+      cart.getPersistentDataContainer().set(STATION_DEPARTURE, PersistentDataType.STRING, proof);
+    }
+  }
+
+  @Override
+  public Optional<String> stationDepartureProof() {
+    String proof = null;
+    for (var cart : departureCarts()) {
+      var value =
+          cart.getPersistentDataContainer().get(STATION_DEPARTURE, PersistentDataType.STRING);
+      if (value == null || (proof != null && !proof.equals(value))) {
+        return Optional.empty();
+      }
+      proof = value;
+    }
+    return Optional.ofNullable(proof);
+  }
+
+  /** 只接受已加载、同世界且车厢数和属性库一致的完整编组。 */
+  @SuppressFBWarnings(
+      value = "BC_UNCONFIRMED_CAST_OF_RETURN_VALUE",
+      justification = "MinecartMember 的泛型返回其对应的 CommonMinecart")
+  private List<org.bukkit.entity.Entity> departureCarts() {
+    if (!group.isValid() || group.size() != properties().size()) {
+      return List.of();
+    }
+    var carts = new ArrayList<org.bukkit.entity.Entity>(group.size());
+    var world = group.getWorld();
+    for (MinecartMember<?> member : group) {
+      var entity =
+          member == null || member.getEntity() == null ? null : member.getEntity().getEntity();
+      if (entity == null || !entity.isValid() || entity.getWorld() != world) {
+        return List.of();
+      }
+      carts.add(entity);
+    }
+    return carts;
+  }
 
   private static final double TICKS_PER_SECOND = 20.0;
   private static final int PATH_NODE_SEARCH_DISTANCE = 64;
