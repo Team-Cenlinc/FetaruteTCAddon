@@ -176,7 +176,7 @@ public final class TimetableSpawnManager
               replacement.key().serviceDate(),
               RouteOperationType.CREATE,
               replacement.tripIndex());
-      Optional<SpawnTicket> built = buildLegTicket(replacement.leg(now));
+      Optional<SpawnTicket> built = buildLegTicket(replacement.leg(now), replacement.tripIndex());
       if (built.isEmpty()) {
         timetableService.replacementAbandoned(intent);
         continue;
@@ -1398,6 +1398,11 @@ public final class TimetableSpawnManager
    * <p>出库票走 CREATE 线路从车库实体化一辆车送到首站；回库票走 RETURN 线路把跑完交路的车送回车库。 两者都必须本来就是可发车服务，否则跳过并只警告一次——理由同运营票。
    */
   private Optional<SpawnTicket> buildLegTicket(TimetableService.DueLeg due) {
+    return buildLegTicket(due, 0);
+  }
+
+  /** 站牌和 ETA 用车次标识关联预测与待发票。中途替补走行没有表定展示行， 不能复用原带客出库的标识。按接班序号区分，重试保持稳定，补首班仍沿用原票。 */
+  private Optional<SpawnTicket> buildLegTicket(TimetableService.DueLeg due, int tripIndex) {
     Optional<SpawnService> service = findService(due.routeId());
     if (service.isEmpty()) {
       if (missingServiceWarned.add(due.routeId())) {
@@ -1413,7 +1418,8 @@ public final class TimetableSpawnManager
       }
       return Optional.empty();
     }
-    String tripId = legTicketId(due.timetable().code(), due.code(), due.serviceDate());
+    String code = tripIndex > 0 ? due.code() + "-RELIEF-" + tripIndex : due.code();
+    String tripId = legTicketId(due.timetable().code(), code, due.serviceDate());
     // 出库票出的是交路的车型（替补车同样）；回库票不出车。主干要挂的回程支线没车时出整列。
     Optional<String> consist =
         due.kind() == RouteOperationType.CREATE

@@ -1411,6 +1411,21 @@ class TimetableSpawnManagerTest {
     service.release("train-A", "train-removed");
     clock.set(DAY.plusSeconds(8 * 3600 + 7 * 60));
     SpawnTicket replacement = manager.pollDueTickets(provider, clock.get()).get(0);
+    String openingId =
+        manager.snapshotForecast(DAY.plusSeconds(7 * 3600), Duration.ofHours(2), 5).stream()
+            .filter(ticket -> ticket.service().routeId().equals(CREATE_ROUTE))
+            .findFirst()
+            .orElseThrow()
+            .serviceTripId()
+            .orElseThrow();
+    assertEquals(0, manager.intentOfServiceTrip(openingId).orElseThrow().tripIndex());
+    String reliefId = replacement.serviceTripId().orElseThrow();
+    assertFalse(openingId.equals(reliefId), "排队中的替补和原带客出库不能共用站牌标识");
+    assertTrue(manager.intentOfServiceTrip(reliefId).isEmpty(), "走行票没有原班表定时刻");
+    assertTrue(replacement.timetableDriven());
+    assertEquals(
+        reliefId,
+        replacement.delayedUntil(clock.get().plusSeconds(1), "busy").serviceTripId().orElseThrow());
     manager.onDispatched(replacement, "train-B");
 
     clock.set(DAY.plusSeconds(8 * 3600 + 8 * 60));
