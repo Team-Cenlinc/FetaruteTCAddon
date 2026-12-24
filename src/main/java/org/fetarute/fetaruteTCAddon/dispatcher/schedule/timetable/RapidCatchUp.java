@@ -66,15 +66,64 @@ final class RapidCatchUp {
       int zeroSecondOfDay,
       Set<UUID> fastRoutes,
       List<TripYield> yields) {
+    return assess(
+            table,
+            profiles,
+            index,
+            separation,
+            following,
+            trajectories,
+            zeroSecondOfDay,
+            fastRoutes,
+            yields,
+            0)
+        .normal();
+  }
+
+  /** 一次投影得到表定和慢车晚点两种口径。共用路段对齐、闭塞时分和轨迹缓存。 */
+  record Assessment(Measure normal, Measure delayed) {}
+
+  /** 扰动只用于对比成品表，不写进计划时分、正常追车或让车统计。 */
+  static Assessment assess(
+      Timetable table,
+      Map<UUID, TimetableConflictChecker.RouteProfile> profiles,
+      TimetableConflictChecker.GraphIndex index,
+      int separation,
+      TimetableBuildOptions.Following following,
+      BlockingTimes.Trajectories trajectories,
+      int zeroSecondOfDay,
+      Set<UUID> fastRoutes,
+      List<TripYield> yields,
+      int delaySeconds) {
+    if (fastRoutes.isEmpty()) {
+      Measure empty = new Measure(0L, 0, List.of(), 0L);
+      return new Assessment(empty, empty);
+    }
     CorridorCatchUp corridors =
         new CorridorCatchUp(profiles, index, separation, following, trajectories);
-    List<CorridorCatchUp.Caught> caught =
-        corridors
-            .caught(
-                TimetableOccupancyProjector.project(table, profiles, zeroSecondOfDay).movements())
-            .stream()
-            .filter(one -> fastRoutes.contains(one.routeId()))
-            .toList();
+    var movements =
+        TimetableOccupancyProjector.project(table, profiles, zeroSecondOfDay).movements();
+    List<CorridorCatchUp.Caught> caught = corridors.caught(movements, 0, fastRoutes);
+    Measure normal = summarize(table, fastRoutes, yields, caught);
+    if (delaySeconds <= 0) {
+      return new Assessment(normal, normal);
+    }
+    List<CorridorCatchUp.Caught> delayed = corridors.caught(movements, delaySeconds, fastRoutes);
+    // 同一班快车可能途经多段共线，单点扰动只能取最不利的一段。
+    Map<String, CorridorCatchUp.Caught> worst = new TreeMap<>();
+    for (CorridorCatchUp.Caught one : delayed) {
+      worst.merge(one.code(), one, (a, b) -> a.seconds() >= b.seconds() ? a : b);
+    }
+    long seconds = worst.values().stream().mapToLong(CorridorCatchUp.Caught::seconds).sum();
+    return new Assessment(
+        normal, new Measure(seconds, worst.size(), List.copyOf(worst.values()), normal.held()));
+  }
+
+  private static Measure summarize(
+      Timetable table,
+      Set<UUID> fastRoutes,
+      List<TripYield> yields,
+      List<CorridorCatchUp.Caught> caught) {
     long seconds = 0L;
     Set<String> trips = new TreeSet<>();
     for (CorridorCatchUp.Caught one : caught) {

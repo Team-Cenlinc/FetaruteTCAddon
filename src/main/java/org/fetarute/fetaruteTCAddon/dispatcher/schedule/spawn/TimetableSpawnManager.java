@@ -138,16 +138,22 @@ public final class TimetableSpawnManager
       out.add(ticket);
     }
 
+    if (timetableService.dutyRecoveryPending()) {
+      // 读不到随车记录时，原车可能仍持有交路。保留时刻表的待发游标，非表定票仍走原有流程。
+      return List.copyOf(out);
+    }
     Instant from = lastPoll;
     lastPoll = now;
     out.addAll(withoutRunningDuties(drainRetries(now)));
     out.addAll(withoutRunningDuties(buildTimetableTickets(from, now)));
-    Set<UUID> demandCreates =
-        delegate.snapshotPlan().services().stream()
-            .filter(service -> service.baseHeadway().isEmpty())
-            .map(SpawnService::routeId)
-            .collect(java.util.stream.Collectors.toSet());
-    timetableService.recoverUnboundDuties(demandCreates, now);
+    if (timetableService.needsUnboundRecovery()) {
+      Set<UUID> demandCreates =
+          delegate.snapshotPlan().services().stream()
+              .filter(service -> service.baseHeadway().isEmpty())
+              .map(SpawnService::routeId)
+              .collect(java.util.stream.Collectors.toSet());
+      timetableService.recoverUnboundDuties(demandCreates, now);
+    }
     out.addAll(withoutRunningDuties(buildReplacementTickets(now)));
     return List.copyOf(out);
   }
@@ -172,7 +178,7 @@ public final class TimetableSpawnManager
               replacement.key().serviceDate(),
               RouteOperationType.CREATE,
               replacement.tripIndex());
-      Optional<SpawnTicket> built = buildLegTicket(replacement.leg(now));
+      Optional<SpawnTicket> built = buildLegTicket(replacement.leg(now), replacement.tripIndex());
       if (built.isEmpty()) {
         timetableService.replacementAbandoned(intent);
         continue;
@@ -181,7 +187,7 @@ public final class TimetableSpawnManager
       ownedTickets.put(
           built.get().id(),
           new OwnedTicket(
-              Optional.of(intent), Optional.of(replacement.latestIssue()), Optional.empty()));
+              Optional.of(intent), Optional.of(replacement.latestIssue()), Optional.empty(), true));
       out.add(built.get());
       debugLogger.accept(
           "TIMETABLE_SPAWN_TICKET kind=CREATE replacement=true duty="
@@ -1116,7 +1122,8 @@ public final class TimetableSpawnManager
       Slot before = previous.put(group.get(), new Slot(i, node, due.get()));
       if (before != null
           && !before.node().equalsIgnoreCase(node)
-          && timetableService.preferFollowingDeparture(before.departure(), due.get(), now)) {
+          && timetableService.preferFollowingDeparture(
+              before.departure(), due.get(), group.get(), now)) {
         if (ordered == entries) {
           ordered = new ArrayList<>(entries);
         }
@@ -1312,9 +1319,19 @@ public final class TimetableSpawnManager
       }
       if (ticket.notBefore().isAfter(now)) {
         deferred.add(ticket);
-      } else {
-        ready.add(ticket);
+        continue;
       }
+      OwnedTicket owned = ownedTickets.get(ticket.id());
+      if (owned != null && owned.replacement()) {
+        var intent = owned.intent().orElseThrow();
+        if (!timetableService.canRetryReplacement(intent, ticket.service().routeId())) {
+          // 撤掉旧出库申请，不经 complete 连带取消已由原车接回的展示班次。
+          ownedTickets.remove(ticket.id());
+          timetableService.replacementAbandoned(intent);
+          continue;
+        }
+      }
+      ready.add(ticket);
     }
     retryQueue.addAll(deferred);
     return ready;
@@ -1398,6 +1415,11 @@ public final class TimetableSpawnManager
    * <p>出库票走 CREATE 线路从车库实体化一辆车送到首站；回库票走 RETURN 线路把跑完交路的车送回车库。 两者都必须本来就是可发车服务，否则跳过并只警告一次——理由同运营票。
    */
   private Optional<SpawnTicket> buildLegTicket(TimetableService.DueLeg due) {
+    return buildLegTicket(due, 0);
+  }
+
+  /** 站牌和 ETA 用车次标识关联预测与待发票。中途替补走行没有表定展示行， 不能复用原带客出库的标识。按接班序号区分，重试保持稳定，补首班仍沿用原票。 */
+  private Optional<SpawnTicket> buildLegTicket(TimetableService.DueLeg due, int tripIndex) {
     Optional<SpawnService> service = findService(due.routeId());
     if (service.isEmpty()) {
       if (missingServiceWarned.add(due.routeId())) {
@@ -1413,7 +1435,8 @@ public final class TimetableSpawnManager
       }
       return Optional.empty();
     }
-    String tripId = tripTicketId(due.timetable().code(), due.code(), due.serviceDate());
+    String code = tripIndex > 0 ? due.code() + "-RELIEF-" + tripIndex : due.code();
+    String tripId = tripTicketId(due.timetable().code(), code, due.serviceDate());
     // 出库票出的是交路的车型（替补车同样）；回库票不出车。主干要挂的回程支线没车时出整列。
     Optional<String> consist =
         due.kind() == RouteOperationType.CREATE
@@ -1557,7 +1580,7 @@ public final class TimetableSpawnManager
     }
     Optional<Instant> expiry =
         intent.map(ignored -> ticket.dueAt().plus(timetableService.settings().assignTolerance()));
-    ownedTickets.put(ticket.id(), new OwnedTicket(intent, expiry, trip));
+    ownedTickets.put(ticket.id(), new OwnedTicket(intent, expiry, trip, false));
   }
 
   /**
@@ -1566,11 +1589,13 @@ public final class TimetableSpawnManager
    * @param intent 交路意图；派发后或没有 duty 的票为空
    * @param expiry 到期时刻；派发后为空
    * @param trip 运营票对应的车次；走行票与派发后为空
+   * @param replacement 是否为空缺补派的出库票，包括补首班的票
    */
   private record OwnedTicket(
       Optional<TicketIntent> intent,
       Optional<Instant> expiry,
-      Optional<TimetableService.DueTrip> trip) {
+      Optional<TimetableService.DueTrip> trip,
+      boolean replacement) {
     private OwnedTicket {
       intent = intent == null ? Optional.empty() : intent;
       expiry = expiry == null ? Optional.empty() : expiry;
@@ -1578,7 +1603,7 @@ public final class TimetableSpawnManager
     }
 
     private static OwnedTicket dispatched() {
-      return new OwnedTicket(Optional.empty(), Optional.empty(), Optional.empty());
+      return new OwnedTicket(Optional.empty(), Optional.empty(), Optional.empty(), false);
     }
   }
 }

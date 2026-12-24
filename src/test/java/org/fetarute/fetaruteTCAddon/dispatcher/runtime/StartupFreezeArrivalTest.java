@@ -644,6 +644,75 @@ class StartupFreezeArrivalTest {
     assertTrue(scenario.roleOf(OccupancyResource.forEdge(EdgeId.undirected(MID, PTK))).isPresent());
   }
 
+  /** 与 CSB、ZKW 现场同序：对位中全网重建，READY 后才收到本站原车的停妥回调。 */
+  @Test
+  void liveAlignmentCompletesOnlyAfterItsOwnSettledArrival() {
+    var scenario = new Scenario(false, UUID.randomUUID(), true);
+    var train = scenario.aligningAtPtk();
+    scenario.rebuild(train);
+    scenario.rebuild(train);
+    int launched = train.launchCalls;
+    assertTrue(scenario.service.isStartupStationHeld(TRAIN));
+    scenario.service.acquireDepartureGate(TRAIN, "live", "autostation_dwell");
+    var platform = station(PTK, "PTK");
+    scenario.service.handleStationArrival(train, platform);
+    scenario.service.handleStationArrival(train, platform, Optional.of("old"));
+    scenario.service.handleStationArrival(train, station(RVS, "RVS"), Optional.of("live"));
+    assertTrue(scenario.service.isStartupStationHeld(TRAIN));
+    assertEquals(0, scenario.registry.get(TRAIN).orElseThrow().currentIndex());
+    scenario.service.handleStationArrival(train, platform, Optional.of("live"));
+    assertFalse(scenario.service.isStartupStationHeld(TRAIN), scenario.messages::toString);
+    assertEquals(Optional.of(PTK), scenario.registry.arrivalNodeAt(TRAIN, 1));
+    assertTrue(scenario.service.hasDepartureGate(TRAIN));
+    assertEquals(launched, train.launchCalls);
+    assertTrue(scenario.roleOf(OccupancyResource.forEdge(EdgeId.undirected(MID, PTK))).isPresent());
+  }
+
+  /** 即使持有同名车的会话号，另一组实体到站也必须触发原有重复身份保护。 */
+  @Test
+  void duplicateGroupDuringAlignmentStillClosesAuthorizationGate() {
+    var scenario = new Scenario(false, UUID.randomUUID(), true);
+    var train = scenario.aligningAtPtk();
+    scenario.rebuild(train);
+    scenario.service.acquireDepartureGate(TRAIN, "live", "autostation_dwell");
+    var duplicate = new FakeTrain(scenario.worldId, train.properties(), false);
+    scenario.service.handleStationArrival(duplicate, station(PTK, "PTK"), Optional.of("live"));
+    assertTrue(scenario.service.captureReadyStartupRecoveryEpoch().isEmpty());
+    assertTrue(scenario.service.isStartupStationHeld(TRAIN));
+    assertEquals(0, scenario.registry.get(TRAIN).orElseThrow().currentIndex());
+  }
+
+  /** 快照刚提交、信号监督还没就绪：只记到站事实，不能提前授权。 */
+  @Test
+  void settledWhileHydratingCommitsArrivalWithoutOpeningTheGate() {
+    var scenario = new Scenario(false, UUID.randomUUID(), true);
+    var train = scenario.aligningAtPtk();
+    assertTrue(scenario.service.prepareStartupOccupancySnapshot(List.of(train)));
+    assertTrue(scenario.service.isStartupStationHeld(TRAIN));
+    int launched = train.launchCalls;
+    scenario.service.acquireDepartureGate(TRAIN, "live", "autostation_dwell");
+    scenario.service.handleStationArrival(train, station(PTK, "PTK"), Optional.of("live"));
+    assertTrue(scenario.service.captureReadyStartupRecoveryEpoch().isEmpty());
+    assertFalse(scenario.service.isStartupStationHeld(TRAIN));
+    assertEquals(Optional.of(PTK), scenario.registry.arrivalNodeAt(TRAIN, 1));
+    assertTrue(scenario.service.completeStartupOccupancyReconstruction(List.of(train)));
+    assertEquals(launched, train.launchCalls);
+    assertTrue(scenario.service.hasDepartureGate(TRAIN));
+  }
+
+  /** 实体和站台相同也不能拿旧回调推进已换班的车。 */
+  @Test
+  void changedRunCannotResumeAlignment() {
+    var scenario = new Scenario(false, UUID.randomUUID(), true);
+    var train = scenario.aligningAtPtk();
+    scenario.rebuild(train);
+    TrainTagHelper.writeTag(train.properties(), "FTA_RUN_ID", "new");
+    scenario.service.acquireDepartureGate(TRAIN, "live", "autostation_dwell");
+    scenario.service.handleStationArrival(train, station(PTK, "PTK"), Optional.of("live"));
+    assertTrue(scenario.service.isStartupStationHeld(TRAIN));
+    assertEquals(0, scenario.registry.get(TRAIN).orElseThrow().currentIndex());
+  }
+
   /** HAS 二道进站时关服。TC 已见到站牌但未停稳，恢复不得再向旧目标发车。 */
   @Test
   void unfinishedAlignmentRetainsPhysicalClaimsWithoutPretendingArrival() {
@@ -654,6 +723,9 @@ class StartupFreezeArrivalTest {
     var train = new FakeTrain(scenario.worldId, props, false);
     train.liveRailFootprintCells = Optional.of(Set.of(AT_PTK, ON_EXIT));
     scenario.rebuild(train);
+    scenario.rebuild(train);
+    scenario.service.acquireDepartureGate(TRAIN, "live", "autostation_dwell");
+    scenario.service.handleStationArrival(train, station(PTK, "PTK"), Optional.of("live"));
     scenario.service.handleSignalTick(train, true);
     assertTrue(scenario.service.isStartupStationHeld(TRAIN));
     assertEquals(0, train.launchCalls);
@@ -677,9 +749,9 @@ class StartupFreezeArrivalTest {
     assertFalse(scenario.service.isStartupStationHeld(TRAIN));
     var entry = scenario.registry.get(TRAIN).orElseThrow();
     RouteProgressRegistry.markStationAlignment(props, ROUTE_UUID, 1);
-    assertTrue(RouteProgressRegistry.interruptedAlignment(props, entry));
+    assertTrue(RouteProgressRegistry.alignmentMarker(props, entry).isPresent());
     scenario.service.handleStationArrival(train, station(PTK, "PTK"));
-    assertFalse(RouteProgressRegistry.interruptedAlignment(props, entry));
+    assertFalse(RouteProgressRegistry.alignmentMarker(props, entry).isPresent());
   }
 
   /** 只有站台相邻边时，站牌与车头、车体中心的偏移无法区分，不能擅自扣车。 */
@@ -952,6 +1024,15 @@ class StartupFreezeArrivalTest {
       FakeTrain train = new FakeTrain(worldId, tags.properties(), false);
       train.liveRailFootprintCells = Optional.of(Set.of(AT_SPB));
       rebuild(train);
+      return train;
+    }
+
+    private FakeTrain aligningAtPtk() {
+      var props = tags.properties();
+      TrainTagHelper.writeTag(props, RouteProgressRegistry.TAG_ROUTE_ID, ROUTE_UUID.toString());
+      var train = hydratedAtSpb();
+      RouteProgressRegistry.markStationAlignment(props, ROUTE_UUID, 1);
+      train.liveRailFootprintCells = Optional.of(Set.of(AT_PTK, ON_EXIT));
       return train;
     }
 

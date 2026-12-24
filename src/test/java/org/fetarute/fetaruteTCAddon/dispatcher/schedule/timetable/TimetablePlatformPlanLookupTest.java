@@ -90,6 +90,17 @@ class TimetablePlatformPlanLookupTest {
     assertEquals(Optional.empty(), service.plannedPlatformOf("train-A", CREATE_ROUTE, 0));
   }
 
+  /** 中途替补的走行不应读取原首班的始发股道。 */
+  @Test
+  void reliefCannotInheritTheOriginalPlatform() {
+    start(true);
+    var relief = intent(RouteOperationType.CREATE, 1);
+    assertEquals(Optional.empty(), service.plannedPlatform(relief, 1));
+    service.bindDuty("relief", duty, "ticket-create");
+    service.bindDispatchedTrip("relief", relief, Optional.empty());
+    assertEquals(Optional.empty(), service.plannedPlatformOf("relief", CREATE_ROUTE, 1));
+  }
+
   /** 票据按交路意图找车次：运营票按交路里的第几班，出库票按首班始发。 */
   @Test
   void ticketsReadThePlanThroughTheirIntent() {

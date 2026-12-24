@@ -21,6 +21,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopObserver;
 import org.junit.jupiter.api.Test;
 
@@ -40,6 +42,7 @@ class TimetableDutyRecoveryTest {
     final Map<String, String> tokens;
     final List<String> writes = new ArrayList<>();
     int failReads;
+    int reads;
 
     RecordingStore(Map<String, String> tokens) {
       this.tokens = tokens;
@@ -47,6 +50,7 @@ class TimetableDutyRecoveryTest {
 
     @Override
     public Map<String, String> read() {
+      reads++;
       if (failReads > 0) {
         failReads--;
         throw new IllegalStateException("store unavailable");
@@ -243,6 +247,28 @@ class TimetableDutyRecoveryTest {
     assertTrue(service.assignmentOf("train-A").isPresent());
   }
 
+  /** 离线编组改名时，随车交路记录仍代表原交路，清理旧名不能下发替补或覆写新名标签。 */
+  @Test
+  void renamedSavedOwnerBlocksReplacementBeforeRebinding() {
+    Timetable table = timetable(TimetableStatus.PUBLISHED, 2);
+    RecordingStore store = new RecordingStore(new HashMap<>());
+    TimetableService service = service(table, Duration.ZERO);
+    service.setDutyStore(store);
+    service.restoreDutyBindings(clock.get());
+    service.scheduledDepartureAt(event("train-A", 0, Instant.parse("2026-03-02T08:00:05Z")));
+    store.tokens.put("train-B", store.tokens.remove("train-A"));
+    store.writes.clear();
+    List<TripCancellations.Cancellation> heard = new ArrayList<>();
+    service.setCancellationListener(heard::add);
+
+    service.retain(List.of());
+
+    assertTrue(store.writes.isEmpty());
+    assertTrue(heard.isEmpty());
+    assertEquals(0, service.vacantDutyCount());
+    assertTrue(service.dutyBindingOf("train-A").isEmpty());
+  }
+
   /** 读记录失败时兜底清理什么都不清：不知道哪些离线车还在，清掉归属会让交路被别的车接走。 */
   @Test
   void retainKeepsEverythingWhenTheStoreCannotBeRead() {
@@ -258,6 +284,95 @@ class TimetableDutyRecoveryTest {
 
     assertTrue(service.dutyBindingOf("train-A").isPresent());
     assertTrue(service.assignmentOf("train-A").isPresent());
+  }
+
+  /** 正常巡检不查属性，离线车和失败的读操作不放弃绑定，确认销毁只开一张补车票。 */
+  @Test
+  void signalSweepOnlyChecksMissingOwnersAfterRecoveryAndAtBoundedRate() {
+    Timetable table = timetable(TimetableStatus.PUBLISHED, 2);
+    RecordingStore store = new RecordingStore(new HashMap<>());
+    TimetableService service = service(table, Duration.ZERO);
+    service.setDutyStore(store);
+    Instant now = clock.get();
+    service.checkMissingOwners(java.util.Set.of(), now);
+    assertEquals(0, store.reads);
+    service.restoreDutyBindings(now);
+    service.scheduledDepartureAt(event("train-A", 0, now.plusSeconds(5)));
+    service.checkMissingOwners(java.util.Set.of("TRAIN-A"), now.plusSeconds(5));
+    assertEquals(1, store.reads);
+    service.checkMissingOwners(java.util.Set.of(), now.plusSeconds(10));
+    assertEquals(2, store.reads);
+    assertTrue(service.dutyBindingOf("train-A").isPresent());
+    store.tokens.clear();
+    store.failReads = 1;
+    service.checkMissingOwners(java.util.Set.of(), now.plusSeconds(15));
+    service.checkMissingOwners(java.util.Set.of(), now.plusSeconds(16));
+    assertEquals(3, store.reads);
+    assertTrue(service.dutyBindingOf("train-A").isPresent());
+    service.checkMissingOwners(java.util.Set.of(), now.plusSeconds(20));
+    assertTrue(service.dutyBindingOf("train-A").isEmpty());
+    assertEquals(1, service.vacantDutyCount());
+    assertEquals(1, service.replacementsDue(now.plusSeconds(420)).size());
+    assertTrue(service.replacementsDue(now.plusSeconds(421)).isEmpty());
+  }
+
+  /** 替补车复走原首班，沿途的门控查询不能把已取消的首班复活。重启后仍只接表定目标。 */
+  @Test
+  void reliefIsNotTheOriginalPassengerTripEvenAfterRestart() {
+    var table = TimetableDutyReplacementTest.passengerFirst(RouteOperationType.OPERATION);
+    var duty = table.duties().getFirst();
+    var day = LocalDate.parse("2026-03-02");
+    var store = new RecordingStore(new HashMap<>());
+    var service = service(table, Duration.ZERO);
+    service.setCretLookup(id -> Optional.of(id.equals(CREATE_ROUTE)));
+    service.setDutyStore(store);
+    clock.set(Instant.parse("2026-03-02T07:58:00Z"));
+    service.restoreDutyBindings(clock.get());
+    var first =
+        new TimetableService.TicketIntent(
+            table.id(), duty.id(), day, RouteOperationType.OPERATION, 0);
+    service.bindDuty("old", first.key(), "ticket-operation");
+    service.bindDispatchedTrip("old", first, service.tripOfIntent(first));
+    clock.set(clock.get().plusSeconds(20));
+    service.release("old", "train-removed");
+    assertTrue(service.cancellationOf(table.id(), duty.tripIds().getFirst(), day).isPresent());
+    clock.set(Instant.parse("2026-03-02T07:58:39Z"));
+    var next = service.replacementsDue(clock.get()).getFirst();
+    assertEquals(1, next.tripIndex());
+    var create =
+        new TimetableService.TicketIntent(table.id(), duty.id(), day, RouteOperationType.CREATE, 1);
+    assertTrue(service.canRetryReplacement(create, next.createRouteId()));
+    service.setCretLookup(id -> id.equals(CREATE_ROUTE) ? Optional.empty() : Optional.of(false));
+    assertFalse(service.canRetryReplacement(create, next.createRouteId()));
+    service.setCretLookup(id -> Optional.of(id.equals(CREATE_ROUTE)));
+    service.bindDuty("replacement", create.key(), "ticket-create");
+    assertFalse(service.canRetryReplacement(create, next.createRouteId()));
+    service.bindDispatchedTrip("replacement", create, Optional.empty());
+    var feederStop =
+        new StationStopEvent(
+            "replacement",
+            Optional.of(CREATE_ROUTE),
+            "CRT",
+            1,
+            2,
+            "OP:S:AAA:1",
+            clock.get().plusSeconds(60));
+    assertTrue(service.scheduledDepartureAt(feederStop).isEmpty());
+    assertTrue(service.assignmentOf("replacement").isEmpty());
+    assertTrue(service.cancellationOf(table.id(), duty.tripIds().getFirst(), day).isPresent());
+    var restored = service(table, Duration.ZERO);
+    restored.setDutyStore(store);
+    restored.restoreDutyBindings(feederStop.at());
+    assertTrue(restored.scheduledDepartureAt(feederStop).isEmpty());
+    assertTrue(restored.assignmentOf("replacement").isEmpty());
+    assertFalse(restored.acceptsVehicle(first, "replacement"));
+    var target =
+        new TimetableService.TicketIntent(
+            table.id(), duty.id(), day, RouteOperationType.OPERATION, 1);
+    assertTrue(restored.acceptsVehicle(target, "replacement"));
+    restored.bindDispatchedTrip("replacement", target, restored.tripOfIntent(target));
+    assertEquals(next.trip().id(), restored.assignmentOf("replacement").orElseThrow().tripId());
+    assertEquals(2, restored.dutyProgressOf("replacement").orElseThrow().assignedTrips());
   }
 
   /** 卸载时提前返回，车次绑定与晚点账留着等车醒来；它们不会无限期留着：车被删掉后 TrainCarts 不再有它的属性，交路记录随之消失， 下一次兜底清理就把它清掉。 */

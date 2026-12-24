@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable;
 
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 
 /**
  * 随真实列车保存的交路恢复标记；实现方只枚举仍有实体或离线编组的列车。
@@ -12,6 +13,11 @@ import java.util.Optional;
 public interface TimetableDutyStore {
   /** 仍存在的列车名与恢复标记；无标记的车辆不在结果中。 */
   Map<String, String> read();
+
+  /** 核对归属时也要保留暂缺标签的实体与离线编组。只保存标记的实现可直接复用读取结果。 */
+  default void forEachExisting(BiConsumer<String, Optional<String>> visitor) {
+    read().forEach((name, token) -> visitor.accept(name, Optional.ofNullable(token)));
+  }
 
   /** 保存最新交路进度；empty 表示解绑、退役或不再按表运行，应删除旧标记。 */
   void write(String trainName, Optional<String> token);

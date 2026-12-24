@@ -278,6 +278,197 @@ class TimetableDutyReplacementTest {
     assertEquals(2, heard.size(), "第三班有替补，不取消");
   }
 
+  /** 漏掉移除事件时，多个旧名只交接一次，重复巡检和迟到的删除事件不得重复报取消。 */
+  @Test
+  void missingLastOwnerHandsOverOnceAndPreservesReachableTrips() {
+    List<TripCancellations.Cancellation> heard = new ArrayList<>();
+    service.setCancellationListener(heard::add);
+    Timetable table = timetable(TimetableStatus.PUBLISHED, 3);
+    start(table);
+    service.observeStop(event("train-A", 0, T0), true);
+    service.bindDuty("old-name", service.dutyBindingOf("train-A").orElseThrow(), "ticket-create");
+    service.retain(null);
+    assertTrue(service.assignmentOf("train-A").isPresent());
+    clock.set(Instant.parse("2026-03-02T08:12:30Z"));
+
+    service.retain(List.of());
+    service.retain(List.of());
+    service.release("train-A", "train-removed");
+
+    assertEquals(1, service.vacantDutyCount());
+    assertEquals(
+        table.duties().get(0).tripIds().subList(0, 2),
+        heard.stream().map(TripCancellations.Cancellation::tripId).toList());
+    assertEquals(TripCancellations.Scope.PARTIAL, heard.get(0).scope());
+    assertEquals(1, heard.get(0).firstCancelledStopSequence());
+    assertEquals(TripCancellations.Scope.FULL, heard.get(1).scope());
+    assertEquals(
+        List.of(2), at("08:17:00").stream().map(TimetableService.Replacement::tripIndex).toList());
+    assertTrue(at("08:17:01").isEmpty());
+    assertEquals(2, heard.size());
+  }
+
+  /** 折返后仍在同一交路上的新车名必须阻止旧名的取消与补车。 */
+  @Test
+  void retainDropsTheOldNameWithoutCancellingALiveDuty() {
+    List<TripCancellations.Cancellation> heard = new ArrayList<>();
+    service.setCancellationListener(heard::add);
+    start(timetable(TimetableStatus.PUBLISHED, 3));
+    var duty = service.dutyBindingOf("train-A").orElseThrow();
+    service.bindDuty("train-B", duty, "ticket-operation");
+
+    service.retain(List.of("TRAIN-B"));
+
+    assertTrue(service.assignmentOf("train-A").isEmpty());
+    assertTrue(service.dutyBindingOf("train-A").isEmpty());
+    assertEquals(duty, service.dutyBindingOf("train-B").orElseThrow());
+    assertEquals(0, service.vacantDutyCount());
+    assertTrue(heard.isEmpty());
+  }
+
+  /** 带客 CREATE 直接排成首班时没有独立出库走行。取同车型最短折返，不能零秒折返或把待命全算进去。 */
+  @Test
+  void passengerFirstTripAllowsTimeToTurnBeforeTakingOver() {
+    verifyPassengerReplacement(passengerFirst(RouteOperationType.CREATE));
+  }
+
+  /** 原交路首班即使是 OPERATION，只有明确的首站 CRET 才允许二次出库。 */
+  @Test
+  void passengerOperationRequiresConfirmedCretForRelief() {
+    Timetable table = passengerFirst(RouteOperationType.OPERATION);
+    service.setCretLookup(id -> Optional.of(id.equals(CREATE_ROUTE)));
+    verifyPassengerReplacement(table);
+  }
+
+  /** 未就绪的缓存、旧接口用来表示未知的 true 都不能当成肯定证据。 */
+  @Test
+  void unknownCretCannotDispatchPassengerRelief() {
+    Timetable table = passengerFirst(RouteOperationType.OPERATION);
+    service.setCretLookup(id -> id.equals(CREATE_ROUTE) ? Optional.empty() : Optional.of(false));
+    loseThroughVehicle(table);
+    assertTrue(at("08:08:39").isEmpty());
+    service.setRouteStartsWithCret(CREATE_ROUTE::equals);
+    assertTrue(at("08:08:40").isEmpty());
+    service.setCretLookup(id -> Optional.of(id.equals(CREATE_ROUTE)));
+    assertEquals(1, at("08:08:41").size(), "缓存恢复后仍能接上，不能提前取消");
+  }
+
+  /** 首班出库到站 60 秒，短交路 21 秒接回库，长交路另有待命。 */
+  static Timetable passengerFirst(RouteOperationType kind) {
+    Timetable base = timetable(TimetableStatus.PUBLISHED, 2);
+    VehicleDuty old = base.duties().get(0);
+    TimetableTrip first =
+        new TimetableTrip(
+            UUID.randomUUID(),
+            base.id(),
+            CREATE_ROUTE,
+            2,
+            "CRT-1",
+            8 * 3600 - 120,
+            Optional.of(old.id()));
+    UUID shortId = UUID.randomUUID();
+    TimetableTrip shortTrip =
+        new TimetableTrip(
+            UUID.randomUUID(), base.id(), CREATE_ROUTE, 3, "CRT-2", 9 * 3600, Optional.of(shortId));
+    List<TimetableTrip> trips = new ArrayList<>(base.trips());
+    trips.add(first);
+    trips.add(shortTrip);
+    VehicleDuty through =
+        new VehicleDuty(
+            old.id(),
+            base.id(),
+            0,
+            "D001",
+            old.startDepotNodeId(),
+            old.endDepotNodeId(),
+            Optional.empty(),
+            old.returnRouteId(),
+            List.of(first.id(), old.tripIds().get(0), old.tripIds().get(1)),
+            first.departureSecondOfDay(),
+            old.returnSecondOfDay(),
+            old.plannedEndSecondOfDay(),
+            old.closeReason());
+    VehicleDuty shortDuty =
+        new VehicleDuty(
+            shortId,
+            base.id(),
+            1,
+            "D002",
+            old.startDepotNodeId(),
+            old.endDepotNodeId(),
+            Optional.empty(),
+            old.returnRouteId(),
+            List.of(shortTrip.id()),
+            9 * 3600,
+            9 * 3600 + 81,
+            9 * 3600 + 171,
+            old.closeReason());
+    List<TimetableRoutePlan> plans =
+        base.routePlans().stream()
+            .map(
+                plan ->
+                    plan.routeId().equals(CREATE_ROUTE)
+                        ? new TimetableRoutePlan(
+                            plan.routeId(),
+                            plan.routeCode(),
+                            kind,
+                            0,
+                            plan.stops(),
+                            plan.originNodeId(),
+                            plan.terminalNodeId(),
+                            Optional.empty(),
+                            Optional.empty())
+                        : plan)
+            .toList();
+    // 首班提前至 07:58，必须落在同一个服务日，不能沿用原夹具 08:00 的窗口起点。
+    return new Timetable(
+        base.id(),
+        base.companyId(),
+        base.operatorId(),
+        base.lineId(),
+        base.code(),
+        base.name(),
+        base.status(),
+        base.zoneId(),
+        0,
+        86400,
+        plans,
+        trips,
+        List.of(through, shortDuty),
+        base.notes(),
+        base.createdAt(),
+        base.updatedAt());
+  }
+
+  private void loseThroughVehicle(Timetable table) {
+    service.applySettings(
+        new TimetableService.Settings(
+            true, true, Duration.ofSeconds(120), Duration.ofSeconds(300), Duration.ofSeconds(300)));
+    service.reload(providerWith(table));
+    var intent =
+        new TimetableService.TicketIntent(
+            table.id(),
+            table.duties().get(0).id(),
+            LocalDate.parse("2026-03-02"),
+            RouteOperationType.OPERATION,
+            1);
+    service.bindDuty("train-A", intent.key(), "ticket-operation");
+    service.bindDispatchedTrip("train-A", intent, service.tripOfIntent(intent));
+
+    service.retain(List.of());
+  }
+
+  private void verifyPassengerReplacement(Timetable table) {
+    loseThroughVehicle(table);
+    assertTrue(at("08:08:38").isEmpty());
+    var replacements = at("08:08:39");
+    assertEquals(1, replacements.size(), logs::toString);
+    assertEquals(2, replacements.get(0).tripIndex());
+    assertEquals(CREATE_ROUTE, replacements.get(0).createRouteId());
+    assertTrue(at("08:08:40").isEmpty(), "在途票不能重复出车");
+    assertEquals(Instant.parse("2026-03-02T08:10:00Z"), replacements.get(0).departure());
+  }
+
   /** 没有出库线路能把替补送到起点：剩下的班次当即全部取消，不再等每张票各自过容差。 */
   @Test
   void aRemovedVehicleWithoutAnyReplacementCancelsTheRestOfItsDuty() {

@@ -5,6 +5,7 @@ import com.bergerkiller.bukkit.tc.properties.TrainPropertiesStore;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableDutyStore;
 
 /**
@@ -18,16 +19,22 @@ public final class TrainCartsTimetableDutyStore implements TimetableDutyStore {
   @Override
   public Map<String, String> read() {
     Map<String, String> tokens = new HashMap<>();
+    forEachExisting((name, token) -> token.ifPresent(value -> tokens.put(name, value)));
+    return Map.copyOf(tokens);
+  }
+
+  /** 一次枚举同时核对车名和交路。无标签的离线车也有可能恢复，实体化回滚中的车不算持有人。 */
+  @Override
+  public void forEachExisting(BiConsumer<String, Optional<String>> visitor) {
     for (TrainProperties properties : TrainPropertiesStore.getAll()) {
       if (exists(properties)
           && !TrainTagHelper.readTagValue(
                   properties, TrainSpawnTagInitializer.TAG_MATERIALIZED_ROLLBACK_PENDING)
               .isPresent()) {
-        TrainTagHelper.readTagValue(properties, TAG_DUTY)
-            .ifPresent(token -> tokens.put(properties.getTrainName(), token));
+        visitor.accept(
+            properties.getTrainName(), TrainTagHelper.readTagValue(properties, TAG_DUTY));
       }
     }
-    return Map.copyOf(tokens);
   }
 
   /** 账本每变一次就写一次：按车名直接取属性（名字大小写不一致时退回宽松查找），不扫全部属性，查不到不新建。 */

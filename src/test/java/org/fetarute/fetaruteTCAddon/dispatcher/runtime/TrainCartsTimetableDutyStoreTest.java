@@ -19,6 +19,8 @@ class TrainCartsTimetableDutyStoreTest {
   void restoresOfflineVehiclesButRejectsOrphanPropertiesAndRollbackRemnants() {
     var offline = properties("offline", true);
     var orphan = properties("orphan", false);
+    var untagged = properties("untagged", true);
+    when(untagged.getTags()).thenReturn(Set.of());
     var rollback = properties("rollback", true);
     when(rollback.getTags())
         .thenReturn(
@@ -26,9 +28,14 @@ class TrainCartsTimetableDutyStoreTest {
                 TrainCartsTimetableDutyStore.TAG_DUTY + "=token",
                 TrainSpawnTagInitializer.TAG_MATERIALIZED_ROLLBACK_PENDING + "=yes"));
     try (var store = mockStatic(TrainPropertiesStore.class)) {
-      store.when(TrainPropertiesStore::getAll).thenReturn(List.of(offline, orphan, rollback));
+      store
+          .when(TrainPropertiesStore::getAll)
+          .thenReturn(List.of(offline, orphan, rollback, untagged));
       assertEquals(Map.of("offline", "token"), new TrainCartsTimetableDutyStore().read());
       store.verify(() -> TrainPropertiesStore.create(anyString()), never());
+      Map<String, Optional<String>> existing = new java.util.HashMap<>();
+      new TrainCartsTimetableDutyStore().forEachExisting(existing::put);
+      assertEquals(Map.of("offline", Optional.of("token"), "untagged", Optional.empty()), existing);
       verify(orphan, never()).addTags(any(String[].class));
       verify(orphan, never()).removeTags(any(String[].class));
     }
