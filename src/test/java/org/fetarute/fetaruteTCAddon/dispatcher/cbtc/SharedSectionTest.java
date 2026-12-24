@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -13,9 +14,14 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import org.bukkit.Server;
+import org.bukkit.scheduler.BukkitScheduler;
+import org.bukkit.scheduler.BukkitTask;
+import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationPurpose;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.DirectedTraversalContext;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
@@ -265,6 +271,76 @@ class SharedSectionTest {
     assertEquals(0, gate.speed("T2"));
     assertEquals(0, gate.speed("T2~1"));
     assertTrue(Double.isInfinite(gate.speed("outside")));
+  }
+
+  /** 确认和首次许可之间没有旧许可可查。即使名单已经写完，也必须检查这一帧的连续资格。 */
+  @Test
+  void delayedFirstPermitCannotUsePreStallConfirmation(@TempDir Path directory) throws IOException {
+    var plugin = mock(FetaruteTCAddon.class);
+    var server = mock(Server.class);
+    var scheduler = mock(BukkitScheduler.class);
+    when(plugin.getDataFolder()).thenReturn(directory.toFile());
+    when(plugin.getServer()).thenReturn(server);
+    when(server.getScheduler()).thenReturn(scheduler);
+    when(scheduler.runTaskTimer(eq(plugin), any(Runnable.class), eq(1L), eq(1L)))
+        .thenReturn(mock(BukkitTask.class));
+    var traffic = new SectionTraffic(plugin, ledger, mock(RuntimeDispatchService.class));
+    var guard = mock(TickSupervision.class);
+    var observations = mock(TrainObservations.class);
+    assertTrue(ledger.acquire(forward("T1")).allowed());
+    traffic.arm(roster, ledger.version(), new TrainObservations.Budget(clock.get(), clock::get));
+    traffic.finish();
+    assertEquals(roster, new SectionRoster.Journal(directory).read().orElseThrow());
+
+    clock.addAndGet(BrakeTrial.MAX_GAP_NANOS);
+    var budget = new TrainObservations.Budget(clock.get(), clock::get);
+    var frame = new ShadowFrame(4, clock.get(), 1200, 8, 24, trains);
+    var batch = publish(gate, 4, trains);
+    when(guard.eligible(4)).thenReturn(false);
+    var failure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> traffic.advance(frame, batch, observations, guard, .75, () -> true, budget));
+    assertEquals("section-continuity", failure.getMessage());
+    verifyNoInteractions(observations);
+    assertEquals("LOCKED", traffic.mode());
+    assertFalse(ledger.acquire(forward("T2")).allowed());
+    assertEquals(1, ledger.claimsOn(edge).size());
+  }
+
+  /** 已同边运行时，临界超时必须同时封住旧许可和新准入，时钟恢复也不能清除任何车的占用。 */
+  @Test
+  void delayedSharedFrameLocksBothOwnersUntilReverified() {
+    start();
+    clock.addAndGet(BrakeTrial.MAX_GAP_NANOS - 1);
+    publish(gate, 2, trains);
+    assertTrue(ledger.acquire(forward("T2")).allowed());
+    assertTrue(ledger.canEnterPreview(forward("T3")).allowed());
+    var owners = ledger.claimsOn(edge);
+    assertEquals(2, owners.size());
+
+    clock.addAndGet(BrakeTrial.MAX_GAP_NANOS);
+    assertFalse(gate.fresh());
+    assertEquals(0, gate.speed("T1"));
+    assertEquals(0, gate.speed("T2"));
+    assertFalse(ledger.holdsHardAuthority(forward("T1")));
+    assertFalse(ledger.holdsHardAuthority(forward("T2")));
+    assertFalse(ledger.acquire(forward("T3")).allowed());
+    assertThrows(IllegalArgumentException.class, () -> publish(gate, 3, trains));
+    clock.addAndGet(50_000_000);
+    assertFalse(gate.active());
+    assertFalse(ledger.acquire(forward("T3")).allowed());
+    assertFalse(ledger.acquire(forward("other")).allowed());
+    assertEquals(owners, ledger.claimsOn(edge));
+
+    // 模拟重新核验后的账本替换。新保护必须等到自己的首帧才可放行。
+    var replacement = new SharedSection(roster, clock::get);
+    assertTrue(
+        ledger.exchangeSectionFence(ledger.version(), Optional.of(gate), Optional.of(replacement)));
+    assertFalse(ledger.acquire(forward("T3")).allowed());
+    publish(replacement, 1, trains);
+    assertTrue(ledger.acquire(forward("T3")).allowed());
+    assertEquals(3, ledger.claimsOn(edge).size());
   }
 
   @Test

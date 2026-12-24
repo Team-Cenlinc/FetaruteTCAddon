@@ -217,13 +217,18 @@ final class SectionTraffic {
       java.util.function.BooleanSupplier current,
       TrainObservations.Budget budget) {
     var gate = section.orElseThrow();
-    if (!armed
-        || gate.revoked()
-        || (gate.active() && !gate.fresh())
-        || storage.isCompletedExceptionally()) {
+    if (storage.isCompletedExceptionally()) {
       throw new IllegalStateException("section-storage");
     }
+    if (!armed || gate.revoked() || (gate.active() && !gate.fresh())) {
+      throw new IllegalStateException("section-inactive");
+    }
     if (!gate.active()) {
+      // 确认到首帧之间可能跨越多次异步写盘等待。此时尚无旧许可可供 fresh 检查。
+      if (!guard.eligible(batch.sequence())) {
+        armed = false;
+        throw new IllegalArgumentException("section-continuity");
+      }
       if (!storage.isDone()) {
         return true;
       }

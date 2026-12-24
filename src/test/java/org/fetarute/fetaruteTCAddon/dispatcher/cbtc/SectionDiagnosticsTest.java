@@ -5,23 +5,28 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.UUID;
+import java.util.logging.Logger;
 import org.bukkit.Server;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
+import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
@@ -30,13 +35,81 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGra
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.fetarute.fetaruteTCAddon.utils.LoggerManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 
 /** 选点本身不调度任务，后台预览完成前换图也必须撤销会话并解除监听。 */
 class SectionDiagnosticsTest {
+  /** 无需启动参数。仅管理员可暂停和恢复，重复恢复不得创建第二个任务，缺少运行条件时不扫描。 */
+  @Test
+  void automaticDiscoveryFollowsRuntimeSettingsAndAdminPause(@TempDir Path directory) {
+    var plugin = mock(FetaruteTCAddon.class);
+    var config = mock(ConfigManager.class);
+    var server = mock(Server.class);
+    var console = mock(ConsoleCommandSender.class);
+    var viewer = mock(Player.class);
+    var scheduler = mock(BukkitScheduler.class);
+    var initial = mock(BukkitTask.class);
+    var resumed = mock(BukkitTask.class);
+    var runtime = mock(RuntimeDispatchService.class);
+    var manager = mock(SimpleOccupancyManager.class);
+    when(plugin.getServer()).thenReturn(server);
+    when(plugin.getDataFolder()).thenReturn(directory.toFile());
+    when(plugin.getOccupancyManager()).thenReturn(manager);
+    when(plugin.getRuntimeDispatchService()).thenReturn(Optional.of(runtime));
+    when(runtime.captureReadyStartupRecoveryEpoch()).thenReturn(java.util.OptionalLong.empty());
+    when(plugin.getLocaleManager()).thenReturn(mock(LocaleManager.class));
+    when(plugin.getLoggerManager()).thenReturn(mock(LoggerManager.class));
+    when(plugin.getConfigManager()).thenReturn(config);
+    var defaults = ConfigManager.parse(new YamlConfiguration(), Logger.getAnonymousLogger());
+    when(config.current()).thenReturn(defaults);
+    when(server.getConsoleSender()).thenReturn(console);
+    when(console.hasPermission("fetarute.admin")).thenReturn(true);
+    when(console.hasPermission("fetarute.graph.query")).thenReturn(true);
+    when(viewer.hasPermission("fetarute.graph.query")).thenReturn(true);
+    when(server.getScheduler()).thenReturn(scheduler);
+    when(scheduler.runTaskTimer(eq(plugin), any(Runnable.class), eq(40L), eq(20L)))
+        .thenReturn(initial, resumed);
+    var diagnostics = new SectionDiagnostics(plugin);
+    diagnostics.restore(runtime);
+    var scan = ArgumentCaptor.forClass(Runnable.class);
+    verify(scheduler).runTaskTimer(eq(plugin), scan.capture(), eq(40L), eq(20L));
+    diagnostics.execute(viewer, "clear");
+    verify(initial, never()).cancel();
+    scan.getValue().run();
+    verify(plugin).getRuntimeDispatchService();
+    diagnostics.execute(console, "info");
+    verify(console).sendMessage("CBTC_AUTO_READY mode=FIXED scans=1 surveys=0");
+
+    for (String key : java.util.List.of("movement-authority-enabled", "speed-curve-enabled")) {
+      var yaml = new YamlConfiguration();
+      yaml.set("runtime." + key, false);
+      when(config.current()).thenReturn(ConfigManager.parse(yaml, Logger.getAnonymousLogger()));
+      scan.getValue().run();
+    }
+    verify(plugin).getRuntimeDispatchService();
+    when(config.current()).thenReturn(defaults);
+    diagnostics.execute(console, "clear");
+    verify(initial).cancel();
+    scan.getValue().run();
+    verify(plugin).getRuntimeDispatchService();
+    diagnostics.execute(viewer, "auto");
+    verify(scheduler).runTaskTimer(eq(plugin), any(Runnable.class), eq(40L), eq(20L));
+    diagnostics.execute(console, "auto");
+    diagnostics.execute(console, "auto");
+    verify(scheduler, times(2)).runTaskTimer(eq(plugin), any(Runnable.class), eq(40L), eq(20L));
+    diagnostics.shutdown();
+    verify(resumed).cancel();
+    // 恢复门关闭时应在访问 TC 的全服编组前返回。
+    verify(runtime).captureReadyStartupRecoveryEpoch();
+    verifyNoInteractions(manager);
+  }
+
   @Test
   void blockChangesAndTtlExpiryAreVisibleBetweenSamplingTicks() {
     var now = Instant.EPOCH;

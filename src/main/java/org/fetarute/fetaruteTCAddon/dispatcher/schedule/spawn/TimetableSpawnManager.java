@@ -93,6 +93,17 @@ public final class TimetableSpawnManager
     this.debugLogger = debugLogger == null ? message -> {} : debugLogger;
   }
 
+  /**
+   * 主线程首次尝试恢复现场时记住表定出票窗口的左开端点。冻结期间不轮询、不出票， 恢复完成后仍由正常轮询应用追补上限、交路归属和重复票检查。
+   *
+   * <p>只对已加载且开启出票的时刻表生效。重试、晚加载列车触发的重建和手工重置均不能覆盖已有游标。
+   */
+  public void markRecoveryStart(Instant now) {
+    if (lastPoll == null && now != null && timetableService != null && !managedRoutes().isEmpty()) {
+      lastPoll = now;
+    }
+  }
+
   @Override
   public List<SpawnTicket> pollDueTickets(StorageProvider provider, Instant now) {
     if (delegate == null) {

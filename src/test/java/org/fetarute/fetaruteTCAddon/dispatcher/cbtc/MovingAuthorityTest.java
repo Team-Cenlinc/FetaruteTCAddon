@@ -99,6 +99,25 @@ class MovingAuthorityTest {
     return ranges.current().orElseThrow();
   }
 
+  /** 普通监督允许重新积累资格。即便 tick 序号连续，掉速期间也不能沿用上次的三帧。 */
+  @Test
+  void supervisionRebuildsEligibilityAfterSlowTicks() {
+    occupants(3);
+    var claims = manager.snapshotClaims();
+    long[] intervalsMillis = {50, 100, 100, 150, 200, 200, 50, 50};
+    long now = 0;
+    for (int i = 0; i < intervalsMillis.length; i++) {
+      now += intervalsMillis[i] * 1_000_000;
+      long sample = now;
+      long tick = i + 1;
+      var frame = frame(tick, 310.25, train(1, 270, 64), train(2, 150, 32), train(3, 60, 16));
+      var result = new ShadowFrame.Result(tick, sample, frame.predictions(), Map.of(), 0);
+      guard.check(manager.version(), result, new TrainObservations.Budget(sample, () -> sample), 8);
+      assertEquals(tick == 3 || tick == 8, guard.eligible(tick), "tick " + tick);
+      assertEquals(claims, manager.snapshotClaims());
+    }
+  }
+
   @Test
   void threeOwnersHaveSeparateRangesAndForeignAdmissionStillFails() {
     occupants(3);

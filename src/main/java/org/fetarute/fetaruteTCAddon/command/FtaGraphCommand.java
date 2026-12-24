@@ -1126,14 +1126,14 @@ public final class FtaGraphCommand {
                     plugin
                         .getSectionDiagnostics()
                         .ifPresent(session -> session.share(ctx.sender()))));
-    for (String action : List.of("info", "clear")) {
+    for (String action : List.of("info", "clear", "auto")) {
       manager.command(
           manager
               .commandBuilder("fta")
               .literal("graph")
               .literal("block-section")
               .literal(action)
-              .permission("fetarute.graph.query")
+              .permission(action.equals("auto") ? "fetarute.admin" : "fetarute.graph.query")
               .handler(
                   ctx ->
                       plugin

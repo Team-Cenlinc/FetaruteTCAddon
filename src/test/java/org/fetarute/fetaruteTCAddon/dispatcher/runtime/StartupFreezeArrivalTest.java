@@ -32,6 +32,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
@@ -180,6 +181,186 @@ class StartupFreezeArrivalTest {
             .filter(role -> role != ClaimRole.PROTECTIVE_RETAIN)
             .isPresent(),
         scenario.messages::toString);
+  }
+
+  /** 几何暂封不能把经过记录提前判成无路径，核验结束后用新现场重建。 */
+  @Test
+  void pendingGeometryDefersHydrationUntilRetry() {
+    Scenario before = new Scenario();
+    FakeTrain train = before.passedMidpoint();
+    Scenario after = new Scenario(false, before.worldId);
+    when(after.railGraphService.hasPendingTrackGeometry(before.worldId)).thenReturn(true, false);
+    assertFalse(after.service.prepareStartupOccupancySnapshot(List.of(train)));
+    assertTrue(after.service.captureReadyStartupRecoveryEpoch().isEmpty());
+    assertTrue(after.registry.get(TRAIN).isEmpty());
+    assertTrue(after.manager.snapshotClaims().isEmpty());
+    after.rebuild(train);
+    assertEquals(Optional.of(MID), after.registry.lastPassedGraphNode(TRAIN));
+  }
+
+  /** 牌下共享格不能代替独立出边采样。车尾跨界时仍保护入边。 */
+  @Test
+  void restoredBoundaryNeedsAnIndependentOutboundSample() {
+    for (boolean beyond : List.of(true, false)) {
+      var before = new Scenario();
+      var lead = before.passedMidpoint();
+      var after = new Scenario(false, before.worldId);
+      lead.liveRailFootprintCells =
+          Optional.of(beyond ? Set.of(SHARED_EXIT, AT_PTK) : Set.of(SHARED_EXIT));
+      after.rebuild(lead);
+      assertEquals(Optional.of(beyond ? MID : SPB), after.registry.lastPassedGraphNode(TRAIN));
+      assertTrue(after.roleOf(OccupancyResource.forEdge(EdgeId.undirected(SPB, MID))).isPresent());
+    }
+  }
+
+  /** 对照 HHU 的 004 漏记、003 已经过。恢复仅在完整实占提交后生效，二次重启不再推进。 */
+  @Test
+  void missedPassRequiresBothSidesAndNoActions() {
+    var before = new Scenario();
+    var train = before.passedMidpoint();
+    var props = train.properties();
+    TrainTagHelper.writeTag(props, "FTA_ROUTE_ID", ROUTE_UUID.toString());
+    var route =
+        new RouteDefinition(RouteId.of("MT-1N_Short"), List.of(SPB, MID, RVS), Optional.empty());
+    var progress = new RouteProgressRegistry().initFromTags(TRAIN, props, route);
+    when(props.getDestination()).thenReturn(MID.value());
+    PassageCheckpoint.record(
+        train,
+        Optional.of(progress),
+        new SignNodeDefinition(EXIT, NodeType.WAYPOINT, Optional.empty(), Optional.empty()));
+    for (String mode : List.of("stop", "action", "partial", "ambiguous", "pass")) {
+      var after = new Scenario(false, before.worldId);
+      var defs = after.routeDefinitions;
+      when(defs.findById(ROUTE_UUID)).thenReturn(Optional.of(route));
+      when(defs.findStop(route.id(), 1))
+          .thenReturn(
+              Optional.of(
+                  new RouteStop(
+                      ROUTE_UUID,
+                      1,
+                      Optional.empty(),
+                      Optional.of(MID.value()),
+                      Optional.empty(),
+                      mode.equals("stop") ? RouteStopPassType.STOP : RouteStopPassType.PASS,
+                      mode.equals("action") ? Optional.of("CHANGE:op:l2") : Optional.empty())));
+      when(defs.findStop(route.id(), 2))
+          .thenReturn(
+              Optional.of(
+                  new RouteStop(
+                      ROUTE_UUID,
+                      2,
+                      Optional.empty(),
+                      Optional.of(RVS.value()),
+                      Optional.empty(),
+                      RouteStopPassType.STOP,
+                      Optional.empty())));
+      var graph = after.missedPassGraph();
+      when(after.railGraphService.getSnapshot(before.worldId))
+          .thenReturn(Optional.of(new RailGraphService.RailGraphSnapshot(graph, Instant.now())));
+      train.liveRailFootprintCells =
+          Optional.of(
+              switch (mode) {
+                case "partial" -> Set.of(PAST_EXIT, SHARED_EXIT);
+                case "ambiguous" -> Set.of(ON_EXIT, SHARED_EXIT);
+                default -> Set.of(ON_EXIT, SHARED_EXIT, PAST_EXIT);
+              });
+      after.rebuild(train);
+      assertEquals(
+          mode.equals("pass") ? 1 : 0,
+          after.registry.get(TRAIN).orElseThrow().currentIndex(),
+          mode + after.messages);
+      if (mode.equals("pass")) {
+        assertEquals(Optional.of(EXIT), after.registry.lastPassedGraphNode(TRAIN));
+        assertEquals(Optional.of(RVS), after.registry.get(TRAIN).orElseThrow().nextTarget());
+        assertTrue(
+            TrainTagHelper.readTagValue(props, PassageCheckpoint.TAG)
+                .orElseThrow()
+                .endsWith("|" + RVS.value() + "|" + EXIT.value()));
+        var again = new Scenario(false, before.worldId);
+        when(again.routeDefinitions.findById(ROUTE_UUID)).thenReturn(Optional.of(route));
+        when(again.railGraphService.getSnapshot(before.worldId))
+            .thenReturn(Optional.of(new RailGraphService.RailGraphSnapshot(graph, Instant.now())));
+        again.rebuild(train);
+        assertEquals(1, again.registry.get(TRAIN).orElseThrow().currentIndex());
+        assertEquals(Optional.of(EXIT), again.registry.lastPassedGraphNode(TRAIN));
+      }
+    }
+  }
+
+  /** MLU 出站后经过岔区，存档在 002，实车压住下一目标 001。不能把仅有目标外侧的车当作还在来向。 */
+  @Test
+  void finalApproachRequiresIndependentInboundEvidence() {
+    var graph = new Scenario().missedPassGraph();
+    var path =
+        new RailGraphPathFinder()
+            .shortestPath(graph, SPB, EXIT, RailGraphPathFinder.Options.shortestDistance())
+            .orElseThrow();
+    for (var cells :
+        List.of(
+            Set.of(ON_EXIT),
+            Set.of(ON_EXIT, SHARED_EXIT, PAST_EXIT),
+            Set.of(SHARED_EXIT),
+            Set.of(SHARED_EXIT, PAST_EXIT),
+            Set.of(PAST_EXIT),
+            Set.of(AT_SPB, ON_EXIT))) {
+      assertEquals(
+          cells.contains(ON_EXIT) && !cells.contains(AT_SPB),
+          PassageCheckpoint.onFinalApproach(
+              graph, path, cells, LiveBodyReleaseFloor.coverage(graph, cells)),
+          cells.toString());
+    }
+  }
+
+  /** 老车仍压着岔前区间点时只定位到该点，岔心、来向车头或缺失的边界格均不能代替出边车头。 */
+  @Test
+  void approachCannotCrossJunctionOrRelyOnSharedCellAlone() {
+    var junction = NodeId.of("SWITCHER:Towny:509:74:1014");
+    var nodes =
+        Map.of(
+            SPB,
+            stationNode(SPB, "SPB"),
+            MID,
+            interval(MID, "SPB", "PTK", "001"),
+            junction,
+            (RailNode)
+                new SignRailNode(
+                    junction, NodeType.SWITCHER, new Vector(), Optional.empty(), Optional.empty()),
+            PTK,
+            stationNode(PTK, "PTK"),
+            RVS,
+            stationNode(RVS, "RVS"));
+    Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
+    Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
+    edge(edges, footprints, SPB, MID, AT_SPB, AT_PTK);
+    edge(edges, footprints, MID, junction, AT_PTK, ON_EXIT, SHARED_EXIT);
+    edge(edges, footprints, junction, PTK, SHARED_EXIT, PAST_EXIT);
+    edge(edges, footprints, junction, RVS, SHARED_EXIT);
+    var graph =
+        new SimpleRailGraph(
+            nodes,
+            edges,
+            Set.of(),
+            RailInterlockingState.from(UUID.randomUUID(), edges.keySet(), footprints));
+    var finder = new RailGraphPathFinder();
+    var path =
+        finder
+            .shortestPath(graph, SPB, PTK, RailGraphPathFinder.Options.shortestDistance())
+            .orElseThrow();
+    var cells = Set.of(AT_SPB, AT_PTK, ON_EXIT, SHARED_EXIT);
+    var body = LiveBodyReleaseFloor.coverage(graph, cells);
+    assertEquals(
+        Optional.of(MID), PassageCheckpoint.approachNode(graph, path, cells, body, ON_EXIT));
+    for (var wrong : List.of(AT_SPB, AT_PTK, SHARED_EXIT, PAST_EXIT)) {
+      assertTrue(PassageCheckpoint.approachNode(graph, path, cells, body, wrong).isEmpty());
+    }
+    for (var missing : cells) {
+      var partial = new java.util.HashSet<>(cells);
+      partial.remove(missing);
+      assertTrue(
+          PassageCheckpoint.approachNode(
+                  graph, path, partial, LiveBodyReleaseFloor.coverage(graph, partial), ON_EXIT)
+              .isEmpty());
+    }
   }
 
   /** 两列车冷启动，前车全身已过中间点，后车占着出发站来向。前车不能在后车身上重建旧尾防。 */
@@ -463,6 +644,44 @@ class StartupFreezeArrivalTest {
     assertTrue(scenario.roleOf(OccupancyResource.forEdge(EdgeId.undirected(MID, PTK))).isPresent());
   }
 
+  /** HAS 二道进站时关服。TC 已见到站牌但未停稳，恢复不得再向旧目标发车。 */
+  @Test
+  void unfinishedAlignmentRetainsPhysicalClaimsWithoutPretendingArrival() {
+    var scenario = new Scenario(false, UUID.randomUUID(), true);
+    var props = scenario.tags.properties();
+    TrainTagHelper.writeTag(props, RouteProgressRegistry.TAG_ROUTE_ID, ROUTE_UUID.toString());
+    RouteProgressRegistry.markStationAlignment(props, ROUTE_UUID, 1);
+    var train = new FakeTrain(scenario.worldId, props, false);
+    train.liveRailFootprintCells = Optional.of(Set.of(AT_PTK, ON_EXIT));
+    scenario.rebuild(train);
+    scenario.service.handleSignalTick(train, true);
+    assertTrue(scenario.service.isStartupStationHeld(TRAIN));
+    assertEquals(0, train.launchCalls);
+    assertEquals(0, scenario.registry.get(TRAIN).orElseThrow().currentIndex());
+    assertTrue(scenario.registry.arrivalNodeAt(TRAIN, 1).isEmpty());
+    assertTrue(scenario.roleOf(OccupancyResource.forEdge(EdgeId.undirected(MID, PTK))).isPresent());
+  }
+
+  /** 换车次、正常到站或进度已提交时，不把旧对位标记带进下一次接管。 */
+  @Test
+  void staleAlignmentCannotHoldAnotherRunOrCommittedProgress() {
+    var scenario = new Scenario(false, UUID.randomUUID(), true);
+    var props = scenario.tags.properties();
+    TrainTagHelper.writeTag(props, RouteProgressRegistry.TAG_ROUTE_ID, ROUTE_UUID.toString());
+    TrainTagHelper.writeTag(props, "FTA_RUN_ID", "old");
+    RouteProgressRegistry.markStationAlignment(props, ROUTE_UUID, 1);
+    TrainTagHelper.writeTag(props, "FTA_RUN_ID", "new");
+    var train = new FakeTrain(scenario.worldId, props, false);
+    train.liveRailFootprintCells = Optional.of(Set.of(AT_PTK));
+    scenario.rebuild(train);
+    assertFalse(scenario.service.isStartupStationHeld(TRAIN));
+    var entry = scenario.registry.get(TRAIN).orElseThrow();
+    RouteProgressRegistry.markStationAlignment(props, ROUTE_UUID, 1);
+    assertTrue(RouteProgressRegistry.interruptedAlignment(props, entry));
+    scenario.service.handleStationArrival(train, station(PTK, "PTK"));
+    assertFalse(RouteProgressRegistry.interruptedAlignment(props, entry));
+  }
+
   /** 只有站台相邻边时，站牌与车头、车体中心的偏移无法区分，不能擅自扣车。 */
   @Test
   void platformEdgeAloneDoesNotProveAStationMismatch() {
@@ -610,6 +829,8 @@ class StartupFreezeArrivalTest {
     private final RouteProgressRegistry registry = new RouteProgressRegistry();
     private final List<String> messages = new ArrayList<>();
     private final RuntimeDispatchService service;
+    private final RouteDefinitionCache routeDefinitions = mock(RouteDefinitionCache.class);
+    private final RailGraphService railGraphService = mock(RailGraphService.class);
 
     private Scenario() {
       this(false);
@@ -635,13 +856,11 @@ class StartupFreezeArrivalTest {
           new RouteDefinition(RouteId.of("MT-1N_Short"), List.of(SPB, PTK, RVS), Optional.empty());
       ConfigManager configManager = mock(ConfigManager.class);
       when(configManager.current()).thenReturn(testConfigView(20, 20.0));
-      RailGraphService railGraphService = mock(RailGraphService.class);
       when(railGraphService.getSnapshot(worldId))
           .thenReturn(Optional.of(new RailGraphService.RailGraphSnapshot(graph(), Instant.now())));
       when(railGraphService.effectiveSpeedLimitBlocksPerSecond(
               any(), any(), any(), anyDouble(), anyDouble()))
           .thenReturn(1000.0);
-      RouteDefinitionCache routeDefinitions = mock(RouteDefinitionCache.class);
       when(routeDefinitions.findByCodes("op", "l1", "r1")).thenReturn(Optional.of(route));
       if (withExit) {
         when(routeDefinitions.findStop(route.id(), 1))
@@ -711,6 +930,7 @@ class StartupFreezeArrivalTest {
       var cart = mock(CartProperties.class);
       when(cart.getTags()).thenAnswer(inv -> Set.copyOf(tags.tags));
       when(tags.properties().iterator()).thenAnswer(inv -> List.of(cart).iterator());
+      when(tags.properties().size()).thenReturn(1);
       var train = hydratedAtSpb();
       train.liveRailFootprintCells = Optional.of(Set.of(AT_PTK));
       service.handleWaypointMemberEnter(
@@ -748,6 +968,26 @@ class StartupFreezeArrivalTest {
           .findFirst();
     }
 
+    private SimpleRailGraph missedPassGraph() {
+      Map<NodeId, RailNode> nodes =
+          Map.of(
+              SPB,
+              stationNode(SPB, "SPB"),
+              MID,
+              interval(MID, "SPB", "PTK", "001"),
+              EXIT,
+              interval(EXIT, "PTK", "RVS", "001"),
+              RVS,
+              stationNode(RVS, "RVS"));
+      Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
+      Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
+      edge(edges, footprints, SPB, MID, AT_SPB);
+      edge(edges, footprints, MID, EXIT, ON_EXIT, SHARED_EXIT);
+      edge(edges, footprints, EXIT, RVS, PAST_EXIT, SHARED_EXIT);
+      return new SimpleRailGraph(
+          nodes, edges, Set.of(), RailInterlockingState.from(worldId, edges.keySet(), footprints));
+    }
+
     private SimpleRailGraph graph() {
       Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
       nodes.put(Z, interval(Z, "JBS", "SPB", "001"));
@@ -763,8 +1003,13 @@ class StartupFreezeArrivalTest {
       Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
       Map<EdgeId, RailEdgeFootprint> footprints = new LinkedHashMap<>();
       edge(edges, footprints, Z, SPB, AT_SPB);
-      edge(edges, footprints, SPB, midpoint, new RailFootprintCell(0, 64, 20));
-      edge(edges, footprints, midpoint, PTK, AT_PTK);
+      if (withExit) {
+        edge(edges, footprints, SPB, midpoint, new RailFootprintCell(0, 64, 20));
+        edge(edges, footprints, midpoint, PTK, AT_PTK);
+      } else {
+        edge(edges, footprints, SPB, midpoint, new RailFootprintCell(0, 64, 20), SHARED_EXIT);
+        edge(edges, footprints, midpoint, PTK, AT_PTK, SHARED_EXIT);
+      }
       if (withExit) {
         nodes.put(EXIT, interval(EXIT, "PTK", "RVS", "001"));
         edge(edges, footprints, PTK, EXIT, ON_EXIT, SHARED_EXIT);

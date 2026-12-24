@@ -1330,6 +1330,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
     getServer()
         .getPluginManager()
         .registerEvents(new TrainSignBypassListener(loggerManager::debug), this);
+    getServer()
+        .getPluginManager()
+        .registerEvents(
+            new org.fetarute.fetaruteTCAddon.dispatcher.sign.StationRailGuard(this), this);
     getServer().getPluginManager().registerEvents(new PidsFrameListener(this), this);
   }
 
@@ -1886,6 +1890,17 @@ public final class FetaruteTCAddon extends JavaPlugin {
                           "scheduleRuntimeOccupancyReconstruction");
                       debug("运行时恢复等待实体化发车或身份异常物理收容完成，保持 STOP_FIRST");
                     } else {
+                      if (spawnManager
+                          instanceof
+                          org.fetarute
+                              .fetaruteTCAddon
+                              .dispatcher
+                              .schedule
+                              .spawn
+                              .TimetableSpawnManager
+                          scheduled) {
+                        scheduled.markRecoveryStart(java.time.Instant.now());
+                      }
                       completed = service.prepareStartupOccupancySnapshot(handles);
                     }
                   } catch (RuntimeException | LinkageError ex) {

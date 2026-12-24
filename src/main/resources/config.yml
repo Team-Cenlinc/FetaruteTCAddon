@@ -178,6 +178,7 @@ runtime:
   approach-window-edges: 0
   # 注意（CAUTION）信号下的限速（格/秒），可按连通分量单独覆盖
   caution-speed-bps: 10.0
+  # 速度曲线和移动授权同时开启时，默认扫描可共享的 CBTC 区间。条件不足时保留固定闭塞，失去监督的共享区间维持封锁。
   # 是否根据剩余距离与制动能力提前减速
   speed-curve-enabled: true
   # 停车曲线类型：physics / linear / quadratic / cubic

@@ -1,6 +1,8 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.Arrays;
 import java.util.HashMap;
@@ -9,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.bukkit.World;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.Rail;
 import org.bukkit.util.Vector;
@@ -69,6 +72,70 @@ class SectionPlanTest {
       EdgeId id = EdgeId.undirected(ids.get(i), ids.get(i + 1));
       edges.put(id, new RailEdge(id, id.a(), id.b(), lengths[i], 20, true, Optional.empty()));
     }
+  }
+
+  /** 同向不同首边才启动踏勘。反向、跨世界、出口不足、道岔与重复边都不能靠距离拼接。 */
+  @Test
+  void automaticCandidateRequiresTwoAlignedPlansAndAnExit() {
+    line("AA WP1 WP2 WP3 BB", 60, 60, 60, 60);
+    var graph = new SimpleRailGraph(nodes, edges, Set.of());
+    var path = Arrays.stream("AA WP1 WP2 WP3 BB".split(" ")).map(NodeId::of).toList();
+    UUID world = UUID.randomUUID();
+    World loaded = mock(World.class);
+    when(loaded.isChunkLoaded(0, 0)).thenReturn(true);
+    var auto = new SectionAutoPilot();
+    auto.observe(world, "tail", path);
+    auto.observe(UUID.randomUUID(), "other", path.subList(1, 5));
+    assertTrue(auto.candidate("tail", graph, loaded).isEmpty());
+    auto.observe(world, "lead", path.subList(1, 5));
+    assertEquals(
+        new SectionAutoPilot.Candidate(world, path.getFirst(), path.getLast()),
+        auto.candidate("tail", graph, loaded).orElseThrow());
+    var opposed = new SectionAutoPilot();
+    opposed.observe(world, "tail", path);
+    opposed.observe(world, "lead", path.subList(1, 5));
+    opposed.observe(world, "reverse", path.reversed().subList(2, 5));
+    assertTrue(opposed.candidate("tail", graph, loaded).isEmpty());
+    line("WP2 SIDE", 10);
+    assertTrue(
+        auto.candidate("tail", new SimpleRailGraph(nodes, edges, Set.of()), loaded).isEmpty());
+    auto.observe(world, "exit", path.subList(2, 5));
+    assertTrue(auto.candidate("tail", graph, loaded).isEmpty());
+    auto.observe(world, "same", path);
+    assertTrue(auto.candidate("tail", graph, loaded).isEmpty());
+  }
+
+  /** 远端未加载可提前交接，车间空洞或出口余量不足则连只读踏勘也不启动。 */
+  @Test
+  void automaticSurveyStopsAtFirstUnloadedChunk() {
+    String names = "AA WP1 WP2 WP3 WP4 BB";
+    line(names, 60, 60, 60, 60, 60);
+    var path = Arrays.stream(names.split(" ")).map(NodeId::of).toList();
+    for (int i = 0; i < path.size(); i++) {
+      var id = path.get(i);
+      var node = nodes.get(id);
+      nodes.put(
+          id,
+          new SignRailNode(
+              id,
+              node.type(),
+              new Vector(-517, 76, 16 * i),
+              Optional.empty(),
+              node.waypointMetadata()));
+    }
+    var graph = new SimpleRailGraph(nodes, edges, Set.of());
+    World loaded = mock(World.class);
+    for (int i = 0; i < 5; i++) {
+      when(loaded.isChunkLoaded(-33, i)).thenReturn(true);
+    }
+    var auto = new SectionAutoPilot();
+    UUID world = UUID.randomUUID();
+    auto.observe(world, "lead", path.subList(1, 6));
+    auto.observe(world, "tail", path);
+    assertEquals(path.get(4), auto.candidate("tail", graph, loaded).orElseThrow().to());
+    when(loaded.isChunkLoaded(-33, 5)).thenReturn(true);
+    when(loaded.isChunkLoaded(-33, 2)).thenReturn(false);
+    assertTrue(auto.candidate("tail", graph, loaded).isEmpty());
   }
 
   private SectionPlan plan(String a, String b, Map<UUID, RouteDefinition> routes) {

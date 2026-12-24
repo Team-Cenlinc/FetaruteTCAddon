@@ -125,10 +125,44 @@ class DynamicTerminalCheckpointTest {
     var progress = new RouteProgressRegistry();
     var previous = progress.initFromTags("T", tags.properties, route);
     Instant now = Instant.ofEpochMilli(2000);
-    DynamicTerminalCheckpoint.save(tags.properties, node, Instant.ofEpochMilli(1000));
+    var legacy = mock(RuntimeTrainHandle.class);
+    when(legacy.properties()).thenReturn(tags.properties);
+    when(tags.properties.getDestination()).thenReturn("");
+    when(station.worldPosition()).thenReturn(new org.bukkit.util.Vector(-583, 63, 603));
+    tags.tags.addAll(
+        Set.of("FTA_RUN_ID=car", "FTA_TRAIN_UID=car", "FTA_RUN_AT=500", "FTA_TRAIN_NAME=T"));
+    var actual =
+        Set.of(
+            new org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell(
+                -583, 65, 603));
+    assertTrue(
+        DynamicTerminalCheckpoint.verify(
+                previous, route, tags.properties, cache, graph, coverage, now, legacy, Set.of())
+            .isEmpty());
+    when(legacy.isMoving()).thenReturn(true);
+    assertTrue(
+        DynamicTerminalCheckpoint.verify(
+                previous, route, tags.properties, cache, graph, coverage, now, legacy, actual)
+            .isEmpty());
+    when(legacy.isMoving()).thenReturn(false);
+    var recovery =
+        DynamicTerminalCheckpoint.verify(
+                previous, route, tags.properties, cache, graph, coverage, now, legacy, actual)
+            .orElseThrow();
+    assertFalse(tags.tags.stream().anyMatch(tag -> tag.startsWith("FTA_TERM_PLATFORM=")));
+    recovery.restore(new RouteProgressRegistry(), now, ignored -> {});
+    assertTrue(tags.tags.contains("FTA_TERM_PLATFORM=1000@SURC:S:PPK:2"));
     var staged =
         DynamicTerminalCheckpoint.verify(
-                previous, route, tags.properties, cache, graph, coverage, now)
+                previous,
+                route,
+                tags.properties,
+                cache,
+                graph,
+                coverage,
+                now,
+                mock(RuntimeTrainHandle.class),
+                Set.of())
             .orElseThrow();
     assertTrue(progress.arrivalNodeAt("T", 1).isEmpty());
     staged.restore(progress, now, message -> {});
@@ -136,7 +170,15 @@ class DynamicTerminalCheckpointTest {
     DynamicTerminalCheckpoint.save(tags.properties, node, Instant.ofEpochMilli(999));
     assertTrue(
         DynamicTerminalCheckpoint.verify(
-                previous, route, tags.properties, cache, graph, coverage, now)
+                previous,
+                route,
+                tags.properties,
+                cache,
+                graph,
+                coverage,
+                now,
+                mock(RuntimeTrainHandle.class),
+                Set.of())
             .isEmpty());
   }
 }

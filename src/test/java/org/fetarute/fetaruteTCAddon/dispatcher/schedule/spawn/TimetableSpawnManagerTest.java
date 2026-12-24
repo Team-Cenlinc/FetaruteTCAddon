@@ -56,6 +56,45 @@ class TimetableSpawnManagerTest {
   private static final UUID TRIP_TWO = UUID.randomUUID();
   private static final Instant DAY = Instant.parse("2026-03-02T00:00:00Z");
 
+  /** 模拟轨道核验重试跨过发车秒。只补冻结期间那一班，不补停服期间的出库票，也不重复出票。 */
+  @Test
+  void recoveryRetriesPreserveFirstWindowUntilNormalPolling() {
+    Fixture fixture = fixture();
+    Instant due = DAY.plusSeconds(8 * 3600);
+    fixture.manager.markRecoveryStart(due.minusSeconds(10));
+    fixture.manager.markRecoveryStart(due.plusSeconds(1));
+    List<SpawnTicket> tickets =
+        fixture.manager.pollDueTickets(fixture.provider, due.plusSeconds(2));
+    assertEquals(1, tickets.size());
+    assertEquals(ROUTE, tickets.getFirst().service().routeId());
+    assertEquals(due, tickets.getFirst().dueAt());
+    fixture.manager.complete(tickets.getFirst());
+    fixture.manager.markRecoveryStart(due.minusSeconds(10));
+    assertTrue(fixture.manager.pollDueTickets(fixture.provider, due.plusSeconds(3)).isEmpty());
+  }
+
+  /** 走行票同样遵守左开右闭窗口。核验过久时沿用既有追补上限。 */
+  @Test
+  void recoveryWindowHonorsLegBoundaryAndCatchUpLimit() {
+    Instant due = DAY.plusSeconds(8 * 3600 - 180);
+    Fixture fixture = fixture();
+    fixture.manager.markRecoveryStart(due.minusSeconds(1));
+    List<SpawnTicket> tickets = fixture.manager.pollDueTickets(fixture.provider, due);
+    assertEquals(1, tickets.size());
+    assertEquals(CREATE_ROUTE, tickets.getFirst().service().routeId());
+
+    Fixture boundary = fixture();
+    boundary.manager.markRecoveryStart(due);
+    assertTrue(boundary.manager.pollDueTickets(boundary.provider, due.plusSeconds(2)).isEmpty());
+
+    Fixture expired = fixture();
+    expired.service.applySettings(
+        new TimetableService.Settings(
+            true, true, Duration.ofSeconds(120), Duration.ofSeconds(300), Duration.ofSeconds(5)));
+    expired.manager.markRecoveryStart(due.minusSeconds(1));
+    assertTrue(expired.manager.pollDueTickets(expired.provider, due.plusSeconds(6)).isEmpty());
+  }
+
   /** 带客出库展示行只绑定走行票，不另外出车，也不消耗首个运营班次的进度。 */
   @Test
   void passengerCreateDisplayRowSharesOneTicketAndKeepsOperationProgressAtZero() {

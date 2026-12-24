@@ -2,12 +2,15 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
@@ -21,7 +24,8 @@ record DynamicTerminalCheckpoint(
     RouteDefinition route,
     TrainProperties properties,
     NodeId node,
-    Instant arrived)
+    Instant arrived,
+    boolean migrated)
     implements StartupProgress {
   static final String TAG = "FTA_TERM_PLATFORM";
 
@@ -30,6 +34,7 @@ record DynamicTerminalCheckpoint(
     TrainTagHelper.writeTag(properties, TAG, now.toEpochMilli() + "@" + node.value());
   }
 
+  /** 旧版没有实停标记，仅允许把停稳、全编组身份一致且压着终到站牌的既有终到记录迁入。 */
   static Optional<StartupProgress> verify(
       RouteProgressEntry previous,
       RouteDefinition route,
@@ -37,7 +42,9 @@ record DynamicTerminalCheckpoint(
       RouteDefinitionCache definitions,
       RailGraph graph,
       LiveBodyReleaseFloor.Coverage body,
-      Instant now) {
+      Instant now,
+      RuntimeTrainHandle train,
+      Set<RailFootprintCell> cells) {
     int index = previous.currentIndex();
     if (!body.complete()
         || previous.routeUuid() == null
@@ -58,6 +65,10 @@ record DynamicTerminalCheckpoint(
             properties,
             Set.of(
                 TAG,
+                "FTA_RUN_ID",
+                "FTA_RUN_AT",
+                TrainSpawnTagInitializer.TAG_TRAIN_UID,
+                RouteProgressRegistry.TAG_TRAIN_NAME,
                 RouteProgressRegistry.TAG_ROUTE_INDEX,
                 RouteProgressRegistry.TAG_ROUTE_UPDATED_AT,
                 RouteProgressRegistry.TAG_ROUTE_ID));
@@ -80,13 +91,61 @@ record DynamicTerminalCheckpoint(
       return Optional.empty();
     }
     var candidate = uniqueStation(body, spec.get(), graph);
-    if (candidate.isEmpty()
-        || !(epoch + "@" + candidate.get().value()).equals(tags.get().get(TAG))) {
+    if (candidate.isEmpty()) {
+      return Optional.empty();
+    }
+    boolean legacy = !tags.get().containsKey(TAG);
+    if (legacy) {
+      if (!legacyArrival(
+          tags.get(),
+          previous.trainName(),
+          millis,
+          train,
+          graph.findNode(candidate.get()).orElseThrow(),
+          cells)) {
+        return Optional.empty();
+      }
+    } else if (!(epoch + "@" + candidate.get().value()).equals(tags.get().get(TAG))) {
       return Optional.empty();
     }
     return Optional.of(
         new DynamicTerminalCheckpoint(
-            previous, route, properties, candidate.get(), Instant.ofEpochMilli(millis)));
+            previous, route, properties, candidate.get(), Instant.ofEpochMilli(millis), legacy));
+  }
+
+  /** 车体必须覆盖实停股道站牌所在竖列，不能只在与站台相邻的区间上。缺失和过期标记不能互相替代。 */
+  private static boolean legacyArrival(
+      Map<String, String> tags,
+      String name,
+      long arrival,
+      RuntimeTrainHandle train,
+      RailNode station,
+      Set<RailFootprintCell> cells) {
+    String run = tags.getOrDefault("FTA_RUN_ID", "");
+    if (run.isBlank()
+        || !run.equals(tags.get(TrainSpawnTagInitializer.TAG_TRAIN_UID))
+        || !name.equals(tags.get(RouteProgressRegistry.TAG_TRAIN_NAME))
+        || train.isMoving()
+        || !(Math.abs(train.currentSpeedBlocksPerTick()) < 0.001)
+        || !"".equals(train.properties().getDestination())) {
+      return false;
+    }
+    try {
+      long started = Long.parseLong(tags.getOrDefault("FTA_RUN_AT", ""));
+      if (started <= 0 || started >= arrival) {
+        return false;
+      }
+    } catch (NumberFormatException invalid) {
+      return false;
+    }
+    var pos = station.worldPosition();
+    return pos != null
+        && cells.stream()
+            .anyMatch(
+                cell ->
+                    cell.x() == pos.getBlockX()
+                        && cell.z() == pos.getBlockZ()
+                        && Math.abs(cell.y() - pos.getBlockY()) <= 2);
   }
 
   /** 只查当前车体所覆盖的边，不遍历全图，不从站码猜测站台。 */
@@ -114,6 +173,9 @@ record DynamicTerminalCheckpoint(
   /** 在全局实占重建提交后恢复到站锚点，不重放站牌或触发新的班次。 */
   @Override
   public void restore(RouteProgressRegistry registry, Instant now, Consumer<String> log) {
+    if (migrated) {
+      save(properties, node, arrived);
+    }
     registry.recordArrival(
         previous.trainName(),
         previous.routeUuid(),
@@ -123,6 +185,11 @@ record DynamicTerminalCheckpoint(
         properties,
         arrived);
     log.accept(
-        "SMART_DYNAMIC_TERMINAL_RESTORED train=" + previous.trainName() + " node=" + node.value());
+        "SMART_DYNAMIC_TERMINAL_RESTORED train="
+            + previous.trainName()
+            + " node="
+            + node.value()
+            + " migrated="
+            + migrated);
   }
 }

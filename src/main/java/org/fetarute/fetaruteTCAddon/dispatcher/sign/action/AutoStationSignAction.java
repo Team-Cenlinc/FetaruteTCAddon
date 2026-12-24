@@ -1123,6 +1123,10 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         plugin
             .getRuntimeDispatchService()
             .flatMap(dispatch -> dispatch.stationStops().plannedStopIndex(group, definition));
+    if (!driverControlledAtEntry && plannedIndex.isPresent()) {
+      RouteProgressRegistry.markStationAlignment(
+          group.getProperties(), routeId, plannedIndex.get());
+    }
     new org.bukkit.scheduler.BukkitRunnable() {
       /** 进站时是驾驶员在停车（停站对象跟踪对标与越站）；车掌开关门的自动运行列车由站台对位，不跟踪。 */
       private boolean driverStopping = driverControlledAtEntry;

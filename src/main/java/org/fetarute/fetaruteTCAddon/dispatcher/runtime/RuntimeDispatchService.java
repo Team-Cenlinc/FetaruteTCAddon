@@ -6025,6 +6025,7 @@ public final class RuntimeDispatchService {
     // 推进 routeIndex
     recordArrivalProgress(
         trainName, routeUuidOpt.orElse(null), route, currentIndex, currentNode, properties, now);
+    RouteProgressRegistry.finishStationAlignment(properties);
     // 进度已提交，到达是既成事实，此时才通知观察者；提前通知会把“看见牌子”录成“到站”。
     stationStopCoordinator.notifyStop(
         true, trainName, route, routeUuidOpt, currentIndex, currentNode, now);
@@ -8402,6 +8403,20 @@ public final class RuntimeDispatchService {
       for (RuntimeTrainHandle train : validTrains) {
         stopForStartupOccupancyReconstruction(train, "startup-stop-first-freeze");
       }
+      // 冷启动核验期间所有待查边暂时封锁，过早寻路会把已出清的车恢复到上一站。
+      // 保持冻结，沿用全局重建的重试周期，不在信号 tick 轮询或跳过封锁。
+      Set<UUID> checkedWorlds = new HashSet<>();
+      for (RuntimeTrainHandle train : validTrains) {
+        if (hasFtaRuntimeTag(train.properties())) {
+          UUID world = train.worldId();
+          if (checkedWorlds.add(world) && railGraphService.hasPendingTrackGeometry(world)) {
+            debugLogger.accept(
+                "SMART_STARTUP_OCCUPANCY_RECONSTRUCTION state=STOP_FIRST result=geometry-pending world="
+                    + world);
+            return false;
+          }
+        }
+      }
       List<String> quarantinedTrains =
           validTrains.stream()
               .filter(
@@ -8690,20 +8705,31 @@ public final class RuntimeDispatchService {
             && currentIndex + 1 < route.waypoints().size()
             && !isDeclaredDynamicStop(route, currentIndex)
             && !isDeclaredDynamicStop(route, currentIndex + 1);
-    if (fixedLeg && progressRegistry.arrivalNodeAt(trainName, currentIndex).isEmpty()) {
+    // 对位中停服时，TC 可能仍跟踪站牌，重启后不会再次产生 GROUP_ENTER。
+    // 标记只能扣车，优先于旧经过记录。正常新出库不消费任何恢复证据。
+    boolean stationHold =
+        allowPassage
+            && (isStartupStationHeld(trainName)
+                || RouteProgressRegistry.interruptedAlignment(properties, progress));
+    if (fixedLeg
+        && !stationHold
+        && progressRegistry.arrivalNodeAt(trainName, currentIndex).isEmpty()) {
       recoveredProgress =
           PassageCheckpoint.verify(
               train,
               progress,
               route,
+              routeDefinitions,
               graph,
               pathFinder,
               liveObservation.cells().orElseThrow(),
               bodyCoverage,
               debugLogger);
+      if (recoveredProgress.orElse(null) instanceof PassageCheckpoint.MissedPass) {
+        currentIndex++;
+      }
     }
     // 仅现场重建核验。已经扣停的列车不能靠重复重建或丢失部分足迹自行解除。
-    boolean stationHold = allowPassage && isStartupStationHeld(trainName);
     if (allowPassage
         && !stationHold
         && currentIndex == route.waypoints().size() - 1
@@ -8711,7 +8737,15 @@ public final class RuntimeDispatchService {
         && progressRegistry.arrivalNodeAt(trainName, currentIndex).isEmpty()) {
       recoveredProgress =
           DynamicTerminalCheckpoint.verify(
-              progress, route, properties, routeDefinitions, graph, bodyCoverage, now);
+              progress,
+              route,
+              properties,
+              routeDefinitions,
+              graph,
+              bodyCoverage,
+              now,
+              train,
+              liveObservation.cells().orElseThrow());
       stationHold = recoveredProgress.isEmpty();
     }
     if (!stationHold
@@ -10645,7 +10679,7 @@ public final class RuntimeDispatchService {
       MovementAuthorizationToken token,
       double capBps,
       BooleanSupplier current) {
-    if (!Boolean.getBoolean("fetarute.cbtc.brakeTrial")
+    if (!configManager.current().runtimeSettings().supportsCbtc()
         || !train.isValid()
         || peekActiveMovementAuthority(token.trainName(), Instant.now())
             .filter(t -> t == token)
@@ -20125,6 +20159,22 @@ public final class RuntimeDispatchService {
     return resources == null || resources.isEmpty() || token.resources().containsAll(resources);
   }
 
+  /** 车头到达计划停车股道，但原生实体牌已无法核验。沿用站序错位隔离，禁止下一轮信号或健康检查重新牵引。 */
+  public void holdMissingStation(RuntimeTrainHandle train) {
+    String name = train.properties().getTrainName();
+    startupStationHolds.add(normalizeTrainKey(name));
+    applySafetyStateUnavailableStop(
+        train,
+        train.properties(),
+        name,
+        null,
+        -1,
+        clockNow(),
+        "station-rail",
+        "station-sign-missing");
+    train.stopHard();
+  }
+
   /** 站序错位的车等待核实，不能由健康监控自动推车、解锁或当作长期停滞清除。 */
   public boolean isStartupStationHeld(String trainName) {
     return !startupStationHolds.isEmpty()
@@ -29465,12 +29515,9 @@ public final class RuntimeDispatchService {
     Optional<SignNodeDefinition> def =
         signNodeRegistry.findByNodeId(nodeId, null).map(SignNodeRegistry.SignNodeInfo::definition);
     if (def.isEmpty()) {
-      return parseWaypointKind(nodeId).map(kind -> kind == WaypointKind.STATION).orElse(false);
+      return parseWaypointKind(nodeId).filter(WaypointKind.STATION::equals).isPresent();
     }
-    if (def.get().nodeType() == NodeType.STATION) {
-      return true;
-    }
-    return false;
+    return def.get().nodeType() == NodeType.STATION;
   }
 
   private boolean isDepotNode(NodeId nodeId) {
@@ -29480,12 +29527,9 @@ public final class RuntimeDispatchService {
     Optional<SignNodeDefinition> def =
         signNodeRegistry.findByNodeId(nodeId, null).map(SignNodeRegistry.SignNodeInfo::definition);
     if (def.isEmpty()) {
-      return parseWaypointKind(nodeId).map(kind -> kind == WaypointKind.DEPOT).orElse(false);
+      return parseWaypointKind(nodeId).filter(WaypointKind.DEPOT::equals).isPresent();
     }
-    if (def.get().nodeType() == NodeType.DEPOT) {
-      return true;
-    }
-    return false;
+    return def.get().nodeType() == NodeType.DEPOT;
   }
 
   private static Optional<WaypointKind> parseWaypointKind(NodeId nodeId) {
