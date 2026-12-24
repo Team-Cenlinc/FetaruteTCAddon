@@ -3,9 +3,11 @@ package org.fetarute.fetaruteTCAddon.display.pids.fixtures;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.function.UnaryOperator;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsSettings;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutParser;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
@@ -65,5 +67,26 @@ public final class PidsFixtures {
     return result
         .layout()
         .orElseThrow(() -> new IllegalStateException(id + " 有问题: " + result.problems()));
+  }
+
+  /**
+   * 换掉活动时段，其余照旧。内置模板配了当下要办的活动，代码里的默认值不带活动，比较两者时先把时段换成一样的。
+   *
+   * @param base 原配置
+   * @param periods 活动时段
+   */
+  public static PidsSettings withCampaignPeriods(
+      PidsSettings base, Map<String, PidsSettings.CampaignSettings.Period> periods) {
+    return new PidsSettings(
+        base.configVersion(),
+        base.enabled(),
+        base.render(),
+        base.pages(),
+        new PidsSettings.CampaignSettings(base.campaigns().hallSeconds(), periods),
+        base.limits(),
+        base.font(),
+        base.layout(),
+        base.appearance(),
+        base.broadcast());
   }
 }

@@ -23,6 +23,7 @@ public final class PidsVocabulary {
   private static final String PREFIX = "pids.board.";
   private static final String SECONDARY = "-secondary";
   private static final String MINUTES = "<minutes>";
+  private static final String CAMPAIGN = "campaign.";
   private static final String PLATFORM = "<platform>";
   private static final String STATION = "<station>";
   private static final String COUNT = "<count>";
@@ -159,6 +160,26 @@ public final class PidsVocabulary {
   /** 宣传页、安全提示页的说明。 */
   public Names noticeBody(PidsNotice notice) {
     return names("notice." + notice.key() + ".body");
+  }
+
+  /**
+   * 活动页的一条单行文案：语言文件 {@code pids.board.campaign.<id>.<key>}。
+   *
+   * @param id 活动标识
+   * @param key 条目
+   */
+  public String campaignText(String id, String key) {
+    return primary(CAMPAIGN + id + "." + key);
+  }
+
+  /**
+   * 活动页的一条中英文案：{@code pids.board.campaign.<id>.<key>} 与 {@code <key>-secondary}。
+   *
+   * @param id 活动标识
+   * @param key 条目
+   */
+  public Names campaignNames(String id, String key) {
+    return names(CAMPAIGN + id + "." + key);
   }
 
   /** 公告页右上角的标签：“公告 / Notice”或“重要公告 / Important”。 */

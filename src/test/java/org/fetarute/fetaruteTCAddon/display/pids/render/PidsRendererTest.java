@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -11,8 +12,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsGlyphForm;
+import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt;
 import org.fetarute.fetaruteTCAddon.display.pids.fixtures.PidsFixtures;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsCampaignView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDivisionView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsFollowingView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsLineStatusView;
@@ -436,6 +439,39 @@ class PidsRendererTest {
     assertEquals(WS, rgb(order, 200, 124), "色带与主页同一位置");
     assertEquals(PidsTheme.DARK.amber(), rgb(passing, 33, 29), "安全提示用警示色");
     assertTrue(countColor(passing, 32, 28, 64, 64, PidsTheme.INK) > 0, "亮黄底上用深色图标");
+  }
+
+  /** 活动页：画面交给活动；站台屏的色带同主页，3×5 底边画色带、时钟在原位，没有颜色时不画色带。 */
+  @Test
+  void campaignPagesKeepTheBandAndClockOfEveryShapeOfScreen() {
+    BufferedImage wide = campaign("platform-1x3", "", List.of(WS));
+    assertEquals(WS, rgb(wide, 200, 124));
+    assertTrue(countColor(wide, 0, 0, 384, 116, 0xFF00FF) > 0, "画面由活动画");
+
+    BufferedImage portrait = campaign("platform-2x1", "", List.of(WS));
+    assertEquals(256, portrait.getHeight());
+    assertEquals(WS, rgb(portrait, 64, 254));
+
+    BufferedImage hall = campaign("station-3x5", "19:30", List.of(WS));
+    assertEquals(WS, rgb(hall, 320, 380), "统屏底边画本站色带");
+    assertTrue(countColor(hall, 560, 36, 80, 26, PidsTheme.DARK.text()) > 0, "时钟在原位");
+    BufferedImage status = campaign("status-3x5", "", List.of());
+    assertEquals(PidsTheme.DARK.background(), rgb(status, 320, 380), "没有颜色不画色带");
+    assertEquals(0, countColor(status, 560, 36, 80, 26, PidsTheme.DARK.text()), "不写时间");
+  }
+
+  /** 测试用活动画面：在色带以上的区域填满品红。 */
+  private record Fill() implements PidsCampaignArt {
+    @Override
+    public void paint(PidsCanvas canvas, int width, int bottom) {
+      canvas.shape(new Rectangle(0, 0, width, bottom), 0xFF00FF);
+    }
+  }
+
+  private BufferedImage campaign(String layout, String clock, List<Integer> bandColors) {
+    return renderer.renderCampaign(
+        PidsFixtures.builtInLayout(layout),
+        new PidsCampaignView(PidsTheme.DARK, new Fill(), clock, bandColors));
   }
 
   /** 每张宣传页都有自己的图标：图标块里有浅色笔画，且各张互不相同。 */

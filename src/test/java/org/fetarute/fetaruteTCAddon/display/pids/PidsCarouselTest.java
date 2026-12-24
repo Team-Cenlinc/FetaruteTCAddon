@@ -628,6 +628,102 @@ class PidsCarouselTest {
     return Optional.of(new Slide.Notice(notice));
   }
 
+  /** 一般公告持续生效时，按真正能插播的轮次轮流，宣传页数量改变也不能让某项活动永远轮不到。 */
+  @Test
+  void generalBulletinsKeepBothCampaignsInRotation() {
+    Instant start = cycleStart(16L * PidsNotice.courtesyCount() * 2);
+    var hall =
+        new PidsCarousel.HallBreak(
+            List.of("alpha", "beta"),
+            List.of(new PidsCarousel.Window(start, start.plusSeconds(3600))),
+            10,
+            PidsCarousel.Bulletins.GENERAL);
+    for (int count = ALL.size(); count >= 1; count--) {
+      var render =
+          new PidsSettings.RenderSettings(20, 5, 30, 12, 4, 15, 4, 4, 6, ALL.subList(0, count));
+      List<String> shown = new ArrayList<>();
+      for (int i = 0; i < 3600; i += 16) {
+        PidsCarousel.interlude(HHU.toString(), start.plusSeconds(i), render, hall)
+            .campaign()
+            .ifPresent(shown::add);
+      }
+      assertTrue(shown.size() >= 4, "宣传页数 " + count);
+      for (int i = 1; i < shown.size(); i++) {
+        assertNotEquals(shown.get(i - 1), shown.get(i), "宣传页数 " + count);
+      }
+    }
+  }
+
+  /** 大屏插播活动页时同站站台屏一定在主页：有没有空位信息都一样，公告借走几乎整段主页（只剩 1 秒）也不例外。 没有公告时每轮插播，一般公告时隔轮插播，重要公告时不插播。 */
+  @Test
+  void hallInterludesNeverMeetAPlatformBulletin() {
+    PidsSettings.RenderSettings render =
+        new PidsSettings.RenderSettings(20, 5, 30, 12, 4, 15, 4, 4, 6, ALL, 15);
+    long round = 6 * 16;
+    long offset = PidsCarousel.offset(HHU, 16L * PidsNotice.courtesyCount() * 2);
+    long base = 1_790_000_000L;
+    while (Math.floorMod(base + offset, round * 2) != 0) {
+      base++;
+    }
+    Instant start = Instant.ofEpochSecond(base);
+    List<PidsCarousel.Window> windows =
+        List.of(new PidsCarousel.Window(start.minusSeconds(86_400), start.plusSeconds(86_400)));
+
+    assertEquals(80, interludeSeconds(render, start, round * 8, windows, null));
+    assertEquals(40, interludeSeconds(render, start, round * 8, windows, false));
+    assertEquals(0, interludeSeconds(render, start, round * 8, windows, true));
+  }
+
+  /**
+   * 逐秒数大屏插播了几秒，同时核对同站两块站台屏（没有和有空位信息）这时都在主页。
+   *
+   * @param important 同站公告是否重要；null 表示没有公告
+   */
+  private static int interludeSeconds(
+      PidsSettings.RenderSettings render,
+      Instant start,
+      long seconds,
+      List<PidsCarousel.Window> windows,
+      Boolean important) {
+    List<BulletinInfo> bulletins =
+        important == null ? List.of() : List.of(new BulletinInfo("exit", important, 1));
+    PidsCarousel.HallBreak hall =
+        new PidsCarousel.HallBreak(
+            List.of("alpha"),
+            windows,
+            10,
+            important == null
+                ? PidsCarousel.Bulletins.NONE
+                : important ? PidsCarousel.Bulletins.IMPORTANT : PidsCarousel.Bulletins.GENERAL);
+    PidsCarousel carousel = new PidsCarousel();
+    UUID plain = UUID.randomUUID();
+    UUID withCars = UUID.randomUUID();
+    int shown = 0;
+    for (long i = 0; i < seconds; i++) {
+      Instant now = start.plusSeconds(i);
+      Optional<Slide> first =
+          carousel.page(
+              plain,
+              HHU,
+              new Signals(false, false, false, ALL, List.of("alpha"), bulletins),
+              now,
+              render);
+      Optional<Slide> second =
+          carousel.page(
+              withCars,
+              HHU,
+              new Signals(false, true, false, ALL, List.of("alpha"), bulletins),
+              now,
+              render);
+      if (PidsCarousel.interlude(HHU.toString(), now, render, hall).campaign().isPresent()) {
+        shown++;
+        assertEquals(Optional.empty(), first, "第 " + i + " 秒没有空位信息的站台屏在主页");
+        assertEquals(Optional.empty(), second, "第 " + i + " 秒有空位信息的站台屏在主页");
+      }
+    }
+    return shown;
+  }
+
   private static Optional<Slide> page(
       PidsCarousel carousel, UUID screen, Instant at, boolean passing) {
     return carousel.page(screen, HHU, new Signals(passing, false, false, ALL), at, RENDER);

@@ -2681,6 +2681,16 @@ pids:
         title-secondary: "Train passing"
         body: "请远离站台边缘"
         body-secondary: "Stand back from the platform edge"
+    # 限时活动页（pids.yml 的 campaigns.periods.<活动>），每项活动一节
+    campaign:
+      # Fetarute 十周年：标题最多 3 字、致谢最多 9 字；活动月份取活动第一天
+      anniversary:
+        brand: "Fetarute"
+        title: "十周年"
+        title-secondary: "10th Anniversary"
+        body: "感谢一路同行"
+        body-secondary: "Thank you for travelling with us"
+        period: "<year> 年 <month> 月"
     # 公告页右上角的标签（/fta pids bulletin 发布的公告）
     bulletin:
       label: "公告"

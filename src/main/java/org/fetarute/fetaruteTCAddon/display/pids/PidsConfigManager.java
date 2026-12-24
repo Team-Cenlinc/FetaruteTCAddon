@@ -7,6 +7,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -75,7 +76,8 @@ public final class PidsConfigManager {
         file.exists()
             ? YamlConfiguration.loadConfiguration(file).getInt("config-version", 0)
             : TIMING_VERSION;
-    ConfigUpdater.forFile(dataFolder, FILE_NAME, templateSupplier, logger).update();
+    ConfigUpdater.forFile(dataFolder, FILE_NAME, templateSupplier, logger)
+        .update(Set.of("campaigns.periods"));
     if (before < TIMING_VERSION) {
       migrateTimings(file);
     }

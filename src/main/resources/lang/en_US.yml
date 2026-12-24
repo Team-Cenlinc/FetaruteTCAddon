@@ -2522,6 +2522,15 @@ command:
       save-failed: "<prefix> <red>Saving portal links failed; nothing was changed. Check the console log</red>"
 pids:
   board:
+    # Limited-time campaigns. Each secondary line continues the text above it.
+    campaign:
+      anniversary:
+        brand: "Fetarute"
+        title: "10th"
+        title-secondary: "Anniversary"
+        body: "Thank you"
+        body-secondary: "for travelling with us"
+        period: "<month>/<year>"
     # Signal box console (signalbox-3x5, signalbox-4x8): header, train list, buttons and transient notices
     signalbox:
       # Header: mode badge, signaller on duty (<name>), call badge (<train>, <caller> is the caller's post)

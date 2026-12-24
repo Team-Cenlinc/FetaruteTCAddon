@@ -4,6 +4,7 @@ import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.Shape;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,6 +23,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.PlatformStyle
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.RowStyle;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout.TextStyle;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsBulletinView;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsCampaignView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDivisionView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsFollowingView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsLineStatusView;
@@ -117,6 +119,9 @@ public final class PidsRenderer {
   private static final int NOTICE_INSET = 8;
   private static final int NOTICE_GAP = 4;
   private static final int NOTICE_BODY_LINES = 2;
+
+  /** 布局没有线路色带组件时，活动页底边色带的高度。 */
+  private static final int CAMPAIGN_BAND = 8;
 
   private final PidsFonts fonts;
 
@@ -288,6 +293,39 @@ public final class PidsRenderer {
             }
           }
           band.ifPresent(found -> drawLineBand(p, found, view.bandColors()));
+        });
+  }
+
+  /**
+   * 渲染活动页，尺寸与布局相同：画面由活动自己画（{@link PidsCampaignView#art()}），色带与时钟在这里画。
+   *
+   * <p>布局有线路色带组件时色带与主页同一位置；没有的（车站统屏、线路运行状况屏）画在底边，没有颜色可画时留空。 要写时间时写在布局时钟组件的位置。
+   */
+  public BufferedImage renderCampaign(PidsLayout layout, PidsCampaignView view) {
+    Objects.requireNonNull(layout, "layout");
+    Objects.requireNonNull(view, "view");
+    Optional<PidsLayout.LineBand> own = lineBand(layout);
+    PidsLayout.LineBand band =
+        own.orElseGet(
+            () ->
+                new PidsLayout.LineBand(
+                    0, layout.height() - CAMPAIGN_BAND, layout.width(), CAMPAIGN_BAND));
+    return paint(
+        layout.width(),
+        layout.height(),
+        view.theme(),
+        layout.boldFrom(),
+        p -> {
+          view.art().paint(p, layout.width(), band.y());
+          if (own.isPresent() || !view.bandColors().isEmpty()) {
+            drawLineBand(p, band, view.bandColors());
+          }
+          if (!view.clock().isEmpty()) {
+            layout.widgets().stream()
+                .filter(PidsLayout.Clock.class::isInstance)
+                .map(PidsLayout.Clock.class::cast)
+                .forEach(clock -> drawClock(p, clock, view.clock()));
+          }
         });
   }
 
@@ -1912,7 +1950,7 @@ public final class PidsRenderer {
    * <p>主文字（中文名、数字）从 {@code boldFrom} 字号起仿粗体，宽度多 1 像素；次要文字（英文副名）始终常规。量宽、省略、右对齐都按同一规则，
    * 加粗不会把右对齐的文字吃进边界。
    */
-  final class Painter {
+  final class Painter implements PidsCanvas {
     private final Graphics2D g;
     private final PidsTheme theme;
     private final PidsTextMeasure measure;
@@ -1923,7 +1961,8 @@ public final class PidsRenderer {
       this.measure = new PidsTextMeasure(fonts, boldFrom);
     }
 
-    PidsTheme theme() {
+    @Override
+    public PidsTheme theme() {
       return theme;
     }
 
@@ -1952,12 +1991,14 @@ public final class PidsRenderer {
     }
 
     /** 主文字宽度（含仿粗体多出的 1 像素）。 */
-    int width(String text, int size) {
+    @Override
+    public int width(String text, int size) {
       return measure.width(text, size);
     }
 
     /** 次要文字宽度。 */
-    int regularWidth(String text, int size) {
+    @Override
+    public int regularWidth(String text, int size) {
       return measure.regularWidth(text, size);
     }
 
@@ -1966,12 +2007,14 @@ public final class PidsRenderer {
     }
 
     /** 主文字超宽时省略。 */
-    String ellipsize(String text, int size, int maxWidth) {
+    @Override
+    public String ellipsize(String text, int size, int maxWidth) {
       return measure.ellipsize(text, size, maxWidth);
     }
 
     /** 次要文字（英文）超宽时按词省略。 */
-    String ellipsizeWords(String text, int size, int maxWidth) {
+    @Override
+    public String ellipsizeWords(String text, int size, int maxWidth) {
       return fonts.ellipsizeWords(font(text, size), text, maxWidth);
     }
 
@@ -1981,6 +2024,18 @@ public final class PidsRenderer {
       }
       g.setColor(new Color(rgb));
       g.fillRect(x, y, width, height);
+    }
+
+    @Override
+    public void shape(Shape shape, int rgb) {
+      g.setColor(new Color(rgb));
+      g.fill(shape);
+    }
+
+    /** 见 {@link PidsRenderer#wordLines}。 */
+    @Override
+    public List<String> wordLines(String text, int size, int maxWidth, int maxLines) {
+      return PidsRenderer.this.wordLines(text, size, maxWidth, maxLines, this);
     }
 
     /** 填充三角形（像素图标的箭头）。 */
@@ -2037,7 +2092,8 @@ public final class PidsRenderer {
     }
 
     /** 主文字，以文本框顶边定位，返回宽度。 */
-    int text(String text, int size, int x, int top, int rgb) {
+    @Override
+    public int text(String text, int size, int x, int top, int rgb) {
       return text(text, size, x, top, rgb, false);
     }
 
@@ -2046,7 +2102,8 @@ public final class PidsRenderer {
     }
 
     /** 次要文字，以文本框顶边定位，返回宽度。 */
-    int regular(String text, int size, int x, int top, int rgb, boolean struck) {
+    @Override
+    public int regular(String text, int size, int x, int top, int rgb, boolean struck) {
       return draw(text, size, x, top, rgb, struck, false);
     }
 
@@ -2076,7 +2133,8 @@ public final class PidsRenderer {
       }
     }
 
-    void textCentered(String text, int size, int centerX, int top, int rgb) {
+    @Override
+    public void textCentered(String text, int size, int centerX, int top, int rgb) {
       text(text, size, centerX - width(text, size) / 2, top, rgb);
     }
 
