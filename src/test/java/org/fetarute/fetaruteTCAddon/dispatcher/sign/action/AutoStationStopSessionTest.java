@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -26,7 +27,8 @@ class AutoStationStopSessionTest {
     TrainProperties current = train("SURC-WS-LC-1673", NEXT_ROUTE);
 
     assertTrue(
-        AutoStationSignAction.stopSessionSuperseded("SURC-WS-LN-9675", ARRIVED_ROUTE, current));
+        AutoStationSignAction.stopSessionSuperseded(
+            "SURC-WS-LN-9675", ARRIVED_ROUTE, current, Optional.empty()));
   }
 
   @Test
@@ -34,7 +36,8 @@ class AutoStationStopSessionTest {
     TrainProperties current = train("SURC-WS-LC-1673", ARRIVED_ROUTE);
 
     assertTrue(
-        AutoStationSignAction.stopSessionSuperseded("SURC-WS-LN-9675", ARRIVED_ROUTE, current));
+        AutoStationSignAction.stopSessionSuperseded(
+            "SURC-WS-LN-9675", ARRIVED_ROUTE, current, Optional.empty()));
   }
 
   @Test
@@ -42,7 +45,8 @@ class AutoStationStopSessionTest {
     TrainProperties current = train("SURC-WS-LN-9675", NEXT_ROUTE);
 
     assertTrue(
-        AutoStationSignAction.stopSessionSuperseded("SURC-WS-LN-9675", ARRIVED_ROUTE, current));
+        AutoStationSignAction.stopSessionSuperseded(
+            "SURC-WS-LN-9675", ARRIVED_ROUTE, current, Optional.empty()));
   }
 
   @Test
@@ -50,7 +54,8 @@ class AutoStationStopSessionTest {
     TrainProperties current = train("SURC-WS-LN-9675", ARRIVED_ROUTE);
 
     assertFalse(
-        AutoStationSignAction.stopSessionSuperseded("SURC-WS-LN-9675", ARRIVED_ROUTE, current));
+        AutoStationSignAction.stopSessionSuperseded(
+            "SURC-WS-LN-9675", ARRIVED_ROUTE, current, Optional.empty()));
   }
 
   /** 读不到当前名字或交路不算接手：没有确凿证据时停站任务照旧运行。 */
@@ -62,13 +67,30 @@ class AutoStationStopSessionTest {
 
     assertFalse(
         AutoStationSignAction.stopSessionSuperseded(
-            "SURC-WS-LN-9675", ARRIVED_ROUTE, unnamedNoRoute));
-    assertFalse(
-        AutoStationSignAction.stopSessionSuperseded("SURC-WS-LN-9675", ARRIVED_ROUTE, null));
+            "SURC-WS-LN-9675", ARRIVED_ROUTE, unnamedNoRoute, Optional.empty()));
     assertFalse(
         AutoStationSignAction.stopSessionSuperseded(
-            "unknown", ARRIVED_ROUTE, train("SURC-WS-LC-1673", ARRIVED_ROUTE)),
+            "SURC-WS-LN-9675", ARRIVED_ROUTE, null, Optional.empty()));
+    assertFalse(
+        AutoStationSignAction.stopSessionSuperseded(
+            "unknown", ARRIVED_ROUTE, train("SURC-WS-LC-1673", ARRIVED_ROUTE), Optional.empty()),
         "停站时就没取到名字，名字不同不说明任何事");
+  }
+
+  @Test
+  void sameRouteProgressEndsOnlyAnEarlierSession() {
+    var current = train("train", ARRIVED_ROUTE);
+    when(current.getTags())
+        .thenReturn(List.of("FTA_ROUTE_ID=" + ARRIVED_ROUTE, "FTA_ROUTE_INDEX=6"));
+    assertTrue(
+        AutoStationSignAction.stopSessionSuperseded(
+            "train", ARRIVED_ROUTE, current, Optional.of(5)));
+    assertFalse(
+        AutoStationSignAction.stopSessionSuperseded(
+            "train", ARRIVED_ROUTE, current, Optional.of(6)));
+    assertFalse(
+        AutoStationSignAction.stopSessionSuperseded(
+            "train", ARRIVED_ROUTE, current, Optional.of(7)));
   }
 
   private static TrainProperties train(String name, UUID routeId) {

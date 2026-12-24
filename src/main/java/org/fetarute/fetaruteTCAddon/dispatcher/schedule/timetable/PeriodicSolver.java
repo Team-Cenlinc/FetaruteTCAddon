@@ -505,7 +505,13 @@ final class PeriodicSolver {
     int hyperperiod = hyperperiodOf(input.flows());
     Map<String, Flow> flows = new TreeMap<>();
     input.flows().forEach(flow -> flows.put(flow.key(), flow));
-    List<Flow> natural = naturalOrder(input.flows());
+    Set<String> stubs = ConflictAbsorption.stubGroups(input.footprints().index());
+    Set<UUID> feeders = depotFeeders(input, stubs);
+    List<Flow> natural = new ArrayList<>(naturalOrder(input.flows()));
+    if (!feeders.isEmpty()) {
+      // 先给出库接续留出连续的折返窗口；同一优先级仍按原有约束强度排。
+      natural.sort(Comparator.comparingInt(flow -> stubPriority(flow, input, stubs, feeders)));
+    }
     List<List<Flow>> orders = new ArrayList<>();
     orders.add(natural);
     if (natural.stream().anyMatch(Flow::fast)) {
@@ -521,6 +527,7 @@ final class PeriodicSolver {
     List<Boolean> anchors = inPlaceEnds ? List.of(true, false) : List.of(true);
     Solution best = null;
     int bestLoss = Integer.MAX_VALUE;
+    int bestMisses = Integer.MAX_VALUE;
     for (boolean anchor : anchors) {
       for (List<Flow> order : orders) {
         Solution solution =
@@ -529,7 +536,9 @@ final class PeriodicSolver {
                 input,
                 hyperperiod);
         int loss = edgeLoss(solution, input, flows, 0);
-        if (best == null || better(solution, loss, best, bestLoss)) {
+        int misses = missedFeeders(solution, feeders);
+        if (best == null || better(solution, loss, misses, best, bestLoss, bestMisses)) {
+          bestMisses = misses;
           best = solution;
           bestLoss = loss;
         }
@@ -538,12 +547,59 @@ final class PeriodicSolver {
     return best;
   }
 
-  private static boolean better(Solution a, int lossA, Solution b, int lossB) {
+  /** 单股道端点上从车库送来接班的车。只考虑同车池有后续发车的站，不把纯回库终点当作折返点。 长交路循环接自己看似可行，但班次上限一到就得换车；必须给出库车保留接续机会。 */
+  private static Set<UUID> depotFeeders(Input input, Set<String> stubs) {
+    if (stubs.isEmpty() || input.maxTripsPerDuty() <= 1) {
+      return Set.of();
+    }
+    Map<String, Set<String>> pools = new HashMap<>();
+    for (Shape shape : input.shapes().values()) {
+      if (!shape.startsAtDepot() && stubs.contains(shape.originGroup())) {
+        pools.computeIfAbsent(shape.originGroup(), ignored -> new TreeSet<>()).add(shape.pool());
+      }
+    }
+    Set<UUID> feeders = new TreeSet<>();
+    for (Shape shape : input.shapes().values()) {
+      if (shape.startsAtDepot()
+          && pools.getOrDefault(shape.terminalGroup(), Set.of()).contains(shape.pool())) {
+        feeders.add(shape.routeId());
+      }
+    }
+    return feeders;
+  }
+
+  /** 同一方向的各条交路共用起终点；混合车次只要含出库接续就先排。 */
+  private static int stubPriority(Flow flow, Input input, Set<String> stubs, Set<UUID> feeders) {
+    if (flow.cycle().stream().anyMatch(feeders::contains)) {
+      return 0;
+    }
+    Shape shape = input.shapes().get(flow.cycle().get(0));
+    if (stubs.contains(shape.originGroup())) {
+      return 1;
+    }
+    return stubs.contains(shape.terminalGroup()) ? 2 : 3;
+  }
+
+  /** 只给最终候选计分，不在逐秒枚举时重复扫描接续关系。 */
+  private static int missedFeeders(Solution solution, Set<UUID> feeders) {
+    if (feeders.isEmpty()) {
+      return 0;
+    }
+    Set<UUID> unused = new TreeSet<>(feeders);
+    solution.feeders().values().forEach(unused::removeAll);
+    return unused.size();
+  }
+
+  private static boolean better(
+      Solution a, int lossA, int missesA, Solution b, int lossB, int missesB) {
     if (a.score() != b.score()) {
       return a.score() < b.score();
     }
     if (a.bufferOverlaps() != b.bufferOverlaps()) {
       return a.bufferOverlaps() < b.bufferOverlaps();
+    }
+    if (missesA != missesB) {
+      return missesA < missesB;
     }
     if (lossA != lossB) {
       return lossA < lossB;
@@ -1542,6 +1598,8 @@ final class PeriodicSolver {
         arrivals = merged(arrivals, extraArrivals, Event.READY_ORDER);
         departures = merged(departures, extraDepartures, Event.ORDER);
       }
+      int capacity = input.footprints().index().platformCapacity().getOrDefault(group, 0);
+      boolean constrained = capacity > 0;
       boolean[] used = new boolean[arrivals.size()];
       // 有车次从眼前开走了（被先到的车接走）：之后只能按闲置上限等，不再按"第一班"放宽。
       boolean[] passed = new boolean[arrivals.size()];
@@ -1575,6 +1633,13 @@ final class PeriodicSolver {
             queue.pollFirst();
           }
           if (queue != null && !queue.isEmpty()) {
+            // 超出股道数时才把可回库的早到车移入回库投影。保留容量以内的候选，
+            // 否则双股道的两次连续发车会在第一次发车时丢掉第二辆车。
+            while (constrained
+                && queue.size() > capacity
+                && arrivals.get(queue.peekFirst()).shape.returnsAtTerminal()) {
+              queue.pollFirst();
+            }
             chosen = departure.shape.latestFirstAtOrigin() ? queue.pollLast() : queue.pollFirst();
             for (int waiter : queue) {
               passed[waiter] = true;
@@ -1596,7 +1661,11 @@ final class PeriodicSolver {
                 .origin()
                 .ifPresent(
                     platform ->
-                        addStay(soft, platform, departure.time - create.ready(), departure.time));
+                        addStay(
+                            constrained ? marks : soft,
+                            platform,
+                            departure.time - create.ready(),
+                            departure.time));
           }
           continue;
         }
@@ -1610,9 +1679,10 @@ final class PeriodicSolver {
             && idleTooLong(departure.time - arrival.ready, passed[chosen])) {
           overIdle++;
         }
-        // 原地折返端要锚在最短折返：多等的秒数是代价，余量放到有车库的另一端。正线折返点（车停着挡道）总是锚定；没有回库线路的终点
+        // 已知容量的站场和正线折返点都计入待命秒数；股道数由资源环判定，不把多股道压成单股道。没有容量数据且没有回库线路的终点
         // （车调不走）看 anchorIdle，锚与不锚各解一次，由窗口两端落空的班数决定（见 solve）。
-        if (arrival.shape.blocksAtTerminal()
+        if (constrained
+            || arrival.shape.blocksAtTerminal()
             || (anchorIdle && !arrival.shape.returnsAtTerminal())) {
           idle += Math.max(0, departure.time - arrival.ready);
         }
@@ -1661,7 +1731,9 @@ final class PeriodicSolver {
           arrival
               .shape
               .terminal()
-              .ifPresent(terminal -> addStay(soft, terminal, arrival.time, arrival.ready));
+              .ifPresent(
+                  terminal ->
+                      addStay(constrained ? marks : soft, terminal, arrival.time, arrival.ready));
           arrival.shape.back().ifPresent(back -> addLeg(soft, back, arrival.ready));
         } else {
           // 没有回库线路、又等不到下一班：车会卡在这里，派车只能取消它前面的班次。
@@ -1703,10 +1775,13 @@ final class PeriodicSolver {
         Shape shape = route.shape;
         int departure = p.phase + k * p.flow.interval();
         int held = arrivesHere ? route.prefix(p.holds.get(routeId))[route.holdCount()] : 0;
+        // 运行时分可能长过一个超周期。到达和发车分别折回环上，否则前一周期的到达
+        // 仍落在下一周期，当前发车看不到可接的车，回库停留也会记错一圈。
+        int arrivalPhase = Math.floorMod(departure + shape.arrivalOffset() + held, period);
         for (int copy = -1; copy <= 1; copy++) {
           int base = departure + copy * period;
           if (arrivesHere) {
-            int arrival = base + shape.arrivalOffset() + held;
+            int arrival = arrivalPhase + copy * period;
             arrivals.add(new Event(arrival, arrival + shape.turnaround(), shape, copy));
           }
           if (departsHere) {

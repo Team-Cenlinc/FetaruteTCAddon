@@ -45,6 +45,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.ReclaimManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.OnDemandTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SimpleTicketAssigner;
@@ -54,8 +55,10 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnServiceKey;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.TicketAssigner;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableAssignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableTrip;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.VehicleDuty;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsService;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
@@ -406,6 +409,94 @@ class CallRestoreTest {
 
     verify(spawnManager, never()).requeue(any());
     assertTrue(!service.allowsDepotSpawn(ticketOnRoute()), "车库要让给表定出库，不改走车库");
+  }
+
+  /** 交路缓存重建时看不到车库，不能把未知状态解释成加开可以抢先出库。 */
+  @Test
+  void manualExtraWaitsForDepotDefinition() {
+    var service = new CallService(plugin);
+    var call = ticketOnRoute();
+    var extra = extraOnRoute(call);
+    when(plugin.getRouteDefinitionCache()).thenReturn(Optional.empty());
+    assertTrue(!service.allowsDepotSpawn(extra));
+    assertTrue(service.allowsDepotSpawn(call));
+  }
+
+  private static SpawnTicket extraOnRoute(SpawnTicket call) {
+    return new SpawnTicket(
+        call.id(),
+        call.service(),
+        T,
+        T,
+        T,
+        0,
+        0L,
+        Optional.empty(),
+        Optional.empty(),
+        Optional.of(OnDemandTrip.formatExtra(new CallTag(call.id(), PPK).format())),
+        TripSource.ON_DEMAND,
+        0);
+  }
+
+  /** HHU 两线交替出库。间隔 196 秒时有短窗口，164 秒时没有；必须保留真实到达证据。 */
+  @Test
+  void manualExtraRequiresClearPreviousTrainAndTimeBeforeNext() {
+    Instant now = Instant.now();
+    var call = ticketOnRoute();
+    var extra = extraOnRoute(call);
+    var timetable = timetableWithDeparture();
+    when(plugin.getTimetableService()).thenReturn(Optional.of(timetable));
+    var table = mock(Timetable.class);
+    var duty = mock(VehicleDuty.class);
+    UUID tid = UUID.randomUUID();
+    UUID did = UUID.randomUUID();
+    LocalDate day = LocalDate.of(2026, 10, 9);
+    TimetableTrip trip =
+        new TimetableTrip(UUID.randomUUID(), tid, routeId, 0, "M1", 0, Optional.of(did));
+    TimetableTrip next =
+        new TimetableTrip(UUID.randomUUID(), tid, routeId, 1, "M2", 196, Optional.empty());
+    when(table.id()).thenReturn(tid);
+    when(table.duty(did)).thenReturn(Optional.of(duty));
+    when(table.serviceDayOf(trip, day)).thenReturn(day);
+    when(duty.tripIds()).thenReturn(List.of(trip.id()));
+    var prior = new TimetableService.DueTrip(table, trip, day, now.minusSeconds(68));
+    var later = new TimetableService.DueTrip(table, next, day, now.plusSeconds(128));
+    when(timetable.tripsBetween(any(), any())).thenReturn(List.of(prior, later));
+    var progress = mock(RouteProgressRegistry.class);
+    var entry = mock(RouteProgressRegistry.RouteProgressEntry.class);
+    when(plugin.getRouteProgressRegistry()).thenReturn(Optional.of(progress));
+    when(timetable.runningVehicleFor(any())).thenReturn(Optional.of("train"));
+    when(timetable.assignmentOf("train"))
+        .thenReturn(
+            Optional.of(
+                new TimetableAssignment(
+                    "train",
+                    tid,
+                    trip.id(),
+                    "M1",
+                    routeId,
+                    Optional.of(did),
+                    day,
+                    prior.departure(),
+                    0,
+                    0)));
+    when(progress.get("train")).thenReturn(Optional.of(entry));
+    when(entry.trainName()).thenReturn("train");
+    when(entry.routeUuid()).thenReturn(routeId);
+    when(entry.currentIndex()).thenReturn(2);
+    when(entry.lastUpdatedAt()).thenReturn(now);
+    var service = new CallService(plugin);
+    assertFalse(service.allowsDepotSpawn(extra), "只有索引不能证明出清");
+    when(progress.arrivalNodeAt("train", 2)).thenReturn(Optional.of(NodeId.of("SURC:S:PPK:1")));
+    assertTrue(service.allowsDepotSpawn(extra));
+    assertFalse(service.allowsDepotSpawn(call), "玩家叫车保持三分钟");
+    when(entry.lastUpdatedAt()).thenReturn(now.minusSeconds(40));
+    assertFalse(service.allowsDepotSpawn(extra));
+    when(entry.lastUpdatedAt()).thenReturn(now);
+    when(timetable.tripsBetween(any(), any()))
+        .thenReturn(
+            List.of(prior, new TimetableService.DueTrip(table, next, day, now.plusSeconds(96))));
+    assertFalse(new CallService(plugin).allowsDepotSpawn(extra), "必须给下一班留足时间");
   }
 
   /** 表定出库在 3 分钟开外：车库照常出车（对照）。 */

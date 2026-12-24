@@ -28,6 +28,16 @@ public interface ControlAuthority {
     return false;
   }
 
+  /** 附加试验必须能确认是无人自动运行，包含 ATO 在岗、调车和换端的列车均不参与。 */
+  default boolean permitsBrakeTrial(TrainProperties properties) {
+    String name = properties.getTrainName();
+    return name != null
+        && !name.isBlank()
+        && !ShuntingRegistry.isShunting(name)
+        && !hasDriver(name)
+        && !isDriverControlled(properties);
+  }
+
   /** 把这一刻的控车决定交给驾驶员。 */
   default void publish(TrainProperties properties, DriverDirective directive) {}
 

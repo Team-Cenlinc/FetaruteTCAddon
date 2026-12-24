@@ -105,7 +105,7 @@ class CurveLaunchActionTest {
     }
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     try (DataOutputStream out = new DataOutputStream(bytes)) {
-      CurveLaunchAction.Serializer.writeState(out, original.stepper());
+      original.stepper().write(out);
     }
 
     CurveLaunchAction loaded;

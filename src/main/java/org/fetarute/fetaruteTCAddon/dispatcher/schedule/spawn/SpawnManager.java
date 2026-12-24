@@ -47,6 +47,11 @@ public interface SpawnManager {
   /** 返回当前计划快照（用于诊断输出）。 */
   SpawnPlan snapshotPlan();
 
+  /** 当前排队票数，含延后重试和未到点加开；不含已交给折返待派表的票。 */
+  default int queuedTicketCount() {
+    return snapshotQueue().size();
+  }
+
   /** 返回当前队列快照（用于 ETA/诊断）。 */
   default List<SpawnTicket> snapshotQueue() {
     return List.of();

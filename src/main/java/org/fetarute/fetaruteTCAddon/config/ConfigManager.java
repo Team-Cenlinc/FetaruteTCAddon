@@ -2587,6 +2587,11 @@ public final class ConfigManager {
       boolean hudPlayerDisplayEnabled,
       int hudPlayerDisplayTickIntervalTicks,
       Optional<String> hudPlayerDisplayTemplate) {
+    /** CBTC 与固定闭塞共用移动授权和制动曲线。两者缺一时禁止自动接管和手工下调。 */
+    public boolean supportsCbtc() {
+      return movementAuthorityEnabled && speedCurveEnabled;
+    }
+
     public RuntimeSettings {
       if (dispatchTickIntervalTicks <= 0) {
         throw new IllegalArgumentException("dispatchTickIntervalTicks 必须为正数");

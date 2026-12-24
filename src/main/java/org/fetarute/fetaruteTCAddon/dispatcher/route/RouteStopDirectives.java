@@ -5,6 +5,8 @@ import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
+import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 
 /**
  * 停靠点备注（{@link RouteStop#notes()}）里动作指令的读取规则。
@@ -18,6 +20,15 @@ public final class RouteStopDirectives {
           "^(CHANGE|DYNAMIC|ACTION|POWER|DECP|COPL|CRET|DSTY)\\b", Pattern.CASE_INSENSITIVE);
 
   private RouteStopDirectives() {}
+
+  /** 补经过只认直接指定的无动作 PASS，未知备注也不能当成可略过的操作。节点类型由图或实体牌另行核对。 */
+  public static boolean plainWaypointPass(RouteStop stop, NodeId node) {
+    return stop.passType() == RouteStopPassType.PASS
+        && stop.stationId().isEmpty()
+        && stop.waypointNodeId().equals(Optional.of(node.value()))
+        && stop.notes().orElse("").isBlank()
+        && stop.dwellSeconds().orElse(0) == 0;
+  }
 
   /**
    * 读取指定前缀的指令内容。

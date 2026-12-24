@@ -205,13 +205,16 @@ class RuntimeDispatchDiagnosticGateTest {
 
     gate.accept(observation);
     gate.accept(arrival);
+    String restored = "SMART_STARTUP_STATION_RESTORED train=MT-1 previousIndex=12 index=13";
+    gate.accept(restored);
     gate.accept(entered);
     gate.accept(transitioned);
     gate.accept(cleared);
     gate.accept(entered);
     gate.accept("SIGNAL_CAUTION_REASON train=MT-2 reason=still-budgeted");
 
-    assertEquals(List.of(observation, arrival, entered, transitioned, cleared, entered), messages);
+    assertEquals(
+        List.of(observation, arrival, restored, entered, transitioned, cleared, entered), messages);
   }
 
   /** 健康层的推动记录（带冒号的健康事件格式）在观察预算用完后照样保留：把车走走停停的各次推动连起来全靠它。 */

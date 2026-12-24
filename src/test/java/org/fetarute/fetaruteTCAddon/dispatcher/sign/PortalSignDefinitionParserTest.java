@@ -3,8 +3,14 @@ package org.fetarute.fetaruteTCAddon.dispatcher.sign;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.util.Optional;
+import net.kyori.adventure.text.Component;
+import org.bukkit.block.Sign;
+import org.bukkit.block.sign.Side;
+import org.bukkit.block.sign.SignSide;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
@@ -27,6 +33,20 @@ class PortalSignDefinitionParserTest {
         Optional.of(new RailBlockPos(3, 60, -4)),
         PortalSignDefinitionParser.signPos(Optional.of("@portal:3,60,-4")));
     assertTrue(PortalSignDefinitionParser.signPos(Optional.of("@switcher_sign")).isEmpty());
+  }
+
+  @Test
+  @DisplayName("正面是普通牌，背面新增传送门也应阻断区间")
+  void backSideBoundary() {
+    var sign = mock(Sign.class);
+    var front = mock(SignSide.class);
+    var back = mock(SignSide.class);
+    when(sign.getSide(Side.FRONT)).thenReturn(front);
+    when(sign.getSide(Side.BACK)).thenReturn(back);
+    when(front.line(0)).thenReturn(Component.text("[train]"));
+    when(back.line(0)).thenReturn(Component.empty(), Component.text("[!portal]"));
+    assertFalse(PortalSignDefinitionParser.hasPortalHeader(sign));
+    assertTrue(PortalSignDefinitionParser.hasPortalHeader(sign));
   }
 
   @Test

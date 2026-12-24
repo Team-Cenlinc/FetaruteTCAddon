@@ -99,6 +99,45 @@ final class CorridorCatchUp {
 
   private record RoutePair(UUID ahead, UUID behind) {}
 
+  /** 同一连续共线段上两车进入共同轨道边的偏移差范围，严格跨过发车差才有先后颠倒。 */
+  private record EntryRange(int min, int max) {}
+
+  private final Map<RoutePair, List<EntryRange>> orderRanges = new HashMap<>();
+
+  /** 仅终检查换序。短到两条边夹一站也可证明换序，不沿用快车统计的四资源门槛。 */
+  boolean reversesOrder(UUID first, UUID second, int departureGap) {
+    for (EntryRange range :
+        orderRanges.computeIfAbsent(new RoutePair(first, second), this::entryRanges)) {
+      if (range.min() < departureGap && departureGap < range.max()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 只比较车头进入轨道边的时间，站台停留、车尾保护和同秒进边不能单独证明换序。 */
+  private List<EntryRange> entryRanges(RoutePair pair) {
+    List<Passage> a = passages(pair.ahead());
+    List<Passage> b = passages(pair.behind());
+    List<EntryRange> ranges = new ArrayList<>();
+    for (Shared shared : sharedRuns(a, b, 2)) {
+      int min = Integer.MAX_VALUE;
+      int max = Integer.MIN_VALUE;
+      for (int k = 0; k < shared.length(); k++) {
+        Passage edge = a.get(shared.aheadFrom() + k);
+        if (edge.kind() == TimetableConflictChecker.Kind.TRACK) {
+          int gap = edge.entry() - b.get(shared.behindFrom() + k).entry();
+          min = Math.min(min, gap);
+          max = Math.max(max, gap);
+        }
+      }
+      if (min < max) {
+        ranges.add(new EntryRange(min, max));
+      }
+    }
+    return List.copyOf(ranges);
+  }
+
   /**
    * {@code behind} 跟在 {@code ahead} 后面时的各段共线。
    *
@@ -111,11 +150,11 @@ final class CorridorCatchUp {
   private List<Run> runsBetween(UUID ahead, UUID behind) {
     List<Passage> first = passages(ahead);
     List<Passage> second = passages(behind);
-    List<Run> byOccupation = runsOf(first, second);
+    List<Shared> shared = sharedRuns(first, second, MIN_SHARED_RESOURCES);
+    List<Run> byOccupation = runsOf(first, second, shared);
     if (!following.enabled()) {
       return byOccupation;
     }
-    List<Shared> shared = sharedRuns(first, second);
     List<Run> out = new ArrayList<>(byOccupation.size());
     for (int r = 0; r < byOccupation.size(); r++) {
       Run run = byOccupation.get(r);
@@ -244,7 +283,57 @@ final class CorridorCatchUp {
   }
 
   private boolean faster(Run run) {
-    return run.behindSeconds() < run.aheadSeconds() - separation;
+    return faster(run.aheadSeconds(), run.behindSeconds(), separation);
+  }
+
+  /** 后车在同一段走行上能追近一个完整裕量才算快车，供离线和待命队列共用。 */
+  static boolean faster(int aheadSeconds, int behindSeconds, int separation) {
+    return behindSeconds < aheadSeconds - separation;
+  }
+
+  /** 运行时只用已发布的具体股道时分判断两列已就绪车的尝试次序。连续两个同向同股道站点 才比较，中间遇到分线、待避、动态占位立即停止。不能据此共享资源或更改进路。 */
+  static boolean catchesOnDeparture(
+      List<TimetableStop> ahead,
+      List<TimetableStop> behind,
+      int margin,
+      Map<Integer, String> aheadPlatforms,
+      Map<Integer, String> behindPlatforms) {
+    int a = 1, b = 1;
+    int matches = 0;
+    String previous = "";
+    while (a < ahead.size() && b < behind.size()) {
+      TimetableStop first = ahead.get(a), second = behind.get(b);
+      if (first.nodeId().orElse("").regionMatches(true, 0, "DYNAMIC:", 0, 8)
+          || second.nodeId().orElse("").regionMatches(true, 0, "DYNAMIC:", 0, 8)) {
+        return false;
+      }
+      if (first.stationCode().isEmpty()) {
+        a++;
+        continue;
+      }
+      if (second.stationCode().isEmpty()) {
+        b++;
+        continue;
+      }
+      String node = aheadPlatforms.getOrDefault(first.stopSequence(), first.nodeId().orElse(""));
+      String other =
+          behindPlatforms.getOrDefault(second.stopSequence(), second.nodeId().orElse(""));
+      if (node.isBlank()
+          || !node.equals(other)
+          || !first.stationCode().equals(second.stationCode())
+          || !TimetableConflictChecker.groupOf(node).contains(":S:")
+          || node.equals(previous)) {
+        return false;
+      }
+      if (++matches >= 2
+          && faster(first.arrivalOffsetSeconds(), second.arrivalOffsetSeconds(), margin)) {
+        return true;
+      }
+      previous = node;
+      a++;
+      b++;
+    }
+    return false;
   }
 
   private List<Passage> passages(UUID routeId) {
@@ -288,10 +377,10 @@ final class CorridorCatchUp {
   private record Shared(int aheadFrom, int behindFrom, int length) {}
 
   /**
-   * 两串资源的各段共线：从前车的资源序列里依次找后车也经过（且在上一段之后）的资源，从那里起逐个相同的一串就是一段， 至少 {@value #MIN_SHARED_RESOURCES}
+   * 两串资源的各段共线：从前车的资源序列里依次找后车也经过（且在上一段之后）的资源，从那里起逐个相同的一串就是一段， 至少 {@code minimum}
    * 个才算。按占用区间与按闭塞时间量被卡用的是这同一个匹配。
    */
-  private static List<Shared> sharedRuns(List<Passage> ahead, List<Passage> behind) {
+  private static List<Shared> sharedRuns(List<Passage> ahead, List<Passage> behind, int minimum) {
     Map<String, Integer> behindAt = new HashMap<>();
     for (int j = behind.size() - 1; j >= 0; j--) {
       behindAt.put(behind.get(j).key(), j);
@@ -311,7 +400,7 @@ final class CorridorCatchUp {
           && ahead.get(i + n).key().equals(behind.get(j + n).key())) {
         n++;
       }
-      if (n >= MIN_SHARED_RESOURCES) {
+      if (n >= minimum) {
         out.add(new Shared(i, j, n));
       }
       i += Math.max(1, n);
@@ -326,8 +415,14 @@ final class CorridorCatchUp {
    * <p>进入/离开时刻都相对各自发车，所以最小间隔 {@code max(前车离开 − 后车进入)} 不管共线段从哪里开始都成立。
    */
   static List<Run> runsOf(List<Passage> ahead, List<Passage> behind) {
+    return runsOf(ahead, behind, sharedRuns(ahead, behind, MIN_SHARED_RESOURCES));
+  }
+
+  /** 复用已经对齐的资源段，避免启用闭塞时间时重复建索引。 */
+  private static List<Run> runsOf(
+      List<Passage> ahead, List<Passage> behind, List<Shared> segments) {
     List<Run> out = new ArrayList<>();
-    for (Shared shared : sharedRuns(ahead, behind)) {
+    for (Shared shared : segments) {
       int i = shared.aheadFrom();
       int j = shared.behindFrom();
       int n = shared.length();

@@ -3,7 +3,6 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 import com.bergerkiller.bukkit.tc.TrainCarts;
 import com.bergerkiller.bukkit.tc.actions.MemberActionLaunchDirection;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
-import com.bergerkiller.bukkit.tc.controller.components.ActionTracker;
 import com.bergerkiller.bukkit.tc.offline.train.format.OfflineDataBlock;
 import com.bergerkiller.bukkit.tc.utils.LauncherConfig;
 import java.io.DataInputStream;
@@ -138,7 +137,7 @@ public final class CurveLaunchAction extends MemberActionLaunchDirection {
    * 逐 tick 的推速与结束判定，与 TrainCarts 对象无关：每 tick 按 {@link SpeedCurve#nextSpeedBps} 推一步，
    * 上限取目标与当前限速的较小者，到达上限即结束。
    */
-  static final class Stepper {
+  static final class Stepper implements OfflineDataBlock.DataWriter {
     private final double accelBps2;
     private final double targetBpt;
     private double velocityBpt;
@@ -193,17 +192,21 @@ public final class CurveLaunchAction extends MemberActionLaunchDirection {
     double phaseStartBps() {
       return phaseStartBps;
     }
+
+    /** 直接实现 TC 写入接口，关服时首次保存也不需要临时链接回调。字段顺序兼容已有存档。 */
+    @Override
+    public void write(DataOutputStream stream) throws IOException {
+      stream.writeDouble(accelBps2);
+      stream.writeDouble(targetBpt);
+      stream.writeDouble(velocityBpt);
+      stream.writeDouble(phaseStartBps);
+    }
   }
 
   /** 保存父类的发车与方向状态，另存本类的加速度、目标、当前速度与本段起点。 */
-  static final class Serializer
-      extends MemberActionLaunchDirection.BaseSerializer<CurveLaunchAction> {
-    @Override
-    public boolean save(CurveLaunchAction action, OfflineDataBlock data, ActionTracker tracker)
-        throws IOException {
-      super.save(action, data, tracker);
-      data.addChild(STATE_CHILD, stream -> writeState(stream, action.stepper));
-      return true;
+  static final class Serializer extends CurveActionSerializer<CurveLaunchAction> {
+    Serializer() {
+      super(STATE_CHILD, action -> action.stepper);
     }
 
     @Override
@@ -211,14 +214,6 @@ public final class CurveLaunchAction extends MemberActionLaunchDirection {
       try (DataInputStream stream = data.findChildOrThrow(STATE_CHILD).readData()) {
         return readState(stream);
       }
-    }
-
-    /** 写本类的推速状态（父类状态由 TrainCarts 的基类序列化器写）。 */
-    static void writeState(DataOutputStream stream, Stepper stepper) throws IOException {
-      stream.writeDouble(stepper.accelBps2);
-      stream.writeDouble(stepper.targetBpt);
-      stream.writeDouble(stepper.velocityBpt);
-      stream.writeDouble(stepper.phaseStartBps);
     }
 
     /** 按保存的推速状态重建动作：接着原来的速度与本段起点走，不重新起步。 */

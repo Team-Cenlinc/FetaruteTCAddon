@@ -189,9 +189,39 @@ class AutoStopAlignerSettleTest {
     assertEquals(Step.SETTLED, new Settle(null, 10, new FakeHold(30.0)).tick(probe, true, true));
   }
 
+  /** 复现车头离 TCC 节点 19.4 格时被硬停。超时不能推进交路，解锁后仍须真正到达。 */
+  @Test
+  void blockedApproachCannotTimeOutIntoAnArrival() {
+    FakeProbe probe = new FakeProbe();
+    FakeHold hold = new FakeHold(19.4);
+    hold.blocked = true;
+    Settle settle = new Settle(CENTERED, 5, hold);
+    for (int tick = 0; tick < 6100; tick++) {
+      assertEquals(Step.WAITING, settle.tick(probe, false, true));
+    }
+    assertEquals(0, probe.realignCalls);
+    hold.blocked = false;
+    probe.speedLimit = 0;
+    for (int tick = 0; tick < 10; tick++) {
+      assertEquals(Step.WAITING, settle.tick(probe, false, true));
+    }
+    assertEquals(0, hold.gaveUpCalls);
+    hold.headToNode = 0;
+    for (int tick = 0; tick < 2; tick++) {
+      settle.tick(probe, false, true);
+    }
+    assertEquals(Step.SETTLED, settle.tick(probe, false, true));
+  }
+
   private static final class FakeHold implements AutoStopAligner.NodeHold {
     double headToNode;
     int gaveUpCalls;
+    boolean blocked;
+
+    @Override
+    public boolean approachBlocked() {
+      return blocked;
+    }
 
     FakeHold(double headToNode) {
       this.headToNode = headToNode;

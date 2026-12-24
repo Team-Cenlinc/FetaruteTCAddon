@@ -425,6 +425,17 @@ final class RuntimeDispatchTestFixtures {
     LinkageError liveRailFootprintFailure;
     LinkageError physicalIdentityFailure;
     boolean physicalIdentityUnavailable;
+    Optional<String> departureProof = Optional.empty();
+
+    @Override
+    public Optional<String> stationDepartureProof() {
+      return departureProof;
+    }
+
+    @Override
+    public void saveStationDepartureProof(String proof) {
+      departureProof = Optional.of(proof);
+    }
 
     FakeTrain(UUID worldId, TrainProperties properties, boolean moving) {
       this(worldId, properties, moving, 0.0);

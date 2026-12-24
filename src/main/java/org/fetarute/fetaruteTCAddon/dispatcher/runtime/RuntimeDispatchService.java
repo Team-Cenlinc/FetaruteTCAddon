@@ -28,7 +28,9 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
@@ -266,6 +268,13 @@ public final class RuntimeDispatchService {
   private final DispatchPriorityResolver dispatchPriorityResolver;
   private final RuntimeTrainController runtimeTrainController = new RuntimeTrainController();
   private final Consumer<String> debugLogger;
+
+  /** 发车服务可单独重建，两个诊断计数必须来自同一次装配。 */
+  private record SpawnTicketCounts(IntSupplier pending, IntSupplier queued) {
+    static final SpawnTicketCounts EMPTY = new SpawnTicketCounts(() -> 0, () -> 0);
+  }
+
+  private volatile SpawnTicketCounts spawnCounts = SpawnTicketCounts.EMPTY;
   private Consumer<LayoverRegistry.LayoverCandidate> layoverListener = candidate -> {};
   private RouteNodeListener routeNodeListener = RouteNodeListener.NONE;
   private Runnable startupRecoveryRequestedListener = () -> {};
@@ -513,6 +522,10 @@ public final class RuntimeDispatchService {
   private final java.util.concurrent.ConcurrentMap<String, Set<OccupancyResource>>
       startupPhysicalFootprintGuards = new java.util.concurrent.ConcurrentHashMap<>();
 
+  /** 只在物理快照提交后登记。仅随已核对的 owner 生效，不阻塞其他列车开启 READY。 */
+  private final Set<String> startupStationHolds =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
+
   /** 当前恢复 epoch 中已完成真实物理 footprint 水合的逻辑 owner 与物理编组实例。 */
   private final java.util.concurrent.ConcurrentMap<String, Object> hydratedPhysicalOwnerIdentities =
       new java.util.concurrent.ConcurrentHashMap<>();
@@ -717,6 +730,7 @@ public final class RuntimeDispatchService {
   private record ControlSpeedOverrides(
       OptionalDouble approachLimitBps,
       OptionalDouble movementAuthorityLimitBps,
+      OptionalLong followingDistance,
       ApproachControl approachControl,
       AuthorityEnd authorityEnd,
       BlockedDestinationDiagnostic blockedDestination,
@@ -736,6 +750,7 @@ public final class RuntimeDispatchService {
       return new ControlSpeedOverrides(
           OptionalDouble.empty(),
           OptionalDouble.empty(),
+          OptionalLong.empty(),
           ApproachControl.none(),
           AuthorityEnd.none(),
           BlockedDestinationDiagnostic.none(),
@@ -1667,6 +1682,7 @@ public final class RuntimeDispatchService {
             this.debugLogger,
             this.clock,
             routeDefinitions,
+            progressRegistry,
             this::isFtaManagedTrain,
             this::resolveTrackedTrainName,
             this::resolveRouteDefinition,
@@ -1775,6 +1791,12 @@ public final class RuntimeDispatchService {
   /** 注册 Layover 事件监听器（在列车进入 Layover 时触发）。 */
   public void setLayoverListener(Consumer<LayoverRegistry.LayoverCandidate> listener) {
     this.layoverListener = listener != null ? listener : candidate -> {};
+  }
+
+  /** 重建发车服务时一起换掉两个计数来源。仅诊断启用时读取，不参与控车与进路决策。 */
+  public void setSpawnTicketCounts(IntSupplier pending, IntSupplier queued) {
+    this.spawnCounts =
+        new SpawnTicketCounts(Objects.requireNonNull(pending), Objects.requireNonNull(queued));
   }
 
   /** 注册到达/经过交路节点的回调（多模车换模）；传入 {@code null} 恢复为空操作。 */
@@ -2140,6 +2162,7 @@ public final class RuntimeDispatchService {
           occupancyManager instanceof OccupancyQueueSupport queueSupport
               ? queueSupport.snapshotQueues().size()
               : 0;
+      SpawnTicketCounts counts = spawnCounts;
       smartDispatcherController.traceGlobalSnapshot(
           new SmartDispatcherController.GlobalRailwayStateSnapshot(
               capturedAt,
@@ -2153,8 +2176,8 @@ public final class RuntimeDispatchService {
               movementInhibitors.size(),
               occupancyVersion(),
               progressRegistry.version(),
-              0,
-              0,
+              counts.pending().getAsInt(),
+              counts.queued().getAsInt(),
               List.copyOf(trainIds)));
     }
     traceBlockingStateSnapshot(progress, liveClaims, capturedAt);
@@ -5495,6 +5518,12 @@ public final class RuntimeDispatchService {
           "station-route-index-resolved");
       return false;
     }
+    // 旧停站会话不能按上一站重新排进路，亦不能替现在这列车改站台或按表扣点。
+    var departureRouteUuid = readRouteUuid(properties);
+    if (progressRegistry.rejectsEarlierArrival(
+        trainName, route, departureRouteUuid, tagIndex, currentIndex, debugLogger)) {
+      return false;
+    }
     observePhysicalNodeForSpawnOrigin(properties, definition.nodeId(), currentIndex);
     recordEffectiveNode(trainName, route, currentIndex, definition.nodeId());
     pruneDynamicResolutionState(trainName, route, currentIndex);
@@ -5515,7 +5544,7 @@ public final class RuntimeDispatchService {
     // 计划扣留放在申请任何占用之前：早到的车该等的是时刻，不该先把区间资源攥在手里再等。
     // 这也保证了扣留期间它对别的车完全透明——除了自己不走，什么都没占。
     if (stationStopCoordinator.holdsDeparture(
-        trainName, route, readRouteUuid(properties), currentIndex, definition.nodeId(), now)) {
+        trainName, route, departureRouteUuid, currentIndex, definition.nodeId(), now)) {
       return false;
     }
     Optional<RailGraph> graphOpt = resolveGraph(train.worldId(), now);
@@ -5966,6 +5995,10 @@ public final class RuntimeDispatchService {
               + route.id().value());
       return;
     }
+    if (progressRegistry.rejectsEarlierArrival(
+        trainName, route, routeUuidOpt, tagIndex, currentIndex, debugLogger)) {
+      return;
+    }
     NodeId currentNode = definition.nodeId();
     observePhysicalNodeForSpawnOrigin(properties, currentNode, currentIndex);
     recordEffectiveNode(trainName, route, currentIndex, currentNode);
@@ -5992,6 +6025,7 @@ public final class RuntimeDispatchService {
     // 推进 routeIndex
     recordArrivalProgress(
         trainName, routeUuidOpt.orElse(null), route, currentIndex, currentNode, properties, now);
+    RouteProgressRegistry.finishStationAlignment(properties);
     // 进度已提交，到达是既成事实，此时才通知观察者；提前通知会把“看见牌子”录成“到站”。
     stationStopCoordinator.notifyStop(
         true, trainName, route, routeUuidOpt, currentIndex, currentNode, now);
@@ -6200,12 +6234,13 @@ public final class RuntimeDispatchService {
       return;
     }
     com.bergerkiller.bukkit.tc.controller.MinecartGroup group = event.getGroup();
-    TrainProperties properties = group.getProperties();
-    updateLastPassedGraphNode(properties, definition);
+    if (group != null) {
+      updateLastPassedGraphNode(new TrainCartsRuntimeHandle(group), definition);
+    }
   }
 
-  private void updateLastPassedGraphNode(
-      TrainProperties properties, SignNodeDefinition definition) {
+  private void updateLastPassedGraphNode(RuntimeTrainHandle train, SignNodeDefinition definition) {
+    TrainProperties properties = train.properties();
     if (properties == null) {
       return;
     }
@@ -6218,7 +6253,12 @@ public final class RuntimeDispatchService {
       return;
     }
     Instant now = clockNow();
-    progressRegistry.updateLastPassedGraphNode(trainName, nodeId, now);
+    if (isStartupStationHeld(trainName)) {
+      return;
+    }
+    if (progressRegistry.updateLastPassedGraphNode(trainName, nodeId, now)) {
+      PassageCheckpoint.record(train, progressRegistry.get(trainName), definition);
+    }
     observePhysicalNodeForSpawnOrigin(properties, nodeId, -1);
     observeTurnbackFootprintProgress(trainName, nodeId, null, -1);
   }
@@ -6258,7 +6298,7 @@ public final class RuntimeDispatchService {
       handleProgressTrigger(train, event, definition);
       return;
     }
-    updateLastPassedGraphNode(properties, definition);
+    updateLastPassedGraphNode(train, definition);
   }
 
   /**
@@ -6361,14 +6401,12 @@ public final class RuntimeDispatchService {
             route, routeDefinitions, tagIndex, definition.nodeId());
     if (index < 0) {
       if (shouldTrackIntermediateGraphNode(definition)) {
-        updateLastPassedGraphNode(properties, definition);
+        updateLastPassedGraphNode(train, definition);
       }
       return;
     }
-    Optional<RouteProgressRegistry.RouteProgressEntry> previous = progressRegistry.get(trainName);
-    if (previous.isPresent()
-        && previous.get().routeId().equals(route.id())
-        && index < previous.get().currentIndex()) {
+    if (progressRegistry.rejectsEarlierArrival(
+        trainName, route, readRouteUuid(properties), tagIndex, index, debugLogger)) {
       return;
     }
     recordEffectiveNode(trainName, route, index, definition.nodeId());
@@ -6409,6 +6447,10 @@ public final class RuntimeDispatchService {
     Optional<RouteProgressRegistry.RouteProgressEntry> previous = progressRegistry.get(trainName);
     progressRegistry.recordArrival(
         trainName, routeUuid, route, currentIndex, currentNode, properties, now);
+    if (currentIndex == route.waypoints().size() - 1
+        && isDeclaredDynamicStop(route, currentIndex)) {
+      DynamicTerminalCheckpoint.save(properties, currentNode, now);
+    }
     invalidateTrainEta(trainName);
     if (previous
         .filter(
@@ -6496,7 +6538,7 @@ public final class RuntimeDispatchService {
         if (progressRegistry.get(trainName).isEmpty()) {
           progressRegistry.initFromTags(trainName, properties, route);
         }
-        updateLastPassedGraphNode(event, definition);
+        updateLastPassedGraphNode(train, definition);
       }
       debugLogger.accept(
           "调度推进跳过: 当前节点不在线路定义内 train="
@@ -6514,6 +6556,10 @@ public final class RuntimeDispatchService {
       return; // 已触发 relaunch，跳过后续处理
     }
 
+    if (progressRegistry.rejectsEarlierArrival(
+        trainName, route, routeUuidOpt, tagIndex, currentIndex, debugLogger)) {
+      return;
+    }
     // 记录节点历史（用于后续回退检测）
     recordNodeHistory(trainName, currentNode);
 
@@ -7189,11 +7235,10 @@ public final class RuntimeDispatchService {
                     .flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode))
             .request(request)
             .decision(decision, request));
-    // 被挡刹车后的恢复期里周期 tick 只给了注意信号：过节点的推进放行不把它抬回绿灯（见 holdCautionWhileRecovering）。
+    // 推进点只有当前窗口，无法证明恢复原速后仍可通行。等完整信号预判再恢复绿灯。
+    BrakingRecovery recovery = brakingRecoveries.get(normalizeTrainKey(trainName));
     SignalAspect progressAspect =
-        brakingRecoveries.containsKey(normalizeTrainKey(trainName))
-                && currentPhysicalAspect(trainName, SignalAspect.PROCEED)
-                    == SignalAspect.PROCEED_WITH_CAUTION
+        recovery != null && recovery.routeId().equals(route.id())
             ? SignalAspect.PROCEED_WITH_CAUTION
             : SignalAspect.PROCEED;
     updateSignalOrWarn(trainName, progressAspect, now, finalAuthorization);
@@ -8358,6 +8403,20 @@ public final class RuntimeDispatchService {
       for (RuntimeTrainHandle train : validTrains) {
         stopForStartupOccupancyReconstruction(train, "startup-stop-first-freeze");
       }
+      // 冷启动核验期间所有待查边暂时封锁，过早寻路会把已出清的车恢复到上一站。
+      // 保持冻结，沿用全局重建的重试周期，不在信号 tick 轮询或跳过封锁。
+      Set<UUID> checkedWorlds = new HashSet<>();
+      for (RuntimeTrainHandle train : validTrains) {
+        if (hasFtaRuntimeTag(train.properties())) {
+          UUID world = train.worldId();
+          if (checkedWorlds.add(world) && railGraphService.hasPendingTrackGeometry(world)) {
+            debugLogger.accept(
+                "SMART_STARTUP_OCCUPANCY_RECONSTRUCTION state=STOP_FIRST result=geometry-pending world="
+                    + world);
+            return false;
+          }
+        }
+      }
       List<String> quarantinedTrains =
           validTrains.stream()
               .filter(
@@ -8380,11 +8439,16 @@ public final class RuntimeDispatchService {
       debugLogger.accept(
           "SMART_STARTUP_OCCUPANCY_RECONSTRUCTION state=HYDRATING trains=" + validTrains.size());
       List<FieldOccupancySnapshot> fieldSnapshots = new ArrayList<>();
+      Set<String> stagedStationHolds = new LinkedHashSet<>();
+      List<StartupProgress> stagedProgress = new ArrayList<>();
       Map<String, Set<OccupancyResource>> stagedPhysicalGuards = new LinkedHashMap<>();
       Map<String, Object> stagedPhysicalIdentities = new LinkedHashMap<>();
       boolean evidenceComplete = true;
       for (RuntimeTrainHandle train : validTrains) {
-        StartupOccupancyEvidence evidence = prepareStartupOccupancyEvidence(train);
+        StartupOccupancyEvidence evidence = prepareStartupOccupancyEvidence(train, true);
+        if (evidence.recoveredProgress().isPresent()) {
+          stagedProgress.add(evidence.recoveredProgress().get());
+        }
         evidence
             .snapshot()
             .ifPresent(
@@ -8392,6 +8456,9 @@ public final class RuntimeDispatchService {
                   OccupancyRequest request = snapshot.request();
                   fieldSnapshots.add(snapshot);
                   String trainKey = normalizeTrainKey(request.trainName());
+                  if (evidence.stationHold()) {
+                    stagedStationHolds.add(trainKey);
+                  }
                   stagedPhysicalGuards.put(trainKey, evidence.guardedResources());
                   stagedPhysicalIdentities.put(trainKey, train.physicalRuntimeIdentity());
                 });
@@ -8424,6 +8491,18 @@ public final class RuntimeDispatchService {
       if (!reconstruction.committed()) {
         startupOccupancyReconstructionState = StartupOccupancyReconstructionState.STOP_FIRST;
         return false;
+      }
+      startupStationHolds.clear();
+      startupStationHolds.addAll(stagedStationHolds);
+      for (var passage : stagedProgress) {
+        passage.restore(progressRegistry, clockNow(), debugLogger);
+        if (passage instanceof DynamicTerminalCheckpoint terminal) {
+          forceRecordEffectiveNode(
+              terminal.previous().trainName(),
+              terminal.route(),
+              terminal.previous().currentIndex(),
+              terminal.node());
+        }
       }
       startupPhysicalFootprintGuards.clear();
       hydratedPhysicalOwnerIdentities.clear();
@@ -8558,7 +8637,8 @@ public final class RuntimeDispatchService {
     return List.copyOf(valid);
   }
 
-  private StartupOccupancyEvidence prepareStartupOccupancyEvidence(RuntimeTrainHandle train) {
+  private StartupOccupancyEvidence prepareStartupOccupancyEvidence(
+      RuntimeTrainHandle train, boolean allowPassage) {
     TrainProperties properties = train.properties();
     if (!hasFtaRuntimeTag(properties)) {
       return StartupOccupancyEvidence.unmanaged();
@@ -8577,11 +8657,11 @@ public final class RuntimeDispatchService {
       return StartupOccupancyEvidence.incomplete();
     }
     RouteDefinition route = routeOpt.get();
-    final String logicalTrainName = trainName;
+    var previous = progressRegistry.get(trainName);
     RouteProgressRegistry.RouteProgressEntry progress =
-        progressRegistry
-            .get(trainName)
-            .orElseGet(() -> progressRegistry.initFromTags(logicalTrainName, properties, route));
+        previous.isPresent()
+            ? previous.get()
+            : progressRegistry.initFromTags(trainName, properties, route);
     int currentIndex = progress.currentIndex();
     if (currentIndex < 0 || currentIndex >= route.waypoints().size()) {
       stopForStartupOccupancyReconstruction(train, "startup-route-index-invalid");
@@ -8618,10 +8698,104 @@ public final class RuntimeDispatchService {
       stopForStartupOccupancyReconstruction(train, "startup-auto-block-body-coverage-missing");
       return StartupOccupancyEvidence.incomplete();
     }
-    // 自动点经过记录不写入交路标签；冷启动可能仍停在旧站点索引。按完整足迹保住车体，不能用最近点伪造经过事实。
+    // 失败重试可能已有标签初始化的进度，现场到达与经过始终优先于存档。新出库不读旧车记录。
+    Optional<StartupProgress> recoveredProgress = Optional.empty();
+    boolean fixedLeg =
+        allowPassage
+            && currentIndex + 1 < route.waypoints().size()
+            && !isDeclaredDynamicStop(route, currentIndex)
+            && !isDeclaredDynamicStop(route, currentIndex + 1);
+    // 对位中停服时，TC 可能仍跟踪站牌，重启后不会再次产生 GROUP_ENTER。
+    // 标记只能扣车，优先于旧经过记录。正常新出库不消费任何恢复证据。
+    boolean stationHold =
+        allowPassage
+            && (isStartupStationHeld(trainName)
+                || RouteProgressRegistry.interruptedAlignment(properties, progress));
+    if (fixedLeg
+        && !stationHold
+        && progressRegistry.arrivalNodeAt(trainName, currentIndex).isEmpty()) {
+      recoveredProgress =
+          PassageCheckpoint.verify(
+              train,
+              progress,
+              route,
+              routeDefinitions,
+              graph,
+              pathFinder,
+              liveObservation.cells().orElseThrow(),
+              bodyCoverage,
+              debugLogger);
+      if (recoveredProgress.orElse(null) instanceof PassageCheckpoint.MissedPass) {
+        currentIndex++;
+      }
+    }
+    // 仅现场重建核验。已经扣停的列车不能靠重复重建或丢失部分足迹自行解除。
+    if (allowPassage
+        && !stationHold
+        && currentIndex == route.waypoints().size() - 1
+        && isDeclaredDynamicStop(route, currentIndex)
+        && progressRegistry.arrivalNodeAt(trainName, currentIndex).isEmpty()) {
+      recoveredProgress =
+          DynamicTerminalCheckpoint.verify(
+              progress,
+              route,
+              properties,
+              routeDefinitions,
+              graph,
+              bodyCoverage,
+              now,
+              train,
+              liveObservation.cells().orElseThrow());
+      stationHold = recoveredProgress.isEmpty();
+    }
+    if (!stationHold
+        && fixedLeg
+        && recoveredProgress.isEmpty()
+        && currentIndex + 2 < route.waypoints().size()
+        && !isDeclaredDynamicStop(route, currentIndex + 2)
+        && RouteProgressRegistry.entrySpawnNode(properties, route, currentIndex).isEmpty()) {
+      stationHold =
+          StartupStationGuard.beyondNextStop(
+              route,
+              currentIndex,
+              routeDefinitions,
+              graph,
+              pathFinder,
+              liveObservation.cells().orElseThrow(),
+              bodyCoverage);
+      if (stationHold && progressRegistry.arrivalNodeAt(trainName, currentIndex).isEmpty()) {
+        recoveredProgress =
+            StationDepartureCheckpoint.verify(
+                train, progress, route, routeDefinitions, now, debugLogger);
+        if (recoveredProgress.isPresent()) {
+          currentIndex++;
+          stationHold = false;
+        }
+      }
+    }
+    if (stationHold) {
+      recoveredProgress = Optional.empty();
+      debugLogger.accept(
+          "SMART_STARTUP_STATION_HOLD train="
+              + trainName
+              + " index="
+              + currentIndex
+              + " next="
+              + progress.nextTarget()
+              + " body="
+              + bodyCoverage.edges());
+    }
     Set<OccupancyResource> bodyGuard = bodyCoverage.releaseFloor();
+    if (stationHold) {
+      // 扣停期间没有新的出清依据。下一次全局重建即使少定位了一节车，也不得丢掉上次的实占。
+      bodyGuard = new LinkedHashSet<>(bodyCoverage.edgesWithEndpoints());
+      bodyGuard.addAll(
+          startupPhysicalFootprintGuards.getOrDefault(normalizeTrainKey(trainName), Set.of()));
+    }
     NodeId currentNode =
-        resolveEffectiveCurrentNodeForSignal(trainName, route, currentIndex, graph);
+        recoveredProgress.isPresent()
+            ? recoveredProgress.get().node()
+            : resolveEffectiveCurrentNodeForSignal(trainName, route, currentIndex, graph);
     Optional<StopOccupancyPlan> plan =
         buildStopOccupancyPlan(
             trainName,
@@ -8644,18 +8818,21 @@ public final class RuntimeDispatchService {
         route,
         currentIndex,
         now,
-        "startup-occupancy-hydrating",
-        "startup-field-snapshot-complete");
+        stationHold ? StartupStationGuard.REASON : "startup-occupancy-hydrating",
+        stationHold ? "verify-station-and-reset-route" : "startup-field-snapshot-complete");
     FieldOccupancySnapshot fieldSnapshot =
         mergeStartupPhysicalEvidence(plan.get().request(), liveFootprint.resources(), bodyGuard);
-    return StartupOccupancyEvidence.complete(fieldSnapshot, bodyGuard);
+    return StartupOccupancyEvidence.complete(
+        fieldSnapshot, bodyGuard, recoveredProgress, stationHold);
   }
 
   /** 单列车启动现场证据；未受管列车不进入快照，但不阻断整体提交。 */
   private record StartupOccupancyEvidence(
       boolean complete,
       Optional<FieldOccupancySnapshot> snapshot,
-      Set<OccupancyResource> guardedResources) {
+      Set<OccupancyResource> guardedResources,
+      Optional<StartupProgress> recoveredProgress,
+      boolean stationHold) {
 
     private StartupOccupancyEvidence {
       snapshot = snapshot == null ? Optional.empty() : snapshot;
@@ -8663,18 +8840,24 @@ public final class RuntimeDispatchService {
     }
 
     private static StartupOccupancyEvidence complete(
-        FieldOccupancySnapshot snapshot, Set<OccupancyResource> bodyGuard) {
+        FieldOccupancySnapshot snapshot,
+        Set<OccupancyResource> bodyGuard,
+        Optional<StartupProgress> recoveredProgress,
+        boolean stationHold) {
       Set<OccupancyResource> guarded = new LinkedHashSet<>(snapshot.physicalResources());
       guarded.addAll(bodyGuard);
-      return new StartupOccupancyEvidence(true, Optional.of(snapshot), guarded);
+      return new StartupOccupancyEvidence(
+          true, Optional.of(snapshot), guarded, recoveredProgress, stationHold);
     }
 
     private static StartupOccupancyEvidence unmanaged() {
-      return new StartupOccupancyEvidence(true, Optional.empty(), Set.of());
+      return new StartupOccupancyEvidence(
+          true, Optional.empty(), Set.of(), Optional.empty(), false);
     }
 
     private static StartupOccupancyEvidence incomplete() {
-      return new StartupOccupancyEvidence(false, Optional.empty(), Set.of());
+      return new StartupOccupancyEvidence(
+          false, Optional.empty(), Set.of(), Optional.empty(), false);
     }
   }
 
@@ -8863,11 +9046,11 @@ public final class RuntimeDispatchService {
     if (runtimeIdentity != null
         && !taggedOwnerKey.isBlank()
         && hydratedPhysicalOwnerIdentities.get(taggedOwnerKey) == runtimeIdentity) {
-      return false;
+      return StartupStationGuard.blocks(train, startupStationHolds, taggedOwnerKey);
     }
     Object hydratedIdentity = hydratedPhysicalOwnerIdentities.get(trainKey);
     if (!trainKey.isBlank() && hydratedIdentity == runtimeIdentity) {
-      return false;
+      return StartupStationGuard.blocks(train, startupStationHolds, trainKey);
     }
 
     if (!trainKey.isBlank() && (hydratedIdentity != null || expectedSpawn != null)) {
@@ -8900,7 +9083,7 @@ public final class RuntimeDispatchService {
 
     try {
       stopForStartupOccupancyReconstruction(train, "late-load-quarantine-" + normalizedSource);
-      StartupOccupancyEvidence evidence = prepareStartupOccupancyEvidence(train);
+      StartupOccupancyEvidence evidence = prepareStartupOccupancyEvidence(train, true);
       if (evidence.complete()
           && evidence.snapshot().isPresent()
           && occupancyManager instanceof PhysicalFootprintHydrationSupport hydrationSupport) {
@@ -8909,9 +9092,15 @@ public final class RuntimeDispatchService {
         StartupOccupancyReconstructionSupport.ReconstructionResult hydration =
             hydrationSupport.replaceTrainPhysicalFootprint(fieldSnapshot);
         if (hydration.committed()) {
+          if (evidence.recoveredProgress().isPresent()) {
+            evidence.recoveredProgress().get().restore(progressRegistry, clockNow(), debugLogger);
+          }
           String hydratedKey = normalizeTrainKey(fieldRequest.trainName());
           startupPhysicalFootprintGuards.put(hydratedKey, evidence.guardedResources());
           hydratedPhysicalOwnerIdentities.put(hydratedKey, runtimeIdentity);
+          if (evidence.stationHold()) {
+            startupStationHolds.add(hydratedKey);
+          }
           debugLogger.accept(
               "SMART_LATE_LOAD_PHYSICAL_HYDRATION result=committed train="
                   + fieldRequest.trainName()
@@ -8919,7 +9108,7 @@ public final class RuntimeDispatchService {
                   + hydration.claimCount()
                   + " source="
                   + normalizedSource);
-          return false;
+          return evidence.stationHold();
         }
         debugLogger.accept(
             "SMART_LATE_LOAD_PHYSICAL_HYDRATION result="
@@ -9024,7 +9213,7 @@ public final class RuntimeDispatchService {
     }
     try {
       stopForStartupOccupancyReconstruction(train, "expected-spawn-physical-hydrating-" + source);
-      StartupOccupancyEvidence evidence = prepareStartupOccupancyEvidence(train);
+      StartupOccupancyEvidence evidence = prepareStartupOccupancyEvidence(train, false);
       if (!evidence.complete() || evidence.snapshot().isEmpty()) {
         debugLogger.accept(
             "SMART_EXPECTED_SPAWN_PHYSICAL_REGISTRATION result=waiting-footprint train="
@@ -9384,6 +9573,7 @@ public final class RuntimeDispatchService {
     diagnosticsCache.remove(trainName);
     turnbackFootprintGuards.clear(trainName);
     startupPhysicalFootprintGuards.remove(key);
+    startupStationHolds.remove(key);
     hydratedPhysicalOwnerIdentities.remove(key);
     expectedMaterializedSpawns.remove(key);
     liveRailFootprintDiagnosticStates.remove(key);
@@ -10438,6 +10628,95 @@ public final class RuntimeDispatchService {
       }
       return StableCollections.copyInInsertionOrder(names);
     }
+  }
+
+  /** 仅查看完整信号链已经发布且进度仍一致的前向路径。诊断方提供本轮可接受的采样时间范围， 避免换图后沿用旧路径。缺失、过时或进度漂移时不补算、不驱逐，也不申请任何资源。 */
+  public Optional<MovementPlanSnapshot> peekForwardMovementPlan(
+      String trainName, Instant earliest, Instant now) {
+    var latest = canonicalForwardMovementPlans.get(normalizeTrainKey(trainName));
+    if (latest == null
+        || latest.sampledAt().isBefore(earliest)
+        || latest.sampledAt().isAfter(now)
+        || !canonicalProgressWindowCurrent(trainName, latest.progressWindow())) {
+      return Optional.empty();
+    }
+    return Optional.of(latest.movementPlan());
+  }
+
+  private java.util.function.Predicate<String> sectionMember;
+
+  /** 仅在本服存在封闭试验或尚未出清的恢复记录时安装。 */
+  public void setSectionProtection(
+      java.util.function.Predicate<String> member,
+      java.util.function.ToDoubleFunction<String> limit) {
+    sectionMember = member;
+    runtimeTrainController.setSectionLimit(limit);
+  }
+
+  /** 保护期间健康监控不得重发牵引、裁撤列车或清除其占用。 */
+  public boolean isSectionProtected(String name) {
+    return sectionMember != null && sectionMember.test(name);
+  }
+
+  /** 共享试验的紧急制动复用原有令牌撤销和硬停车，保留目的地、进度与实占。 */
+  public void stopSectionTrain(RuntimeTrainHandle train) {
+    if (train == null || !train.isValid()) {
+      return;
+    }
+    var properties = train.properties();
+    String name = properties.getTrainName();
+    if (train instanceof TrainCartsRuntimeHandle tc && tc.hasDriver()) {
+      train.stopHard();
+    }
+    applySafetyStateUnavailableStop(
+        train, properties, name, null, -1, clockNow(), "cbtc-section", "fresh-section-authority");
+    markRecoverableHoldForRetry(name);
+  }
+
+  /** 封闭试验只向原斜坡附加本帧的正限速。主线程再次确认授权与实际目标一致，禁止以车名重新查找另一台车。 写入前调用 current 复核本轮预算和现场版本，控制权或证据变化时直接拒绝。 */
+  public SpeedLimitRamp.Tightening tightenSupervisedLimit(
+      RuntimeTrainHandle train,
+      MovementAuthorizationToken token,
+      double capBps,
+      BooleanSupplier current) {
+    if (!configManager.current().runtimeSettings().supportsCbtc()
+        || !train.isValid()
+        || peekActiveMovementAuthority(token.trainName(), Instant.now())
+            .filter(t -> t == token)
+            .isEmpty()) {
+      return SpeedLimitRamp.Tightening.UNAVAILABLE;
+    }
+    var properties = train.properties();
+    if (properties == null
+        || !token.trainName().equals(properties.getTrainName())
+        || token
+            .committedDestination()
+            .filter(dest -> !dest.isBlank() && dest.equals(properties.getDestination()))
+            .isEmpty()) {
+      return SpeedLimitRamp.Tightening.UNAVAILABLE;
+    }
+    return runtimeTrainController.tightenAutomaticLimit(train, properties, capBps, current);
+  }
+
+  /** 仅供主线程只读回放查看已经提交的授权。每次均核对当前硬资源归属，不申请资源、不发布信号。 超长窗口留给离线排查，避免一次诊断在主线程核验无界的资源集合。 */
+  public Optional<MovementAuthorizationToken> peekActiveMovementAuthority(
+      String trainName, Instant now) {
+    if (!(occupancyManager instanceof SimpleOccupancyManager manager)
+        || isMovementInhibited(trainName)
+        || getActiveStopState(trainName).isPresent()) {
+      return Optional.empty();
+    }
+    return movementToken(trainName)
+        .filter(
+            token ->
+                token.active()
+                    && token.trainName().equals(trainName)
+                    && token.committedDestination().isPresent()
+                    && token.hasPhysicalAuthorityBoundary()
+                    && token.aspect().requiresActiveMovementAuthority()
+                    && !token.issuedAt().isAfter(now)
+                    && token.resources().size() <= 256
+                    && manager.holdsExactMovementClaims(trainName, token.resources()));
   }
 
   /** 最新一次完整信号链留下的不可变 canonical path；不携带任何授权或占用结论。 */
@@ -12890,7 +13169,8 @@ public final class RuntimeDispatchService {
     boolean nearRouteEnd = routeSize > 0 && entry.currentIndex() >= Math.max(0, routeSize - 2);
     // 停在控制区入口等信号员也算人工扣车：受控停车、卡住清理与阻挡状态显示都按计划内静止对待。
     boolean manualHold =
-        TrainTagHelper.readTagValue(properties, "FTA_MANUAL_HOLD").isPresent()
+        isStartupStationHeld(entry.trainName())
+            || TrainTagHelper.readTagValue(properties, "FTA_MANUAL_HOLD").isPresent()
             || TrainTagHelper.readTagValue(properties, "FTA_MAINTENANCE_HOLD").isPresent()
             || runtimeTrainController.hasDriver(entry.trainName())
             || signallerGates.waiting(entry.trainName());
@@ -15585,18 +15865,19 @@ public final class RuntimeDispatchService {
             .movementPlanSnapshot()
             .or(() -> context.request().movementPlanSnapshot())
             .orElse(null);
+    TrainConfig motionConfig = trainConfigResolver.resolve(properties, configManager.current());
+    Optional<ForwardOccupancy> forwardDistance =
+        forwardTrainDistance(
+            trainName, route, currentIndex, graph, forwardScanPlan, advisoryContext.request());
     SignalAspect nextAspect =
-        adjustSignalForForwardTrains(
-            trainName,
-            route,
-            currentIndex,
-            graph,
-            forwardScanPlan,
-            advisoryContext.request(),
-            baseAspect,
-            train.currentSpeedBlocksPerTick() * SPEED_TICKS_PER_SECOND,
-            trainConfigResolver.resolve(properties, configManager.current()).decelBps2(),
-            runtimeSettings);
+        forwardDistance.isPresent()
+            ? distanceToForwardTrainSignal(
+                forwardDistance.get().signalDistance(),
+                train.currentSpeedBlocksPerTick() * SPEED_TICKS_PER_SECOND,
+                motionConfig.decelBps2(),
+                runtimeSettings,
+                baseAspect)
+            : baseAspect;
     SignalAspect lastAspect = progressEntry.lastSignal();
     Optional<RouteStop> nextRouteStop = Optional.empty();
     boolean stopAtNextWaypoint = false;
@@ -15663,7 +15944,6 @@ public final class RuntimeDispatchService {
     SignalLookahead.EdgeSpeedResolver edgeSpeedResolver =
         createEdgeSpeedResolver(train.worldId(), stationStopCoordinator.lineSpeedFactor(trainName));
     // 制动曲线只在速度曲线启用时参与（与前瞻同一开关）；加减速取本车车种，与编表按默认车种一致（未打车种标签时）。
-    TrainConfig motionConfig = trainConfigResolver.resolve(properties, configManager.current());
     // 自动运行的舒适减速度（train.ato-brake-fraction），与编表、到站预测同一个比例。
     SpeedCurve speedCurve =
         runtimeSettings.speedCurveEnabled()
@@ -15789,28 +16069,33 @@ public final class RuntimeDispatchService {
     nextAspect =
         stageSignalAspectForAuthorityAndAdvisory(
             trainName, nextAspect, decision, advisoryDecision, advisoryPreview.risks());
-    nextAspect =
-        holdCautionWhileRecovering(
-            trainName,
-            train,
-            nextAspect,
-            graph,
-            runtimeSettings,
-            route,
-            effectiveNodes,
-            directionContextNodes,
-            currentIndex,
-            now,
-            priorityResolution.priority(),
-            motionConfig.decelBps2(),
-            resolveEdgeSpeedLimit(
-                train,
-                graph,
-                currentNodeOpt.get(),
-                nextNode.orElse(null),
-                configManager.current(),
-                speedCurve,
-                stationStopCoordinator.lineSpeedFactor(trainName)));
+    // 恢复预判才需要额外解析一次边限速，正常巡航跳过整段查图。
+    if (nextAspect == SignalAspect.PROCEED
+        && !brakingRecoveries.isEmpty()
+        && brakingRecoveries.containsKey(normalizeTrainKey(trainName))) {
+      nextAspect =
+          holdCautionWhileRecovering(
+              trainName,
+              train,
+              nextAspect,
+              graph,
+              runtimeSettings,
+              route,
+              effectiveNodes,
+              directionContextNodes,
+              currentIndex,
+              now,
+              priorityResolution.priority(),
+              motionConfig.decelBps2(),
+              resolveEdgeSpeedLimit(
+                  train,
+                  graph,
+                  currentNodeOpt.get(),
+                  nextNode.orElse(null),
+                  configManager.current(),
+                  speedCurve,
+                  stationStopCoordinator.lineSpeedFactor(trainName)));
+    }
     if (runtimeSettings.speedCurveEnabled()) {
       if (stopAtNextWaypoint) {
         // STOP/TERM waypoint：不使用到下一节点距离，避免提前刹停在牌子前。
@@ -16893,6 +17178,15 @@ public final class RuntimeDispatchService {
         new ControlSpeedOverrides(
             approachOverrideBps,
             movementAuthorityLimitBps,
+            forwardDistance.isPresent()
+                    && nextAspect == SignalAspect.PROCEED
+                    && speedCurve != null
+                    && !runtimeTrainController.isDriverControlled(properties)
+                ? forwardDistance
+                    .get()
+                    .distanceFromHead(
+                        currentNodeOpt.get(), headProgressBlocks, approachControl.distanceBlocks())
+                : OptionalLong.empty(),
             approachControl,
             authorityEnd,
             resolveBlockedDestinationDiagnostic(properties, nextAspect, true, decision),
@@ -17771,7 +18065,7 @@ public final class RuntimeDispatchService {
    * <ul>
    *   <li>制动距离 + STOP 跟驰余量内有车 → STOP
    *   <li>制动距离 + CAUTION 跟驰余量内有车 → CAUTION
-   *   <li>扫描范围内更远处有车 → PROCEED_WITH_CAUTION
+   *   <li>扫描范围内更远处有车 → 保持原信号，距离另供提前减速
    *   <li>超过扫描范围或无车 → 保持原信号
    * </ul>
    *
@@ -17779,63 +18073,72 @@ public final class RuntimeDispatchService {
    * @param route 线路定义
    * @param currentIndex 当前站点索引
    * @param graph 调度图
-   * @param baseAspect 基础信号（由 canEnter 决定）
-   * @return 调整后的信号
+   * @return 与原信号判定共用的节点起算距离，未发现前车时为空
    */
-  private SignalAspect adjustSignalForForwardTrains(
+  private Optional<ForwardOccupancy> forwardTrainDistance(
       String trainName,
       RouteDefinition route,
       int currentIndex,
       RailGraph graph,
       MovementPlanSnapshot plan,
-      OccupancyRequest scanRequest,
-      SignalAspect baseAspect,
-      double currentSpeedBps,
-      double decelBps2,
-      ConfigManager.RuntimeSettings runtimeSettings) {
+      OccupancyRequest scanRequest) {
     if (trainName == null
         || trainName.isBlank()
         || route == null
         || graph == null
         || occupancyManager == null
         || plan == null) {
-      return baseAspect;
+      return Optional.empty();
     }
     List<NodeId> scanNodes = plan.expandedPathNodes();
     List<DirectedTraversalContext.DirectedEdge> scanEdgesList = plan.directedEdges();
     if (currentIndex < 0 || scanNodes.isEmpty() || scanEdgesList.isEmpty()) {
-      return baseAspect;
+      return Optional.empty();
     }
     int edgeLimit = Math.min(FORWARD_TRAIN_SCAN_MAX_EDGES, scanEdgesList.size());
     long distanceBlocks = 0L;
     for (int edgeIndex = 0; edgeIndex < edgeLimit; edgeIndex++) {
       DirectedTraversalContext.DirectedEdge directedEdge = scanEdgesList.get(edgeIndex);
+      long entryDistance = distanceBlocks;
       distanceBlocks += forwardScanEdgeLength(graph, directedEdge);
-      NodeId toNode = edgeIndex + 1 < scanNodes.size() ? scanNodes.get(edgeIndex + 1) : null;
-
-      // 检查目标节点是否被其他列车占用
-      if (toNode != null) {
-        OccupancyResource nodeResource = OccupancyResource.forNode(toNode);
-        Optional<OccupancyClaim> nodeClaim = occupancyManager.getClaim(nodeResource);
-        if (nodeClaim.isPresent()
-            && !shouldIgnoreForwardScanClaim(
-                trainName, route, currentIndex, scanRequest, nodeResource, nodeClaim.get())) {
-          return distanceToForwardTrainSignal(
-              distanceBlocks, currentSpeedBps, decelBps2, runtimeSettings, baseAspect);
-        }
-      }
-
+      // 先查边。前车同时压着边和出口节点时，只能把入口当作预减速边界。
       OccupancyResource edgeResource = OccupancyResource.forEdge(directedEdge.edgeId());
       Optional<OccupancyClaim> edgeClaim = occupancyManager.getClaim(edgeResource);
       if (edgeClaim.isPresent()
           && !shouldIgnoreForwardScanClaim(
               trainName, route, currentIndex, scanRequest, edgeResource, edgeClaim.get())) {
-        return distanceToForwardTrainSignal(
-            distanceBlocks, currentSpeedBps, decelBps2, runtimeSettings, baseAspect);
+        return Optional.of(
+            new ForwardOccupancy(
+                scanNodes.getFirst(), distanceBlocks, entryDistance, edgeClaim.get()));
+      }
+      if (edgeIndex + 1 < scanNodes.size()) {
+        OccupancyResource nodeResource = OccupancyResource.forNode(scanNodes.get(edgeIndex + 1));
+        Optional<OccupancyClaim> nodeClaim = occupancyManager.getClaim(nodeResource);
+        if (nodeClaim.isPresent()
+            && !shouldIgnoreForwardScanClaim(
+                trainName, route, currentIndex, scanRequest, nodeResource, nodeClaim.get())) {
+          return Optional.of(
+              new ForwardOccupancy(
+                  scanNodes.getFirst(), distanceBlocks, distanceBlocks, nodeClaim.get()));
+        }
       }
     }
+    return Optional.empty();
+  }
 
-    return baseAspect;
+  /** 同一次扫描的两个距离。信号保持既有的边末端口径，预减速按实际占用的近端量距。 仅在车头取样同源且占用位于计划停车点之前时使用，不接纳排队或预览资源。 */
+  record ForwardOccupancy(
+      NodeId origin, long signalDistance, long boundaryDistance, OccupancyClaim claim) {
+    OptionalLong distanceFromHead(NodeId current, long headProgress, OptionalLong plannedStop) {
+      if (!origin.equals(current)
+          || !OccupancyClaimEvidence.obstructs(claim.role(), claim.resource())) {
+        return OptionalLong.empty();
+      }
+      long remaining = Math.max(0L, boundaryDistance - Math.max(0L, headProgress));
+      return plannedStop.isPresent() && remaining >= plannedStop.getAsLong()
+          ? OptionalLong.empty()
+          : OptionalLong.of(remaining);
+    }
   }
 
   /**
@@ -18885,6 +19188,7 @@ public final class RuntimeDispatchService {
         new ControlSpeedOverrides(
             OptionalDouble.empty(),
             OptionalDouble.empty(),
+            OptionalLong.empty(),
             ApproachControl.none(),
             authorityEnd,
             blockedDestination,
@@ -19179,10 +19483,12 @@ public final class RuntimeDispatchService {
         new ControlSpeedOverrides(
             OptionalDouble.empty(),
             OptionalDouble.empty(),
+            OptionalLong.empty(),
             ApproachControl.none(),
             authorityEnd,
             blockedDestination,
-            debugResources));
+            debugResources),
+        StopControlMode.BRAKING_WITHIN_AUTHORITY);
   }
 
   /**
@@ -19437,9 +19743,7 @@ public final class RuntimeDispatchService {
           || to == null
           || !edge.fromNode().equals(from)
           || !edge.toNode().equals(to)
-          || !hardResources.contains(OccupancyResource.forNode(from))
-          || !hardResources.contains(OccupancyResource.forEdge(edge.edgeId()))
-          || !hardResources.contains(OccupancyResource.forNode(to))) {
+          || !edge.coveredBy(hardResources)) {
         break;
       }
       authorizedEdgeCount++;
@@ -19853,6 +20157,28 @@ public final class RuntimeDispatchService {
       return false;
     }
     return resources == null || resources.isEmpty() || token.resources().containsAll(resources);
+  }
+
+  /** 车头到达计划停车股道，但原生实体牌已无法核验。沿用站序错位隔离，禁止下一轮信号或健康检查重新牵引。 */
+  public void holdMissingStation(RuntimeTrainHandle train) {
+    String name = train.properties().getTrainName();
+    startupStationHolds.add(normalizeTrainKey(name));
+    applySafetyStateUnavailableStop(
+        train,
+        train.properties(),
+        name,
+        null,
+        -1,
+        clockNow(),
+        "station-rail",
+        "station-sign-missing");
+    train.stopHard();
+  }
+
+  /** 站序错位的车等待核实，不能由健康监控自动推车、解锁或当作长期停滞清除。 */
+  public boolean isStartupStationHeld(String trainName) {
+    return !startupStationHolds.isEmpty()
+        && startupStationHolds.contains(normalizeTrainKey(trainName));
   }
 
   public boolean isMovementInhibited(String trainName) {
@@ -20628,7 +20954,10 @@ public final class RuntimeDispatchService {
           nextNode,
           null,
           false,
-          braking.stopDistanceBlocks());
+          braking.stopDistanceBlocks(),
+          null,
+          null,
+          StopControlMode.BRAKING_WITHIN_AUTHORITY);
     }
   }
 
@@ -22003,6 +22332,9 @@ public final class RuntimeDispatchService {
             });
       }
       startupPhysicalFootprintGuards.remove(previousKey);
+      if (startupStationHolds.remove(previousKey)) {
+        startupStationHolds.add(currentKey);
+      }
       Object previousIdentity = hydratedPhysicalOwnerIdentities.get(previousKey);
       if (previousIdentity != null) {
         Object existingIdentity =
@@ -22744,6 +23076,16 @@ public final class RuntimeDispatchService {
                   && provisionalDynamicIndex.getAsInt() == index)
               || readEffectiveNode(trainName, route, index, true).isPresent();
       int endExclusive = materialized ? index + 1 : index;
+      // 有明确停站义务时截在该站，绝不把站后的 PASS 或动态占位节点纳入提前授权。
+      if (!materialized
+          && index > currentIndex + 1
+          && routeDefinitions
+              .findStop(route.id(), currentIndex + 1)
+              .filter(DynamicResolution::isFixedStop)
+              .isPresent()
+          && isStationNode(movementNodes.get(currentIndex + 1))) {
+        endExclusive = currentIndex + 2;
+      }
       if (endExclusive <= currentIndex + 1) {
         debugLogger.accept(
             "DYNAMIC_AUTHORITY_BOUNDARY_BLOCKED train="
@@ -28632,9 +28974,11 @@ public final class RuntimeDispatchService {
       case PROCEED -> base = proceedBase;
       case PROCEED_WITH_CAUTION, CAUTION -> {
         caution = resolveCautionSpeedDecision(worldId, nextNode);
-        base = caution.speedBps();
-        limiterSource =
-            "component".equals(caution.source()) ? "component_caution" : "config_caution";
+        base = Math.min(proceedBase, caution.speedBps());
+        if (caution.speedBps() <= proceedBase) {
+          limiterSource =
+              "component".equals(caution.source()) ? "component_caution" : "config_caution";
+        }
       }
       case STOP -> {
         base = 0.0;
@@ -28683,7 +29027,9 @@ public final class RuntimeDispatchService {
       }
     }
     // 信号降级（CAUTION）与移动授权给出的上限：不随距离变化，登记为保持约束（见下）。
-    double signalCap = aspect == SignalAspect.PROCEED ? Double.POSITIVE_INFINITY : base;
+    // 慢速边比黄灯更严时也保留黄灯本身，过边后可解除旧边限速，但不能直接恢复巡航。
+    double signalCap =
+        aspect == SignalAspect.PROCEED ? Double.POSITIVE_INFINITY : caution.speedBps();
     if (overrides.movementAuthorityLimitBps().isPresent()) {
       double authorityLimit = overrides.movementAuthorityLimitBps().getAsDouble();
       if (Double.isFinite(authorityLimit) && authorityLimit >= 0.0) {
@@ -28694,11 +29040,29 @@ public final class RuntimeDispatchService {
         }
       }
     }
-    if (aspect != SignalAspect.STOP && signalCap < proceedBase - 1.0e-6) {
-      // 过节点的推进放行只按边限速与天花板放行，不知道这两项；不挡住就会每过一个节点把车抬回线路速度、下一周期再硬截回来。
-      // 下一周期按完整判定重新登记，信号恢复即解除。
-      double heldCap = signalCap;
-      envelope = envelope.withHold(traveled -> heldCap);
+    if (aspect != SignalAspect.STOP) {
+      envelope = envelope.withSignalCap(signalCap);
+    }
+    // 沿已扫描到的前车距离预先降到注意速度。只叠加限速，绝不据此停车、放宽信号或延伸授权。
+    if (aspect == SignalAspect.PROCEED
+        && speedCurve != null
+        && overrides.followingDistance().isPresent()) {
+      double cautionBps = resolveCautionSpeedDecision(worldId, nextNode).speedBps();
+      if (Double.isFinite(cautionBps) && cautionBps > 0.0) {
+        long margin = runtimeLookaheadMinDistanceBlocks(configManager.current().runtimeSettings());
+        SpeedEnvelope.Constraint following =
+            SpeedEnvelope.following(
+                overrides.followingDistance().getAsLong(),
+                margin,
+                cautionBps,
+                speedCurve.decelBps2());
+        envelope = envelope.withHold(following);
+        double cap = following.limitBps(0.0);
+        if (cap < target) {
+          target = cap;
+          limiterSource = "following_curve";
+        }
+      }
     }
     OptionalDouble edgeLookaheadLimit = OptionalDouble.empty();
     if (lookahead != null && !lookahead.edgeSpeedConstraints().isEmpty() && speedCurve != null) {
@@ -29151,12 +29515,9 @@ public final class RuntimeDispatchService {
     Optional<SignNodeDefinition> def =
         signNodeRegistry.findByNodeId(nodeId, null).map(SignNodeRegistry.SignNodeInfo::definition);
     if (def.isEmpty()) {
-      return parseWaypointKind(nodeId).map(kind -> kind == WaypointKind.STATION).orElse(false);
+      return parseWaypointKind(nodeId).filter(WaypointKind.STATION::equals).isPresent();
     }
-    if (def.get().nodeType() == NodeType.STATION) {
-      return true;
-    }
-    return false;
+    return def.get().nodeType() == NodeType.STATION;
   }
 
   private boolean isDepotNode(NodeId nodeId) {
@@ -29166,12 +29527,9 @@ public final class RuntimeDispatchService {
     Optional<SignNodeDefinition> def =
         signNodeRegistry.findByNodeId(nodeId, null).map(SignNodeRegistry.SignNodeInfo::definition);
     if (def.isEmpty()) {
-      return parseWaypointKind(nodeId).map(kind -> kind == WaypointKind.DEPOT).orElse(false);
+      return parseWaypointKind(nodeId).filter(WaypointKind.DEPOT::equals).isPresent();
     }
-    if (def.get().nodeType() == NodeType.DEPOT) {
-      return true;
-    }
-    return false;
+    return def.get().nodeType() == NodeType.DEPOT;
   }
 
   private static Optional<WaypointKind> parseWaypointKind(NodeId nodeId) {
@@ -29771,6 +30129,14 @@ public final class RuntimeDispatchService {
         dynamicDestinationResolver.resolveSignalTickDestination(
             trainName, route, currentIndex, train.worldId(), currentNode, train.forwardDirection());
     if (!resolution.isSelected()) {
+      // 前瞻中的远站无空台，只允许按原授权链走到下一座固定停车站。
+      if (resolution.isBlocked()
+          && currentIndex + 1 < route.waypoints().size()
+          && resolution.canApproachFixedStop(
+              currentIndex, routeDefinitions.findStop(route.id(), currentIndex + 1))
+          && isStationNode(route.waypoints().get(currentIndex + 1))) {
+        return DynamicResolution.notApplicable("defer-unallocated-platform-at-fixed-stop");
+      }
       return resolution;
     }
     DynamicDestinationResolver.ResolvedDynamicDestination result =

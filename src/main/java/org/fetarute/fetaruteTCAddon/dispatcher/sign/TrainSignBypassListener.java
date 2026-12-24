@@ -5,6 +5,9 @@ import com.bergerkiller.bukkit.tc.controller.MinecartMember;
 import com.bergerkiller.bukkit.tc.events.SignActionEvent;
 import com.bergerkiller.bukkit.tc.properties.CartProperties;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
+import com.bergerkiller.bukkit.tc.signactions.SignActionLauncher;
+import com.bergerkiller.bukkit.tc.signactions.SignActionProperties;
+import com.bergerkiller.bukkit.tc.signactions.SignActionStation;
 import com.bergerkiller.bukkit.tc.signactions.SignActionType;
 import java.util.Locale;
 import java.util.Objects;
@@ -16,9 +19,10 @@ import org.bukkit.World;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.fetarute.fetaruteTCAddon.drive.session.ManagedTrains;
 
 /**
- * TrainCarts 牌子触发监听：对带 {@link #FTA_BYPASS_TAG} 的列车屏蔽绝大多数牌子控制。
+ * TrainCarts 牌子触发监听。调度受管列车自动跳过会代替调度发车或写速度的原生动作。 显式 {@link #FTA_BYPASS_TAG} 仍按原规则屏蔽大多数牌子。
  *
  * <p>需求：某些列车希望“完全绕过站台/发车/目的地/脚本等牌子控制”，只保留最基础的安全与道岔行为：
  *
@@ -47,7 +51,7 @@ public final class TrainSignBypassListener implements Listener {
   public TrainSignBypassListener(Consumer<String> debugLogger) {
     this(
         debugLogger,
-        TrainSignBypassListener::hasBypassTag,
+        TrainSignBypassListener::shouldBypass,
         TrainSignBypassListener::shouldDebugLogForEnter);
   }
 
@@ -133,9 +137,40 @@ public final class TrainSignBypassListener implements Listener {
     return head == member;
   }
 
-  private static boolean hasBypassTag(SignActionEvent event) {
+  /** 先保留显式旁路。普通运营牌只读 TC 已匹配的动作，不读取全列交路标签，不改车厢属性。 */
+  private static boolean shouldBypass(SignActionEvent event) {
     MinecartGroup group = resolveGroup(event);
-    return group != null && carriesBypassTag(group.getProperties());
+    if (group == null) {
+      return false;
+    }
+    return shouldBypass(event, group.getProperties());
+  }
+
+  /** 两种旁路共用同一份现场属性，不能从车名、车型或运行时残留标记推断调度归属。 */
+  static boolean shouldBypass(SignActionEvent event, TrainProperties properties) {
+    return carriesBypassTag(properties)
+        || (isLocalMotionAction(event) && ManagedTrains.isFtaManaged(properties));
+  }
+
+  /** 只认 TrainCarts 原生动作。原生 station 离站时还会清除等待动作，也须拦截。 远控牌可能同时作用于多列车，整次取消会误伤非受管车。保留等待、阻挡和互斥等保护牌。 */
+  private static boolean isLocalMotionAction(SignActionEvent event) {
+    var tracked = event.getTrackedSign();
+    if (tracked == null) {
+      return false;
+    }
+    var action = tracked.getAction();
+    if (action == null || event.getAction() == SignActionType.NONE) {
+      return false;
+    }
+    if (action instanceof SignActionLauncher || action instanceof SignActionStation) {
+      return event.isTrainSign() || event.isCartSign();
+    }
+    if (action instanceof SignActionProperties && (event.isTrainSign() || event.isCartSign())) {
+      String key = event.getLine(2);
+      return key != null
+          && ("speedlimit".equalsIgnoreCase(key.trim()) || "maxspeed".equalsIgnoreCase(key.trim()));
+    }
+    return false;
   }
 
   /**

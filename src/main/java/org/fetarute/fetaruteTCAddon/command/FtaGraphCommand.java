@@ -1054,7 +1054,127 @@ public final class FtaGraphCommand {
                   }
                 }));
 
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("block-section")
+            .literal("brake")
+            .senderType(Player.class)
+            .permission("fetarute.admin")
+            .required("train", StringParser.quotedStringParser())
+            .literal("confirm")
+            .handler(
+                ctx ->
+                    plugin
+                        .getSectionDiagnostics()
+                        .ifPresent(
+                            session -> session.brake((Player) ctx.sender(), ctx.get("train")))));
     SuggestionProvider<CommandSender> nodeIdSuggestions = graphNodeIdSuggestions("\"<nodeId>\"");
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("block-section")
+            .literal("pilot")
+            .permission("fetarute.admin")
+            .required(
+                "world",
+                StringParser.quotedStringParser(),
+                (ctx, input) ->
+                    java.util.concurrent.CompletableFuture.completedFuture(
+                        plugin.getServer().getWorlds().stream()
+                            .map(World::getName)
+                            .map(Suggestion::suggestion)
+                            .toList()))
+            .required("a", StringParser.quotedStringParser(), nodeIdSuggestions)
+            .required("b", StringParser.quotedStringParser(), nodeIdSuggestions)
+            .handler(
+                ctx ->
+                    plugin
+                        .getSectionDiagnostics()
+                        .ifPresent(
+                            session ->
+                                session.pilot(
+                                    ctx.sender(),
+                                    ctx.get("world"),
+                                    NodeId.of(normalizeNodeIdArg(ctx.get("a"))),
+                                    NodeId.of(normalizeNodeIdArg(ctx.get("b")))))));
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("block-section")
+            .literal("moving")
+            .literal("confirm")
+            .permission("fetarute.admin")
+            .handler(
+                ctx ->
+                    plugin
+                        .getSectionDiagnostics()
+                        .ifPresent(session -> session.moving(ctx.sender()))));
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("block-section")
+            .literal("share")
+            .literal("confirm")
+            .permission("fetarute.admin")
+            .handler(
+                ctx ->
+                    plugin
+                        .getSectionDiagnostics()
+                        .ifPresent(session -> session.share(ctx.sender()))));
+    for (String action : List.of("info", "clear", "auto")) {
+      manager.command(
+          manager
+              .commandBuilder("fta")
+              .literal("graph")
+              .literal("block-section")
+              .literal(action)
+              .permission(action.equals("auto") ? "fetarute.admin" : "fetarute.graph.query")
+              .handler(
+                  ctx ->
+                      plugin
+                          .getSectionDiagnostics()
+                          .ifPresent(session -> session.execute(ctx.sender(), action))));
+    }
+    for (String action : List.of("preview", "shadow", "sync", "replay", "compare", "supervise")) {
+      manager.command(
+          manager
+              .commandBuilder("fta")
+              .literal("graph")
+              .literal("block-section")
+              .literal(action)
+              .senderType(Player.class)
+              .permission("fetarute.graph.query")
+              .handler(
+                  ctx ->
+                      plugin
+                          .getSectionDiagnostics()
+                          .ifPresent(session -> session.execute((Player) ctx.sender(), action))));
+    }
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("block-section")
+            .literal("preview")
+            .senderType(Player.class)
+            .permission("fetarute.graph.query")
+            .required("a", StringParser.quotedStringParser(), nodeIdSuggestions)
+            .required("b", StringParser.quotedStringParser(), nodeIdSuggestions)
+            .handler(
+                ctx -> {
+                  Player player = (Player) ctx.sender();
+                  var session = plugin.getSectionDiagnostics().orElseThrow();
+                  session.select(
+                      player,
+                      NodeId.of(normalizeNodeIdArg(ctx.get("a"))),
+                      NodeId.of(normalizeNodeIdArg(ctx.get("b"))));
+                  session.execute(player, "preview");
+                }));
     SuggestionProvider<CommandSender> speedSuggestions = speedSuggestions("<speed>");
     SuggestionProvider<CommandSender> ttlSuggestions = ttlSuggestions("<ttl>");
     var nodeFilterFlag =
@@ -4925,6 +5045,13 @@ public final class FtaGraphCommand {
           locale.component("command.graph.help.entry-query"),
           ClickEvent.suggestCommand("/fta graph query "),
           locale.component("command.graph.help.hover-query"));
+      if (sender instanceof Player) {
+        sendHelpEntry(
+            sender,
+            locale.component("command.graph.block-section.entry"),
+            ClickEvent.suggestCommand("/fta graph block-section preview "),
+            locale.component("command.graph.block-section.select"));
+      }
       sendHelpEntry(
           sender,
           locale.component("command.graph.help.entry-path"),

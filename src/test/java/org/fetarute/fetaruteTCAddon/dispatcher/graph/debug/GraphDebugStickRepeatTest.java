@@ -9,6 +9,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import java.util.HashMap;
@@ -33,6 +35,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
+import org.fetarute.fetaruteTCAddon.dispatcher.cbtc.SectionDiagnostics;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.NodeClickRepeats;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -53,6 +56,7 @@ class GraphDebugStickRepeatTest {
   private final Player player = mock(Player.class);
   private final Map<NamespacedKey, Object> playerData = new HashMap<>();
   private final AtomicLong now = new AtomicLong(1_000L);
+  private final SectionDiagnostics diagnostics = mock(SectionDiagnostics.class);
   private GraphDebugStickListener listener;
   private int firstSelections;
 
@@ -103,6 +107,7 @@ class GraphDebugStickRepeatTest {
     when(inventory.getItemInMainHand()).thenReturn(stick);
 
     FetaruteTCAddon plugin = mock(FetaruteTCAddon.class);
+    when(plugin.getSectionDiagnostics()).thenReturn(Optional.of(diagnostics));
     when(plugin.namespace()).thenReturn("fetarutetcaddon");
     LocaleManager locale = mock(LocaleManager.class);
     when(locale.component(anyString())).thenReturn(Component.empty());
@@ -180,6 +185,8 @@ class GraphDebugStickRepeatTest {
 
     assertTrue(playerData.isEmpty());
     assertEquals(1, firstSelections);
+    verify(diagnostics).select(player, EAST_NODE, WEST_NODE);
+    verifyNoMoreInteractions(diagnostics);
   }
 
   /** 隔了一阵再点，才是新的一次选点。 */

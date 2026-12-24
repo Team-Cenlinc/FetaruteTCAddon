@@ -12,10 +12,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TerminalKeyResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService.TicketIntent;
@@ -51,7 +54,8 @@ public final class TimetableSpawnManager
   private final TimetableService timetableService;
   private final Consumer<String> debugLogger;
 
-  private final ConcurrentLinkedQueue<SpawnTicket> retryQueue = new ConcurrentLinkedQueue<>();
+  // 诊断只取常数时间的 size；仍使用无界 FIFO 和非阻塞的 add/poll，不排空或复制队列。
+  private final LinkedBlockingQueue<SpawnTicket> retryQueue = new LinkedBlockingQueue<>();
 
   /** 本层出的票：归属、交路意图与到期时刻放在一起，派发成功或作废时整条移除。 */
   private final java.util.concurrent.ConcurrentMap<UUID, OwnedTicket> ownedTickets =
@@ -89,6 +93,17 @@ public final class TimetableSpawnManager
     this.debugLogger = debugLogger == null ? message -> {} : debugLogger;
   }
 
+  /**
+   * 主线程首次尝试恢复现场时记住表定出票窗口的左开端点。冻结期间不轮询、不出票， 恢复完成后仍由正常轮询应用追补上限、交路归属和重复票检查。
+   *
+   * <p>只对已加载且开启出票的时刻表生效。重试、晚加载列车触发的重建和手工重置均不能覆盖已有游标。
+   */
+  public void markRecoveryStart(Instant now) {
+    if (lastPoll == null && now != null && timetableService != null && !managedRoutes().isEmpty()) {
+      lastPoll = now;
+    }
+  }
+
   @Override
   public List<SpawnTicket> pollDueTickets(StorageProvider provider, Instant now) {
     if (delegate == null) {
@@ -124,9 +139,7 @@ public final class TimetableSpawnManager
     Instant from = lastPoll;
     lastPoll = now;
     out.addAll(withoutRunningDuties(drainRetries(now)));
-    if (from != null) {
-      out.addAll(withoutRunningDuties(buildTimetableTickets(from, now)));
-    }
+    out.addAll(withoutRunningDuties(buildTimetableTickets(from, now)));
     Set<UUID> demandCreates =
         delegate.snapshotPlan().services().stream()
             .filter(service -> service.baseHeadway().isEmpty())
@@ -900,6 +913,11 @@ public final class TimetableSpawnManager
   }
 
   @Override
+  public int queuedTicketCount() {
+    return delegate.queuedTicketCount() + retryQueue.size();
+  }
+
+  @Override
   public List<SpawnTicket> snapshotQueue() {
     List<SpawnTicket> out = new ArrayList<>(delegate.snapshotQueue());
     out.addAll(retryQueue);
@@ -1042,6 +1060,69 @@ public final class TimetableSpawnManager
     return timetableService
         .nextDepartureOf(trainName)
         .map(due -> new NextDeparture(due.trip().routeId(), due.departure(), serviceTripIdOf(due)));
+  }
+
+  /** 给同批已就绪折返票一次相邻交换机会。沿用原票槽，跨股道比较，不移动其他站的票。 不扣车、不动已认领事务；快车尝试失败，慢车仍在本轮检查。每站每轮最多提升一位。 */
+  <T> List<T> orderReadyDepartures(
+      List<T> entries, Function<T, SpawnTicket> extract, LayoverRegistry registry, Instant now) {
+    if (entries.size() < 2 || registry == null || ownedTickets.size() < 2) {
+      return entries;
+    }
+    record Slot(int position, String node, TimetableService.DueTrip departure) {}
+    Map<String, Slot> previous = new HashMap<>();
+    Set<String> promoted = new HashSet<>();
+    List<T> ordered = entries;
+    for (int i = 0; i < entries.size(); i++) {
+      SpawnTicket ticket = extract.apply(entries.get(i));
+      if (ticket == null
+          || ticket.priority() != 0
+          || !ticket.timetableDriven()
+          || ticket.source() != TripSource.SCHEDULED
+          || ticket.notBefore().isAfter(now)) {
+        continue;
+      }
+      OwnedTicket owned = ownedTickets.get(ticket.id());
+      if (owned == null || owned.intent().isEmpty()) {
+        continue;
+      }
+      var intent = owned.intent().get();
+      if (intent.kind() == RouteOperationType.CREATE) {
+        continue;
+      }
+      var train = timetableService.awaitedVehicle(intent).flatMap(registry::get);
+      if (train.isEmpty()
+          || train.get().dispatchAttempt().isPresent()
+          || train.get().readyAt().isAfter(now)
+          || train.get().tags().containsKey("FTA_PRIORITY")
+          || train.get().tags().containsKey(SimpleTicketAssigner.TAG_CALLED_TRAIN)) {
+        continue;
+      }
+      String node = train.get().locationNodeId().value();
+      var group =
+          TerminalKeyResolver.extractStationKey(node)
+              .filter(key -> key.contains(":s:") && node.lastIndexOf(':') == key.length());
+      if (group.isEmpty() || promoted.contains(group.get())) {
+        continue;
+      }
+      var due = timetableService.readyDepartureFor(intent, train.get().trainName());
+      if (due.isEmpty()
+          || !due.get().trip().routeId().equals(ticket.service().routeId())
+          || !due.get().departure().equals(ticket.firstDueAt())
+          || due.get().trip().dutyId().filter(intent.dutyId()::equals).isEmpty()) {
+        continue;
+      }
+      Slot before = previous.put(group.get(), new Slot(i, node, due.get()));
+      if (before != null
+          && !before.node().equalsIgnoreCase(node)
+          && timetableService.preferFollowingDeparture(before.departure(), due.get(), now)) {
+        if (ordered == entries) {
+          ordered = new ArrayList<>(entries);
+        }
+        java.util.Collections.swap(ordered, before.position(), i);
+        promoted.add(group.get());
+      }
+    }
+    return ordered;
   }
 
   @Override
@@ -1223,8 +1304,16 @@ public final class TimetableSpawnManager
   }
 
   private List<SpawnTicket> buildTimetableTickets(Instant from, Instant to) {
-    List<TimetableService.DueTrip> due = timetableService.dueTrips(from, to);
-    List<TimetableService.DueLeg> legs = timetableService.dueLegs(from, to);
+    List<TimetableService.DueTrip> due =
+        from == null ? List.of() : timetableService.dueTrips(from, to);
+    List<TimetableService.DueLeg> legs =
+        from == null ? List.of() : timetableService.dueLegs(from, to);
+    List<TimetableService.DueLeg> missed =
+        timetableService.drainRecoveredReturns(to, routeId -> findService(routeId).isPresent());
+    if (!missed.isEmpty()) {
+      legs = new ArrayList<>(legs);
+      legs.addAll(missed);
+    }
     if (due.isEmpty() && legs.isEmpty()) {
       return List.of();
     }
@@ -1422,7 +1511,7 @@ public final class TimetableSpawnManager
   }
 
   /** 运营票的交路意图：它属于哪个 duty、是第几班。没有 duty 的票（不应出现）没有意图，按普通票处理。 */
-  private static Optional<TicketIntent> intentOf(TimetableService.DueTrip due) {
+  public static Optional<TicketIntent> intentOf(TimetableService.DueTrip due) {
     return due.trip()
         .dutyId()
         .flatMap(

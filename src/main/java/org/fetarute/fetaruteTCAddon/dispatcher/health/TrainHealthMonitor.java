@@ -94,6 +94,10 @@ public final class TrainHealthMonitor {
     private Instant lastStallAttemptAt = Instant.EPOCH;
     private Instant lastProgressAttemptAt = Instant.EPOCH;
     private Instant lastDeadlockAttemptAt = Instant.EPOCH;
+
+    /** 只保留上一轮的发车门控证据，普通红灯不重置停滞年龄。 */
+    private boolean departureGateStop;
+
     private int stallStage;
     private int progressStage;
     private int progressRecoveryAttempts;
@@ -862,6 +866,13 @@ public final class TrainHealthMonitor {
       }
       RuntimeDispatchService.TrainRuntimeState state = stateOpt.get();
 
+      // 站序矛盾需要人工核实。旧停滞年龄与恢复动作也不能带入纠正后的新交路。
+      if (dispatchService.isStartupStationHeld(trainName)
+          || dispatchService.isSectionProtected(trainName)) {
+        snapshots.remove(key);
+        recoveryStates.remove(key);
+        continue;
+      }
       TrainSnapshot prev = snapshots.get(key);
       RecoveryState recovery = recoveryStates.computeIfAbsent(key, unused -> new RecoveryState());
 
@@ -876,11 +887,27 @@ public final class TrainHealthMonitor {
               && (currentProgress != prev.progressIndex()
                   || !Objects.equals(currentGraphNode, prev.lastPassedGraphNodeId()));
 
-      // 更新快照
-      Instant lastMove =
-          prev != null && isMoving ? now : (prev != null ? prev.lastMoveTime() : now);
+      // 停站计时结束后仍可能在等出站进路。等待期间保留原有互卡检测，取得准行信号才开始
+      // 计算本段的未移动和未推进时间。放行本身不算通过节点，也不能据此宣布恢复成功。
+      boolean releasedFromGate =
+          prev != null
+              && prev.signal() == SignalAspect.STOP
+              && recovery.departureGateStop
+              && currentSignal != null
+              && currentSignal.requiresActiveMovementAuthority();
+      recovery.departureGateStop =
+          currentSignal == SignalAspect.STOP
+              && dispatchService
+                  .getActiveStopState(trainName)
+                  .filter(
+                      stop ->
+                          "DEPARTURE_GATE_HOLD".equals(stop.reasonCode())
+                              && stop.releaseCondition()
+                                  == RuntimeStopState.ReleaseCondition.PLANNED_STOP_COMPLETED)
+                  .isPresent();
+      Instant lastMove = prev == null || isMoving || releasedFromGate ? now : prev.lastMoveTime();
       Instant lastProgress =
-          prev != null && progressed ? now : (prev != null ? prev.lastProgressTime() : now);
+          prev == null || progressed || releasedFromGate ? now : prev.lastProgressTime();
 
       TrainSnapshot current =
           new TrainSnapshot(

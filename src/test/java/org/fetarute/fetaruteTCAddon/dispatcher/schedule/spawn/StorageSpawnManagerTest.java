@@ -191,6 +191,7 @@ class StorageSpawnManagerTest {
     manager.complete(call);
     SpawnTicket second = onDemand(foreign, now);
     manager.requeue(second);
+    assertEquals(manager.snapshotQueue().size(), manager.queuedTicketCount());
     assertTrue(manager.withdraw(second.id()));
     assertFalse(manager.withdraw(second.id()), "已撤回的票不能再撤");
     assertTrue(manager.snapshotQueue().stream().noneMatch(t -> t.id().equals(second.id())));

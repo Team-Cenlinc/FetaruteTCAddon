@@ -50,7 +50,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
  *
  * 本类只在<b>已经排定</b>的班次序列上做车辆指派，绝不为了方便复用去改班次的线路或时刻—— 否则车辆周转会反过来扭曲服务比例，而那正是"某终点恰好停着一辆车，于是这条线一直发车"的来源。
  *
- * <p>接续偏好相同时，正线折返点取最晚就绪的车，其他端点取最早就绪的车。正线没有站台可供待命；没有 RETURN
+ * <p>接续偏好相同时，正线折返点和有接续安排且两车都能回库的端点取最晚就绪的车，其他端点取最早就绪的车。正线没有站台可供待命；没有 RETURN
  * 线路时，先到车接班会在正线上多等一个组间隔、挡住同股道后车，后到车的上一班反而被收口逻辑取消，正线停留约为一个组间隔加折返时间。
  * 改取后车把选车引入的等待压回最短折返，未被接走且无法回库的前车班次仍由现有收口逻辑剔除。
  */
@@ -489,7 +489,7 @@ public final class VehicleDutyPlanner {
    * <p>条件缺一不可：位置对得上（上一班的终点就是这一班的起点）、时间来得及（含折返时间）、
    * 接下后仍不越过硬上限、并且接下之后这辆车仍然回得了库（终点有回库线路，或还有余量再跑一班到有回库线路的终点）。 都满足时先看接续偏好（上一班是这一班的喂车 route），
    * 再按起点类型选车：{@link RouteTerminals#isMainlineTurnback} 判定的正线折返点取"最晚就绪"者，缩短占道等待；
-   * 站台、车库、咽喉等其他端点仍取"最早就绪"者，避免端点长期闲置。并列时按 duty 序号——完全确定。
+   * 有指定接续且候选都能回库的端点同样缩短占台，其他端点取最早就绪者。并列时再比车型份额与交路序号。
    *
    * <p>正线端没有站台可停、也没有 RETURN 线路时，先到车接班会多占正线一个间隔（停留约为组间隔加折返时间），
    * 后到车的上一班反而在收口时被取消；反过来选车才让留下的班次最短折返，不改变无法回库班次的剔除规则。
@@ -512,9 +512,10 @@ public final class VehicleDutyPlanner {
     }
     Set<UUID> feeders =
         trip.routeId() == null ? Set.of() : preferredFeeders.getOrDefault(trip.routeId(), Set.of());
-    boolean latestFirst = RouteTerminals.isMainlineTurnback(trip.originNodeId());
+    boolean mainline = RouteTerminals.isMainlineTurnback(trip.originNodeId());
     OpenDuty best = null;
     boolean bestPreferred = false;
+    boolean bestReturnable = false;
     int bestRank = Integer.MAX_VALUE;
     boolean consistBlocked = false;
     for (OpenDuty duty : open) {
@@ -560,21 +561,37 @@ public final class VehicleDutyPlanner {
       boolean preferred = lastRoute != null && feeders.contains(lastRoute);
       int rank = ranked.indexOf(duty.consist);
       rank = rank < 0 ? Integer.MAX_VALUE : rank;
+      // 指定接续的同优先级候选先接走无回库路径的车；可回库的车取最近到达者，早到者留给回库。
+      // 未指定接续的普通站保持先到先走，正线端仍取最短折返。
+      boolean returnable =
+          !mainline
+              && !feeders.isEmpty()
+              && !duty.trips.isEmpty()
+              && access.closable(duty.lastTrip(), duty.consist);
       if (best == null
-          || (preferred && !bestPreferred)
-          || (preferred == bestPreferred
-              && ((latestFirst
-                      ? duty.readyAtSeconds > best.readyAtSeconds
-                      : duty.readyAtSeconds < best.readyAtSeconds)
-                  || (duty.readyAtSeconds == best.readyAtSeconds
-                      && (rank < bestRank
-                          || (rank == bestRank && duty.sequence < best.sequence)))))) {
+          || (preferred != bestPreferred
+              ? preferred
+              : returnable != bestReturnable
+                  ? !returnable
+                  : earlierChoice(duty, best, mainline || returnable, rank, bestRank))) {
         best = duty;
         bestPreferred = preferred;
+        bestReturnable = returnable;
         bestRank = rank;
       }
     }
     return new HostChoice(best, consistBlocked);
+  }
+
+  /** 同优先级按就绪时刻、车型份额排名、交路序号依次比较，保持选择与遍历顺序无关。 */
+  private static boolean earlierChoice(
+      OpenDuty candidate, OpenDuty best, boolean latestFirst, int rank, int bestRank) {
+    if (candidate.readyAtSeconds != best.readyAtSeconds) {
+      return latestFirst
+          ? candidate.readyAtSeconds > best.readyAtSeconds
+          : candidate.readyAtSeconds < best.readyAtSeconds;
+    }
+    return rank != bestRank ? rank < bestRank : candidate.sequence < best.sequence;
   }
 
   /**

@@ -128,6 +128,13 @@ public final class TimetableService implements ScheduledDeparturePlan {
   /** 已发布表由异步任务重载，恢复请求必须对主线程出票可见。 */
   private volatile boolean dutyRecoveryPending;
 
+  /** 只保留从实体恢复且已跑到末班的交路；不回扫全日线路，也不为缺车交路造车。 */
+  private final ConcurrentMap<DutyKey, RecoveredReturn> recoveredReturns =
+      new ConcurrentHashMap<>();
+
+  /** 表可能在恢复与首轮出票之间被重编，即使交路 ID 没变也不能沿用旧表的回库。 */
+  private record RecoveredReturn(String train, long tableVersion) {}
+
   /** 开服或重载表后补登缺车交路只做一次：每轮都补会把提前跑完、被回收的交路反复当成缺车，重复派车。 */
   private volatile boolean unboundRecoveryPending = true;
 
@@ -238,6 +245,13 @@ public final class TimetableService implements ScheduledDeparturePlan {
       matcher.assignExact(
           key, name, table, trip.get(), LocalDate.ofInstant(departure, table.zoneId()), departure);
       ledger.restoreProgress(key, duty.get(), token.assignedTrips(), trip.get().id());
+      if (settings.spawnEnabled()
+          && duty.get().returnRouteId().isPresent()
+          && token.assignedTrips() == duty.get().tripCount()
+          && !duty.get().tripIds().isEmpty()
+          && duty.get().tripIds().getLast().equals(trip.get().id())) {
+        recoveredReturns.put(token.key(), new RecoveredReturn(key, token.tableVersion()));
+      }
     } else if (!duty.get().tripIds().isEmpty()) {
       ledger.restoreProgress(
           key,
@@ -245,6 +259,72 @@ public final class TimetableService implements ScheduledDeparturePlan {
           token.assignedTrips(),
           duty.get().tripIds().get(Math.min(token.assignedTrips(), duty.get().tripCount() - 1)));
     }
+  }
+
+  /** 首轮出票取回停服期间错过的带客回库。实体归属、末班进度和服务日必须仍相符。 正常轮询已覆盖的时刻由出票侧按同一交路意图去重。未来任务仍走正常时钟。 */
+  public List<DueLeg> drainRecoveredReturns(Instant now, Predicate<UUID> serviceReady) {
+    if (now == null || dutyRecoveryPending || recoveredReturns.isEmpty()) {
+      return List.of();
+    }
+    Settings current = settings;
+    List<DueLeg> recovered = new ArrayList<>();
+    recoveredReturns.forEach(
+        (key, saved) -> {
+          // 出车计划可能比交路晚一轮加载。只保留仍在有效窗口的记录，不能先摘掉再因无服务丢票。
+          Optional<DueLeg> leg = recoveredReturn(key, saved, now, current);
+          if (leg.isPresent() && !serviceReady.test(leg.get().routeId())) {
+            return;
+          }
+          if (recoveredReturns.remove(key, saved)) {
+            leg.ifPresent(recovered::add);
+          }
+        });
+    recovered.sort(java.util.Comparator.comparing(DueLeg::departure).thenComparing(DueLeg::code));
+    return List.copyOf(recovered);
+  }
+
+  /** 出票前复核一次，防止重载间隙已换车、已回库或取消的交路再次出票。 */
+  private Optional<DueLeg> recoveredReturn(
+      DutyKey key, RecoveredReturn saved, Instant now, Settings current) {
+    String train = saved.train();
+    if (!current.enabled()
+        || !current.spawnEnabled()
+        || ledger.isRetired(train)
+        || ledger.holderOf(key).filter(train::equals).isEmpty()) {
+      return Optional.empty();
+    }
+    var due =
+        returnTripOf(key)
+            .filter(d -> d.timetable().updatedAt().toEpochMilli() == saved.tableVersion())
+            .filter(this::notCancelled);
+    if (due.isEmpty()) {
+      return Optional.empty();
+    }
+    Instant departure = due.get().departure();
+    if (departure.isAfter(now)
+        || !departure.plus(current.assignTolerance()).isAfter(now)
+        || !departure.plus(current.maxCatchUp()).isAfter(now)) {
+      return Optional.empty();
+    }
+    var table = due.get().timetable();
+    var progress = ledger.progressOf(train).filter(p -> p.dutyId().equals(key.dutyId()));
+    return table
+        .duty(key.dutyId())
+        .filter(
+            duty ->
+                !duty.tripIds().isEmpty()
+                    && progress.isPresent()
+                    && progress.get().assignedTrips() == duty.tripCount()
+                    && duty.tripIds().getLast().equals(progress.get().lastTripId()))
+        .map(
+            duty ->
+                new DueLeg(
+                    table,
+                    duty,
+                    RouteOperationType.RETURN,
+                    due.get().trip().routeId(),
+                    key.serviceDate(),
+                    departure));
   }
 
   /** 交路恢复的截止时刻：服务日零点 + 计划回到车库的时刻 + 晚点上限（未设上限时不留余量）。 */
@@ -2572,6 +2652,70 @@ public final class TimetableService implements ScheduledDeparturePlan {
         timetable, trip, LocalDate.ofInstant(departure, timetable.zoneId()), departure);
   }
 
+  /** 只比较本车现在能接的那一班。按票据的服务日和交路进度直接定位，避免从每张候选票再查整条待发队列。 进度落后、补车尚无进度或未确认最后一班的回库均交给原派车流程，不借排序跳班。 */
+  public Optional<DueTrip> readyDepartureFor(TicketIntent intent, String trainName) {
+    String name = keyOf(trainName);
+    if (intent == null
+        || name == null
+        || ledger.isRetired(name)
+        || ledger.bindingOf(name).filter(intent.key()::equals).isEmpty()) {
+      return Optional.empty();
+    }
+    var progress = ledger.progressOf(name).filter(p -> p.dutyId().equals(intent.dutyId()));
+    if (progress.isEmpty()) {
+      return Optional.empty();
+    }
+    var state = progress.get();
+    return switch (intent.kind()) {
+      case CREATE -> Optional.empty();
+      case OPERATION -> state.assignedTrips() == intent.tripIndex()
+          ? tripOfIntent(intent)
+          : Optional.empty();
+      case RETURN -> state.assignedTrips() == state.plannedTrips()
+          ? returnTripOf(intent.key()).filter(due -> !due.trip().id().equals(state.lastTripId()))
+          : Optional.empty();
+    };
+  }
+
+  /** 同站不同股道的两张已到点票是否宜先办后者。只读已有交路和已发布走行时分， 不预报、取消、重绑班次，也不向未到站车辆让车。过期慢车优先疏解。 */
+  public boolean preferFollowingDeparture(DueTrip ahead, DueTrip behind, Instant now) {
+    Settings current = settings;
+    if (ahead == null
+        || behind == null
+        || now == null
+        || !current.enabled()
+        || !current.spawnEnabled()
+        || !ahead.timetable().operatorId().equals(behind.timetable().operatorId())
+        || !ahead.timetable().companyId().equals(behind.timetable().companyId())
+        || !ahead
+            .timetable()
+            .serviceDayOf(ahead.trip(), ahead.serviceDate())
+            .equals(behind.timetable().serviceDayOf(behind.trip(), behind.serviceDate()))
+        || ahead.departure().isAfter(now)
+        || behind.departure().isAfter(now)
+        || !ahead.departure().plus(current.assignTolerance()).isAfter(now)
+        || !behind.departure().plus(current.assignTolerance()).isAfter(now)
+        || !notCancelled(ahead)
+        || !notCancelled(behind)) {
+      return false;
+    }
+    var slow = ahead.timetable().tripPlan(ahead.trip());
+    var fast = behind.timetable().tripPlan(behind.trip());
+    if (slow.isEmpty()
+        || fast.isEmpty()
+        || !fast.get().operation()
+        || slow.get().baseRouteId().equals(fast.get().baseRouteId())) {
+      return false;
+    }
+    var plans = platformPlans;
+    return CorridorCatchUp.catchesOnDeparture(
+        slow.get().stops(),
+        fast.get().stops(),
+        TimetableBuildOptions.DEFAULT_SEPARATION_SECONDS,
+        plans.getOrDefault(ahead.trip().id(), Map.of()),
+        plans.getOrDefault(behind.trip().id(), Map.of()));
+  }
+
   /** 全部绑定快照。 */
   public List<TimetableAssignment> assignments() {
     return List.copyOf(matcher.assignments());
@@ -3203,6 +3347,7 @@ public final class TimetableService implements ScheduledDeparturePlan {
   }
 
   private void clearAssignments(String reason) {
+    recoveredReturns.clear();
     servedStops.clear();
     delays.clear();
     if (matcher.isEmpty() && ledger.isEmpty()) {
@@ -3510,6 +3655,11 @@ public final class TimetableService implements ScheduledDeparturePlan {
       Objects.requireNonNull(timetableId, "timetableId");
       Objects.requireNonNull(dutyId, "dutyId");
       Objects.requireNonNull(serviceDate, "serviceDate");
+    }
+
+    /** 只解析持久化标记的交路归属，不恢复进度，也不读取或修改运行中的账本。 */
+    public static Optional<DutyKey> fromRecoveryToken(String value) {
+      return DutyRecoveryToken.parse(value).map(DutyRecoveryToken::key);
     }
 
     /** 日志用简述。 */

@@ -123,6 +123,19 @@ public final class RailGraphService {
     verifyTrackGeometry = true;
   }
 
+  /** 现场重建仅等待尚未出结果的区间。核验失败保留封锁，不让它永久阻塞其他区间的恢复。 */
+  public boolean hasPendingTrackGeometry(UUID worldId) {
+    var issues = worldId == null ? null : trackGeometryIssues.get(worldId);
+    if (issues != null) {
+      for (var issue : issues.values()) {
+        if (issue.status() == TrackGeometryStatus.WAITING) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   /** 核验状态快照：查询不读现场轨道，不改变授权。 */
   public Map<EdgeId, TrackGeometryIssue> trackGeometryIssues(UUID worldId) {
     var issues = trackGeometryIssues.get(worldId);

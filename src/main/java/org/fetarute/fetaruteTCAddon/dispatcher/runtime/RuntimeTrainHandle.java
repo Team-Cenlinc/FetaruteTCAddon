@@ -25,6 +25,14 @@ public interface RuntimeTrainHandle {
   /** 获取 TrainCarts 属性对象，用于读写 tags/速度/目的地等。 */
   TrainProperties properties();
 
+  /** 从实体读取整列一致的离站记录。缺车、记录不同或运行时不支持时，禁止据此补交路进度。 */
+  default Optional<String> stationDepartureProof() {
+    return Optional.empty();
+  }
+
+  /** 仅在停站会话放行时调用。记录随车厢实体保存，独立于 TrainProperties 的写盘周期。 */
+  default void saveStationDepartureProof(String proof) {}
+
   /**
    * 停着的列车按发车方向调头：与自动发车同一套寻路判定方向，车头朝反了就把编组前后对调（车不动）。
    *

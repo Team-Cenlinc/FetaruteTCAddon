@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.sign;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -10,8 +11,11 @@ import java.util.function.Consumer;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
 
 /**
  * 保存牌子注册的节点定义，供调度图构建或 TC 路由同步使用。
@@ -20,7 +24,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
  */
 public final class SignNodeRegistry {
 
-  private final ConcurrentMap<String, SignNodeInfo> definitions = new ConcurrentHashMap<>();
+  private final ConcurrentMap<BlockKey, SignNodeInfo> definitions = new ConcurrentHashMap<>();
   private final Consumer<String> debugLogger;
   private volatile Runnable changeListener = () -> {};
 
@@ -67,8 +71,56 @@ public final class SignNodeRegistry {
     Objects.requireNonNull(definition, "definition");
     String safeWorldName = worldName == null ? "unknown" : worldName;
     definitions.put(
-        key(worldId, x, y, z), new SignNodeInfo(definition, worldId, safeWorldName, x, y, z));
+        new BlockKey(worldId, x, y, z),
+        new SignNodeInfo(definition, worldId, safeWorldName, x, y, z));
     changeListener.run();
+  }
+
+  private static final List<BlockFace> SIDES =
+      List.of(BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST);
+
+  /** 在固定数量的坐标查询中兼顾库牌和经过牌，站库保护优先。侧挂牌还须由 TC 核对实际绑定股道。 */
+  Optional<SignNodeInfo> guardSignNear(Block rail) {
+    UUID world = rail.getWorld().getUID();
+    SignNodeInfo waypoint = null;
+    for (int offset = 2; offset >= 1; offset--) {
+      var candidate =
+          definitions.get(new BlockKey(world, rail.getX(), rail.getY() - offset, rail.getZ()));
+      if (candidate != null
+          && (candidate.definition().nodeType() == NodeType.STATION
+              || candidate.definition().nodeType() == NodeType.DEPOT)) {
+        return Optional.of(candidate);
+      }
+      if (isWaypoint(candidate)) {
+        waypoint = candidate;
+      }
+    }
+    for (var side : SIDES) {
+      var candidate =
+          definitions.get(
+              new BlockKey(
+                  world,
+                  rail.getX() + side.getModX(),
+                  rail.getY() - 1,
+                  rail.getZ() + side.getModZ()));
+      if (candidate != null && candidate.definition().nodeType() == NodeType.DEPOT) {
+        return Optional.of(candidate);
+      }
+      if (waypoint == null && isWaypoint(candidate)) {
+        waypoint = candidate;
+      }
+    }
+    return Optional.ofNullable(waypoint);
+  }
+
+  private static boolean isWaypoint(SignNodeInfo candidate) {
+    return candidate != null
+        && candidate.definition().nodeType() == NodeType.WAYPOINT
+        && candidate
+            .definition()
+            .waypointMetadata()
+            .filter(w -> w.kind() == WaypointKind.INTERVAL || w.kind().isThroat())
+            .isPresent();
   }
 
   public Optional<SignNodeDefinition> get(Block block) {
@@ -84,7 +136,7 @@ public final class SignNodeRegistry {
    */
   public Optional<SignNodeInfo> findByNodeId(NodeId nodeId, Block excludeBlock) {
     Objects.requireNonNull(nodeId, "nodeId");
-    String excludeKey = excludeBlock != null ? key(excludeBlock) : null;
+    BlockKey excludeKey = excludeBlock != null ? key(excludeBlock) : null;
     return definitions.entrySet().stream()
         .filter(entry -> excludeKey == null || !excludeKey.equals(entry.getKey()))
         .map(Map.Entry::getValue)
@@ -137,8 +189,8 @@ public final class SignNodeRegistry {
   public Map<String, SignNodeDefinition> snapshot() {
     // 返回快照以保护内部可变状态
     Map<String, SignNodeDefinition> snapshot = new java.util.HashMap<>();
-    for (Map.Entry<String, SignNodeInfo> entry : definitions.entrySet()) {
-      snapshot.put(entry.getKey(), entry.getValue().definition());
+    for (Map.Entry<BlockKey, SignNodeInfo> entry : definitions.entrySet()) {
+      snapshot.put(entry.getKey().external(), entry.getValue().definition());
     }
     return Map.copyOf(snapshot);
   }
@@ -149,7 +201,9 @@ public final class SignNodeRegistry {
    * <p>用于图构建与诊断输出；调用方不得依赖返回值的可变性。
    */
   public Map<String, SignNodeInfo> snapshotInfos() {
-    return Map.copyOf(definitions);
+    Map<String, SignNodeInfo> snapshot = new java.util.HashMap<>();
+    definitions.forEach((key, value) -> snapshot.put(key.external(), value));
+    return Map.copyOf(snapshot);
   }
 
   public void clear() {
@@ -171,18 +225,21 @@ public final class SignNodeRegistry {
    *
    * <p>必须使用 block 坐标的离散值，避免浮点位置引入误差；同时使用世界 UUID 而不是 world name，避免改名造成冲突。
    */
-  private String key(Block block) {
+  private BlockKey key(Block block) {
     Location location = block.getLocation();
     World world = location.getWorld();
     if (world == null) {
       throw new IllegalArgumentException("牌子所在方块缺少世界信息");
     }
-    return key(world.getUID(), location.getBlockX(), location.getBlockY(), location.getBlockZ());
+    return new BlockKey(
+        world.getUID(), location.getBlockX(), location.getBlockY(), location.getBlockZ());
   }
 
-  private String key(UUID worldId, int x, int y, int z) {
-    // 直接使用 block 坐标的离散键，不参与浮点运算
-    return worldId + ":" + x + ":" + y + ":" + z;
+  /** 热路径直接比较 UUID 和坐标，只有导出注册表快照才需要旧格式文本键。 */
+  private record BlockKey(UUID worldId, int x, int y, int z) {
+    String external() {
+      return worldId + ":" + x + ":" + y + ":" + z;
+    }
   }
 
   /** 生成用于日志/提示的可读位置字符串（world + x,y,z）。 */

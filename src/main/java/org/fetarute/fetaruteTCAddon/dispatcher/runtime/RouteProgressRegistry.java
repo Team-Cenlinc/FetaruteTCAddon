@@ -6,11 +6,13 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
@@ -32,6 +34,42 @@ public final class RouteProgressRegistry {
   public static final String TAG_ROUTE_INDEX = "FTA_ROUTE_INDEX";
   public static final String TAG_ROUTE_UPDATED_AT = "FTA_ROUTE_UPDATED_AT";
   public static final String TAG_TRAIN_NAME = "FTA_TRAIN_NAME";
+  private static final String TAG_ALIGNING = "FTA_STATION_ALIGNING";
+
+  /** 只在 AutoStation 已接收下一站的停站任务、尚未提交到站时留下扣停依据。 标记不表示已到站，不得据此推进下标、重新开门或绕过联锁。首站原地停站不覆盖上一段记录。 */
+  public static void markStationAlignment(
+      TrainProperties properties, UUID route, int plannedIndex) {
+    if (plannedIndex > 0
+        && TrainTagHelper.readIntTag(properties, TAG_ROUTE_INDEX).orElse(-1) == plannedIndex - 1) {
+      TrainTagHelper.writeTag(
+          properties, TAG_ALIGNING, alignmentScope(properties, route, plannedIndex - 1));
+    }
+  }
+
+  /** 只在恢复时读取。交路、车次、进度版本或下标变化后，旧会话不再适用于当前列车。 */
+  static boolean interruptedAlignment(TrainProperties properties, RouteProgressEntry entry) {
+    var marker = TrainTagHelper.readTagValue(properties, TAG_ALIGNING);
+    return marker.isPresent()
+        && entry.routeUuid() != null
+        && marker.get().equals(alignmentScope(properties, entry.routeUuid(), entry.currentIndex()));
+  }
+
+  private static String alignmentScope(TrainProperties properties, UUID route, int index) {
+    return route
+        + "|"
+        + index
+        + "|"
+        + TrainTagHelper.readTagValue(properties, TAG_ROUTE_UPDATED_AT).orElse("")
+        + "|"
+        + TrainTagHelper.readTagValue(properties, TrainSpawnTagInitializer.TAG_TRAIN_UID).orElse("")
+        + "|"
+        + TrainTagHelper.readTagValue(properties, "FTA_RUN_ID").orElse("");
+  }
+
+  /** 实际站台到站已提交，清理本次对位标记。 */
+  static void finishStationAlignment(TrainProperties properties) {
+    TrainTagHelper.removeTagKey(properties, TAG_ALIGNING);
+  }
 
   private final ConcurrentMap<String, RouteProgressEntry> entries = new ConcurrentHashMap<>();
   private final AtomicLong version = new AtomicLong();
@@ -98,6 +136,45 @@ public final class RouteProgressRegistry {
       return Optional.empty();
     }
     return Optional.of(anchor.node());
+  }
+
+  /** 线路解析器向前找不到时还会全表匹配。只对同一交路的到达事件拦截历史索引，不能把迟到的牌子 当成交路重置。合法回环已经由解析器匹配到后一次出现，人工改线和折返交接仍走显式初始化。 */
+  boolean rejectsEarlierArrival(
+      String trainName,
+      RouteDefinition route,
+      Optional<UUID> routeUuid,
+      OptionalInt tagged,
+      int index,
+      Consumer<String> log) {
+    var previous = get(trainName);
+    int committed = tagged.orElse(-1);
+    if (previous.isPresent()) {
+      var entry = previous.get();
+      if (!entry.routeId().equals(route.id())
+          || entry.routeUuid() != null
+              && routeUuid.isPresent()
+              && !routeUuid.get().equals(entry.routeUuid())) {
+        return false;
+      }
+      // 有效标签可能领先于内存（例如刚接管的编组），不能让旧事件把任意一侧向后写。
+      committed =
+          committed >= route.waypoints().size()
+              ? entry.currentIndex()
+              : Math.max(committed, entry.currentIndex());
+    }
+    if (index >= committed || committed >= route.waypoints().size()) {
+      return false;
+    }
+    log.accept(
+        "SMART_ROUTE_ARRIVAL_STALE train="
+            + trainName
+            + " route="
+            + route.id().value()
+            + " committedIndex="
+            + committed
+            + " eventIndex="
+            + index);
+    return true;
   }
 
   /**

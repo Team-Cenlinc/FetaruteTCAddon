@@ -4906,6 +4906,69 @@ class SimpleTicketAssignerLayoverTest {
         "表定车次不该被拥堵闸门扣下");
   }
 
+  /** 同一片拥堵现场，只有管理员加开票豁免软评分。真正出库前仍须给图定车让路。 */
+  @Test
+  void manualExtraStillYieldsToTimetableWhilePassengerCallKeepsCongestionGate() {
+    UUID lineId = UUID.randomUUID();
+    UUID routeId = UUID.randomUUID();
+    SpawnTicket headway = buildTicket(routeId, lineId, "R1", 0L);
+    StorageProvider provider =
+        mockProviderForRouteOperation(
+            lineId, routeId, "R1", RouteOperationType.CREATE, "SURN:D:DEPOT:1", "B");
+    when(provider.routeStops().listByRoute(routeId))
+        .thenReturn(List.of(directiveStop(routeId, 0, "CRET SURN:D:DEPOT:1")));
+    for (boolean extra : List.of(false, true)) {
+      String id =
+          extra
+              ? OnDemandTrip.formatExtra("a@SURN:A")
+              : OnDemandTrip.format("a@SURN:A", Optional.empty());
+      SpawnTicket ticket =
+          new SpawnTicket(
+              headway.id(),
+              headway.service(),
+              headway.dueAt(),
+              headway.notBefore(),
+              headway.firstDueAt(),
+              0,
+              0L,
+              Optional.empty(),
+              Optional.empty(),
+              Optional.of(id),
+              TripSource.ON_DEMAND,
+              0);
+      SpawnManager manager = mock(SpawnManager.class);
+      when(manager.pollDueTickets(eq(provider), any())).thenReturn(List.of(ticket));
+      OccupancyManager occupancy = mock(OccupancyManager.class);
+      when(occupancy.snapshotClaims()).thenReturn(List.of(congestedEdgeClaim()));
+      RuntimeDispatchService runtime = mock(RuntimeDispatchService.class);
+      when(runtime.snapshotProgressEntries())
+          .thenReturn(congestedProgressEntries(routeId, "OP:L1:R1"));
+      DepotSpawner depot = mock(DepotSpawner.class);
+      SimpleTicketAssigner assigner =
+          new SimpleTicketAssigner(
+              manager,
+              depot,
+              occupancy,
+              mock(RailGraphService.class),
+              mockRouteDefinitions(routeId),
+              runtime,
+              mockConfigManager(),
+              mock(SignNodeRegistry.class),
+              mock(LayoverRegistry.class),
+              null,
+              Duration.ofSeconds(1),
+              1,
+              10);
+      assigner.setOnDemandDepotGate(ignored -> false);
+      assigner.tick(provider, Instant.now());
+      String reason = extra ? "call-depot-yields-timetable" : "congestion-hold";
+      assertEquals(1L, assigner.snapshotDiagnostics().requeueByError().getOrDefault(reason, 0L));
+      verify(manager).requeue(org.mockito.ArgumentMatchers.argThat(retry -> retry.attempts() == 0));
+      verify(manager, never()).complete(any());
+      org.mockito.Mockito.verifyNoInteractions(depot);
+    }
+  }
+
   @Test
   void tickAllowsReturnRouteToEnterPendingWhenCongestionHigh() {
     UUID lineId = UUID.randomUUID();

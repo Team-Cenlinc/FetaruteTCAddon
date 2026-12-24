@@ -75,6 +75,41 @@ class HeldAuthorityBrakingSignalTickTest {
   private static final OccupancyResource EDGE_CD =
       OccupancyResource.forEdge(EdgeId.undirected(C, D));
 
+  /** 现场回放只读实际硬授权。保留用于刹车的旧令牌不能被解释为新放行。 */
+  @Test
+  void readOnlyReplayRequiresCurrentClaimsAndNeverRefreshesThem() {
+    var scenario = new Scenario();
+    scenario.grantWindowToC(ResourceIntent.MOVEMENT_REQUIRED);
+    var claims = scenario.manager.snapshotClaims();
+    var version = scenario.manager.version();
+    var token = scenario.service.movementAuthorityView(TRAIN).orElseThrow();
+    assertTrue(
+        scenario.service.peekActiveMovementAuthority(TRAIN, Instant.now()).orElseThrow() == token);
+    assertTrue(scenario.service.peekActiveMovementAuthority(TRAIN + "~a", Instant.now()).isEmpty());
+    assertTrue(
+        scenario
+            .service
+            .peekActiveMovementAuthority(TRAIN, token.issuedAt().minusNanos(1))
+            .isEmpty());
+    assertEquals(claims, scenario.manager.snapshotClaims());
+    assertEquals(version, scenario.manager.version());
+    scenario.manager.releaseResource(EDGE_BC, Optional.of(TRAIN));
+    assertTrue(scenario.service.peekActiveMovementAuthority(TRAIN, Instant.now()).isEmpty());
+    assertTrue(scenario.manager.getClaim(EDGE_BC).isEmpty());
+
+    // 拆编后别名取得同一条边，账本仍以逻辑车名协调，但回放不能拼接两列车的证据。
+    String split = TRAIN + "~a";
+    assertTrue(
+        scenario
+            .manager
+            .acquire(
+                new OccupancyRequest(
+                    split, Optional.empty(), Instant.now(), List.of(EDGE_BC), Map.of()))
+            .allowed());
+    assertEquals(split, scenario.manager.getClaim(EDGE_BC).orElseThrow().trainName());
+    assertTrue(scenario.service.peekActiveMovementAuthority(TRAIN, Instant.now()).isEmpty());
+  }
+
   /** 被拒后继续刹车、下一拍仍能证明授权在手；停稳以后照旧收缩到当前位置，停因明细去掉刹车后缀。 */
   @Test
   void refusedMovingTrainBrakesWithinItsHeldAuthorityUntilItStops() {
@@ -164,6 +199,7 @@ class HeldAuthorityBrakingSignalTickTest {
     assertHeldByTrain(scenario.manager, EDGE_BC);
     assertHeldByTrain(scenario.manager, NODE_C);
     assertTrue(scenario.service.movementAuthorityView(TRAIN).orElseThrow().active());
+    assertTrue(scenario.service.peekActiveMovementAuthority(TRAIN, Instant.now()).isEmpty());
 
     FakeTrain stillBraking = scenario.tick(99.5, true, 0.3);
 

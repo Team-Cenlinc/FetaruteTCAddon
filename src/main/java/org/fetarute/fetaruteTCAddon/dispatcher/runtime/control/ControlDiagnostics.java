@@ -52,8 +52,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
  * @param approachNode 触发 approach 限速的节点
  * @param approachKind approach 类型：none/station/depot/stop_waypoint
  * @param approachReason approach 触发原因
- * @param currentSignal 当前信号
- * @param effectiveSignal 有效信号（考虑前瞻）
+ * @param currentSignal 本轮仲裁后交给控车器的信号
+ * @param effectiveSignal 前瞻计算的信号，未做前瞻时取实际控车信号
  * @param allowLaunch 是否允许发车
  * @param destinationPresentWhileBlocked 授权失败/STOP 时 TrainCarts destination 是否仍存在
  * @param retainedDestination 授权失败/STOP 时保留的 destination
@@ -149,6 +149,11 @@ public record ControlDiagnostics(
     blockedReason =
         blockedReason == null || blockedReason.isBlank() ? "none" : blockedReason.trim();
     Objects.requireNonNull(sampledAt, "sampledAt");
+  }
+
+  /** 前瞻结果尚未包含随后施加的授权和道岔限速。保留原有记录字段和构造器供外部读取。 */
+  public SignalAspect lookaheadSignal() {
+    return effectiveSignal;
   }
 
   /** 获取到最近约束点的距离（取三种距离的最小值）。 */

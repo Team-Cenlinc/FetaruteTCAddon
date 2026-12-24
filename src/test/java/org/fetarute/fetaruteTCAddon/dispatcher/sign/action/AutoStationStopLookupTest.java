@@ -17,6 +17,51 @@ import org.junit.jupiter.api.Test;
 /** AutoStation 停站入口的三类匹配都必须服从动态目标资格。 */
 class AutoStationStopLookupTest {
   @Test
+  void repeatedStationUsesUpcomingStopInsteadOfEarlierPass() {
+    UUID route = UUID.randomUUID();
+    var node = definition("OP:S:DEST:1");
+    var pass =
+        new RouteStop(
+            route,
+            0,
+            Optional.empty(),
+            Optional.of(node.nodeId().value()),
+            Optional.empty(),
+            RouteStopPassType.PASS,
+            Optional.empty());
+    var middle =
+        new RouteStop(
+            route,
+            1,
+            Optional.empty(),
+            Optional.of("OP:S:MID:1"),
+            Optional.empty(),
+            RouteStopPassType.STOP,
+            Optional.empty());
+    var stop =
+        new RouteStop(
+            route,
+            2,
+            Optional.empty(),
+            Optional.of(node.nodeId().value()),
+            Optional.of(20),
+            RouteStopPassType.STOP,
+            Optional.empty());
+    assertEquals(
+        Optional.of(stop),
+        AutoStationSignAction.findStop(
+            List.of(pass, middle, stop), node, Optional.empty(), "DEST", Optional.of(1)));
+    assertTrue(
+        AutoStationSignAction.findStop(
+                List.of(pass, middle), node, Optional.empty(), "DEST", Optional.of(1))
+            .isEmpty());
+    assertEquals(
+        Optional.of(pass),
+        AutoStationSignAction.findStop(
+            List.of(pass, middle, stop), node, Optional.empty(), "DEST", Optional.of(0)));
+  }
+
+  @Test
   void stationIdentityAndExactPlaceholderCannotOpenDoorsOnExcludedTrack() {
     UUID stationId = UUID.randomUUID();
     Station station = mock(Station.class);

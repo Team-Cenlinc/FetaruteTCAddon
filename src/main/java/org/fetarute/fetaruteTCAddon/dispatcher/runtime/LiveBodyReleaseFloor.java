@@ -46,7 +46,7 @@ final class LiveBodyReleaseFloor {
   /**
    * 图里有没有自动闭塞点。
    *
-   * <p>自动点的经过记录不写进交路标签，冷启动时车体下的子区间只能靠完整足迹找回；有自动点而定位不到车体区间时，启动恢复须保持先停。
+   * <p>经过存档不能替代车体实占，冷启动时车体下的子区间仍靠完整足迹找回；有自动点而定位不到车体区间时，启动恢复须保持先停。
    */
   static boolean hasAutoBlocks(RailGraph graph) {
     return graph.nodes().stream().anyMatch(node -> node.type() == NodeType.AUTO_BLOCK);
@@ -169,6 +169,24 @@ final class LiveBodyReleaseFloor {
 
     static Coverage incomplete(String reason) {
       return new Coverage(false, reason, Set.of());
+    }
+
+    /** 每个实测格都必须唯一落在一条边上。恢复经过点要求每个车厢均有明确的区间归属。 */
+    boolean uniquelyLocated(RailGraph graph, Collection<RailFootprintCell> cells) {
+      if (!complete
+          || edges.isEmpty()
+          || cells == null
+          || cells.isEmpty()
+          || !(graph instanceof RailGraphInterlockingSupport support)) {
+        return false;
+      }
+      var state = support.interlockingState();
+      for (var cell : cells) {
+        if (state.edgesForCell(cell).size() != 1) {
+          return false;
+        }
+      }
+      return true;
     }
 
     /**

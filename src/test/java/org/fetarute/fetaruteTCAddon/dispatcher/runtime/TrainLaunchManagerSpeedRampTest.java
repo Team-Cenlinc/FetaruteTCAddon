@@ -3,13 +3,20 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.OptionalLong;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpeedCurveType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.junit.jupiter.api.Test;
 
@@ -22,6 +29,26 @@ class TrainLaunchManagerSpeedRampTest {
   /** 进站窗口内的进站限速：保持约束，固定为 {@code bps}。 */
   private static SpeedEnvelope approachHold(double bps) {
     return SpeedEnvelope.empty().withHold(traveled -> bps);
+  }
+
+  /** 同一 tick 较晚的信号、推进点和补牵引不得覆盖共享上界。失联要清除旧斜坡并硬停。 */
+  @Test
+  void sharedAuthorityCapsSignalAndProgressAndStopsOnLoss() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(.5);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), .5);
+    manager.setSectionLimit(name -> 6);
+    signalTick(manager, train, limit, 22, approachHold(12));
+    assertTrue(limit.properties().getSpeedLimit() <= 6 / TICKS);
+    assertTrue(contextFreeProceed(manager, train, limit, 22).finalTargetBps() <= 6);
+    manager.setSectionLimit(name -> 0);
+    var stopped = contextFreeProceed(manager, train, limit, 22);
+    assertEquals("section_stop", stopped.finalLimiterSource());
+    assertEquals(0, limit.properties().getSpeedLimit());
+    assertEquals(0, ramp.size());
+    manager.setSectionLimit(null);
+    assertEquals(0, limit.properties().getSpeedLimit());
   }
 
   @Test
@@ -107,6 +134,282 @@ class TrainLaunchManagerSpeedRampTest {
     contextFreeProceed(manager, train, limit, 22.22);
 
     assertEquals(22.22 / TICKS, limit.properties().getSpeedLimit(), 1.0e-9);
+  }
+
+  /** 试验退出不主动提速。旧速度向量仍高时下一轮信号从实际限速继续限幅，新的正式限速仍立即生效。 */
+  @Test
+  void afterTrialNormalControlUsesLastAppliedCapAndHonorsNewRestrictions() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(0.8);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0.8);
+    train.foreignAction = false;
+    signalTick(manager, train, limit, 16, approachHold(16));
+    assertEquals(
+        SpeedLimitRamp.Tightening.LOWERED,
+        manager.tightenAutomaticLimit(train, limit.properties(), 10, () -> true));
+    ramp.tick();
+    assertEquals(0.5, limit.properties().getSpeedLimit(), 1e-9);
+    assertEquals(0, train.accelerateCalls);
+    signalTick(manager, train, limit, 16, approachHold(16));
+    assertTrue(limit.properties().getSpeedLimit() < 0.8);
+    signalTick(manager, train, limit, 6, approachHold(6));
+    assertEquals(0.3, limit.properties().getSpeedLimit(), 1e-9);
+    train.speedBpt = 0.3;
+    signalTick(manager, train, limit, 12, approachHold(12));
+    assertEquals(0.6, limit.properties().getSpeedLimit(), 1e-9);
+  }
+
+  /** 旧速度向量维持在 10 bps，实际位移由斜坡截住。换边重算得到更长距离也不能把车弹回原速。 */
+  @Test
+  void heldStopTracksDistanceBetweenSignalTicksAndNeverReacceleratesAcrossEdges() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(0.5);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0.5);
+    train.foreignAction = false;
+    heldStop(manager, train, OptionalLong.of(50));
+    int calls = train.accelerateCalls;
+    for (int tick = 0; tick < 20; tick++) {
+      double previous = limit.properties().getSpeedLimit();
+      ramp.tick();
+      double current = limit.properties().getSpeedLimit();
+      assertTrue(current <= previous && previous - current < 0.01);
+    }
+    double beforeEdge = limit.properties().getSpeedLimit();
+    assertEquals(9.0, beforeEdge * TICKS, 0.15);
+    assertEquals(calls, train.accelerateCalls);
+    assertEquals(
+        SpeedLimitRamp.Tightening.UNAVAILABLE,
+        manager.tightenAutomaticLimit(train, limit.properties(), 6, () -> true));
+    heldStop(manager, train, OptionalLong.of(52));
+    assertTrue(limit.properties().getSpeedLimit() <= beforeEdge);
+    contextFreeProceed(manager, train, limit, 22);
+    assertTrue(limit.properties().getSpeedLimit() <= beforeEdge);
+    signalTick(manager, train, limit, 6, approachHold(6));
+    assertEquals(0.3, limit.properties().getSpeedLimit(), 1e-9);
+    assertEquals(
+        SpeedLimitRamp.Tightening.LOWERED,
+        manager.tightenAutomaticLimit(train, limit.properties(), 5, () -> true));
+  }
+
+  /** 试验下调后的向量可能仍很高。正常制动要继承实际限速，随后立即关闭试验写入口。 */
+  @Test
+  void trialCannotRaiseOrRetakeAStoppingRamp() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(0.8);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0.8);
+    train.foreignAction = false;
+    signalTick(manager, train, limit, 16, approachHold(16));
+    assertEquals(
+        SpeedLimitRamp.Tightening.LOWERED,
+        manager.tightenAutomaticLimit(train, limit.properties(), 10, () -> true));
+    heldStop(manager, train, OptionalLong.of(150));
+    assertEquals(0.5, limit.properties().getSpeedLimit(), 1e-9);
+    assertEquals(
+        SpeedLimitRamp.Tightening.UNAVAILABLE,
+        manager.tightenAutomaticLimit(train, limit.properties(), 8, () -> true));
+    limit.properties().setSpeedLimit(0.1);
+    ramp.tick();
+    assertEquals(0, ramp.size());
+    assertEquals(0.1, limit.properties().getSpeedLimit());
+  }
+
+  /** 缺少新的授权证据时当拍停车，不允许上一次的斜坡继续执行。 */
+  @Test
+  void missingDistanceCancelsHeldStopImmediately() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(0.5);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0.5);
+    heldStop(manager, train, OptionalLong.of(50));
+    assertEquals(1, ramp.size());
+    heldStop(manager, train, OptionalLong.empty());
+    ramp.tick();
+    assertEquals(0, ramp.size());
+    assertEquals(0.0, limit.properties().getSpeedLimit());
+    assertEquals(0.0, train.speedBpt);
+  }
+
+  /** 剩余不足一次通常写入步长时，降至零仍须生效。 */
+  @Test
+  void heldStopAtBoundaryClearsResidualVelocity() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var limit = RampTestSupport.speedLimitStore(0.003);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0.003);
+    ramp.armStop(train, limit.properties(), 0.06, SpeedEnvelope.braking(0.002, 0, 1), 20);
+    ramp.tick();
+    assertEquals(0, ramp.size());
+    assertEquals(0.0, limit.properties().getSpeedLimit());
+    assertEquals(0.0, train.speedBpt);
+    assertEquals(0, train.accelerateCalls);
+  }
+
+  /** 绿灯下的授权上限在慢边上未生效，进入快边后仍要等完整重算才能越过。 */
+  @Test
+  void authorityAboveSlowEdgeStillCapsProgressUntilFullRefresh() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(8.0 / TICKS);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 8.0 / TICKS);
+    var held = SpeedEnvelope.empty().withSignalCap(12);
+    assertEquals(8, signalTick(manager, train, limit, 8, held).finalTargetBps(), 1e-9);
+    assertEquals(12, contextFreeProceed(manager, train, limit, 22).finalTargetBps(), 1e-9);
+    ramp.tick();
+    assertEquals(12, limit.properties().getSpeedLimit() * TICKS, 1e-9);
+    assertEquals(12, contextFreeProceed(manager, train, limit, 24).finalTargetBps(), 1e-9);
+    var clear = SpeedEnvelope.empty().withSignalCap(Double.POSITIVE_INFINITY);
+    assertTrue(signalTick(manager, train, limit, 22, clear).finalTargetBps() > 12);
+    assertEquals(0, ramp.size());
+  }
+
+  /** 同一前车的距离跨边换算前后相同，过节点的发车命令也不得跳出跟车曲线。 */
+  @Test
+  void followingCurveKeepsTheSameCeilingAcrossAdjacentEdgesAndYieldsToYellow() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(1);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 1);
+    var before = SpeedEnvelope.empty().withHold(SpeedEnvelope.following(160, 40, 10, 1));
+    var after = SpeedEnvelope.empty().withHold(SpeedEnvelope.following(120, 40, 10, 1));
+    assertEquals(before.limitBps(40), after.limitBps(0), 1e-9);
+    assertEquals(10.0, after.limitBps(200));
+    signalTick(manager, train, limit, 20, before);
+    for (int tick = 0; tick < 20; tick++) {
+      ramp.tick();
+    }
+    double lowered = limit.properties().getSpeedLimit();
+    assertTrue(lowered * TICKS < before.limitBps(0));
+    contextFreeProceed(manager, train, limit, 22);
+    assertTrue(limit.properties().getSpeedLimit() <= lowered);
+    manager.applyControl(
+        train,
+        limit.properties(),
+        SignalAspect.CAUTION,
+        8,
+        EMU,
+        false,
+        OptionalLong.empty(),
+        Optional.empty(),
+        runtimeSettings(),
+        StopControlMode.BRAKING_TO_PLANNED_STOP,
+        approachHold(8));
+    assertEquals(0.4, limit.properties().getSpeedLimit(), 1e-9);
+  }
+
+  /** A→B 还剩 20 格时，B→C 的占用只允许按到 B 的距离做预减速。 */
+  @Test
+  void followingMeasuresNearBoundaryAndRejectsMismatchedEvidence() {
+    var a = NodeId.of("A");
+    var b = NodeId.of("B");
+    var c = NodeId.of("C");
+    var edge = OccupancyResource.forEdge(EdgeId.undirected(b, c));
+    var claim =
+        new OccupancyClaim(
+            edge,
+            "leader",
+            Optional.empty(),
+            Instant.EPOCH,
+            Duration.ZERO,
+            Optional.empty(),
+            ClaimRole.PROTECTIVE_RETAIN);
+    var scanned = new RuntimeDispatchService.ForwardOccupancy(a, 200, 100, claim);
+    assertEquals(200, scanned.signalDistance());
+    assertEquals(OptionalLong.of(20), scanned.distanceFromHead(a, 80, OptionalLong.empty()));
+    assertTrue(scanned.distanceFromHead(b, 0, OptionalLong.empty()).isEmpty());
+    assertTrue(scanned.distanceFromHead(a, 80, OptionalLong.of(20)).isEmpty());
+    var queued =
+        new OccupancyClaim(
+            edge,
+            "waiting",
+            Optional.empty(),
+            Instant.EPOCH,
+            Duration.ZERO,
+            Optional.empty(),
+            ClaimRole.QUEUE_POSITION);
+    assertTrue(
+        new RuntimeDispatchService.ForwardOccupancy(a, 200, 100, queued)
+            .distanceFromHead(a, 80, OptionalLong.empty())
+            .isEmpty());
+  }
+
+  /** 推进点重新获准后，原停车点不应再把列车刹停；仍须保留原速上限等下一次完整计算。 */
+  @Test
+  void acceptedProgressFreezesTheCapInsteadOfDrivingToTheOldStop() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(0.5);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0.5);
+    heldStop(manager, train, OptionalLong.of(1));
+    double cap = limit.properties().getSpeedLimit();
+    contextFreeProceed(manager, train, limit, 18);
+    for (int i = 0; i < 40; i++) {
+      ramp.tick();
+    }
+    contextFreeProceed(manager, train, limit, 18);
+    assertEquals(cap, limit.properties().getSpeedLimit(), 1e-9);
+    assertTrue(train.isMoving());
+    signalTick(manager, train, limit, 1, approachHold(1));
+    assertEquals(0.05, limit.properties().getSpeedLimit(), 1e-9);
+  }
+
+  /** 限速已经截住车辆但 TC 向量未缩短，放行先清除残余速度；向量同步后照常提速。 */
+  @Test
+  void clearedLeaderDoesNotRestoreStaleVelocity() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var manager = new TrainLaunchManager(ramp);
+    var limit = RampTestSupport.speedLimitStore(0.5);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0.5);
+    train.foreignAction = false;
+    heldStop(manager, train, OptionalLong.of(50));
+    for (int i = 0; i < 20; i++) {
+      ramp.tick();
+    }
+    double cap = limit.properties().getSpeedLimit();
+    signalTick(manager, train, limit, 20, SpeedEnvelope.empty());
+    assertEquals(cap, limit.properties().getSpeedLimit(), 1e-9);
+    assertEquals(cap, train.lastAccelerateTargetBpt, 1e-9);
+    train.speedBpt = cap;
+    signalTick(manager, train, limit, 20, SpeedEnvelope.empty());
+    assertEquals(1, limit.properties().getSpeedLimit(), 1e-9);
+  }
+
+  /** 同步属性回调写入外部上限后，旧斜坡不可再认领或补牵引。 */
+  @Test
+  void rampYieldsImmediatelyToSynchronousForeignLimit() {
+    var ramp = new SpeedLimitRamp(tick -> () -> {});
+    var limit = RampTestSupport.speedLimitStore(0.8);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0.2);
+    train.foreignAction = false;
+    ramp.arm(train, limit.properties(), 16, approachHold(10), 20, 0.01);
+    org.mockito.Mockito.doAnswer(
+            call -> {
+              limit.properties().setSpeedLimit(0.4);
+              return null;
+            })
+        .when(limit.properties())
+        .setSpeedLimit(0.5);
+    ramp.tick();
+    assertEquals(0.4, limit.properties().getSpeedLimit());
+    assertEquals(0, train.accelerateCalls);
+    assertEquals(0, ramp.size());
+  }
+
+  private static void heldStop(
+      TrainLaunchManager manager, RampTestSupport.MovingTrain train, OptionalLong distance) {
+    manager.applyControl(
+        train,
+        train.properties(),
+        SignalAspect.STOP,
+        0,
+        EMU,
+        false,
+        distance,
+        Optional.empty(),
+        runtimeSettings(),
+        StopControlMode.BRAKING_WITHIN_AUTHORITY,
+        null);
   }
 
   @Test

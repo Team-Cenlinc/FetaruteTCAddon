@@ -59,6 +59,7 @@ import org.fetarute.fetaruteTCAddon.company.model.Operator;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.cbtc.SectionDiagnostics;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.EtaRuntimeSampler;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.TrainSnapshotStore;
@@ -181,6 +182,13 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private SignNodeRegistry signNodeRegistry;
   private RailGraphService railGraphService;
   private GraphWorker graphWorker;
+  private SectionDiagnostics sectionDiagnostics;
+
+  /** 独立调试会话，不向调度器注册授权或控车回调。 */
+  public Optional<SectionDiagnostics> getSectionDiagnostics() {
+    return Optional.ofNullable(sectionDiagnostics);
+  }
+
   private RoutePathPrewarmer routePathPrewarmer;
   private GraphStaleNotifier graphStaleNotifier;
   private SignNodeStorageSynchronizer signNodeStorageSync = SignNodeStorageSynchronizer.noop();
@@ -360,6 +368,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
    */
   @Override
   public void onDisable() {
+    getSectionDiagnostics().ifPresent(SectionDiagnostics::shutdown);
     // 信号员先下岗：结算要用驾驶模块（写记录、发奖励）；它出错不能拖住后面的关闭
     if (signallerModule != null) {
       try {
@@ -482,6 +491,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
       sender.sendMessage("插件尚未初始化，无法重载");
       return;
     }
+    getSectionDiagnostics().ifPresent(SectionDiagnostics::stop);
     beginRuntimeDispatchRecovery("command-reload");
     java.time.Instant replacementAt = java.time.Instant.now();
     boolean persistentRollbacksContained =
@@ -1320,6 +1330,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
     getServer()
         .getPluginManager()
         .registerEvents(new TrainSignBypassListener(loggerManager::debug), this);
+    getServer()
+        .getPluginManager()
+        .registerEvents(
+            new org.fetarute.fetaruteTCAddon.dispatcher.sign.StationRailGuard(this), this);
     getServer().getPluginManager().registerEvents(new PidsFrameListener(this), this);
   }
 
@@ -1659,6 +1673,8 @@ public final class FetaruteTCAddon extends JavaPlugin {
             storageManager,
             new TrainConfigResolver(),
             runtimeDispatchDiagnostics());
+    sectionDiagnostics = new SectionDiagnostics(this);
+    sectionDiagnostics.restore(runtimeDispatchService);
     // Smart 等待图规划放到后台线程：主线程只拼输入、下一轮取回结论再复核执行
     runtimeDispatchService.smartPlanner().useBackgroundExecutor();
     // 停靠事件的唯一出口：时刻表、HUD 在站判定、公开 API 事件都从这里按名字挂载。
@@ -1874,6 +1890,17 @@ public final class FetaruteTCAddon extends JavaPlugin {
                           "scheduleRuntimeOccupancyReconstruction");
                       debug("运行时恢复等待实体化发车或身份异常物理收容完成，保持 STOP_FIRST");
                     } else {
+                      if (spawnManager
+                          instanceof
+                          org.fetarute
+                              .fetaruteTCAddon
+                              .dispatcher
+                              .schedule
+                              .spawn
+                              .TimetableSpawnManager
+                          scheduled) {
+                        scheduled.markRecoveryStart(java.time.Instant.now());
+                      }
                       completed = service.prepareStartupOccupancySnapshot(handles);
                     }
                   } catch (RuntimeException | LinkageError ex) {
@@ -2765,11 +2792,16 @@ public final class FetaruteTCAddon extends JavaPlugin {
     // 按表运行的交路上叫车票只接叫来的车；车库要让给表定出库时叫车票不从车库出车
     simpleAssigner.setTimetableRoute(dutyTimetable == null ? null : dutyTimetable::managed);
     simpleAssigner.setOnDemandDepotGate(
-        ticket -> getCallService().map(calls -> calls.allowsDepotSpawn(ticket)).orElse(true));
+        ticket ->
+            getCallService()
+                .map(calls -> calls.allowsDepotSpawn(ticket))
+                .orElseGet(() -> !ticket.manualExtra()));
     // 折返车的保留只在那一单还没派出时算数
     simpleAssigner.setCallReservationLive(
         callId -> getCallService().map(calls -> calls.reservationLive(callId)).orElse(true));
     runtimeDispatchService.setLayoverListener(spawnTicketAssigner::onLayoverRegistered);
+    runtimeDispatchService.setSpawnTicketCounts(
+        simpleAssigner::pendingLayoverCount, spawnManager::queuedTicketCount);
     // 多模车：出车、接续时按交路起点换模并升弓，到达或经过交路节点时按交路备注 POWER 换模
     org.fetarute.fetaruteTCAddon.dispatcher.power.PowerModeSwitcher power = powerModeSwitcher();
     // 解编 DECP：与换模并在同一个交路节点监听上，多停的秒数相加

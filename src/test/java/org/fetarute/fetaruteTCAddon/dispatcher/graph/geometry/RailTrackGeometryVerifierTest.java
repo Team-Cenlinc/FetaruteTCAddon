@@ -119,7 +119,9 @@ class RailTrackGeometryVerifierTest {
   @Test
   void unreadableOrChangedEvidenceStaysBlockedUntilANewGraphIsActivated() {
     var fixture = fixture(2);
+    assertTrue(fixture.service.hasPendingTrackGeometry(fixture.world.getUID()));
     verifier(fixture, (id, cell) -> Optional.empty()).run();
+    assertFalse(fixture.service.hasPendingTrackGeometry(fixture.world.getUID()));
     assertEquals(
         TrackGeometryStatus.UNREADABLE,
         fixture.service.trackGeometryIssues(fixture.world.getUID()).get(fixture.ab).status());

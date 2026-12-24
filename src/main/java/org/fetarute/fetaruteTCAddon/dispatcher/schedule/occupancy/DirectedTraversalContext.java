@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -240,6 +241,13 @@ public record DirectedTraversalContext(
       Objects.requireNonNull(edgeId, "edgeId");
       Objects.requireNonNull(fromNode, "fromNode");
       Objects.requireNonNull(toNode, "toNode");
+    }
+
+    /** 固定区的硬授权必须连续覆盖两端节点和物理边。调用方只传入已核实的前进资源。 */
+    public boolean coveredBy(Set<OccupancyResource> hardResources) {
+      return hardResources.contains(OccupancyResource.forNode(fromNode))
+          && hardResources.contains(OccupancyResource.forEdge(edgeId))
+          && hardResources.contains(OccupancyResource.forNode(toNode));
     }
 
     @Override

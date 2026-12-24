@@ -4,6 +4,7 @@ import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.function.BooleanSupplier;
 import org.bukkit.block.BlockFace;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
@@ -24,6 +25,19 @@ public final class RuntimeTrainController {
   private static final double TICKS_PER_SECOND = 20.0;
 
   private final TrainLaunchManager launchManager;
+
+  void setSectionLimit(java.util.function.ToDoubleFunction<String> limit) {
+    launchManager.setSectionLimit(limit);
+  }
+
+  /** 试验仅收紧正限速，缺少可用斜坡时交回原控制链。 */
+  SpeedLimitRamp.Tightening tightenAutomaticLimit(
+      RuntimeTrainHandle train,
+      TrainProperties properties,
+      double capBps,
+      BooleanSupplier current) {
+    return launchManager.tightenAutomaticLimit(train, properties, capBps, current);
+  }
 
   /** 使用默认 {@link TrainLaunchManager} 构建控车门面。 */
   public RuntimeTrainController() {
@@ -204,7 +218,10 @@ public final class RuntimeTrainController {
       return;
     }
     if (properties != null) {
-      properties.setSpeedLimit(Math.max(0.0, speedBlocksPerTick));
+      properties.setSpeedLimit(
+          Math.min(
+              launchManager.sectionLimit(properties) / TICKS_PER_SECOND,
+              Math.max(0.0, speedBlocksPerTick)));
     }
   }
 
@@ -229,6 +246,9 @@ public final class RuntimeTrainController {
       return;
     }
     if (launchManager.authority().isDriverControlled(properties)) {
+      return;
+    }
+    if (Double.isFinite(launchManager.sectionLimit(properties))) {
       return;
     }
     double targetBpt = toBlocksPerTick(config.capped(targetBps));

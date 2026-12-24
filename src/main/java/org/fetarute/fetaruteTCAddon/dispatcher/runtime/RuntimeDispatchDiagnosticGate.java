@@ -284,6 +284,13 @@ public final class RuntimeDispatchDiagnosticGate implements DiagnosticSink {
     String kind = rawKind.endsWith(":") ? rawKind.substring(0, rawKind.length() - 1) : rawKind;
     return switch (kind) {
       case "SMART_ROUTE_ARRIVAL",
+          // 只有原子提交后才能看见一次补回。拥堵时不能因普通观察预算耗尽丢掉进度变更。
+          "SMART_STARTUP_STATION_RESTORED",
+          "SMART_DYNAMIC_TERMINAL_RESTORED",
+          "SMART_STARTUP_STATION_HOLD",
+          "SMART_STARTUP_PASSAGE_RESTORED",
+          "SMART_STARTUP_PASS_RESTORED",
+          "SMART_STARTUP_PASSAGE_REJECTED",
           "SMART_STOP_LIFECYCLE",
           "SMART_RESOURCE_LIFECYCLE",
           "SMART_UNLOCK_RESERVATION_CREATED",

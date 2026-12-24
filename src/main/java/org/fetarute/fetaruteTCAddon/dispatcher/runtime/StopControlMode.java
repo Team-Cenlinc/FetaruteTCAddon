@@ -6,11 +6,14 @@ public enum StopControlMode {
   HARD_STOP,
 
   /**
-   * 有停车点的制动曲线，例如 STOP waypoint approach，或延伸授权被拒后沿已持有授权刹到终点前（见 {@link HeldAuthorityBraking}）。
+   * 有停车点的制动曲线，例如 STOP waypoint approach。
    *
    * <p>曲线限速不高于当前车速：离停车点还远时只保持车速，不借 STOP 加速。
    */
   BRAKING_TO_PLANNED_STOP,
+
+  /** 延伸授权被拒，按本拍已核验的车头到停车边界的距离制动；不允许补牵引或试验写入。 */
+  BRAKING_WITHIN_AUTHORITY,
 
   /** 已停稳后的保持状态，不允许发车。 */
   DWELL_HOLD

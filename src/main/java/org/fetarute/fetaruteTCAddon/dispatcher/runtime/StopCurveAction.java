@@ -3,7 +3,6 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 import com.bergerkiller.bukkit.tc.TrainCarts;
 import com.bergerkiller.bukkit.tc.actions.MemberActionLaunchDirection;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
-import com.bergerkiller.bukkit.tc.controller.components.ActionTracker;
 import com.bergerkiller.bukkit.tc.offline.train.format.OfflineDataBlock;
 import com.bergerkiller.bukkit.tc.utils.LauncherConfig;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -186,7 +185,7 @@ public final class StopCurveAction extends MemberActionLaunchDirection {
   }
 
   /** 逐 tick 的推速与结束判定，与 TrainCarts 对象无关：按实际走过的距离扣掉余下距离，速度跟着制动曲线在余下距离处允许的值走。 */
-  static final class Stepper {
+  static final class Stepper implements OfflineDataBlock.DataWriter {
     private final SpeedCurve curve;
     private final double serviceDecelBps2;
     private final double distanceBlocks;
@@ -374,17 +373,27 @@ public final class StopCurveAction extends MemberActionLaunchDirection {
       }
       return 2400;
     }
+
+    /** 直接实现 TC 写入接口，关服时首次保存也不需要临时链接回调。字段顺序兼容已有存档。 */
+    @Override
+    public void write(DataOutputStream stream) throws IOException {
+      stream.writeDouble(curve.accelBps2());
+      stream.writeDouble(curve.decelBps2());
+      stream.writeDouble(serviceDecelBps2);
+      stream.writeDouble(distanceBlocks);
+      stream.writeDouble(minCapBps);
+      stream.writeDouble(cruiseBps);
+      stream.writeDouble(travelled);
+      stream.writeDouble(velocityBpt);
+      stream.writeDouble(phaseStartBps);
+      stream.writeBoolean(accelerating);
+    }
   }
 
   /** 保存父类的发车与方向状态，另存本类的曲线参数、余下距离与当前速度。 */
-  static final class Serializer
-      extends MemberActionLaunchDirection.BaseSerializer<StopCurveAction> {
-    @Override
-    public boolean save(StopCurveAction action, OfflineDataBlock data, ActionTracker tracker)
-        throws IOException {
-      super.save(action, data, tracker);
-      data.addChild(STATE_CHILD, stream -> writeState(stream, action.stepper));
-      return true;
+  static final class Serializer extends CurveActionSerializer<StopCurveAction> {
+    Serializer() {
+      super(STATE_CHILD, action -> action.stepper);
     }
 
     @Override
@@ -392,19 +401,6 @@ public final class StopCurveAction extends MemberActionLaunchDirection {
       try (DataInputStream stream = data.findChildOrThrow(STATE_CHILD).readData()) {
         return readState(stream);
       }
-    }
-
-    static void writeState(DataOutputStream stream, Stepper stepper) throws IOException {
-      stream.writeDouble(stepper.curve.accelBps2());
-      stream.writeDouble(stepper.curve.decelBps2());
-      stream.writeDouble(stepper.serviceDecelBps2);
-      stream.writeDouble(stepper.distanceBlocks);
-      stream.writeDouble(stepper.minCapBps);
-      stream.writeDouble(stepper.cruiseBps);
-      stream.writeDouble(stepper.travelled);
-      stream.writeDouble(stepper.velocityBpt);
-      stream.writeDouble(stepper.phaseStartBps);
-      stream.writeBoolean(stepper.accelerating);
     }
 
     /** 按保存的状态重建动作：接着原来的余下距离与速度走，不重新起步。 */

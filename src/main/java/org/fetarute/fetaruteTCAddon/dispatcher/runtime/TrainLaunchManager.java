@@ -6,6 +6,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
+import java.util.function.BooleanSupplier;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpeedCurveType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
@@ -65,6 +66,18 @@ public final class TrainLaunchManager {
   private static final int SPEED_COMMAND_PRUNE_INTERVAL = 256;
 
   private final SpeedLimitRamp speedLimitRamp;
+  private java.util.function.ToDoubleFunction<String> sectionLimit;
+
+  /** 仅在共享区间受保护时安装。所有执行路径均在最后一次速度写入前核对。 */
+  void setSectionLimit(java.util.function.ToDoubleFunction<String> limit) {
+    sectionLimit = limit;
+  }
+
+  double sectionLimit(TrainProperties properties) {
+    return sectionLimit == null
+        ? Double.POSITIVE_INFINITY
+        : sectionLimit.applyAsDouble(properties.getTrainName());
+  }
 
   /** 列车的物理控制权：驾驶员控制的列车不写限速、不发车，只把决定交给驾驶员。 */
   private final ControlAuthority authority;
@@ -237,6 +250,14 @@ public final class TrainLaunchManager {
       return new ControlApplicationResult(
           targetBps, OptionalDouble.empty(), Math.max(0.0, targetBps), "none");
     }
+    if (sectionLimit(properties) <= 0) {
+      releaseSpeedRamp(train);
+      properties.setSpeedLimit(0);
+      if (train != null) {
+        train.stopHard();
+      }
+      return new ControlApplicationResult(targetBps, OptionalDouble.of(0), 0, "section_stop");
+    }
     if (authority.isDriverControlled(properties)) {
       return publishDriverDirective(
           train,
@@ -259,10 +280,10 @@ public final class TrainLaunchManager {
     }
 
     if (aspect == SignalAspect.STOP) {
-      speedLimitRamp.release(train);
       StopControlMode resolvedStopMode =
           stopMode == null ? StopControlMode.BRAKING_TO_PLANNED_STOP : stopMode;
       if (resolvedStopMode == StopControlMode.HARD_STOP) {
+        speedLimitRamp.release(train);
         rememberSpeedCommand(properties, 0.0);
         properties.setSpeedLimit(0.0);
         if (train == null) {
@@ -283,13 +304,42 @@ public final class TrainLaunchManager {
       // STOP 是闭塞硬约束，但控车仍按剩余授权距离做制动曲线；距离缺失或已到停车点时才硬停。
       double curveSpeed =
           Math.max(0.0, resolveStopSpeed(train, config, distanceOpt, runtimeSettings));
+      boolean heldStop = resolvedStopMode == StopControlMode.BRAKING_WITHIN_AUTHORITY;
+      if (heldStop && curveSpeed > 0.0) {
+        // TC 的速度向量可能高于被斜坡截住的实际位移；重新量距、跨边都不能借 STOP 抬速。
+        curveSpeed = Math.min(curveSpeed, speedLimitRamp.holdLimitBps(train).orElse(curveSpeed));
+        curveSpeed =
+            Math.min(
+                curveSpeed, speedLimitRamp.ownedLimitBps(train, properties).orElse(curveSpeed));
+      }
+      curveSpeed = Math.min(curveSpeed, sectionLimit(properties));
+      boolean automaticBraking =
+          curveSpeed >= 0.001 * TICKS_PER_SECOND
+              && train != null
+              && train.isMoving()
+              && train.stopCurveRemainingBlocks().isEmpty();
       rememberSpeedCommand(properties, curveSpeed);
       double curveSpeedBpt = toBlocksPerTick(curveSpeed);
       properties.setSpeedLimit(curveSpeedBpt);
+      if (heldStop
+          && automaticBraking
+          && runtimeSettings.speedCurveType() == SpeedCurveType.PHYSICS
+          && Math.abs(properties.getSpeedLimit() - curveSpeedBpt) < 1.0e-9) {
+        double usable = distanceOpt.orElseThrow() - runtimeSettings.speedCurveEarlyBrakeBlocks();
+        speedLimitRamp.armStop(
+            train,
+            properties,
+            curveSpeed,
+            SpeedEnvelope.braking(
+                usable, 0.0, config.decelBps2() * runtimeSettings.speedCurveFactor()),
+            speedRampTtlTicks(runtimeSettings));
+      } else {
+        speedLimitRamp.release(train);
+      }
       if (train != null) {
         if (curveSpeedBpt < 0.001) {
           train.stop();
-        } else if (train.isMoving() && train.stopCurveRemainingBlocks().isEmpty()) {
+        } else if (automaticBraking) {
           train.accelerateTo(curveSpeedBpt, decelBpt2);
         }
       }
@@ -315,6 +365,7 @@ public final class TrainLaunchManager {
         heldBps = hold.getAsDouble();
       }
     }
+    heldBps = speedLimitRamp.capResidualVelocity(train, properties, heldBps);
     boolean resumeTraction = !allowLaunch && shouldResumeTraction(train, toBlocksPerTick(heldBps));
     // 先前要求过发车却没发出去：这一拍信号虽未变化，仍按发车处理（见 TAG_LAUNCH_OWED）。
     boolean launchOwed = train != null && !train.isMoving() && hasLaunchOwed(properties);
@@ -325,6 +376,7 @@ public final class TrainLaunchManager {
     double adjustedBps =
         applySpeedCommandRateLimit(
             properties, heldBps, config, runtimeSettings, tractionIssued, tractionIssued);
+    adjustedBps = Math.min(adjustedBps, sectionLimit(properties));
     double targetBpt = toBlocksPerTick(adjustedBps);
     properties.setSpeedLimit(targetBpt);
     if (speedEnvelope == null) {
@@ -516,6 +568,27 @@ public final class TrainLaunchManager {
    */
   public OptionalDouble headProgressBlocks(RuntimeTrainHandle train, String nodeKey) {
     return speedLimitRamp.headProgressBlocks(train, nodeKey);
+  }
+
+  /** 只允许现有自动控车斜坡接受附加限速。司机在岗（含 ATO）或其他动作正在控车时立即让位。 */
+  SpeedLimitRamp.Tightening tightenAutomaticLimit(
+      RuntimeTrainHandle train,
+      TrainProperties properties,
+      double capBps,
+      BooleanSupplier current) {
+    if (!authority.permitsBrakeTrial(properties)
+        || !train.isValid()
+        || !train.isMoving()
+        || train.hasForeignAction()
+        || train.stopCurveRemainingBlocks().isPresent()) {
+      return SpeedLimitRamp.Tightening.UNAVAILABLE;
+    }
+    var outcome = speedLimitRamp.tighten(train, properties, capBps, current);
+    if (outcome == SpeedLimitRamp.Tightening.LOWERED) {
+      // 下轮原控车从本次实际下调值继续限幅，不能从试验前较高的速度指令跳回。
+      rememberSpeedCommand(properties, capBps);
+    }
+    return outcome;
   }
 
   /** 撤销该车的逐 tick 限速斜坡（硬停、重发等绕过 {@link #applyControl} 的控车路径调用）。 */

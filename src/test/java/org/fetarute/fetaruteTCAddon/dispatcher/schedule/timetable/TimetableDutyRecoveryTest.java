@@ -281,4 +281,45 @@ class TimetableDutyRecoveryTest {
     assertTrue(service.dutyBindingOf("train-A").isEmpty());
     assertTrue(service.dutyProgressOf("train-A").isEmpty());
   }
+
+  /** 停服错过末班回库，首次出票只补当前服务日的这一张；未跑完、尚未到点或超窗都不补。 */
+  @Test
+  void recoveredPassengerReturnRequiresLastTripAndLiveWindow() {
+    Timetable base = timetable(TimetableStatus.PUBLISHED, 2);
+    var duty = base.duties().getFirst();
+    var trips = new ArrayList<>(base.trips());
+    trips.add(
+        new TimetableTrip(
+            java.util.UUID.randomUUID(),
+            base.id(),
+            duty.returnRouteId().orElseThrow(),
+            2,
+            "RET-001",
+            duty.returnSecondOfDay(),
+            Optional.of(duty.id())));
+    Timetable table = base.withTripsAndDuties(trips, base.duties());
+    LocalDate day = LocalDate.of(2026, 3, 2);
+    Instant departure =
+        day.atStartOfDay(table.zoneId()).toInstant().plusSeconds(duty.returnSecondOfDay());
+    for (int seconds : List.of(-1, 0, 19, 300)) {
+      for (int index : List.of(0, 1)) {
+        clock.set(departure.plusSeconds(seconds));
+        TimetableService service = service(table, Duration.ofSeconds(900));
+        service.setDutyStore(
+            new RecordingStore(new HashMap<>(Map.of("Train-A", token(table, day, index)))));
+        service.restoreDutyBindings(clock.get());
+        assertTrue(
+            service.drainRecoveredReturns(clock.get(), route -> false).isEmpty(), "出车计划还未加载");
+        var recovered = service.drainRecoveredReturns(clock.get(), route -> true);
+        boolean expected = index == 1 && seconds >= 0 && seconds < 300;
+        assertEquals(expected ? 1 : 0, recovered.size(), "末班索引=" + index + " 晚点=" + seconds);
+        if (expected) {
+          assertEquals(departure, recovered.getFirst().departure());
+          assertEquals(duty.id(), recovered.getFirst().duty().id());
+          assertTrue(service.nextDepartureOf("Train-A").isPresent());
+        }
+        assertTrue(service.drainRecoveredReturns(clock.get(), route -> true).isEmpty());
+      }
+    }
+  }
 }

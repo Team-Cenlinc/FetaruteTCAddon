@@ -41,6 +41,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner.Alignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
@@ -860,7 +861,12 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
               plugin
                   .getPowerModeSwitcher()
                   .ifPresentOrElse(power -> power.passThrough(arrival), arrival);
-              dispatch.stationStops().handleDeparture(group, definition);
+              if (dispatch
+                  .stationStops()
+                  .confirmedArrivalIndex(group.getProperties(), definition.nodeId())
+                  .isPresent()) {
+                dispatch.stationStops().handleDeparture(group, definition);
+              }
             });
     Bukkit.getScheduler()
         .runTask(
@@ -898,12 +904,17 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
               plugin
                   .getPowerModeSwitcher()
                   .ifPresentOrElse(power -> power.passThrough(arrival), arrival);
-              dispatch.stationStops().handleDeparture(group, definition);
+              dispatch
+                  .stationStops()
+                  .confirmedArrivalIndex(group.getProperties(), definition.nodeId())
+                  .ifPresent(
+                      index -> {
+                        dispatch.stationStops().handleDeparture(group, definition);
+                        plugin
+                            .getTimetableService()
+                            .ifPresent(table -> table.skipStop(trainName, index));
+                      });
             });
-    readIntTagValue(group.getProperties(), RouteProgressRegistry.TAG_ROUTE_INDEX)
-        .ifPresent(
-            index ->
-                plugin.getTimetableService().ifPresent(table -> table.skipStop(trainName, index)));
     Bukkit.getScheduler()
         .runTask(
             plugin,
@@ -1108,6 +1119,14 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     if (group == null) {
       return;
     }
+    var plannedIndex =
+        plugin
+            .getRuntimeDispatchService()
+            .flatMap(dispatch -> dispatch.stationStops().plannedStopIndex(group, definition));
+    if (!driverControlledAtEntry && plannedIndex.isPresent()) {
+      RouteProgressRegistry.markStationAlignment(
+          group.getProperties(), routeId, plannedIndex.get());
+    }
     new org.bukkit.scheduler.BukkitRunnable() {
       /** 进站时是驾驶员在停车（停站对象跟踪对标与越站）；车掌开关门的自动运行列车由站台对位，不跟踪。 */
       private boolean driverStopping = driverControlledAtEntry;
@@ -1123,6 +1142,23 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
                 @Override
                 public double headToNode() {
                   return headToStationNode(info, group);
+                }
+
+                @Override
+                public boolean approachBlocked() {
+                  return plugin
+                      .getRuntimeDispatchService()
+                      .map(
+                          dispatch ->
+                              dispatch.isMovementInhibited(trainName)
+                                  || dispatch
+                                      .getActiveStopState(trainName)
+                                      .filter(
+                                          state ->
+                                              state.invalidatesAuthority()
+                                                  || !state.blockers().isEmpty())
+                                      .isPresent())
+                      .orElse(true);
                 }
 
                 @Override
@@ -1192,6 +1228,10 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
           if (stop.window().classify(stop.offsetBlocks()) == StopAlignment.Outcome.SKIPPED) {
             // 越过停车点太多：越站，本站不停，列车继续开。
             cancel();
+            if (stopSessionSuperseded(trainName, routeId, group.getProperties(), plannedIndex)) {
+              stop.end();
+              return;
+            }
             skipStation(info, definition, trainName, group, stop);
             return;
           }
@@ -1218,6 +1258,12 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         }
         boolean timedOut = step == AutoStopAligner.Step.TIMED_OUT;
         cancel();
+        if (stopSessionSuperseded(trainName, routeId, group.getProperties(), plannedIndex)) {
+          if (stop != null) {
+            stop.end();
+          }
+          return;
+        }
         if (!driverStopping) {
           debugStopOffset(
               info, group, trainName, settle.alignment(), settle.waitedTicks(), timedOut);
@@ -1352,10 +1398,23 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
               + " @ "
               + locationText(info));
     }
+    // 只捕获本次实际停稳的旧版本，越站、对位超时和取消停站均不能留下可恢复的放行记录。
+    Optional<Runnable> departureProof =
+        timedOut || group.isMoving()
+            ? Optional.empty()
+            : plugin
+                .getRuntimeDispatchService()
+                .flatMap(
+                    dispatch ->
+                        dispatch
+                            .stationStops()
+                            .prepareDepartureProof(
+                                new TrainCartsRuntimeHandle(group), definition.nodeId()));
     // 停车后推进 routeIndex；中间站下一跳 destination 由离站授权 tick 提交
     plugin
         .getRuntimeDispatchService()
         .ifPresent(dispatch -> dispatch.handleStationArrival(group, definition));
+    var stoppedIndex = readIntTagValue(properties, RouteProgressRegistry.TAG_ROUTE_INDEX);
     // 晚点的车压缩停站：必须在到站进度提交之后（按本站序号查计划发车）、排关门时刻之前定下来。
     int effectiveDwellSeconds =
         plugin
@@ -1772,7 +1831,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
        */
       private boolean driverTick() {
         if (departureReleased) {
-          if (stopSessionSuperseded(trainName, routeId, group.getProperties())) {
+          if (stopSessionSuperseded(trainName, routeId, group.getProperties(), stoppedIndex)) {
             // 已放行但列车被别的流程接手（终点待命复用改名开下一趟）：只收尾，不再按本站报发车。
             if (stationStop != null) {
               stationStop.end();
@@ -1783,7 +1842,11 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
           if (group.isMoving()) {
             plugin
                 .getRuntimeDispatchService()
-                .ifPresent(dispatch -> dispatch.stationStops().handleDeparture(group, definition));
+                .ifPresent(
+                    dispatch -> {
+                      departureProof.ifPresent(Runnable::run);
+                      dispatch.stationStops().handleDeparture(group, definition);
+                    });
             if (stationStop != null) {
               stationStop.end();
             }
@@ -1855,7 +1918,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         if (departureWaitTicks++ % 20 != 0) {
           return true;
         }
-        if (stopSessionSuperseded(trainName, routeId, group.getProperties())) {
+        if (stopSessionSuperseded(trainName, routeId, group.getProperties(), stoppedIndex)) {
           plugin
               .getRuntimeDispatchService()
               .ifPresent(dispatch -> dispatch.releaseDepartureGate(trainName, stopSessionId));
@@ -1897,6 +1960,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
               .getRuntimeDispatchService()
               .ifPresent(
                   dispatch -> {
+                    departureProof.ifPresent(Runnable::run);
                     dispatch.stationStops().handleDeparture(group, definition);
                     dispatch.releaseDepartureGate(trainName, stopSessionId);
                   });
@@ -2121,7 +2185,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
             if ((ticksSinceOpen - departAtTick) % 20 != 0) {
               return;
             }
-            if (stopSessionSuperseded(trainName, routeId, group.getProperties())) {
+            if (stopSessionSuperseded(trainName, routeId, group.getProperties(), stoppedIndex)) {
               // 本次停站已由别的流程接手（终点待命复用改名、改派新交路后自己发车）：只收尾，不再替它判发车。
               debug(
                   "AutoStation 停站会话已被接管: nodeId="
@@ -2192,6 +2256,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
                       dispatch -> {
                         // 这里是列车真正开走的唯一时刻：门控放行、门锁松开、WaitState 结束。
                         // 时刻表录制取的就是这个时刻，不是 checkDeparture 第一次被问的时刻。
+                        departureProof.ifPresent(Runnable::run);
                         dispatch.stationStops().handleDeparture(group, definition);
                         dispatch.releaseDepartureGate(trainName, stopSessionId);
                       });
@@ -2627,8 +2692,12 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         && driverOperatesDoors;
   }
 
+  /** 已推进到后续节点的同名同交路列车也已离开旧会话。缺少进度时沿用原有身份判据。 */
   static boolean stopSessionSuperseded(
-      String stoppedTrainName, UUID stoppedRouteId, TrainProperties current) {
+      String stoppedTrainName,
+      UUID stoppedRouteId,
+      TrainProperties current,
+      Optional<Integer> expectedIndex) {
     if (current == null) {
       return false;
     }
@@ -2640,8 +2709,13 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         && !currentName.equals(stoppedTrainName)) {
       return true;
     }
-    return stoppedRouteId != null
-        && readRouteId(current).filter(routeId -> !routeId.equals(stoppedRouteId)).isPresent();
+    if (stoppedRouteId != null
+        && readRouteId(current).filter(routeId -> !routeId.equals(stoppedRouteId)).isPresent()) {
+      return true;
+    }
+    return expectedIndex.isPresent()
+        && readIntTagValue(current, RouteProgressRegistry.TAG_ROUTE_INDEX).orElse(-1)
+            > expectedIndex.get();
   }
 
   /**
@@ -2838,7 +2912,11 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     UUID stationId = stationOpt.map(Station::id).orElse(null);
     NodeId nodeId = definition.nodeId();
     String nodeIdValue = nodeId.value();
-    for (RouteStop stop : stops) {
+    // 同站可以先通过再停靠。与交路索引一样从当前停靠开始，不能复用已经办过的那一次。
+    int start =
+        routeIndexOpt == null ? 0 : routeIndexOpt.filter(i -> i >= 0 && i < stops.size()).orElse(0);
+    var remaining = stops.subList(start, stops.size());
+    for (RouteStop stop : remaining) {
       if (stop == null || !DynamicStopMatcher.allowsStopNode(nodeId, stop)) {
         continue;
       }
@@ -2864,8 +2942,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     }
     String expectedOperator =
         definition.waypointMetadata().map(WaypointMetadata::operator).orElse(null);
-    List<RouteStop> candidates = new java.util.ArrayList<>();
-    for (RouteStop stop : stops) {
+    for (RouteStop stop : remaining) {
       if (stop == null
           || stop.passType() == RouteStopPassType.PASS
           || !DynamicStopMatcher.allowsStopNode(nodeId, stop)) {
@@ -2890,29 +2967,9 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
       if (!stationCode.equalsIgnoreCase(meta.originStation())) {
         continue;
       }
-      candidates.add(stop);
+      return Optional.of(stop);
     }
-    if (candidates.isEmpty()) {
-      return Optional.empty();
-    }
-    if (candidates.size() == 1) {
-      return Optional.of(candidates.get(0));
-    }
-    if (routeIndexOpt == null || routeIndexOpt.isEmpty()) {
-      return Optional.of(candidates.get(0));
-    }
-    int idx = routeIndexOpt.get();
-    RouteStop best = null;
-    int bestDelta = Integer.MAX_VALUE;
-    for (RouteStop cand : candidates) {
-      int seq = cand.sequence();
-      int delta = seq >= idx ? (seq - idx) : Integer.MAX_VALUE / 2;
-      if (delta < bestDelta) {
-        bestDelta = delta;
-        best = cand;
-      }
-    }
-    return Optional.of(best != null ? best : candidates.get(0));
+    return Optional.empty();
   }
 
   private static String shortUuid(UUID uuid) {

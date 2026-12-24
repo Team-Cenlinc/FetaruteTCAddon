@@ -167,6 +167,7 @@ public final class TimetableBuildReportText {
       case ABSORBABLE -> "可吸收";
       case EXTERNAL -> "邻表";
       case STUB_TERMINAL -> "容量 1 端点";
+      case ORDER_REVERSAL -> "同股道越行";
       case OVER_MAX_WAIT -> "超过 max-wait";
       case NO_WAITING_CAPACITY -> "让车点无容量";
       case CHAIN_TOO_DEEP -> "顺推超限";

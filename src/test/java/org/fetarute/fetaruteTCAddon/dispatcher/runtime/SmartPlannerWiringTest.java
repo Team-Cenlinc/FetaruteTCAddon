@@ -37,6 +37,22 @@ class SmartPlannerWiringTest {
   private static final OccupancyResource CONTESTED =
       OccupancyResource.forConflict("single:wiring-test");
 
+  /** 每次全局快照读当前服务的票数；重载替换后不能保留旧计数。 */
+  @Test
+  void traceReadsCurrentTicketCounters() throws Exception {
+    RuntimeDispatchService service = service(new ArrayList<>());
+    SmartDispatcherController controller = replaceController(service);
+    service.setSpawnTicketCounts(() -> 1, () -> 2);
+    service.setSpawnTicketCounts(() -> 3, () -> 7);
+    service.traceSmartDispatchGlobalSnapshot(Set.of("X-1"), NOW);
+    ArgumentCaptor<SmartDispatcherController.GlobalRailwayStateSnapshot> snapshot =
+        ArgumentCaptor.forClass(SmartDispatcherController.GlobalRailwayStateSnapshot.class);
+    verify(controller).traceGlobalSnapshot(snapshot.capture());
+    org.junit.jupiter.api.Assertions.assertEquals(
+        3, snapshot.getValue().pendingLayoverTicketCount());
+    org.junit.jupiter.api.Assertions.assertEquals(7, snapshot.getValue().backlogTicketCount());
+  }
+
   @Test
   void noBlockedTrainNeverReachesThePlanner() throws Exception {
     List<String> debug = new ArrayList<>();

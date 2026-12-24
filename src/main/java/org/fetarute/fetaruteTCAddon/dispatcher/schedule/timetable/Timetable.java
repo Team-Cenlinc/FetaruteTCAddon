@@ -153,13 +153,10 @@ public record Timetable(
             : kind == RouteOperationType.RETURN ? duty.returnRouteId() : Optional.empty();
     return routeId.flatMap(
         id ->
-            trips.stream()
-                .filter(
-                    trip ->
-                        trip.routeId().equals(id)
-                            && trip.dutyId().filter(duty.id()::equals).isPresent()
-                            && isLegTrip(trip))
-                .findFirst());
+            ((IndexedTrips) trips)
+                .byDuty(duty.id()).stream()
+                    .filter(trip -> trip.routeId().equals(id) && isLegTrip(trip))
+                    .findFirst());
   }
 
   /** 按 route 查计划。区分车型的表里同一条 route 有几份（每个车型一份变体）时，返回不分车型的基础计划（允许车型里最慢的那份）。 */
@@ -467,6 +464,9 @@ public record Timetable(
     private final Map<String, TimetableTrip> byCode;
     private final Map<UUID, TimetableTrip> byId;
 
+    /** 保持原发车序，只在本交路内查带客走行，避免待命仲裁与重启补票反复扫描全日表。 */
+    private final Map<UUID, List<TimetableTrip>> byDuty = new HashMap<>();
+
     private IndexedTrips(List<TimetableTrip> trips) {
       this.trips = trips;
       this.byCode = new HashMap<>(trips.size() * 2);
@@ -474,6 +474,9 @@ public record Timetable(
       for (TimetableTrip trip : trips) {
         byCode.putIfAbsent(caseKey(trip.tripCode()), trip);
         byId.putIfAbsent(trip.id(), trip);
+        trip.dutyId()
+            .ifPresent(
+                duty -> byDuty.computeIfAbsent(duty, k -> new java.util.ArrayList<>(4)).add(trip));
       }
     }
 
@@ -485,6 +488,10 @@ public record Timetable(
     @Override
     public int size() {
       return trips.size();
+    }
+
+    private List<TimetableTrip> byDuty(UUID id) {
+      return byDuty.getOrDefault(id, List.of());
     }
 
     private Optional<TimetableTrip> byCode(String tripCode) {

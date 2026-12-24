@@ -174,7 +174,7 @@ class StopCurveActionTest {
     }
     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
     try (DataOutputStream out = new DataOutputStream(bytes)) {
-      StopCurveAction.Serializer.writeState(out, original.stepper());
+      original.stepper().write(out);
     }
 
     StopCurveAction loaded;

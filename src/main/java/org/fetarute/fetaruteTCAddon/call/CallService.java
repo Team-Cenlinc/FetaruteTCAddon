@@ -65,6 +65,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.TicketAssigner;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.TimetableSpawnManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsService;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSnapshot;
@@ -101,6 +103,9 @@ public final class CallService {
 
   /** 已过计划时刻还没出库的表定车也算：晚一分钟以内的照样让。 */
   static final Duration DEPOT_YIELD_BEHIND = Duration.ofMinutes(1);
+
+  /** 人工加开插入重叠的保护窗口时，下一班图定车仍至少提前两分钟独占出库机会。 */
+  static final Duration EXTRA_YIELD_AHEAD = Duration.ofMinutes(2);
 
   /** 表定出库的车库清单缓存多久：站台屏每次判定都要问。 */
   private static final Duration DEPOT_YIELD_TTL = Duration.ofSeconds(5);
@@ -305,7 +310,14 @@ public final class CallService {
       boolean extra) {}
 
   /** 此后一段时间里按表从车库出车的出库点（CRET 写法），按计算时刻缓存。 */
-  private record DepotDepartures(Instant computedAt, List<String> depots) {}
+  private record DepotDepartures(Instant computedAt, List<DepotDeparture> depots) {}
+
+  /** 走行票无运营车次，不能作为前车已经开走的凭据。 */
+  private record DepotDeparture(
+      String depot, Instant at, Optional<TimetableService.DueTrip> trip) {}
+
+  /** 主线程只在加开成功时登记，以免同一个空档连续派出多列加开。 */
+  private final Map<String, Instant> lastExtraByDepot = new HashMap<>();
 
   /** 派出时没写上的叫车标签：每秒扫描时补写。 */
   private record DeferredTags(Instant since, UUID callId, Consumer<TrainProperties> writer) {}
@@ -1786,6 +1798,10 @@ public final class CallService {
     Optional<PlatformPin> pin = call == null ? Optional.empty() : call.pin();
     // 车次标识自带加开标记：待派表里那一单不在了也认得出是加开
     boolean extra = OnDemandTrip.isExtra(ticket.serviceTripId()) || (call != null && call.extra());
+    if (extra && ticket.service() != null) {
+      depotOf(ticket.service().routeId())
+          .ifPresent(depot -> lastExtraByDepot.put(depot, Instant.now()));
+    }
     try {
       if (TrainPropertiesStore.exists(trainName)) {
         TrainProperties properties = TrainPropertiesStore.get(trainName);
@@ -2410,28 +2426,106 @@ public final class CallService {
       return true;
     }
     UUID routeId = ticket.service().routeId();
-    return depotOf(routeId).isEmpty() || !depotYieldsToTimetable(routeId, Instant.now());
+    // 加开跳过软拥堵评分，缺失车库定义时不能当作已确认无图定出库。
+    Optional<String> depot = depotOf(routeId);
+    if (depot.isEmpty()) {
+      return !ticket.manualExtra();
+    }
+    if (ticket.manualExtra()) {
+      PendingCall call = pending.get(ticket.id());
+      if (call != null
+          && ExtraTrips.Key.parse(call.directionKey())
+              .filter(
+                  key -> routeId.equals(key.routeId()) && sameYard(depot.get(), key.depotNode()))
+              .isEmpty()) {
+        return false;
+      }
+    }
+    Instant now = Instant.now();
+    return !depotYieldsToTimetable(
+        depot.get(), timetableDepotDepartures(now), now, ticket.manualExtra());
+  }
+
+  /** 普通叫车仍完整避让前一分钟至后三分钟的图定出库。站牌没有候选时不读交路。 */
+  private boolean depotYieldsToTimetable(UUID routeId, Instant now) {
+    List<DepotDeparture> departures = timetableDepotDepartures(now);
+    return !departures.isEmpty()
+        && depotOf(routeId)
+            .filter(depot -> depotYieldsToTimetable(depot, departures, now, false))
+            .isPresent();
   }
 
   /**
-   * 这条交路的车库此刻要让给按表出库的车：同一出库点（DYNAMIC 写法按整个车库池）在 {@link #DEPOT_YIELD_BEHIND} 之前到 {@link
-   * #DEPOT_YIELD_AHEAD} 之后有表定出库。叫来的车先出库、在库里被闭塞扣住时，表定那一班就生成不了。
+   * 固定股道交替发车的间隔若小于四分钟，前后保护窗口会连成一片。 仅人工加开可在相邻两班之间尝试一次，须核实上一班已先行，下一班仍留两分钟；
+   * 动态车库、走行票、进度不明均保留原窗口。这里只决定能否继续申请，实际出库仍须取得占用。
    */
-  private boolean depotYieldsToTimetable(UUID routeId, Instant now) {
-    List<String> departures = timetableDepotDepartures(now);
-    if (departures.isEmpty()) {
-      return false;
-    }
-    Optional<String> own = depotOf(routeId);
-    if (own.isEmpty()) {
-      return false;
-    }
-    for (String depot : departures) {
-      if (sameDepot(own.get(), depot)) {
+  private boolean depotYieldsToTimetable(
+      String own, List<DepotDeparture> departures, Instant now, boolean extra) {
+    DepotDeparture previous = null;
+    DepotDeparture next = null;
+    Instant behind = now.minus(DEPOT_YIELD_BEHIND);
+    Instant ahead = now.plus(DEPOT_YIELD_AHEAD);
+    for (DepotDeparture departure : departures) {
+      if (departure.at().isAfter(ahead) || !sameDepot(own, departure.depot())) {
+        continue;
+      }
+      if (!departure.at().isAfter(behind)) {
+        if (previous == null || departure.at().isAfter(previous.at())) {
+          previous = departure;
+        }
+        continue;
+      }
+      if (!extra
+          || !departure.at().isAfter(now.plus(EXTRA_YIELD_AHEAD))
+          || !own.equalsIgnoreCase(departure.depot())
+          || departure.trip().isEmpty()) {
         return true;
       }
+      if (next == null || departure.at().isBefore(next.at())) {
+        next = departure;
+      }
     }
-    return false;
+    if (next == null) {
+      return false;
+    }
+    return previous == null
+        || SpawnDirectiveParser.isDynamicTarget(own)
+        || !own.equalsIgnoreCase(previous.depot())
+        || next.at().isAfter(previous.at().plus(DEPOT_YIELD_BEHIND).plus(DEPOT_YIELD_AHEAD))
+        || !lastExtraByDepot.getOrDefault(own, Instant.EPOCH).isBefore(previous.at())
+        || previous.trip().filter(trip -> previousTrainClear(trip, own, now)).isEmpty();
+  }
+
+  /** 以同服务日的交路、车次绑定和最近实际过点复核，禁止仅按计划推断车库已空。 */
+  private boolean previousTrainClear(TimetableService.DueTrip trip, String depot, Instant now) {
+    var service = plugin.getTimetableService();
+    var progress = plugin.getRouteProgressRegistry();
+    if (service.isEmpty() || progress.isEmpty()) {
+      return false;
+    }
+    return TimetableSpawnManager.intentOf(trip)
+        .flatMap(service.get()::runningVehicleFor)
+        .filter(
+            train ->
+                service
+                    .get()
+                    .assignmentOf(train)
+                    .filter(
+                        a ->
+                            a.tripId().equals(trip.trip().id())
+                                && a.serviceDate().equals(trip.serviceDate())
+                                && !a.assignedAt().isAfter(now.minus(DEPOT_YIELD_BEHIND)))
+                    .isPresent())
+        .flatMap(progress.get()::get)
+        .filter(
+            p ->
+                trip.trip().routeId().equals(p.routeUuid())
+                    && p.currentIndex() >= 2
+                    && !p.lastUpdatedAt().isAfter(now)
+                    && !p.lastUpdatedAt().isBefore(now.minusSeconds(30)))
+        .flatMap(p -> progress.get().arrivalNodeAt(p.trainName(), p.currentIndex()))
+        .filter(node -> !sameYard(depot, node.value()))
+        .isPresent();
   }
 
   /** 交路首站的出库点（CRET 写法）；首站不是车库时为空。 */
@@ -2448,28 +2542,32 @@ public final class CallService {
   }
 
   /** 此后一段时间里按表从车库出车的出库点：首站是车库的车次与出库走行。缓存 {@link #DEPOT_YIELD_TTL}。 */
-  private List<String> timetableDepotDepartures(Instant now) {
+  private List<DepotDeparture> timetableDepotDepartures(Instant now) {
     DepotDepartures cached = depotDepartures;
     if (!now.isBefore(cached.computedAt())
         && now.isBefore(cached.computedAt().plus(DEPOT_YIELD_TTL))) {
       return cached.depots();
     }
-    List<String> depots = new ArrayList<>();
-    Optional<org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService>
-        timetable = plugin.getTimetableService().filter(service -> service.settings().enabled());
+    List<DepotDeparture> depots = new ArrayList<>();
+    Optional<TimetableService> timetable =
+        plugin.getTimetableService().filter(service -> service.settings().enabled());
     if (timetable.isPresent()) {
-      Instant from = now.minus(DEPOT_YIELD_BEHIND);
-      Instant to = now.plus(DEPOT_YIELD_AHEAD);
+      // 多保留一分钟历史供加开核实前车；缓存末端也必须看满三分钟。
+      Instant from =
+          now.minus(DEPOT_YIELD_BEHIND).minus(DEPOT_YIELD_AHEAD.minus(EXTRA_YIELD_AHEAD));
+      Instant to = now.plus(DEPOT_YIELD_AHEAD).plus(DEPOT_YIELD_TTL);
       for (var trip : timetable.get().tripsBetween(from, to)) {
-        depotOf(trip.trip().routeId()).ifPresent(depots::add);
+        depotOf(trip.trip().routeId())
+            .ifPresent(d -> depots.add(new DepotDeparture(d, trip.departure(), Optional.of(trip))));
       }
       for (var leg : timetable.get().legsBetween(from, to)) {
         if (leg.kind() == RouteOperationType.CREATE) {
-          depotOf(leg.routeId()).ifPresent(depots::add);
+          depotOf(leg.routeId())
+              .ifPresent(d -> depots.add(new DepotDeparture(d, leg.departure(), Optional.empty())));
         }
       }
     }
-    List<String> out = List.copyOf(depots);
+    List<DepotDeparture> out = List.copyOf(depots);
     depotDepartures = new DepotDepartures(now, out);
     return out;
   }

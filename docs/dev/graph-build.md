@@ -4,6 +4,8 @@
 
 图节点不会按轨道方块逐个创建：普通线路长度只增加一个 Node-to-Node Edge 的 `lengthBlocks`，不会产生同等数量的 Node/Edge 或持久化 cell。完整 build 会临时读取实际 RailPath 来发现隐藏平交，随后只保留真实 Zone 的局部方块。数据库与运行时常驻规模因此取决于 Node、Edge 和少量 Zone，而不是线路总方块数；可通过 `/fta graph info` 的 `zone_cells/multi_zone_cells` 监控稀疏空间索引。
 
+普通轨与 TCC 的[区间预览及跟驰推演](cbtc-signal.md)可通过 `/fta graph block-section preview` 手动启动。它使用已有快照，不改变建图、自动闭塞点或实际信号。
+
 ## 构建命令
 
 - `/fta graph build [--tickBudgetMs <ms>] [--maxChunks <n>] [--all] [--tcc]`
@@ -117,7 +119,13 @@ refresh 与 extend 在读库后先核对各道岔节点关联的牌子（`Switch
    - 超距方向不算"无法完整还原"：某方向走满上限仍未遇到任何节点时，按尽头线处理——另一侧视为没有 FTA 节点（非 FTA 轨道或施工中），不产生区间，也不降级 catalog。构建结束时控制台输出一行 `WARN` 清单（`节点@停止坐标`），玩家执行时聊天栏另列出前 10 条并可点击传送；若其中本应是一条真实区间，说明它已从图中缺失，需在停止坐标附近补节点牌子或截断轨道后重建
    - 同一步既超过上限又踏上节点锚点时按"到达"处理，区间照常记录
    - 升级自旧数据库或缺少 `rail_interlocking_snapshots` 时，不会把空目录解释成“无交叉”。必须用当前 Jar 完成一次 HERE build，使 `/fta graph info` 的 captured/expected coverage 完整后才能恢复物理联锁吞吐
-   - 节点到节点模式单方向探索上限默认为 `4096` blocks。上限只会被无节点的延伸线走满，取得远大于正常区间长度，是为了让"很长但确实接回线网"的区间仍被发现：否则它会被误当成尽头线从图中消失，而 TrainCarts 仍可能按物理最短路把列车引上这段不受占用与联锁保护的图外轨道
+   - Classic 与 TCC 都按沿轨里程探索，单向上限固定为 `4096` 格。这个上限约束相邻锚点，站间可以串联多条边。超长无节点区间也可能被当成尽头线，TrainCarts 仍可能沿图外轨道寻路，因此建图成功后还要核对超距清单与预期路径。
+
+### 长站距排查
+
+- 若 HERE 构建因 `--maxChunks` 暂停，用 `/fta graph continue` 续建。增大加载额度或 tick 预算不会延长单向探索距离。
+- 如果两站沿轨相距 6000 格且中途没有锚点，可在约 3000 格处加一个普通 Waypoint，重建后用 `/fta graph path "<起点>" "<终点>"` 确认路径经过它。这个点无需写进 Route。TCC 自动闭塞点在区间探索成功后才切分，无法替代首次探索所需的锚点。
+- [CBTC 选区](cbtc-signal.md)另有限制，每次最多 8192 格、512 个图节点和 12288 段轨道。已连通的长线路可分段核验。
 
 边一律按节点到节点探索（TrainCarts 的 `TrackWalkingPoint`），只走节点之间的轨道段，并能编译稀疏物理联锁。
 

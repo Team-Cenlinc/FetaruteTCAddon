@@ -155,8 +155,9 @@ public final class SimpleTicketAssigner implements TicketAssigner {
   /** 交路是否按表运行：这样的交路上叫车票只接叫来的车（没绑交路的车可能正等着跑首班或等回收）。默认都不按表。 */
   private volatile java.util.function.Predicate<java.util.UUID> timetableRoute = routeId -> false;
 
-  /** 叫车票此刻能不能从车库出车（车库要让给表定出库时不能）：出车前与区间生成放弃改走车库前都问。默认能。 */
-  private volatile java.util.function.Predicate<SpawnTicket> onDemandDepotGate = ticket -> true;
+  /** 叫车票此刻能不能从车库出车（车库要让给表定出库时不能）：出车前与区间生成放弃改走车库前都问。未装配时加开等待。 */
+  private volatile java.util.function.Predicate<SpawnTicket> onDemandDepotGate =
+      ticket -> !ticket.manualExtra();
 
   /** 折返车的保留还算不算数（留给的那一单还没派出）：单作废后车上的标记不再拦别的叫车票。默认都算（宁可不接）。 */
   private volatile java.util.function.Predicate<String> callReservationLive = callId -> true;
@@ -1050,6 +1051,11 @@ public final class SimpleTicketAssigner implements TicketAssigner {
         Instant.now(), Optional.of(provider), Optional.of(candidate.terminalKey()));
   }
 
+  /** 只数仍在等折返的票，供调度诊断使用，不生成票据快照。 */
+  public int pendingLayoverCount() {
+    return pendingLayoverTickets.size();
+  }
+
   @Override
   public List<SpawnTicket> snapshotPendingTickets() {
     if (pendingLayoverTickets.isEmpty()) {
@@ -1197,10 +1203,15 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     Map<String, Integer> selectedDepotsThisTick = new HashMap<>();
     if (!pendingLayoverTickets.isEmpty()) {
       refreshExpiredPendingTickets(provider, now, selectedDepotsThisTick);
-      tryDispatchPendingLayover(now, Optional.of(provider), Optional.empty());
+      if (!(spawnManager instanceof TimetableSpawnManager)) {
+        tryDispatchPendingLayover(now, Optional.of(provider), Optional.empty());
+      }
     }
     List<SpawnTicket> dueTickets = spawnManager.pollDueTickets(provider, now);
     if (dueTickets.isEmpty()) {
+      if (spawnManager instanceof TimetableSpawnManager) {
+        tryDispatchPendingLayover(now, Optional.of(provider), Optional.empty());
+      }
       return;
     }
     // 取出来的票已经不在队列里：处理途中抛异常而不给它去向，它就丢了，所属服务的 backlog 也永远降不回来。
@@ -1218,10 +1229,28 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       List<SpawnTicket> dueTickets,
       Map<String, Integer> selectedDepotsThisTick) {
     List<SpawnTicket> ordered;
+    Map<UUID, PendingLayoverDispatchEntry> pending = Map.of();
     try {
       ordered = orderDueTicketsWithRouteRotation(dueTickets);
       ordered = applyDepotDispatchCoordination(provider, ordered, selectedDepotsThisTick, now);
       ordered = orderDepotTicketsByLineDepotLoad(provider, ordered);
+      if (spawnManager instanceof TimetableSpawnManager scheduled) {
+        // 补发票可能已经在待命队列，而到点快车本轮才出票。一起排序，执行时各走原事务。
+        if (!pendingLayoverTickets.isEmpty()) {
+          pending = new LinkedHashMap<>();
+          List<SpawnTicket> combined =
+              new ArrayList<>(pendingLayoverTickets.size() + ordered.size());
+          for (var entry : buildPendingDispatchOrder(Optional.empty())) {
+            pending.put(entry.ticket().id(), entry);
+            combined.add(entry.ticket());
+          }
+          combined.addAll(ordered);
+          ordered = combined;
+        }
+        ordered =
+            scheduled.orderReadyDepartures(
+                ordered, java.util.function.Function.identity(), layoverRegistry, now);
+      }
     } catch (RuntimeException | LinkageError failure) {
       // 排序与车库仲裁出错时还没有哪张票被处理过：没有去向的原样放回队列，不计重试次数。
       for (SpawnTicket ticket : dueTickets) {
@@ -1239,10 +1268,17 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       if (ticket == null) {
         continue;
       }
+      var waiting = pending.get(ticket.id());
       try {
-        trySpawn(provider, now, ticket, selectedDepotsThisTick);
+        if (waiting != null) {
+          dispatchPendingLayover(now, Optional.of(provider), waiting);
+        } else {
+          trySpawn(provider, now, ticket, selectedDepotsThisTick);
+        }
       } catch (RuntimeException | LinkageError failure) {
-        settleFailedDueTicket(ticket, now, failure);
+        if (waiting == null) {
+          settleFailedDueTicket(ticket, now, failure);
+        }
         if (firstFailure == null) {
           firstFailure = failure;
         } else {
@@ -2034,6 +2070,12 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     Route routeEntity = routeEntityOpt.get();
     // 叫车的区间生成：在交路中途的区间点生成，从那个下标起跑，不看首站是车库还是待命车（回库交路也一样）
     boolean entrySpawn = OnDemandTrip.entryIndexOf(ticket.serviceTripId()).isPresent();
+    // 加开只能从指定车库出发。排队时交路被改成回库或票据混入区间生成字段，不能走复用和补发分支。
+    if (ticket.manualExtra()
+        && (entrySpawn || routeEntity.operationType() == RouteOperationType.RETURN)) {
+      deferByGate(ticket, now, "extra-invalid-depot");
+      return false;
+    }
     boolean entryGivenUp = entrySpawn && entryGivesUp(ticket, now);
     if (onDemandFallsBack(
         routeEntity.operationType(), entryGivenUp, entryGivenUp && onDemandDepotAllowed(ticket))) {
@@ -2105,6 +2147,10 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     boolean startsWithCret =
         !stops.isEmpty()
             && SpawnDirectiveParser.findDirectiveTarget(stops.get(0), "CRET").isPresent();
+    if (ticket.manualExtra() && !startsWithCret) {
+      deferByGate(ticket, now, "extra-invalid-depot");
+      return false;
+    }
     // 只接首站待命车的叫车票不多出一列车（接的是已在网里、多半是留给它的折返车），不过拥堵闸门：
     // 闸门把终点待命车算进压力，拦下它只会让折返车在终点干等、压力更高。
     if (!onDemandReuseOnly(ticket.source(), entrySpawn, startsWithCret)
@@ -2323,21 +2369,24 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       }
       return false;
     }
-    if (ticket != null && ticket.timetableDriven()) {
+    // 管理员明确加开的一班不参与间隔发车的软评分，也不改共享闸门的滞回状态。普通乘客叫车照旧。
+    // 后面仍须让表定出库、检查全网硬上限并取得车库和进路占用。
+    boolean extra = ticket != null && ticket.manualExtra();
+    if (ticket != null && (ticket.timetableDriven() || extra)) {
       // 表定车次不受拥堵闸门约束：何时发车由时刻表决定，编表时已经过冲突检查；拥堵评分是按间隔发车时代的吞吐启发式，
       // 不管行车安全（安全由占用与联锁负责）。它排在复用在网车之前，拦下表定班次会把折返的车扣在终点——
       // 单股道尽头一扣就堵死整条线。按表运行的在网车数远多于按间隔发车，全网压力一项就会顶满阈值。
       // 全网硬上限（max-active-trains）照旧生效。
-      String timetableKey = buildCongestionGateKey(service) + "|timetable";
-      if (congestionScoreReported.put(timetableKey, "timetable-exempt") == null) {
+      String exemptKey = buildCongestionGateKey(service) + (extra ? "|extra" : "|timetable");
+      if (congestionScoreReported.put(exemptKey, "exempt") == null) {
         debugLogger.accept(
             "SMART_SPAWN_CONGESTION_EXEMPT line="
                 + line.code()
                 + " route="
                 + routeEntity.code()
                 + " key="
-                + timetableKey
-                + " reason=timetable-trip");
+                + exemptKey
+                + (extra ? " reason=manual-extra" : " reason=timetable-trip"));
       }
       return false;
     }
@@ -2799,14 +2848,24 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       return;
     }
     List<PendingLayoverDispatchEntry> dispatchOrder = buildPendingDispatchOrder(terminalFilter);
+    if (spawnManager instanceof TimetableSpawnManager scheduled) {
+      dispatchOrder =
+          scheduled.orderReadyDepartures(
+              dispatchOrder, PendingLayoverDispatchEntry::ticket, layoverRegistry, now);
+    }
     for (PendingLayoverDispatchEntry entry : dispatchOrder) {
-      SpawnTicket ticket = entry.ticket();
-      if (ticket == null || !pendingLayoverTickets.containsKey(ticket.id())) {
-        continue;
-      }
-      if (tryReuseLayover(providerOpt, ticket, entry.service(), entry.route(), now, true)) {
-        pendingLayoverTickets.remove(ticket.id());
-      }
+      dispatchPendingLayover(now, providerOpt, entry);
+    }
+  }
+
+  /** 排序后重新核对待命票仍在原队列中，允许前车回调在同一轮完成或撤销该票。 */
+  private void dispatchPendingLayover(
+      Instant now, Optional<StorageProvider> providerOpt, PendingLayoverDispatchEntry entry) {
+    SpawnTicket ticket = entry.ticket();
+    if (ticket != null
+        && pendingLayoverTickets.containsKey(ticket.id())
+        && tryReuseLayover(providerOpt, ticket, entry.service(), entry.route(), now, true)) {
+      pendingLayoverTickets.remove(ticket.id());
     }
   }
 
@@ -3169,10 +3228,10 @@ public final class SimpleTicketAssigner implements TicketAssigner {
   /**
    * 接入“叫车票此刻能不能从车库出车”的判定：不能时车库出车的票推迟（不耗重试预算），区间生成一直不成的票也不改走车库、接着试区间生成。
    *
-   * @param gate 票据 → 能不能从车库出车；null 恢复默认（能）
+   * @param gate 票据 → 能不能从车库出车；null 恢复默认（加开等待，普通叫车放行）
    */
   public void setOnDemandDepotGate(java.util.function.Predicate<SpawnTicket> gate) {
-    this.onDemandDepotGate = gate == null ? ticket -> true : gate;
+    this.onDemandDepotGate = gate == null ? ticket -> !ticket.manualExtra() : gate;
   }
 
   /**

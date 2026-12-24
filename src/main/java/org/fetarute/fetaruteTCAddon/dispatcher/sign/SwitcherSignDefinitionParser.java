@@ -9,6 +9,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Function;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.block.Block;
 import org.bukkit.block.Sign;
@@ -109,21 +111,48 @@ public final class SwitcherSignDefinitionParser {
    * 区块未加载或读取失败时返回空值，调用方必须保留节点，不能把无法确认当作没有寻路牌子。
    */
   public static Optional<Kind> currentKindOf(TrackedSign trackedSign) {
+    return readCurrent(
+        trackedSign,
+        SwitcherSignDefinitionParser::kindOf,
+        SwitcherSignDefinitionParser::kindOf,
+        Optional.of(Kind.NONE));
+  }
+
+  /** 区间现场核验同时识别道岔和传送门，实体牌只取一次方块状态，任一面出现传送门即为边界。 */
+  public record SectionSign(Kind kind, boolean portal) {}
+
+  /** 失效的跟踪项不能证明区间可通行，留给调用方拒绝本次核验。 */
+  public static Optional<SectionSign> currentSectionSign(TrackedSign trackedSign) {
+    return readCurrent(
+        trackedSign,
+        sign ->
+            new SectionSign(
+                kindOf(sign), PortalSignDefinitionParser.isPortalMode(sign.getHeader())),
+        (sign, side) ->
+            new SectionSign(kindOf(sign, side), PortalSignDefinitionParser.hasPortalHeader(sign)),
+        Optional.empty());
+  }
+
+  private static <T> Optional<T> readCurrent(
+      TrackedSign trackedSign,
+      Function<TrackedSign, T> virtual,
+      BiFunction<Sign, Side, T> physical,
+      Optional<T> removed) {
     if (trackedSign == null) {
       return Optional.empty();
     }
     try {
       if (!(trackedSign instanceof TrackedRealSign real)) {
-        return Optional.of(kindOf(trackedSign));
+        return Optional.of(virtual.apply(trackedSign));
       }
       Block block = real.signBlock;
       if (block == null || !block.getWorld().isChunkLoaded(block.getX() >> 4, block.getZ() >> 4)) {
         return Optional.empty();
       }
       if (!(block.getState() instanceof Sign sign)) {
-        return Optional.of(Kind.NONE);
+        return removed;
       }
-      return Optional.of(kindOf(sign, real.isFrontText() ? Side.FRONT : Side.BACK));
+      return Optional.of(physical.apply(sign, real.isFrontText() ? Side.FRONT : Side.BACK));
     } catch (RuntimeException | LinkageError ex) {
       return Optional.empty();
     }
