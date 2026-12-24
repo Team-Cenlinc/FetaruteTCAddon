@@ -125,7 +125,7 @@ public final class TimetableBuilder {
   }
 
   /**
-   * 构建时刻表：补上车型车长、编表，再在成品表上量快车被卡（只报告）。
+   * 构建时刻表，按实际车型和车长编排，比较成品的补车、折返和快慢车扰动后报告入选结果。
    *
    * @param input 归属信息、route 集合与路网
    * @param requested 运营参数
@@ -144,17 +144,31 @@ public final class TimetableBuilder {
       }
     }
     TimetableBuildOptions options = withConsistLengths(input, requested);
-    Built base = withSoftMargin(input, options, now == null ? Instant.now() : now);
+    // 成品只在通过硬条件后按需测一次。用表对象作身份键，避免对几千班的 record 做深度哈希。
+    Map<Timetable, Assessment> measured = new java.util.IdentityHashMap<>();
+    java.util.function.Function<Built, Assessment> stress =
+        built ->
+            measured.computeIfAbsent(
+                built.result().timetable().orElseThrow(), table -> resilience(input, built, table));
+    Built base = withSoftMargin(input, options, now == null ? Instant.now() : now, stress);
     if (base.chosen().isEmpty()) {
       return collapsed(base.result());
     }
-    // 快车被卡已是周期层的目标项（并允许慢车待避越行），这里只报成品表的实测。
-    Set<UUID> fastRoutes = fastRoutesOf(base);
-    RapidCatchUp.Measure measure =
-        measureRapids(base, fastRoutes, TimetableBuildOptions.Following.NONE);
-    RapidCatchUp.Measure reported = reportedRapids(base, fastRoutes, measure);
-    return collapsed(
-        RapidCatchUp.annotate(base.result(), reported, routeCodes(base.chosen().get())));
+    Assessment chosen = stress.apply(base);
+    return RapidCatchUp.annotate(base.result(), chosen.normal(), routeCodes(base.chosen().get()))
+        .withPhaseNote(chosen.stress().description())
+        .withTimetable(Optional.of(chosen.table()));
+  }
+
+  /** 记录按表和受扰两份结果，保留已经折回基础线路的表，选定后无须再次展开或投影。 */
+  private record Assessment(
+      Timetable table, RapidCatchUp.Measure normal, TimetableResilience stress) {
+    Optional<String> worseThan(Assessment base) {
+      if (normal.lost() > base.normal.lost() || normal.trips() > base.normal.trips()) {
+        return Optional.of("表定快车损失增加");
+      }
+      return stress.worseThan(base.stress);
+    }
   }
 
   /**
@@ -169,7 +183,11 @@ public final class TimetableBuilder {
    *
    * <p>0 档排不出表时没有比较的基准：{@code b} 档排得出就用它（报告单独说明，不算放宽）；{@code b} 档也排不出就照实报 0 档的失败，不再编更小的档。
    */
-  private Built withSoftMargin(BuildInput input, TimetableBuildOptions options, Instant builtAt) {
+  private Built withSoftMargin(
+      BuildInput input,
+      TimetableBuildOptions options,
+      Instant builtAt,
+      java.util.function.Function<Built, Assessment> stress) {
     int margin = options.following().softMargin();
     if (margin <= 0) {
       return buildOnce(input, options, builtAt, false);
@@ -195,7 +213,8 @@ public final class TimetableBuilder {
                     .computeIfAbsent(
                         step,
                         s -> buildOnce(input, bufferedOptions(options, s, relaxed), builtAt, true))
-                    .result());
+                    .result(),
+            step -> stress.apply(byStep.get(step)).worseThan(stress.apply(plain)));
     if (choice.step() == 0) {
       if (choice.baselineFailed()) {
         return plain;
@@ -283,6 +302,15 @@ public final class TimetableBuilder {
       List<Integer> steps,
       TimetableBuildResult plain,
       java.util.function.IntFunction<TimetableBuildResult> resultOf) {
+    return chooseSoftMargin(steps, plain, resultOf, step -> Optional.empty());
+  }
+
+  /** 原有硬条件先筛，避免为已被退回的档位做额外的整表投影。 */
+  static SoftMarginChoice chooseSoftMargin(
+      List<Integer> steps,
+      TimetableBuildResult plain,
+      java.util.function.IntFunction<TimetableBuildResult> resultOf,
+      java.util.function.IntFunction<Optional<String>> risk) {
     List<String> rejected = new ArrayList<>();
     if (plain.timetable().isEmpty()) {
       if (steps.isEmpty()) {
@@ -297,7 +325,7 @@ public final class TimetableBuilder {
     }
     for (int step : steps) {
       TimetableBuildResult result = resultOf.apply(step);
-      Optional<String> worse = softMarginWorse(result, plain, step);
+      Optional<String> worse = softMarginWorse(result, plain, step).or(() -> risk.apply(step));
       if (worse.isEmpty()) {
         return new SoftMarginChoice(step, rejected, fleetAllowance(result, plain), false);
       }
@@ -675,31 +703,36 @@ public final class TimetableBuilder {
     return Set.copyOf(out);
   }
 
-  /**
-   * 量一次构建的成品表（用选中那份表自己的准备：多停改过的停站也算在内）。
-   *
-   * @param following 跟车规则；未启用时按占用区间量
-   */
-  private static RapidCatchUp.Measure measureRapids(
-      Built built, Set<UUID> fastRoutes, TimetableBuildOptions.Following following) {
+  /** 快慢车按入选方案的资源足迹评估；交路按发布时折回的基础线路和实配车型评估。 */
+  private static Assessment resilience(BuildInput input, Built built, Timetable table) {
+    Set<UUID> depots = new HashSet<>();
+    for (RouteInput route : input.routes()) {
+      if (startsAtDepot(route.stops())) {
+        depots.add(route.routeId());
+      }
+    }
     Prepared chosen = built.chosen().orElseThrow();
-    return RapidCatchUp.measure(
-        built.result().timetable().orElseThrow(),
-        chosen.profiles(),
-        chosen.graphIndex(),
-        separationOf(built.options()),
-        following,
-        chosen.trajectories(),
-        built.options().serviceStartSecondOfDay(),
-        fastRoutes,
-        built.result().yields());
-  }
-
-  /** 报告口径：有跟车规则时按闭塞时间再量一遍，没有时就是搜索口径那一份。 */
-  private static RapidCatchUp.Measure reportedRapids(
-      Built built, Set<UUID> fastRoutes, RapidCatchUp.Measure searched) {
-    TimetableBuildOptions.Following following = built.options().following();
-    return following.enabled() ? measureRapids(built, fastRoutes, following) : searched;
+    var rapid =
+        RapidCatchUp.assess(
+            table,
+            chosen.profiles(),
+            chosen.graphIndex(),
+            separationOf(built.options()),
+            built.options().following(),
+            chosen.trajectories(),
+            built.options().serviceStartSecondOfDay(),
+            fastRoutesOf(built),
+            built.result().yields(),
+            TimetableResilience.DELAY);
+    Timetable published = ConsistVariants.collapse(table);
+    var risk =
+        TimetableResilience.measure(
+            published,
+            built.options().dutyLimits().turnaround(),
+            depots,
+            input::poolOf,
+            rapid.delayed());
+    return new Assessment(published, rapid.normal(), risk);
   }
 
   /**

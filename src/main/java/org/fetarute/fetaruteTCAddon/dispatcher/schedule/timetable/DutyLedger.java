@@ -1,5 +1,8 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -238,6 +241,24 @@ final class DutyLedger {
     }
     retired.put(key, duty);
     changeListener.accept(key);
+    return registerVacancy(duty, current, trainName, reason, now);
+  }
+
+  /** 清理失车前沿用换车的剩余班次判定。已消失的车辆无需退役，也不能再向同名属性写标签。 */
+  Optional<Vacancy> registerLostDuty(String key, String reason, java.time.Instant now) {
+    TimetableService.DutyKey duty = bindings.remove(key);
+    if (duty == null) {
+      return Optional.empty();
+    }
+    return registerVacancy(duty, progress.remove(key), displayName(key), reason, now);
+  }
+
+  private Optional<Vacancy> registerVacancy(
+      TimetableService.DutyKey duty,
+      TimetableService.DutyProgress current,
+      String trainName,
+      String reason,
+      java.time.Instant now) {
     if (current == null || current.exhausted() || !current.dutyId().equals(duty.dutyId())) {
       debugLogger.accept(
           "TIMETABLE_DUTY_VACATED train="
@@ -283,9 +304,25 @@ final class DutyLedger {
     return java.util.Map.copyOf(bindings);
   }
 
+  /** 没有交路持有人时，无需在信号巡检中整理在线名单。 */
+  boolean hasBindings() {
+    return !bindings.isEmpty();
+  }
+
+  /** 热路径只读现有键集，不复制绑定表。 */
+  boolean hasMissingOwner(Set<String> keep) {
+    return hasBindings() && !keep.containsAll(bindings.keySet());
+  }
+
   /** 这个交路此刻空缺。 */
   boolean isVacant(TimetableService.DutyKey duty) {
     return vacancies.containsKey(duty);
+  }
+
+  /** 重试时只承认仍在等待这班替补的空缺，原车复归或已改派后，旧票失效。 */
+  boolean awaitsReplacement(TimetableService.TicketIntent intent) {
+    Vacancy vacancy = vacancies.get(intent.key());
+    return vacancy != null && vacancy.replacementIndex() == intent.tripIndex();
   }
 
   /** 当前全部空缺的快照。 */
@@ -439,6 +476,31 @@ final class DutyLedger {
     }
     changeListener.accept(key);
     displayNames.remove(key);
+  }
+
+  /** 每个已无持有人的交路只交接一次。折返改名前后可能各留一份绑定，先排除仍有车的交路， 再取已接班次最多的记录，避免把已经跑过的班次交给替补。只在定期核对时线性遍历账本。 */
+  Set<String> lostOwners(Set<String> keep, Set<TimetableService.DutyKey> saved) {
+    if (!hasMissingOwner(keep)) {
+      return Set.of();
+    }
+    Set<TimetableService.DutyKey> held = new HashSet<>(saved);
+    Map<TimetableService.DutyKey, String> missing = new HashMap<>();
+    bindings.forEach(
+        (key, duty) -> {
+          if (keep.contains(key)) {
+            held.add(duty);
+          } else {
+            missing.merge(duty, key, this::furtherOwner);
+          }
+        });
+    held.forEach(missing::remove);
+    return Set.copyOf(missing.values());
+  }
+
+  private String furtherOwner(String first, String second) {
+    int a = progressOf(first).map(TimetableService.DutyProgress::assignedTrips).orElse(-1);
+    int b = progressOf(second).map(TimetableService.DutyProgress::assignedTrips).orElse(-1);
+    return a > b || (a == b && first.compareTo(second) < 0) ? first : second;
   }
 
   void retain(Set<String> keep) {

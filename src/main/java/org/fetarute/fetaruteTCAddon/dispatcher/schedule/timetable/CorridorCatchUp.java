@@ -232,6 +232,19 @@ final class CorridorCatchUp {
    * 前车只可能在后车之前一个全程时分以内发车，按发车排序后只看这个窗口，几千班的整张表也不用两两比较。
    */
   List<Caught> caught(List<TimetableConflictChecker.Movement> movements) {
+    return caught(movements, 0);
+  }
+
+  /** 假设前车进入共线段后损失给定秒数，保留实际进段先后与既有越行分段。每班快车在每个共线段只计最坏的一个前车。 扩展发车窗口以覆盖原本刚好避开的慢车，零扰动即常规实测。 */
+  List<Caught> caught(List<TimetableConflictChecker.Movement> movements, int delaySeconds) {
+    return caught(movements, delaySeconds, Set.of());
+  }
+
+  /** 只限制后车的候选范围，前车保留所有出入库走行。空集合表示测量全部后车。 */
+  List<Caught> caught(
+      List<TimetableConflictChecker.Movement> movements,
+      int delaySeconds,
+      Set<UUID> followingRoutes) {
     List<TimetableConflictChecker.Movement> sorted = new ArrayList<>(movements);
     sorted.sort(Comparator.comparingInt(TimetableConflictChecker.Movement::startSeconds));
     int window = 0;
@@ -240,10 +253,14 @@ final class CorridorCatchUp {
         window = Math.max(window, passage.exit());
       }
     }
+    window += delaySeconds;
     List<Caught> out = new ArrayList<>();
     int from = 0;
     for (int b = 0; b < sorted.size(); b++) {
       TimetableConflictChecker.Movement behind = sorted.get(b);
+      if (!followingRoutes.isEmpty() && !followingRoutes.contains(behind.routeId())) {
+        continue;
+      }
       while (sorted.get(from).startSeconds() < behind.startSeconds() - window) {
         from++;
       }
@@ -262,7 +279,7 @@ final class CorridorCatchUp {
                   > behind.startSeconds() + run.behindEntry()) {
             continue;
           }
-          int seconds = ahead.startSeconds() + run.lead() - behind.startSeconds();
+          int seconds = ahead.startSeconds() + run.lead() + delaySeconds - behind.startSeconds();
           Caught known = worst.get(run.behindFrom());
           if (seconds > 0 && (known == null || seconds > known.seconds())) {
             worst.put(
@@ -318,18 +335,19 @@ final class CorridorCatchUp {
       String node = aheadPlatforms.getOrDefault(first.stopSequence(), first.nodeId().orElse(""));
       String other =
           behindPlatforms.getOrDefault(second.stopSequence(), second.nodeId().orElse(""));
-      if (node.isBlank()
-          || !node.equals(other)
+      String group = TimetableConflictChecker.groupOf(node);
+      if (!node.equals(other)
           || !first.stationCode().equals(second.stationCode())
-          || !TimetableConflictChecker.groupOf(node).contains(":S:")
-          || node.equals(previous)) {
+          || !group.contains(":S:")
+          || node.lastIndexOf(':') != group.length()
+          || group.equalsIgnoreCase(previous)) {
         return false;
       }
       if (++matches >= 2
           && faster(first.arrivalOffsetSeconds(), second.arrivalOffsetSeconds(), margin)) {
         return true;
       }
-      previous = node;
+      previous = group;
       a++;
       b++;
     }

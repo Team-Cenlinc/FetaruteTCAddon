@@ -1,16 +1,19 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 
 import java.util.Collection;
-import java.util.Set;
+import java.util.Map;
+import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry.RouteProgressEntry;
 
 /**
  * 识别旧存档中“交路还在等下一站，车体却已在该站出站区间”的矛盾。
@@ -22,9 +25,56 @@ final class StartupStationGuard {
 
   private StartupStationGuard() {}
 
+  /** 空版本表示必须人工核验。只有冻结前已确认的原车、原站台对位允许等本次停妥回调。 */
+  record Hold(Optional<String> alignment) {
+    static final Hold LOCKED = new Hold(Optional.empty());
+
+    /** 仅在恢复时核实全列位于本站相邻边。重试可以收紧保护，不能将冷启动扣停变为可恢复。 */
+    static Hold forRebuild(
+        Hold previous,
+        Optional<String> marker,
+        RouteProgressEntry progress,
+        LiveBodyReleaseFloor.Coverage coverage,
+        Object frozenOwner,
+        RuntimeTrainHandle train) {
+      if (marker.isEmpty()
+          || frozenOwner == null
+          || frozenOwner != train.physicalRuntimeIdentity()
+          || (previous != null && !previous.alignment().equals(marker))
+          || progress.nextTarget().isEmpty()
+          || !coverage.complete()
+          || coverage.edges().isEmpty()) {
+        return LOCKED;
+      }
+      NodeId platform = progress.nextTarget().orElseThrow();
+      for (EdgeId edge : coverage.edges()) {
+        if (!edge.a().equals(platform) && !edge.b().equals(platform)) {
+          return LOCKED;
+        }
+      }
+      return new Hold(marker);
+    }
+
+    /** 不以静止或超时推断到站。只在 AutoStation 回报停妥时核对原交路、下标、车次版本与股道。 */
+    boolean accepts(RuntimeTrainHandle train, NodeId platform, RouteProgressEntry progress) {
+      if (alignment.isEmpty()
+          || progress == null
+          || progress.routeUuid() == null
+          || !progress.nextTarget().equals(Optional.of(platform))) {
+        return false;
+      }
+      var properties = train.properties();
+      return TrainTagHelper.readIntTag(properties, RouteProgressRegistry.TAG_ROUTE_INDEX)
+              .equals(Optional.of(progress.currentIndex()))
+          && TrainTagHelper.readTagValue(properties, RouteProgressRegistry.TAG_ROUTE_ID)
+              .equals(Optional.of(progress.routeUuid().toString()))
+          && alignment.equals(RouteProgressRegistry.alignmentMarker(properties, progress));
+    }
+  }
+
   /** 已核对身份的扣停列车在启动时已撤销授权。静止时不重复下发，外力使其移动时立即制停。 */
-  static boolean blocks(RuntimeTrainHandle train, Set<String> holds, String ownerKey) {
-    if (holds.isEmpty() || !holds.contains(ownerKey)) {
+  static boolean blocks(RuntimeTrainHandle train, Map<String, Hold> holds, String ownerKey) {
+    if (holds.isEmpty() || !holds.containsKey(ownerKey)) {
       return false;
     }
     if (train.isMoving()) {

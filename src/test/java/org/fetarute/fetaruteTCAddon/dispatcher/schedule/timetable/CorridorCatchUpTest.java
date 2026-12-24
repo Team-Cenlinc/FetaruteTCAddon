@@ -221,6 +221,24 @@ class CorridorCatchUpTest {
             .isEmpty());
   }
 
+  /** 晚点使原来在全程窗口外的慢车挡住快车，不能把后进段的车倒算成前车。 */
+  @Test
+  void disturbanceExpandsSearchButPreservesEntryOrder() {
+    UUID local = add(chain, "LOCAL", List.of(A, B, C, D, E), 30);
+    UUID rapid = add(chain, "RAPID", List.of(A, E), 0);
+    var corridor = catchUp(chain);
+    var movements =
+        List.of(
+            new TimetableConflictChecker.Movement("L", local, 0),
+            new TimetableConflictChecker.Movement("R", rapid, 150),
+            new TimetableConflictChecker.Movement("L2", local, 151));
+    assertTrue(corridor.caught(movements).isEmpty());
+    assertEquals(
+        List.of(10),
+        corridor.caught(movements, 60).stream().map(CorridorCatchUp.Caught::seconds).toList());
+    assertTrue(corridor.caught(movements).isEmpty());
+  }
+
   /** 两车同一秒发车、同时进入共线段：让车修复会把其中一辆推到另一辆后面，谁先说不准，按快车被拖住算。 */
   @Test
   void aSimultaneousEntryCountsTheFastTrainAsCaught() {
@@ -304,6 +322,17 @@ class CorridorCatchUpTest {
     assertTrue(
         !CorridorCatchUp.catchesOnDeparture(slow, fast, 15, Map.of(1, "SURC:S:RVS:1"), Map.of()));
     assertTrue(!CorridorCatchUp.catchesOnDeparture(fast, slow, 15, Map.of(), Map.of()));
+    for (String node : List.of("SURC:S:RVS:3", "SURC:S:PTK:2:1")) {
+      String code = node.split(":")[2];
+      assertTrue(
+          !CorridorCatchUp.catchesOnDeparture(
+              List.of(origin, next, call(2, code, node, 80)),
+              List.of(origin, next, call(2, code, node, 35)),
+              15,
+              Map.of(),
+              Map.of()),
+          "同站另一股道和咽喉都不构成第二个车站");
+    }
     for (var other :
         List.of(
             List.of(origin, next),

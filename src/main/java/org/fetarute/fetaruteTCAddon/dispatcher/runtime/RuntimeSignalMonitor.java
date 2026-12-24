@@ -49,6 +49,7 @@ public final class RuntimeSignalMonitor implements Runnable {
   private final RuntimeDispatchWorkCycle<GroupTickTarget> candidateWorkCycle;
   private final Map<MinecartGroup, Boolean> lastObservedMovementByGroup = new IdentityHashMap<>();
   private final int scanIntervalTicks;
+  private java.util.function.Consumer<Set<String>> ownerCheck;
   private RuntimeCycleSnapshot activeCycle;
   private long nextCycleEligibleTick = Long.MIN_VALUE;
 
@@ -383,6 +384,15 @@ public final class RuntimeSignalMonitor implements Runnable {
       dwellRegistry.retain(activeTrainNames);
     }
     retainObservedMovementGroups();
+    if (ownerCheck != null && dispatchService.captureReadyStartupRecoveryEpoch().isPresent()) {
+      ownerCheck.accept(activeTrainNames);
+    }
+  }
+
+  /** 只在完整巡检收尾、现场授权已恢复时交出这一刻的在线名单，避免排班另扫一遍编组。 */
+  public RuntimeSignalMonitor onOwnersChecked(java.util.function.Consumer<Set<String>> check) {
+    ownerCheck = check;
+    return this;
   }
 
   /** 清除已经销毁的编组的运动采样，防止长期运行时保留过期实体引用。 */

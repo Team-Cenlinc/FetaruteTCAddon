@@ -136,16 +136,22 @@ public final class TimetableSpawnManager
       out.add(ticket);
     }
 
+    if (timetableService.dutyRecoveryPending()) {
+      // 读不到随车记录时，原车可能仍持有交路。保留时刻表的待发游标，非表定票仍走原有流程。
+      return List.copyOf(out);
+    }
     Instant from = lastPoll;
     lastPoll = now;
     out.addAll(withoutRunningDuties(drainRetries(now)));
     out.addAll(withoutRunningDuties(buildTimetableTickets(from, now)));
-    Set<UUID> demandCreates =
-        delegate.snapshotPlan().services().stream()
-            .filter(service -> service.baseHeadway().isEmpty())
-            .map(SpawnService::routeId)
-            .collect(java.util.stream.Collectors.toSet());
-    timetableService.recoverUnboundDuties(demandCreates, now);
+    if (timetableService.needsUnboundRecovery()) {
+      Set<UUID> demandCreates =
+          delegate.snapshotPlan().services().stream()
+              .filter(service -> service.baseHeadway().isEmpty())
+              .map(SpawnService::routeId)
+              .collect(java.util.stream.Collectors.toSet());
+      timetableService.recoverUnboundDuties(demandCreates, now);
+    }
     out.addAll(withoutRunningDuties(buildReplacementTickets(now)));
     return List.copyOf(out);
   }
@@ -179,7 +185,7 @@ public final class TimetableSpawnManager
       ownedTickets.put(
           built.get().id(),
           new OwnedTicket(
-              Optional.of(intent), Optional.of(replacement.latestIssue()), Optional.empty()));
+              Optional.of(intent), Optional.of(replacement.latestIssue()), Optional.empty(), true));
       out.add(built.get());
       debugLogger.accept(
           "TIMETABLE_SPAWN_TICKET kind=CREATE replacement=true duty="
@@ -1114,7 +1120,8 @@ public final class TimetableSpawnManager
       Slot before = previous.put(group.get(), new Slot(i, node, due.get()));
       if (before != null
           && !before.node().equalsIgnoreCase(node)
-          && timetableService.preferFollowingDeparture(before.departure(), due.get(), now)) {
+          && timetableService.preferFollowingDeparture(
+              before.departure(), due.get(), group.get(), now)) {
         if (ordered == entries) {
           ordered = new ArrayList<>(entries);
         }
@@ -1295,9 +1302,19 @@ public final class TimetableSpawnManager
       }
       if (ticket.notBefore().isAfter(now)) {
         deferred.add(ticket);
-      } else {
-        ready.add(ticket);
+        continue;
       }
+      OwnedTicket owned = ownedTickets.get(ticket.id());
+      if (owned != null && owned.replacement()) {
+        var intent = owned.intent().orElseThrow();
+        if (!timetableService.canRetryReplacement(intent, ticket.service().routeId())) {
+          // 撤掉旧出库申请，不经 complete 连带取消已由原车接回的展示班次。
+          ownedTickets.remove(ticket.id());
+          timetableService.replacementAbandoned(intent);
+          continue;
+        }
+      }
+      ready.add(ticket);
     }
     retryQueue.addAll(deferred);
     return ready;
@@ -1540,7 +1557,7 @@ public final class TimetableSpawnManager
     }
     Optional<Instant> expiry =
         intent.map(ignored -> ticket.dueAt().plus(timetableService.settings().assignTolerance()));
-    ownedTickets.put(ticket.id(), new OwnedTicket(intent, expiry, trip));
+    ownedTickets.put(ticket.id(), new OwnedTicket(intent, expiry, trip, false));
   }
 
   /**
@@ -1549,11 +1566,13 @@ public final class TimetableSpawnManager
    * @param intent 交路意图；派发后或没有 duty 的票为空
    * @param expiry 到期时刻；派发后为空
    * @param trip 运营票对应的车次；走行票与派发后为空
+   * @param replacement 是否为空缺补派的出库票，包括补首班的票
    */
   private record OwnedTicket(
       Optional<TicketIntent> intent,
       Optional<Instant> expiry,
-      Optional<TimetableService.DueTrip> trip) {
+      Optional<TimetableService.DueTrip> trip,
+      boolean replacement) {
     private OwnedTicket {
       intent = intent == null ? Optional.empty() : intent;
       expiry = expiry == null ? Optional.empty() : expiry;
@@ -1561,7 +1580,7 @@ public final class TimetableSpawnManager
     }
 
     private static OwnedTicket dispatched() {
-      return new OwnedTicket(Optional.empty(), Optional.empty(), Optional.empty());
+      return new OwnedTicket(Optional.empty(), Optional.empty(), Optional.empty(), false);
     }
   }
 }

@@ -46,12 +46,14 @@ public final class RouteProgressRegistry {
     }
   }
 
-  /** 只在恢复时读取。交路、车次、进度版本或下标变化后，旧会话不再适用于当前列车。 */
-  static boolean interruptedAlignment(TrainProperties properties, RouteProgressEntry entry) {
+  /** 验证后返回对位版本，供占用重建和停妥回调比对同一车次的同一次进站。 */
+  static Optional<String> alignmentMarker(TrainProperties properties, RouteProgressEntry entry) {
     var marker = TrainTagHelper.readTagValue(properties, TAG_ALIGNING);
-    return marker.isPresent()
-        && entry.routeUuid() != null
-        && marker.get().equals(alignmentScope(properties, entry.routeUuid(), entry.currentIndex()));
+    if (marker.isEmpty() || entry.routeUuid() == null) {
+      return Optional.empty();
+    }
+    return marker.filter(
+        value -> value.equals(alignmentScope(properties, entry.routeUuid(), entry.currentIndex())));
   }
 
   private static String alignmentScope(TrainProperties properties, UUID route, int index) {

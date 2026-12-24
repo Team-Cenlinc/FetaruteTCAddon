@@ -1397,15 +1397,22 @@ final class PeriodicSolver {
           merged[i++] = value;
         }
         Arrays.sort(merged);
-        int maxGap = merged[0] + period - merged[merged.length - 1];
-        for (int j = 1; j < merged.length; j++) {
-          maxGap = Math.max(maxGap, merged[j] - merged[j - 1]);
+        int maxGap = 0;
+        int previous = merged[merged.length - 1] - 2 * period;
+        for (int call : merged) {
+          int gap = (call >> 1) - (previous >> 1);
+          maxGap = Math.max(maxGap, gap);
+          if (input.blockingBuffer() > 0 && (previous & 1) == 0 && (call & 1) != 0) {
+            candidate.pressure += Math.max(0, TimetableResilience.DELAY + input.separation() - gap);
+          }
+          previous = call;
         }
         score += maxGap;
       }
       return score;
     }
 
+    /** 低位记录是否快车，排序一次即可同时看合流班距和跨周期的慢前快后，不枚举班次对。 */
     private Map<String, List<Integer>> callsOf(Flow flow, Candidate candidate) {
       Map<String, List<Integer>> out = new TreeMap<>();
       int slots = period / flow.interval();
@@ -1417,7 +1424,9 @@ final class PeriodicSolver {
         for (PhasePlanner.StopCall call : route.shape.calls()) {
           int shift = prefix[route.holdsAtOrBefore(call.offsetSeconds())];
           out.computeIfAbsent(call.key(), key -> new ArrayList<>())
-              .add(Math.floorMod(departure + call.offsetSeconds() + shift, period));
+              .add(
+                  2 * Math.floorMod(departure + call.offsetSeconds() + shift, period)
+                      + (flow.fast() ? 1 : 0));
         }
       }
       return out;
@@ -1479,12 +1488,12 @@ final class PeriodicSolver {
       Placed placedFlow = new Placed(flow, candidate.phase, candidate.holds, moving);
       placed.add(placedFlow);
       groupsOf(flow).forEach(groupEvents::remove);
-      for (Map.Entry<String, List<Integer>> entry : callsOf(flow, candidate).entrySet()) {
+      placedFlow.calls = callsOf(flow, candidate);
+      for (Map.Entry<String, List<Integer>> entry : placedFlow.calls.entrySet()) {
         callsByKey
             .computeIfAbsent(entry.getKey(), key -> new ArrayList<>())
             .addAll(entry.getValue());
       }
-      placedFlow.calls = callsOf(flow, candidate);
       for (String group : groupsOf(flow)) {
         List<Mark> before = staysByGroup.getOrDefault(group, List.of());
         for (Mark mark : before) {
@@ -1685,6 +1694,14 @@ final class PeriodicSolver {
             || arrival.shape.blocksAtTerminal()
             || (anchorIdle && !arrival.shape.returnsAtTerminal())) {
           idle += Math.max(0, departure.time - arrival.ready);
+        }
+        // 软余量档才尝试把空闲留在最难救的接续上。0 档保持原有搜索，整表比较后才决定是否采用。
+        if (input.blockingBuffer() > 0 && !arrival.shape.blocksAtTerminal()) {
+          idle +=
+              turnPenalty(
+                  departure.time - arrival.ready,
+                  input.separation(),
+                  departure.shape.suppliedAtOrigin());
         }
         if (!withMarks) {
           continue;
@@ -1905,7 +1922,7 @@ final class PeriodicSolver {
    * @param soft 出入库走行与它们在端点上的等候：不进环、不算冲突（运行时由让车与残余判定吸收），只按碰上已放占用的格数作排序依据
    * @param feeders 跨 route 接班：被接 route → 喂车 route
    * @param overIdle 接不上车的班数（无库端点等不到下一班、起点出不了车）
-   * @param idle 原地折返端（正线折返点、没有回库线路的终点）上超出折返的停留秒数
+   * @param idle 原地折返待命代价，软余量档另含接续余量不足的代价
    * @param shuttles 能回库的车等过闲置上限、被拆成回库再出库的班数：每一班都多一趟回库与一趟出库空车走行
    */
   private record Stays(
@@ -1951,13 +1968,20 @@ final class PeriodicSolver {
     }
   }
 
+  /** 优先给没有出库接替路径的接续留出一分钟，能补车的至多留两个间隔。 每欠一秒加两秒代价，以抵消原本鼓励短停的一秒；不改变站台占用、最小折返或最大闲置。 */
+  static long turnPenalty(int slack, int separation, boolean supplied) {
+    long target =
+        supplied ? Math.min(TimetableResilience.DELAY, 2L * separation) : TimetableResilience.DELAY;
+    return 2L * Math.max(0L, target - Math.max(0, slack));
+  }
+
   /** 一个相位候选。 */
   private static final class Candidate {
     static final Comparator<Candidate> ORDER =
         Comparator.comparingInt(Candidate::total)
             .thenComparingInt(candidate -> candidate.neighbor)
             .thenComparingLong(candidate -> candidate.held)
-            .thenComparingLong(candidate -> candidate.idle)
+            .thenComparingLong(candidate -> candidate.idle + candidate.pressure)
             .thenComparingInt(candidate -> candidate.shuttles)
             .thenComparingInt(candidate -> candidate.depot)
             .thenComparingLong(candidate -> candidate.merge)
@@ -1969,6 +1993,7 @@ final class PeriodicSolver {
     final int moving;
     final long held;
     long merge;
+    long pressure;
     int deviation;
     int stay;
     long idle;

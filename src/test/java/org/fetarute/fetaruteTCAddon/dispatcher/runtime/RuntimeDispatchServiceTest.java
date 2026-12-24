@@ -7708,6 +7708,58 @@ class RuntimeDispatchServiceTest {
     return -1;
   }
 
+  /** 清车先删掉进度和占用后，晚到回调留下的孤立缓存也必须能回收；分拆别名仍代表在线原车。 */
+  @Test
+  void cleanupSweepsCacheOnlyOwnersWithoutReleasingClaims() throws Exception {
+    OccupancyManager manager = mockOccupancyManager();
+    RuntimeDispatchService service = createMinimalService(manager, new ArrayList<>());
+    Instant now = Instant.now();
+    for (String name : List.of("live", "gone")) {
+      installSmartUnlockBlockerSnapshot(service, name, "leader", "single:test", now);
+      installMovementToken(
+          service,
+          new MovementAuthorizationToken(
+              name, 1L, now, NodeId.of("A"), NodeId.of("B"), List.of(), SignalAspect.PROCEED));
+      installMovementInhibitor(service, name);
+      service.recordStopState(RuntimeStopState.stopContextMissing(name, now));
+      service.publishedPhysicalSignals.put(name, SignalAspect.STOP);
+      assertFalse(service.recentBlockerTrains(name, Duration.ofMinutes(1)).isEmpty());
+    }
+
+    service.cleanupOrphanOccupancyClaimsWithReport(Set.of("LIVE~a"));
+
+    assertTrue(service.recentBlockerTrains("gone", Duration.ofMinutes(1)).isEmpty());
+    assertFalse(service.recentBlockerTrains("live", Duration.ofMinutes(1)).isEmpty());
+    assertTrue(service.isMovementInhibited("live"));
+    assertFalse(service.isMovementInhibited("gone"));
+    assertTrue(service.getActiveStopState("live").isPresent());
+    assertTrue(service.getActiveStopState("gone").isEmpty());
+    assertEquals(Set.of("live"), service.publishedPhysicalSignals.keySet());
+    assertEquals(1, movementTokenCount(service));
+
+    service.cleanupOrphanOccupancyClaimsWithReport(Set.of());
+    assertEquals(0, movementTokenCount(service));
+    assertFalse(service.isMovementInhibited("live"));
+    assertTrue(service.getActiveStopState("live").isEmpty());
+    assertTrue(service.publishedPhysicalSignals.isEmpty());
+    org.mockito.Mockito.verify(manager, org.mockito.Mockito.never())
+        .releaseByTrain(org.mockito.ArgumentMatchers.anyString());
+  }
+
+  /** 全网恢复尚未完成时名单可能不完整，不得根据空名单清掉硬停和发车抑制。 */
+  @Test
+  void cleanupKeepsCacheOnlyInhibitorsDuringRecovery() throws Exception {
+    RuntimeDispatchService service = createMinimalService();
+    service.beginStartupOccupancyReconstruction();
+    installMovementInhibitor(service, "held");
+    service.recordStopState(RuntimeStopState.stopContextMissing("held", Instant.now()));
+
+    service.cleanupOrphanOccupancyClaimsWithReport(Set.of());
+
+    assertTrue(service.isMovementInhibited("held"));
+    assertTrue(service.getActiveStopState("held").isPresent());
+  }
+
   @Test
   void cleanupOrphanOccupancyClaimsRemovesProgressEntries() {
     RouteDefinition route =
