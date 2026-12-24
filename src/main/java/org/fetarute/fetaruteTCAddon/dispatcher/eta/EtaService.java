@@ -222,6 +222,10 @@ public final class EtaService implements AutoCloseable {
   private final ConcurrentMap<String, InFlight> refreshing = new ConcurrentHashMap<>();
 
   private final AtomicLong inputSequence = new AtomicLong();
+
+  /** 显式失效前已经开始采集的输入不得复用或重新写回。 */
+  private volatile long invalidatedThrough;
+
   private final AtomicInteger boardPuts = new AtomicInteger();
 
   /** 最近一次拷贝的站牌输入，{@link #BOARD_INPUT_SHARE} 内的后台刷新共用。 */
@@ -602,7 +606,10 @@ public final class EtaService implements AutoCloseable {
   }
 
   /** 丢弃各站牌的缓存，下一次查询现算：某列车的停站计划变了（信号员令越站或撤销），旧站牌会把它画错好几秒。 */
-  public void invalidateBoards() {
+  public synchronized void invalidateBoards() {
+    invalidatedThrough = inputSequence.get();
+    sharedInput = null;
+    refreshing.clear();
     boards.clear();
   }
 
@@ -764,6 +771,9 @@ public final class EtaService implements AutoCloseable {
       String lineId,
       Duration horizon) {
     try {
+      if (input.sequence() <= invalidatedThrough) {
+        return;
+      }
       long startNanos = System.nanoTime();
       BoardResult result = computeBoard(input, stationId, lineId, horizon);
       long elapsedNanos = System.nanoTime() - startNanos;
@@ -789,7 +799,16 @@ public final class EtaService implements AutoCloseable {
             input.graphVersion(),
             input.trainsVersion(),
             input.sequence());
-    boards.merge(key, entry, (old, fresh) -> fresh.sequence() >= old.sequence() ? fresh : old);
+    // 判断放在同键的原子写入内，避免检查后、写回前刚好执行了失效。
+    boards.compute(
+        key,
+        (ignored, old) -> {
+          if (entry.sequence() <= invalidatedThrough
+              || (old != null && old.sequence() > entry.sequence())) {
+            return old;
+          }
+          return entry;
+        });
     if (boardPuts.incrementAndGet() % BOARD_PURGE_EVERY == 0) {
       Instant now = clock.instant();
       boards
@@ -817,6 +836,7 @@ public final class EtaService implements AutoCloseable {
   private EtaBoardInput sharedInput(Instant now, Duration window, long graphVersion) {
     EtaBoardInput shared = this.sharedInput;
     if (shared != null
+        && shared.sequence() > invalidatedThrough
         && shared.graphVersion() == graphVersion
         && shared.window().equals(window)
         && !now.isBefore(shared.capturedAt())

@@ -23,6 +23,9 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.api.internal.EtaApiImpl;
+import org.fetarute.fetaruteTCAddon.api.route.RouteApi;
+import org.fetarute.fetaruteTCAddon.api.timetable.TimetableApi;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.TrainRuntimeSnapshot;
@@ -40,7 +43,15 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteMetadata;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.HardStopReason;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPresenceTracker;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsSettings;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsSnapshotProvider;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -116,6 +127,123 @@ class EtaBoardBackgroundRefreshTest {
     assertEquals(1L, stats.computes(), "只有冷启动那一次在调用线程上算");
     assertEquals(2L, stats.staleHits());
     assertEquals(1L, stats.refreshes());
+  }
+
+  /** 后台更新前读取的旧站牌不能再挡住整轮屏幕刷新，同站屏幕共用下一次读取。 */
+  @Test
+  void pidsDoesNotRecacheAnOldBoardForAnotherFullTtl() {
+    service = service();
+    var provider = pids();
+    var station = new PidsStationKey("SURN", "CCC");
+    assertEquals(1, provider.snapshot(station).rows().size());
+    snapshots.remove("train-1");
+    advance(Duration.ofSeconds(PidsSettings.RenderSettings.DEFAULT.snapshotTtlSeconds()));
+    var stale = provider.snapshot(station);
+    assertEquals(1, stale.rows().size());
+    assertEquals(1, executor.pending());
+    executor.runAll();
+    advance(Duration.ofMillis(500));
+    assertSame(stale, provider.snapshot(station));
+    advance(Duration.ofMillis(500));
+    var updated = provider.snapshot(station);
+    assertTrue(updated.rows().isEmpty(), "刷新已发布，离站车不应再保留五秒");
+    assertSame(updated, provider.snapshot(station));
+    assertEquals(1L, service.boardStatsSnapshot().computes());
+    assertEquals(1L, service.boardStatsSnapshot().refreshes());
+  }
+
+  /** 短站距下，前一站尚未放行或中途还有必停车站时，下一站不能同时报进站。 */
+  @Test
+  void nearbyStationsDoNotAnnounceTheSameTrainWhileItIsBoarding() {
+    service = service();
+    var presence = new StationPresenceTracker();
+    service.attachStationPresence(() -> Optional.of(presence));
+    assertEquals(BoardPhase.EN_ROUTE, board().rows().getFirst().phase(), "中途还要停 BBB");
+    service.attachSkippedStops((train, id, index) -> index == 1);
+    service.invalidateBoards();
+    assertEquals(BoardPhase.ARRIVING, board().rows().getFirst().phase(), "越站后可以按距离报进站");
+    service.attachSkippedStops(null);
+    snapshots.update("train-1", train(1, BBB));
+    var event =
+        new StationStopEvent(
+            "train-1", Optional.of(routeUuid), "SURN:L1:R1", 1, 3, BBB.value(), clock[0]);
+    presence.onStationArrival(event);
+    service.invalidateBoards();
+    assertEquals(
+        BoardPhase.AT_STATION,
+        service.getBoard("SURN", "BBB", null, HORIZON).rows().getFirst().phase());
+    assertEquals(BoardPhase.EN_ROUTE, board().rows().getFirst().phase(), "仍在 BBB 停靠");
+    presence.onStationDeparture(event);
+    service.invalidateBoards();
+    assertEquals(BoardPhase.ARRIVING, board().rows().getFirst().phase(), "出站后已在 CCC 进站范围");
+  }
+
+  /** 用真实站牌、接口投影和站台屏缓存联测。扣车只撤进站提示，到站后即使尚未登记停站计时也要显示停靠。 */
+  @Test
+  void pidsFollowsApproachSafetyStopRecoveryAndStationPresence() {
+    service = service();
+    var presence = new StationPresenceTracker();
+    service.attachStationPresence(() -> Optional.of(presence));
+    Map<String, RuntimeStopState> stops = new HashMap<>();
+    service.attachRuntimeStopStates(name -> Optional.ofNullable(stops.get(name)));
+    var provider = pids();
+    var station = new PidsStationKey("SURN", "BBB");
+    assertEquals(PidsRow.Status.ARRIVING, provider.snapshot(station).rows().getFirst().status());
+    stops.put(
+        "train-1",
+        RuntimeStopState.hardStop(
+            "train-1", HardStopReason.SAFETY_STATE_UNAVAILABLE, "cbtc-section", clock[0]));
+    advance(Duration.ofSeconds(1));
+    assertEquals(PidsRow.Status.EN_ROUTE, refreshedRows(provider, station).getFirst().status());
+    stops.clear();
+    assertEquals(PidsRow.Status.ARRIVING, refreshedRows(provider, station).getFirst().status());
+
+    var arrival =
+        new StationStopEvent(
+            "train-1", Optional.of(routeUuid), "SURN:L1:R1", 1, 3, BBB.value(), clock[0]);
+    presence.onStationArrival(arrival);
+    snapshots.update("train-1", train(1, BBB));
+    assertEquals(PidsRow.Status.BOARDING, refreshedRows(provider, station).getFirst().status());
+    presence.onStationDeparture(
+        new StationStopEvent(
+            "train-1", Optional.of(routeUuid), "SURN:L1:R1", 1, 3, BBB.value(), clock[0]));
+    assertTrue(refreshedRows(provider, station).isEmpty());
+    assertEquals(1L, service.boardStatsSnapshot().computes(), "只有冷启动在调用线程计算");
+    assertEquals(4L, service.boardStatsSnapshot().refreshes());
+  }
+
+  /** 按每秒一次的屏幕检查节奏，先触发异步刷新，再读取后台发布的结果。 */
+  private List<PidsRow> refreshedRows(PidsSnapshotProvider provider, PidsStationKey station) {
+    advance(Duration.ofSeconds(1));
+    provider.snapshot(station);
+    assertEquals(1, executor.pending());
+    executor.runAll();
+    advance(Duration.ofSeconds(1));
+    return provider.snapshot(station).rows();
+  }
+
+  private PidsSnapshotProvider pids() {
+    return new PidsSnapshotProvider(
+        new EtaApiImpl(service),
+        mock(TimetableApi.class),
+        mock(RouteApi.class),
+        PidsSettings::defaults,
+        () -> clock[0],
+        logs::add);
+  }
+
+  /** 越站令等操作作废缓存后，旧任务不得把未变更的停站计划写回。 */
+  @Test
+  void explicitInvalidationDiscardsAnInFlightRefresh() {
+    service = service();
+    var first = board();
+    advance(Duration.ofSeconds(2));
+    assertSame(first, board());
+    snapshots.remove("train-1");
+    service.invalidateBoards();
+    executor.runAll();
+    assertTrue(board().rows().isEmpty());
+    assertEquals(2L, service.boardStatsSnapshot().computes());
   }
 
   @Test
@@ -311,15 +439,19 @@ class EtaBoardBackgroundRefreshTest {
   }
 
   private TrainRuntimeSnapshot train() {
+    return train(0, AAA);
+  }
+
+  private TrainRuntimeSnapshot train(int index, NodeId node) {
     return new TrainRuntimeSnapshot(
         1L,
-        start,
+        clock[0],
         worldId,
         routeUuid,
         RouteId.of("SURN:L1:R1"),
-        0,
-        Optional.of(AAA),
-        Optional.of(AAA),
+        index,
+        Optional.of(node),
+        Optional.of(node),
         Optional.empty(),
         Optional.of(SignalAspect.PROCEED),
         Optional.empty());

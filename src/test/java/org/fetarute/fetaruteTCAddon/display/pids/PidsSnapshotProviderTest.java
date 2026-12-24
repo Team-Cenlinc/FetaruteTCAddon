@@ -194,6 +194,26 @@ class PidsSnapshotProviderTest {
     verify(eta, times(2)).getBoard(any(), any(), any(), any());
   }
 
+  /** 进站时间窗只提高真实列车的取数频率。预报班次即使更近也不能触发快刷或抢先报进站。 */
+  @Test
+  void nearbyPassingTrainRefreshesFasterWithoutInferringArrival() {
+    departures();
+    board(boardRow(EtaApi.BoardPhase.EN_ROUTE, T0.plusSeconds(30), Optional.of("t1"), true));
+    var first = provider.snapshot(CCC);
+    assertEquals(PidsRow.Status.EN_ROUTE, first.rows().getFirst().status());
+    now.set(T0.plusSeconds(2).minusMillis(1));
+    assertTrue(first == provider.snapshot(CCC));
+    board(
+        boardRow(EtaApi.BoardPhase.FORECAST, T0.plusSeconds(5), Optional.empty()),
+        boardRow(EtaApi.BoardPhase.EN_ROUTE, T0.plusSeconds(90), Optional.of("t2")));
+    now.set(T0.plusSeconds(2));
+    var next = provider.snapshot(CCC);
+    assertEquals(PidsRow.Status.PLANNED, next.rows().getFirst().status());
+    now.set(T0.plusSeconds(2).plus(TTL).minusMillis(1));
+    assertTrue(next == provider.snapshot(CCC));
+    verify(eta, times(2)).getBoard(any(), any(), any(), any());
+  }
+
   @Test
   void stationsAreCachedSeparately() {
     board();

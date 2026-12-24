@@ -184,7 +184,9 @@ class EtaStopTimingTest {
         OptionalDouble.of(0.0),
         new TrainRuntimeSnapshot.HoldTimeline(Optional.empty(), Optional.of(Instant.now())));
     service.invalidateTrainEta(TRAIN);
-    assertEquals(0, service.getForTrain(TRAIN, EtaTarget.nextStop()).dwellSec());
+    EtaResult waiting = service.getForTrain(TRAIN, EtaTarget.nextStop());
+    assertEquals(0, waiting.dwellSec());
+    assertFalse(waiting.arriving(), "关门等发车期间不能给下一站报进站");
   }
 
   @Test

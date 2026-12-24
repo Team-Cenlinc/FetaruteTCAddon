@@ -293,7 +293,7 @@ public final class EtaApiImpl implements EtaApi {
               joiningOf(row),
               row.serviceTripId()));
     }
-    return new BoardResult(List.copyOf(rows));
+    return new BoardResult(rows, board.capturedAt());
   }
 
   /**

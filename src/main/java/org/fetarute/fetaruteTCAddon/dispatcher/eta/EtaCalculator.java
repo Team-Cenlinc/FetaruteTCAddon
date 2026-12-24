@@ -295,7 +295,13 @@ final class EtaCalculator {
             progress.remainingBlocks(),
             snap.headLeadBlocks().orElse(0.0),
             hold.blocked());
-    if (!isApproachTarget(routed.node()) && arriving.arriving()) {
+    // 短站距可能同时覆盖两站。停站计时结束后还要等发车放行，越站令则已计入实际停靠计划。
+    if (arriving.arriving()
+        && (!isApproachTarget(routed.node())
+            || currentDwellSec > 0
+            || atStation(trainName, snap)
+            || plan.nextStoppingIndex(snap.routeIndex()).orElse(targetSel.index())
+                < targetSel.index())) {
       arriving = new ArrivingClassifier.Arriving(false, EtaConfidence.LOW);
     }
 
@@ -879,7 +885,7 @@ final class EtaCalculator {
     for (BoardRowEntry entry : rows) {
       out.add(entry.row());
     }
-    return new BoardResult(out);
+    return new BoardResult(out, Optional.of(now));
   }
 
   /** 按间隔发车的回库交路，站牌上每条只列最早的一班：间隔票据不对应具体车次，同一交路排出的几张只是同一个节拍的预测。 表定票据各对应一个车次（带客回库班也是），逐条列出。 */

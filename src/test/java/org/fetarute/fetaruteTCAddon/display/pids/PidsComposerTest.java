@@ -231,11 +231,28 @@ class PidsComposerTest {
             .arrival();
     assertTrue(arrival.status().isEmpty());
     assertEquals(1, arrival.minutes());
+    settings = withSlides(12, 4);
+    now = roundStart().plusSeconds(13);
     rows = List.of(arriving("3"));
     var active = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
     var view = assertInstanceOf(PidsComposer.LiveKey.class, active.key()).view();
     assertEquals(PidsView.ArrivalMode.HIGHLIGHT, view.rows().getFirst().arrival().mode());
     assertEquals(0x70deee, active.image().get().getRGB(0, 0) & 0xffffff);
+    assertEquals("进站", view.rows().getFirst().arrival().status().orElseThrow().text().primary());
+
+    rows = List.of(atPlatform("3", PidsRow.Status.BOARDING), arriving("3"));
+    var stopped = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+    var boarding =
+        assertInstanceOf(PidsComposer.LiveKey.class, stopped.key())
+            .view()
+            .rows()
+            .getFirst()
+            .arrival();
+    assertEquals("停靠中", boarding.status().orElseThrow().text().primary());
+    assertTrue(boarding.highlightColor().isEmpty());
+    rows = List.of(arriving("3"));
+    var next = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+    assertEquals(active.key(), next.key(), "前车离站后下一班恢复进站提示");
   }
 
   /** 不画站台号仍然只服务所选站台，轮播期间禁乘列车必须抢占。 */
@@ -1245,8 +1262,12 @@ class PidsComposerTest {
   }
 
   private static PidsRow arriving(String platform) {
+    return atPlatform(platform, PidsRow.Status.ARRIVING);
+  }
+
+  private static PidsRow atPlatform(String platform, PidsRow.Status status) {
     return new PidsRow(
-        PidsRow.Status.ARRIVING,
+        status,
         "WS",
         "SURC:WS:R1",
         "TPC",

@@ -157,9 +157,19 @@ public interface EtaApi {
     }
   }
 
-  /** 站牌列表结果。 */
-  record BoardResult(List<BoardRow> rows) {
+  /**
+   * 站牌列表结果。
+   *
+   * @param capturedAt 计算所用输入的采集时刻，后台刷新期间可能早于本次查询。来源不提供时为空。
+   */
+  record BoardResult(List<BoardRow> rows, Optional<Instant> capturedAt) {
+    /** 兼容只提供站牌行的调用方，不推测采集时刻。 */
+    public BoardResult(List<BoardRow> rows) {
+      this(rows, Optional.empty());
+    }
+
     public BoardResult {
+      capturedAt = java.util.Objects.requireNonNull(capturedAt, "capturedAt");
       rows = rows == null ? List.of() : List.copyOf(rows);
     }
   }

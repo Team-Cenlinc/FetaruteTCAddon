@@ -40,12 +40,15 @@ public final class TrainConfigResolver {
   }
 
   /** 加开同步优先于出车模板和永久标签，实车、ETA 与 CBTC 快照共同校验这对临时值。 */
-  private static <T> Optional<ConfigManager.TrainTypeSettings> extraMotion(T source, BiFunction<T,String,Optional<String>> read) {
-    return read.apply(source, TAG_EXTRA_ACCEL).flatMap(TrainTagHelper::parseDoubleTag)
+  private static <T> Optional<ConfigManager.TrainTypeSettings> extraMotion(
+      T source, BiFunction<T, String, Optional<String>> read) {
+    return read.apply(source, TAG_EXTRA_ACCEL)
+        .flatMap(TrainTagHelper::parseDoubleTag)
         .filter(value -> Double.isFinite(value) && value > 0)
         .flatMap(
             accel ->
-                read.apply(source,TAG_EXTRA_DECEL).flatMap(TrainTagHelper::parseDoubleTag)
+                read.apply(source, TAG_EXTRA_DECEL)
+                    .flatMap(TrainTagHelper::parseDoubleTag)
                     .filter(value -> Double.isFinite(value) && value > 0)
                     .map(decel -> new ConfigManager.TrainTypeSettings(accel, decel)));
   }
@@ -116,7 +119,7 @@ public final class TrainConfigResolver {
             .filter(value -> value > 0.0)
             .map(OptionalDouble::of)
             .orElse(OptionalDouble.empty());
-    var extra = extraMotion(source,read);
+    var extra = extraMotion(source, read);
     if (extra.isPresent()) {
       return new TrainConfig(type, extra.get().accelBps2(), extra.get().decelBps2(), maxSpeed);
     }

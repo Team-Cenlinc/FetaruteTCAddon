@@ -10,7 +10,7 @@ import java.util.Objects;
  * <p>同一车站的所有屏幕共用一份，各屏按站台、线路自行过滤。只存绝对时刻，倒计时由渲染侧按当前时间计算，快照不必每秒重取。
  *
  * @param station 车站
- * @param takenAt 取数时刻
+ * @param takenAt 站牌输入采集时刻。来源未提供时或查询失败时使用本次取数时刻
  * @param rows 各行，按 {@link PidsRow#expectedAt()} 升序
  */
 public record PidsSnapshot(PidsStationKey station, Instant takenAt, List<PidsRow> rows) {

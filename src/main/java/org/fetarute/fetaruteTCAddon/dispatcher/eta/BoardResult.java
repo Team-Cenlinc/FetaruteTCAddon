@@ -11,10 +11,17 @@ import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.TrainLoad;
  * 站牌（PIDS/列表）输出：一组按站点聚合的 ETA 行。
  *
  * <p>该结果仅反映运行中列车、已生成票据与未出票预测，不等同于完整时刻表。
+ *
+ * @param capturedAt 计算输入的采集时刻。读取后台缓存时保留该时刻，供下游判断剩余有效期。
  */
-public record BoardResult(List<BoardRow> rows) {
+public record BoardResult(List<BoardRow> rows, Optional<Instant> capturedAt) {
+  /** 手工组装的站牌没有可核实的输入时刻。 */
+  public BoardResult(List<BoardRow> rows) {
+    this(rows, Optional.empty());
+  }
 
   public BoardResult {
+    Objects.requireNonNull(capturedAt, "capturedAt");
     rows = rows == null ? List.of() : List.copyOf(rows);
   }
 
