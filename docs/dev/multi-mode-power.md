@@ -35,7 +35,7 @@
 - 到达或经过交路节点（`RuntimeDispatchService#setRouteNodeListener`，紧接 CHANGE 之后）：换成这一点起应当用的模式；涉及内燃而这里不停车时推迟。
   车站停站多停的秒数由 AutoStation 向换模器取走（`takeStationDwell`，按调度的车名取：到站处理刚写进 `FTA_TRAIN_NAME` 的那个），区间停车点由回调返回值加到停车时长上、不记给车站；
   这个秒数按交路与节点下标记，同一节点的重复到达事件不清掉它，车开到别的节点才作废。
-- 越站（驾驶员越过停车点太多，本站不停，`AutoStationSignAction` 经 `PowerModeSwitcher#passThrough` 记到站）：这一站按不停车处理，涉及内燃的换模推迟到下一个停车点。
+- 越站（信号员指令或驾驶员越过停车点，`AutoStationSignAction` 在 `StationPassThrough.run` 内记录到发）：这一站按不停车处理，涉及内燃的换模推迟到下一个停车点。
 - 车上没有交路要的模式：照旧跑，记 `POWER_MODE_SKIP reason=unsupported:<模式>`（同车同原因只记一次）。换模记 `POWER_MODE_SWITCH from= to= index= reason=dispatch|node`。
 - 受电弓（只做多模车）：按当前模式升起对应的一组（`ptg5`/`ptg6`）、降下其余，**出车即升弓**；已是这个状态的不动，所以每个节点都可以调用，
   附件重新挂载（模型回到默认姿态）后下一次经过节点时补上——附件逐节车厢挂载，有的车厢已升着时只给其余降着的补升；出车时附件多半还没挂载，出车后 20 tick 再按当前模式补一次。当前用超级电容时不动受电弓（充电升弓归站台 animate 牌子，发车降弓归 `SupercapPantograph`）。

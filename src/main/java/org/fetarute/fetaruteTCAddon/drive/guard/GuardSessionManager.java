@@ -631,7 +631,9 @@ public final class GuardSessionManager implements CrewHotbar {
       recordSettled(player, session);
       flushExamStop(player, session);
       examiner.onDutyEnded(playerId, reason);
-      settleTrip(player, session, session.trip(), GuardTrip.stateFor(reason));
+      GuardTrip trip = session.trip();
+      settleTrip(
+          player, session, trip, trip.settlementState(reason, Optional.ofNullable(dutyTask)));
     } catch (RuntimeException ex) {
       plugin.getLogger().warning("车掌值乘结算出错 " + session.playerName() + ": " + ex);
     }

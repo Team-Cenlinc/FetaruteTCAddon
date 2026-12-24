@@ -8,7 +8,6 @@ import com.bergerkiller.bukkit.tc.properties.TrainPropertiesStore;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -281,17 +280,7 @@ final class DispatcherStationMasterWorld implements StationMasterWorld {
 
   @Override
   public List<UUID> crew(String trainName) {
-    var drive = plugin.getDriveSessionManager();
-    if (drive == null || trainName == null) {
-      return List.of();
-    }
-    // 乘务员各按自己的车名认车：改名、联挂过渡期名字可能对不上，逐个名字问一遍。
-    Set<UUID> crew = new LinkedHashSet<>();
-    for (String name : plugin.trainNames(trainName)) {
-      drive.driverSide().driverOf(name).ifPresent(crew::add);
-      drive.guards().flatMap(guards -> guards.guardOfTrainName(name)).ifPresent(crew::add);
-    }
-    return List.copyOf(crew);
+    return plugin.trainCrew(trainName);
   }
 
   @Override

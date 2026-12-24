@@ -1,0 +1,280 @@
+package org.fetarute.fetaruteTCAddon.passport;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.google.gson.Gson;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.UUID;
+import java.util.logging.Logger;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.fetarute.fetaruteTCAddon.company.api.PlayerIdentityService;
+import org.fetarute.fetaruteTCAddon.company.model.IdentityAuthType;
+import org.fetarute.fetaruteTCAddon.drive.crew.SignallerRecordCodec;
+import org.fetarute.fetaruteTCAddon.drive.crew.SignallerScore;
+import org.fetarute.fetaruteTCAddon.drive.crew.SignallerShift;
+import org.fetarute.fetaruteTCAddon.drive.crew.StationMasterRecordCodec;
+import org.fetarute.fetaruteTCAddon.drive.crew.StationMasterScore;
+import org.fetarute.fetaruteTCAddon.drive.crew.StationMasterShift;
+import org.fetarute.fetaruteTCAddon.drive.driver.record.DriveTaskRecord;
+import org.fetarute.fetaruteTCAddon.storage.TransitTestStorage;
+import org.fetarute.fetaruteTCAddon.utils.ConfigUpdater;
+import org.fetarute.fetaruteTCAddon.utils.LoggerManager;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class CareerProgressTest {
+  private static final Path TEMPLATE = Path.of("src/main/resources/achievements.yml");
+  private final UUID player = UUID.randomUUID();
+  private final Instant end = Instant.parse("2026-10-12T08:00:00Z");
+
+  @Test
+  void upgradesInlineConditionsWithoutOverwritingCustomRules(@TempDir Path dir) throws Exception {
+    String yaml = Files.readString(TEMPLATE);
+    var file = dir.resolve("achievements.yml");
+    Files.writeString(
+        file,
+        yaml.substring(0, yaml.indexOf("  driver-first:"))
+                .replace("config-version: 2", "config-version: 1")
+                .replace("初次启程", "我的首程")
+            + """
+          local:
+            name: 本地成就
+            condition: {type: RIDES, target: 2}
+        """);
+    loadCatalog(dir);
+    var config = new YamlConfiguration();
+    config.load(file.toFile());
+    var book = AchievementBook.parse(config);
+    assertEquals("我的首程", config.getString("achievements.first-ride.name"));
+    assertEquals(2, config.getInt("achievements.local.condition.target"));
+    assertEquals(13, book.rules().stream().filter(r -> r.metric().career()).count());
+    assertEquals(24, book.rules().size());
+  }
+
+  private AchievementBook loadCatalog(Path dir) throws Exception {
+    return ConfigUpdater.forFile(
+            dir.toFile(),
+            "achievements.yml",
+            () -> CareerProgressTest.class.getResourceAsStream("/achievements.yml"),
+            new LoggerManager(Logger.getAnonymousLogger()))
+        .loadCatalog("achievements", AchievementBook.VERSION, AchievementBook::parse);
+  }
+
+  @Test
+  void migrationPreservesFourSpaceIndentationContentAndQuotedScalars(@TempDir Path dir)
+      throws Exception {
+    var file = dir.resolve("achievements.yml");
+    String original =
+        """
+        config-version: 1
+        families:
+            base: [base, red]
+        achievements:
+            local:
+                name: '[旅客] 初次启程'
+                description: '第 1 站 #1'
+                condition: {type: STOPS, target: 3}
+            driver-first:
+                enabled: false
+        """;
+    Files.writeString(file, original);
+    var book = loadCatalog(dir);
+    assertEquals(original, Files.readString(dir.resolve("achievements.yml.bak")));
+    assertEquals(23, book.rules().size());
+    assertEquals("base", book.families().get("red"));
+    var local = book.rules().getFirst();
+    assertEquals("local", local.id());
+    assertEquals("[旅客] 初次启程", local.name());
+    assertEquals("第 1 站 #1", local.description());
+    assertEquals(3, local.target());
+    assertFalse(book.rules().stream().anyMatch(r -> r.id().equals("driver-first")));
+    assertEquals(book, loadCatalog(dir));
+    assertEquals(original, Files.readString(dir.resolve("achievements.yml.bak")));
+  }
+
+  @Test
+  void invalidUpgradeDoesNotReplaceFileOrBackup(@TempDir Path dir) throws Exception {
+    var file = dir.resolve("achievements.yml");
+    String invalid =
+        """
+        config-version: 1
+        achievements:
+          local:
+            name: 无效条件
+            condition: {type: DRIVER_TRIPS, target: 0}
+        """;
+    Files.writeString(file, invalid);
+    assertThrows(IllegalArgumentException.class, () -> loadCatalog(dir));
+    assertEquals(invalid, Files.readString(file));
+    assertFalse(Files.exists(dir.resolve("achievements.yml.bak")));
+  }
+
+  @Test
+  void firstCreationAndSameVersionCustomCatalog(@TempDir Path dir) throws Exception {
+    assertEquals(23, loadCatalog(dir).rules().size());
+    var file = dir.resolve("achievements.yml");
+    assertEquals(Files.readString(TEMPLATE), Files.readString(file));
+    String custom = "config-version: 2\nachievements: {}\n";
+    Files.writeString(file, custom);
+    assertTrue(loadCatalog(dir).rules().isEmpty());
+    assertEquals(custom, Files.readString(file));
+  }
+
+  @Test
+  void oldPassportRetainsPassengerProgress() {
+    var gson = new Gson();
+    var json = gson.toJsonTree(Passport.empty()).getAsJsonObject();
+    json.remove("career");
+    json.addProperty("stops", 51);
+    Passport restored = gson.fromJson(json, Passport.class);
+    assertEquals(51, restored.stops());
+    assertEquals(CareerProgress.EMPTY, restored.career());
+  }
+
+  @Test
+  void automatedWorkAndUnfinishedTasksDoNotUnlockRoles() {
+    var progress =
+        CareerProgress.EMPTY
+            .include("MANUAL", "ABANDONED", "S", "{}")
+            .include("GUARD", "FAILED", "S", "{}")
+            .include("OTHER", "COMPLETED", "S", "{}")
+            .include(
+                "SIGNALLER",
+                "OFF_DUTY",
+                "S",
+                "{\"trainsHandled\":5,\"autoRouted\":2,\"autoPassed\":3}")
+            .include("STATION_MASTER", "OFF_DUTY", "S", "{\"autoSignals\":9}");
+    assertEquals(CareerProgress.EMPTY, progress);
+  }
+
+  @Test
+  void creditsOnceAcrossReopenAndRecordRetention(@TempDir Path dir) throws Exception {
+    var yaml = new YamlConfiguration();
+    yaml.load(TEMPLATE.toFile());
+    var book = AchievementBook.parse(yaml);
+    UUID identity;
+    try (var storage = TransitTestStorage.open(dir)) {
+      var provider = storage.provider();
+      identity =
+          new PlayerIdentityService(provider.playerIdentities())
+              .getOrCreate(player, Optional.of("Player"), IdentityAuthType.ONLINE)
+              .id();
+      var records = provider.driveTaskRecords();
+      records.save(trip("MANUAL", "COMPLETED", "S"));
+      records.save(trip("ATO", "COMPLETED", "A"));
+      records.save(trip("MANUAL", "FAILED", "S"));
+      records.save(trip("GUARD", "COMPLETED", "S"));
+      records.save(trip("GUARD", "INTERRUPTED", "S"));
+      var signals =
+          new SignallerShift(
+              player,
+              "Player",
+              "OP",
+              "Z",
+              end.minusSeconds(60),
+              end,
+              SignallerShift.Counts.builder()
+                  .trainsHandled(8)
+                  .autoRouted(2)
+                  .autoPassed(3)
+                  .preRouted(2)
+                  .build(),
+              SignallerShift.EndReason.OFF_DUTY);
+      records.save(
+          SignallerRecordCodec.record(
+              UUID.randomUUID(),
+              "test",
+              signals,
+              SignallerScore.evaluate(signals),
+              ZoneOffset.UTC));
+      var station =
+          new StationMasterShift(
+              player,
+              "Player",
+              "OP",
+              "A",
+              end.minusSeconds(60),
+              end,
+              new StationMasterShift.Counts(4, 3, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0),
+              StationMasterShift.EndReason.QUIT,
+              false,
+              false);
+      records.save(
+          StationMasterRecordCodec.record(
+              UUID.randomUUID(),
+              "test",
+              station,
+              StationMasterScore.evaluate(station),
+              ZoneOffset.UTC));
+      var repo = provider.passports();
+      var result = repo.settle(identity, Optional.empty(), book);
+      assertEquals(new CareerProgress(2, 1, 1, 1, 3, 2, 4, 2), result.passport().career());
+      assertEquals(5, result.earned().size());
+      assertTrue(result.passport().unlocked().contains("all-roles"));
+      assertEquals(0, result.passport().rides());
+      assertTrue(repo.settle(identity, Optional.empty(), book).earned().isEmpty());
+      var other =
+          provider.playerIdentities().listAll().stream()
+              .filter(p -> !p.id().equals(identity))
+              .findFirst()
+              .orElseThrow();
+      assertEquals(
+          CareerProgress.EMPTY,
+          repo.settle(other.id(), Optional.empty(), book).passport().career());
+    }
+    try (var storage = TransitTestStorage.open(dir)) {
+      var repo = storage.provider().passports();
+      assertTrue(repo.settle(identity, Optional.empty(), book).earned().isEmpty());
+      var records = storage.provider().driveTaskRecords();
+      assertEquals(7, records.deleteFinishedBefore(end.plusSeconds(1)));
+      records.save(trip("MANUAL", "COMPLETED", "S"));
+      var result = repo.settle(identity, Optional.empty(), book);
+      assertEquals(3, result.passport().career().driverTrips());
+      assertEquals(2, result.passport().career().driverS());
+      assertTrue(result.earned().isEmpty());
+      var leg =
+          new Passport.Leg(
+              "OP:A",
+              "OP:B",
+              "OP",
+              "OP:L",
+              UUID.randomUUID(),
+              Optional.empty(),
+              1,
+              60,
+              OptionalLong.empty());
+      var passenger = repo.settle(identity, Optional.of(leg), book);
+      assertEquals(result.passport().career(), passenger.passport().career());
+      assertFalse(passenger.earned().isEmpty());
+    }
+  }
+
+  private DriveTaskRecord trip(String mode, String state, String grade) {
+    return new DriveTaskRecord(
+        UUID.randomUUID(),
+        "test",
+        player,
+        "Player",
+        UUID.randomUUID(),
+        "001",
+        LocalDate.of(2026, 10, 12),
+        "R",
+        "T",
+        mode,
+        state,
+        90,
+        grade,
+        end.minusSeconds(60),
+        end,
+        "{}");
+  }
+}

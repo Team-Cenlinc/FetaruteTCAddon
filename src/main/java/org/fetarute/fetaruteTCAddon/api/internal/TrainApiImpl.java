@@ -9,6 +9,7 @@ import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.api.train.TrainApi;
 import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
+import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistPlanService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaResult;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaTarget;
@@ -34,6 +35,7 @@ public final class TrainApiImpl implements TrainApi {
   private final RouteDefinitionCache routeDefinitions;
   private final EtaService etaService;
   private final StationDirectory stations;
+  private final Optional<ConsistPlanService> plans;
 
   /**
    * @param stations 车站目录；用于把直通指令里写的线路代码换成主数据的写法，为 null 时原样给出
@@ -43,7 +45,9 @@ public final class TrainApiImpl implements TrainApi {
       RouteProgressRegistry progressRegistry,
       RouteDefinitionCache routeDefinitions,
       EtaService etaService,
-      StationDirectory stations) {
+      StationDirectory stations,
+      Optional<ConsistPlanService> plans) {
+    this.plans = plans;
     this.snapshotStore = Objects.requireNonNull(snapshotStore, "snapshotStore");
     this.progressRegistry = Objects.requireNonNull(progressRegistry, "progressRegistry");
     this.routeDefinitions = routeDefinitions;
@@ -175,7 +179,14 @@ public final class TrainApiImpl implements TrainApi {
         currentLine.map(RouteLineChanges.LineRef::lineCode),
         outOfService,
         snap.consist(),
-        beforeService);
+        beforeService,
+        record.flatMap(
+            r ->
+                plans.flatMap(
+                    service ->
+                        snap.consist()
+                            .flatMap(
+                                key -> service.passengerName(r.operator().companyId(), key)))));
   }
 
   /** 列车当前对乘客显示的线路（{@link RouteLineChanges#current}：线路标签优先，否则为交路本身的线路），按主数据的写法给出。 */

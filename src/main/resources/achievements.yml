@@ -1,0 +1,99 @@
+config-version: 2
+# 车系以代表车型的编组键命名。例：SH_A8: [SH_A8, SH_A8_RED]
+# 图鉴只展示编组方案中 name= 指定的公开名称。同名编组自动合并为一种车型，具体编组乘次仍单独保留。
+families: {}
+# ID 用于永久解锁。停用内置条目请设置 enabled: false，隐藏条件使用 hidden: true。
+achievements:
+  first-ride:
+    name: 初次启程
+    description: 完整乘坐一站
+    condition: {type: STOPS, target: 1}
+  commuter:
+    name: 日常通勤
+    description: 累计乘坐 100 站
+    condition: {type: STOPS, target: 100}
+  regular:
+    name: 铁路常客
+    description: 累计乘坐 1,000 站
+    condition: {type: STOPS, target: 1000}
+  explorer:
+    name: 初来乍到
+    description: 到访 5 座不同车站
+    condition: {type: UNIQUE_STATIONS, target: 5}
+  hundred-stations:
+    name: 百站巡礼
+    description: 到访 100 座不同车站
+    condition: {type: UNIQUE_STATIONS, target: 100}
+  collector:
+    name: 铁道爱好者
+    description: 体验 5 种不同车型
+    condition: {type: UNIQUE_MODELS, target: 5}
+  enthusiast:
+    name: 车辆研究员
+    description: 体验 20 种不同车型
+    condition: {type: UNIQUE_MODELS, target: 20}
+  cross-network:
+    name: 跨越边界
+    description: 乘坐 3 家不同运营商的列车
+    condition: {type: UNIQUE_OPERATORS, target: 3}
+  distance:
+    name: 千里之行
+    description: 累计乘车 1,000 公里（以米计）
+    condition: {type: METERS, target: 1000000}
+  long-ride:
+    name: 一路向前
+    description: 单次连续乘坐 30 站
+    hidden: true
+    condition: {type: LONGEST, target: 30}
+  driver-first:
+    name: 新人司机
+    description: 完成首趟驾驶任务
+    condition: {type: DRIVER_TRIPS, target: 1}
+  driver-veteran:
+    name: 百趟值乘
+    description: 完成 100 趟驾驶任务
+    condition: {type: DRIVER_TRIPS, target: 100}
+  driver-expert:
+    name: 驾驶标兵
+    description: 完成 10 趟 S 级驾驶任务
+    condition: {type: DRIVER_S, target: 10}
+  guard-first:
+    name: 首次随车
+    description: 完成首趟车掌任务
+    condition: {type: GUARD_TRIPS, target: 1}
+  guard-veteran:
+    name: 优秀车掌
+    description: 完成 100 趟车掌任务
+    condition: {type: GUARD_TRIPS, target: 100}
+  guard-expert:
+    name: 乘务标兵
+    description: 完成 10 趟 S 级车掌任务
+    condition: {type: GUARD_S, target: 10}
+  signaller-first:
+    name: 首次接车
+    description: 首次亲手排列进路并接入列车
+    condition: {type: SIGNALLER_TRAINS, target: 1}
+  signaller-veteran:
+    name: 一路绿灯
+    description: 通过人工进路接入 100 列车
+    condition: {type: SIGNALLER_TRAINS, target: 100}
+  signaller-advance:
+    name: 提前备妥
+    description: 预排进路命中 30 列车
+    condition: {type: SIGNALLER_PRE_ROUTED, target: 30}
+  station-master-first:
+    name: 发车在即
+    description: 首次亲手发出发车信号
+    condition: {type: STATION_MASTER_SIGNALS, target: 1}
+  station-master-veteran:
+    name: 站台守护者
+    description: 亲手发出 100 次发车信号
+    condition: {type: STATION_MASTER_SIGNALS, target: 100}
+  station-master-watch:
+    name: 目送离站
+    description: 出站监视合格 30 次
+    condition: {type: STATION_MASTER_WATCHES, target: 30}
+  all-roles:
+    name: 铁路多面手
+    description: 司机、车掌、信号员和站长各完成至少一次有效作业
+    condition: {type: CAREER_ROLES, target: 4}

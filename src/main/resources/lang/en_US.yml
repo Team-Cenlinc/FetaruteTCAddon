@@ -2405,6 +2405,9 @@ command:
       counters: "<gray>Unproven traversals=<white><unproven></white>, ambiguous positions=<white><unlocated></white>, errors=<white><failures></white>. Counts start at initialization; skipped samples are not a count of missed block points.</gray>"
       failure: "<yellow>Latest error</yellow> <gray><time> / <scope>: </gray><white><error></white>"
       geometry: "<gray>Track geometry: awaiting verification=<white><waiting></white>, failed=<yellow><failed></yellow>. Click to fill in the rebuild report command.</gray>"
+  help:
+    entry-passport: "<gray>/fta passport</gray> <white>-</white> <dark_aqua>Railway passport</dark_aqua>"
+    hover-passport: "<gray>View your travel statistics, collections and achievements</gray>"
   train:
     attachment:
       player-only: "<prefix> <red>Only a player can mark a driver's seat: sit in the seat and run it</red>"
@@ -2934,3 +2937,28 @@ pids:
       not-ready-secondary: ""
       no-zone: "No control zone: bind one with /fta signal console set <console> zone <zone>"
       no-zone-secondary: ""
+
+passport:
+  summary: "<dark_aqua>Railway passport</dark_aqua>"
+  stats: "<gray><rides> rides · <stops> stops · approx. <km> km\n<minutes> min in transit · longest ride <longest> stops · <operators> operators</gray>"
+  missing: "<gray>Distance unavailable for <count> segments.</gray>"
+  achievements: "<gold>All achievements</gold>"
+  career: "<dark_aqua>Career achievements · Roles served</dark_aqua>"
+  career-stats: |-
+    <gray>Driver · <white><driver></white> trips · <white><driver_s></white> S grades
+    Guard · <white><guard></white> trips · <white><guard_s></white> S grades
+    Signaller · <white><trains></white> manually routed · <white><pre></white> pre-routed
+    Station master · <white><signals></white> signals · <white><watch></white> departure checks passed</gray>
+  stations: "<dark_aqua>Stations visited</dark_aqua>"
+  lines: "<dark_aqua>Lines travelled</dark_aqua>"
+  models: "<dark_aqua>Train models</dark_aqua>"
+  variants: "<dark_aqua>Formations and liveries</dark_aqua>"
+  vehicle: "<white><model></white> <gray>· <count> rides</gray>"
+  formation: "<white><model></white> <gray>· <cars> cars · <count> rides</gray>"
+  unnamed: "Unnamed train model"
+  hidden: "<gray>◇ Hidden achievement</gray>"
+  done: "<gold>◆ <name></gold> <gray><description></gray>"
+  progress: "<gray>◇ <name> · <description> <white><value> / <target></white></gray>"
+  empty: "<gray>No entries yet.</gray>"
+  unlock: "<gold>◆ Achievement earned　<name></gold> <white><description></white> <click:run_command:'/fta passport'><dark_aqua>[Passport]</dark_aqua></click>"
+  unavailable: "<prefix> <red>Passport unavailable. Please try again later.</red>"

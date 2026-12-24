@@ -29,6 +29,7 @@ import org.fetarute.fetaruteTCAddon.display.template.repository.HudLineBindingRe
 import org.fetarute.fetaruteTCAddon.display.template.repository.HudTemplateRepository;
 import org.fetarute.fetaruteTCAddon.drive.driver.record.DriveTaskRecordRepository;
 import org.fetarute.fetaruteTCAddon.drive.license.LicenseRepository;
+import org.fetarute.fetaruteTCAddon.passport.PassportRepository;
 
 /** 汇总所有仓库实例，供服务层注入。 */
 public interface StorageProvider extends AutoCloseable {
@@ -73,6 +74,9 @@ public interface StorageProvider extends AutoCloseable {
   RailGraphSnapshotRepository railGraphSnapshots();
 
   RailInterlockingSnapshotRepository railInterlockingSnapshots();
+
+  /** 旅行护照与成就。 */
+  PassportRepository passports();
 
   /** 驾驶任务记录。 */
   DriveTaskRecordRepository driveTaskRecords();

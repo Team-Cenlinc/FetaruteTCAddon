@@ -61,6 +61,13 @@ public final class FtaInfoCommand {
         locale.component("command.help.entry-help"),
         ClickEvent.runCommand("/fta help"),
         locale.component("command.help.hover-help"));
+    if (sender.hasPermission("fetarute.passport")) {
+      sendHelpEntry(
+          sender,
+          locale.component("command.help.entry-passport"),
+          ClickEvent.runCommand("/fta passport"),
+          locale.component("command.help.hover-passport"));
+    }
     sendHelpEntry(
         sender,
         locale.component("command.help.entry-trip"),

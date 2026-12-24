@@ -92,7 +92,30 @@ public final class StorageSchema {
     ddl.add(index("rail_component_cautions_world", "rail_component_cautions", "world_id"));
     ddl.add(railGraphSnapshots(dialect));
     ddl.add(railPortalLinks(dialect));
+    ddl.add(
+        formatDdl(
+            """
+       CREATE TABLE IF NOT EXISTS %s (
+         player_identity_id %s PRIMARY KEY,
+         progress %s NOT NULL,
+         FOREIGN KEY (player_identity_id) REFERENCES %s(id) ON DELETE CASCADE
+       );
+       """,
+            table("travel_passports"),
+            dialect.uuidType(),
+            dialect.jsonType(),
+            table("player_identities")));
     ddl.add(driveTaskRecords(dialect));
+    // 原记录过期时一起移除去重标记，累计值与已解锁成就仍留在护照中。
+    ddl.add(
+        formatDdl(
+            """
+        CREATE TABLE IF NOT EXISTS %s (
+          record_id %s PRIMARY KEY,
+          FOREIGN KEY (record_id) REFERENCES %s(id) ON DELETE CASCADE
+        );
+        """,
+            table("passport_duty_credits"), dialect.uuidType(), table("drive_task_records")));
     ddl.add(index("drive_task_records_player", "drive_task_records", "player_uuid, finished_at"));
     ddl.add(index("drive_task_records_finished", "drive_task_records", "finished_at"));
     ddl.add(driveLicenses(dialect));

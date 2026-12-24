@@ -37,6 +37,42 @@ import org.junit.jupiter.api.Test;
 @DisplayName("只读 HTTP 接口的路由")
 class WebApiRouterTest {
 
+  @Test
+  void trainsRetainConsistKeyAndExposeOptionalPassengerName() {
+    for (var name : List.of(Optional.of("SH A8"), Optional.<String>empty())) {
+      var train =
+          new TrainApi.TrainSnapshot(
+              "T",
+              UUID.randomUUID(),
+              "R",
+              Optional.empty(),
+              Optional.empty(),
+              Optional.empty(),
+              0,
+              TrainApi.Signal.UNKNOWN,
+              0,
+              Instant.EPOCH,
+              Optional.empty(),
+              Optional.empty(),
+              Optional.empty(),
+              false,
+              Optional.of("2sh_a8"),
+              false,
+              name);
+      var rows = WebApiViews.trains(Instant.EPOCH, List.of(train));
+      String json = new com.google.gson.Gson().toJson(rows);
+      var row =
+          JsonParser.parseString(json)
+              .getAsJsonObject()
+              .getAsJsonArray("trains")
+              .get(0)
+              .getAsJsonObject();
+      assertEquals("2sh_a8", row.get("consist").getAsString());
+      assertEquals(name.isPresent(), row.has("consistName"));
+      name.ifPresent(label -> assertEquals(label, row.get("consistName").getAsString()));
+    }
+  }
+
   private static final UUID OPERATOR = UUID.fromString("00000000-0000-0000-0000-000000000001");
   private static final UUID LINE = UUID.fromString("00000000-0000-0000-0000-000000000002");
   private static final UUID STATION = UUID.fromString("00000000-0000-0000-0000-000000000003");

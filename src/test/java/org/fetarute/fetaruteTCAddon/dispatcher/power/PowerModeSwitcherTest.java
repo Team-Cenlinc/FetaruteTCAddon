@@ -23,6 +23,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RoutePowerModes;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPassThrough;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnService;
@@ -211,7 +212,7 @@ class PowerModeSwitcherTest {
     pass(properties, 3, true);
 
     int[] seconds = new int[1];
-    switcher.passThrough(() -> seconds[0] = pass(properties, 5, true));
+    StationPassThrough.run(() -> seconds[0] = pass(properties, 5, true));
 
     assertEquals(0, seconds[0]);
     assertEquals(PowerSupply.PTG6, TrainPower.of(properties, PowerSupply.PTG5), "推迟到下一个停车点");

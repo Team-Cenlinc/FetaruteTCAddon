@@ -208,6 +208,8 @@ command:
     hover-info: "<gray>点击执行：</gray> <white>/fta info</white>\n<dark_aqua>显示插件版本与构建信息</dark_aqua>"
     entry-help: "<gray>/fta help</gray> <white>-</white> <dark_aqua>显示此帮助</dark_aqua>"
     hover-help: "<gray>点击执行：</gray> <white>/fta help</white>\n<dark_aqua>显示此帮助</dark_aqua>"
+    entry-passport: "<gray>/fta passport</gray> <white>-</white> <dark_aqua>铁路旅行护照</dark_aqua>"
+    hover-passport: "<gray>查看个人乘车记录、图鉴和成就</gray>"
     entry-trip: "<gray>/fta trip</gray> <white>-</white> <dark_aqua>查看所乘列车的后续站点（乘车时也可按副手交换键）</dark_aqua>"
     hover-trip: "<gray>点击执行：</gray> <white>/fta trip</white>\n<dark_aqua>列出前方各站的到达时间、换乘与晚点</dark_aqua>"
     entry-call: "<gray>/fta call</gray> <white>-</white> <dark_aqua>在开放叫车的线路上叫车（也可右键站台屏）</dark_aqua>"
@@ -4826,3 +4828,27 @@ drive:
       incapacitated: "无法值守"
       shutdown: "插件关闭"
       exam: "考试结束"
+passport:
+  summary: "<dark_aqua>铁路旅行护照</dark_aqua>"
+  stats: "<gray>乘车 <white><rides></white> 次 · <white><stops></white> 站 · 约 <white><km></white> km\n区间用时 <white><minutes></white> 分钟 · 最长连续乘坐 <white><longest></white> 站 · <white><operators></white> 家运营商</gray>"
+  missing: "<gray>另有 <count> 个区间因路径不完整，未计入里程。</gray>"
+  achievements: "<gold>全部成就</gold>"
+  career: "<dark_aqua>职业成就 · 已体验岗位</dark_aqua>"
+  career-stats: |-
+    <gray>司机　 <white><driver></white> 趟 · S 级 <white><driver_s></white> 趟
+    车掌　 <white><guard></white> 趟 · S 级 <white><guard_s></white> 趟
+    信号员 人工接车 <white><trains></white> 列 · 预排命中 <white><pre></white> 列
+    站长　 发车信号 <white><signals></white> 次 · 出站监视合格 <white><watch></white> 次</gray>
+  stations: "<dark_aqua>到访车站</dark_aqua>"
+  lines: "<dark_aqua>体验线路</dark_aqua>"
+  models: "<dark_aqua>车型图鉴</dark_aqua>"
+  variants: "<dark_aqua>编组与涂装图鉴</dark_aqua>"
+  vehicle: "<white><model></white> <gray>· 乘坐 <count> 次</gray>"
+  formation: "<white><model></white> <gray>· <cars> 节编组 · 乘坐 <count> 次</gray>"
+  unnamed: "未命名车型"
+  hidden: "<gray>◇ 隐藏成就</gray>"
+  done: "<gold>◆ <name></gold> <gray><description></gray>"
+  progress: "<gray>◇ <name> · <description> <white><value> / <target></white></gray>"
+  empty: "<gray>暂无记录。</gray>"
+  unlock: "<gold>◆ 成就达成　<name></gold> <white><description></white> <click:run_command:'/fta passport'><dark_aqua>[查看护照]</dark_aqua></click>"
+  unavailable: "<prefix> <red>暂时无法读取旅行护照，请稍后再试。</red>"

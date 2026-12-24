@@ -101,7 +101,12 @@ public final class SignallerScore {
 
   /** 计奖励的车数：经手的车次里去掉超时代排与走自动通过进路的，只计信号员亲手排的，下限 0。自动通过不计奖励，免得设满自动通过挂机刷奖励。 */
   public static int rewardedTrains(SignallerShift shift) {
-    return Math.max(0, shift.trainsHandled() - shift.autoRouted() - shift.autoPassed());
+    return rewardedTrains(shift.trainsHandled(), shift.autoRouted(), shift.autoPassed());
+  }
+
+  /** 现场结算与从历史班次补算职业成就共用人工接车口径。 */
+  public static int rewardedTrains(int handled, int autoRouted, int autoPassed) {
+    return (int) Math.max(0L, (long) handled - autoRouted - autoPassed);
   }
 
   /** 计奖励的列数：亲手排的车，加上预排命中与正点放行各半列、交汇排序得当各一列、模拟事件答对各半列。 */

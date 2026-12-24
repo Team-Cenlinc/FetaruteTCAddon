@@ -228,6 +228,8 @@ api.trains().getTrainSnapshot("SURC-WS-LC-1037").ifPresent(train -> {
 
 ### 车型（1.11.0）
 
+面向乘客时使用 1.21.0 新增的 `TrainSnapshot#consistName()`。它来自交路所属公司的编组方案 `name=`，不同编组键可以共用一个名称。未命名或档案不可用时返回空，展示层应隐藏或显示“未命名车型”，不要回退到 `consist`。
+
 `TrainSnapshot#consist` 是车上的车型键：出车编组写法（通常是 TrainCarts 存车名）归一后的形式，与 `TimetableApi` 的车型同一口径
 （见“TimetableApi - 车型”）。间隔发车与按表运行都有；编组方案启用前出的车、手工生成的车没有车型标签，为空。
 
@@ -1112,6 +1114,7 @@ public class BlueMapBridge extends JavaPlugin {
 | 版本 | 变更 |
 |------|------|
 | 未发布 | `EtaApi.BoardResult` 增加 `capturedAt`，`EtaApi.BoardRow` 增加 `serviceTripId`。保留原构造器，使用记录模式解构的调用方需补上新增分量 |
+| 1.21.0 | 新增 `TrainSnapshot#consistName()` 公开车型名，保留旧构造器与 `consist()` 编组键 |
 | 1.20.0 | 增加普通轨与 TCC 只读信号推演，公开接口签名不变。离线回放凭据不对外提供 |
 | 1.17.0 | 新增站长岗位，公开接口签名不变。`GuardApi` 车掌单站记录的 `closedEarly` 恒为 false（车掌在提前关门的窗口之前关不了门），下一次不兼容的 API 版本移除；站长按班次记录，与信号员一样不进 `DriveApi` 的驾驶记录 |
 | 1.16.0 | `TrainApi.TrainSnapshot` 增加 `beforeService`（出库途中：还没到当前交路的第一个载客站）；保留 1.11.0 起的十五参构造器（`beforeService` 为 false），按旧签名 `new` 的代码源码与二进制均兼容，使用记录模式解构的代码需补上新增分量 |

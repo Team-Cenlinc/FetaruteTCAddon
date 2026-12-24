@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -20,7 +21,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 /** 将默认配置合并到用户配置，填补新键并保留用户已改值。 */
@@ -60,6 +63,76 @@ public final class ConfigUpdater {
       Supplier<InputStream> defaultSupplier,
       LoggerManager logger) {
     return new ConfigUpdater(new File(dataFolder, fileName), defaultSupplier, logger);
+  }
+
+  /**
+   * 加载由用户维护的条目目录。仅升级时按 ID 补入缺失的整项，已有条目的内容、开关和顺序由用户决定。 使用 YAML
+   * 的结构合并，避免把模板缩进或未转义的标量拼到用户文件中。先复读并校验待写文本， 再备份原件并用同目录临时文件替换。任何解析或校验失败都不写盘。
+   *
+   * @param section 目录所在的配置段
+   * @param version 当前支持的版本，未来版本交给解析器拒绝
+   * @param parser 完整配置校验与解析函数
+   */
+  public <T> T loadCatalog(String section, int version, Function<YamlConfiguration, T> parser)
+      throws IOException, InvalidConfigurationException {
+    boolean exists = configFile.exists();
+    var config = new YamlConfiguration();
+    if (exists) {
+      config.load(configFile);
+      if (config.getInt("config-version") >= version) {
+        return parser.apply(config);
+      }
+    }
+    String text;
+    try (InputStream stream = defaultSupplier.get()) {
+      if (stream == null) {
+        throw new IOException("未找到内置配置模板 " + configFile.getName());
+      }
+      text = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+    }
+    if (exists) {
+      var template = new YamlConfiguration();
+      template.loadFromString(text);
+      var entries = Objects.requireNonNull(config.getConfigurationSection(section), section);
+      var defaults = Objects.requireNonNull(template.getConfigurationSection(section), section);
+      for (String id : defaults.getKeys(false)) {
+        if (!entries.contains(id)) {
+          var entry = Objects.requireNonNull(defaults.getConfigurationSection(id), id);
+          var target = entries.createSection(id);
+          for (String path : entry.getKeys(true)) {
+            if (!entry.isConfigurationSection(path)) {
+              target.set(path, entry.get(path));
+            }
+          }
+        }
+      }
+      config.set("config-version", template.getInt("config-version"));
+      text = config.saveToString();
+    }
+    var verified = new YamlConfiguration();
+    verified.loadFromString(text);
+    T result = parser.apply(verified);
+    ensureParent();
+    Path file = configFile.toPath().toAbsolutePath();
+    Path directory = file.getParent();
+    if (directory == null) {
+      throw new IOException("无法确定配置文件的父目录 " + file);
+    }
+    Path temp = Files.createTempFile(directory, configFile.getName(), ".tmp");
+    try {
+      Files.writeString(temp, text, StandardCharsets.UTF_8);
+      if (exists) {
+        backupConfig();
+      }
+      try {
+        Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+      } catch (AtomicMoveNotSupportedException ex) {
+        Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
+      }
+    } finally {
+      Files.deleteIfExists(temp);
+    }
+    return result;
   }
 
   /** 执行合并。若未检测到差异则不写盘。 */
@@ -105,7 +178,11 @@ public final class ConfigUpdater {
         return new UpdateResult(false, state.oldVersion, state.newVersion, List.of(), List.of());
       }
 
-      backupConfig();
+      try {
+        backupConfig();
+      } catch (IOException ex) {
+        logger.warn("备份配置失败: " + ex.getMessage());
+      }
       Files.writeString(
           configFile.toPath(),
           mergedText,
@@ -164,15 +241,11 @@ public final class ConfigUpdater {
     }
   }
 
-  private void backupConfig() {
+  private void backupConfig() throws IOException {
     Path source = configFile.toPath();
     Path target = source.resolveSibling(configFile.getName() + ".bak");
-    try {
-      Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
-      logger.debug("已备份配置到 " + target.getFileName());
-    } catch (IOException ex) {
-      logger.warn("备份配置失败: " + ex.getMessage());
-    }
+    Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+    logger.debug("已备份配置到 " + target.getFileName());
   }
 
   private void logResult(UpdateState state) {

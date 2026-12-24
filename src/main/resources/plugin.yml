@@ -75,6 +75,9 @@ permissions:
   fetarute.pids.manage:
     description: 管理全部站台屏（/fta pids；公司成员无此权限也可管理本公司车站的屏幕）
     default: op
+  fetarute.passport:
+    description: 查看个人铁路旅行护照、图鉴与成就（/fta passport）
+    default: true
   fetarute.trip:
     description: 查看所乘列车的后续站点（/fta trip）
     default: true

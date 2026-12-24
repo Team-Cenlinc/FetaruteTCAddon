@@ -42,12 +42,17 @@ public final class PlayerIdentityService {
   private PlayerIdentity getOrCreate(OfflinePlayer player, IdentityAuthType authType) {
     UUID playerUuid = player.getUniqueId();
     Objects.requireNonNull(playerUuid, "playerUuid");
+    return getOrCreate(playerUuid, Optional.ofNullable(player.getName()), authType);
+  }
+
+  /** 使用主线程捕获的身份快照，允许后台结算在玩家离线后完成。 */
+  public PlayerIdentity getOrCreate(
+      UUID playerUuid, Optional<String> nameSnapshot, IdentityAuthType authType) {
     Optional<PlayerIdentity> existing = repository.findByPlayerUuid(playerUuid);
     if (existing.isPresent()) {
       PlayerIdentity found = existing.get();
       // 名称可能发生变化（改名/离线档），这里按需更新并保持 metadata 不动
-      String playerName = player.getName();
-      String currentName = playerName == null ? found.name() : playerName;
+      String currentName = nameSnapshot.orElse(found.name());
       if (!Objects.equals(found.name(), currentName) || found.authType() != authType) {
         PlayerIdentity updated =
             new PlayerIdentity(
@@ -66,8 +71,7 @@ public final class PlayerIdentityService {
     }
 
     Instant now = Instant.now();
-    String playerName = player.getName();
-    String name = playerName == null ? playerUuid.toString() : playerName;
+    String name = nameSnapshot.orElseGet(playerUuid::toString);
     PlayerIdentity identity =
         new PlayerIdentity(
             UUID.randomUUID(), playerUuid, name, authType, Optional.empty(), Map.of(), now, now);
