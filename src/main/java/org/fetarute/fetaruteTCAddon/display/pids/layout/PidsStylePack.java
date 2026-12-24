@@ -127,7 +127,23 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
     if (pages.isEmpty()) {
       throw new IOException("没有页面");
     }
-    return new PidsStylePack(id, pages, sheet.theme(true), sheet.theme(false));
+    boolean round =
+        switch (meta.getAttribute("line-badge")) {
+          case "", "rectangle" -> false;
+          case "circle" -> true;
+          default -> throw new IOException("line-badge 仅支持 rectangle 或 circle");
+        };
+    boolean countdownOnly =
+        switch (meta.getAttribute("timing")) {
+          case "", "full" -> false;
+          case "countdown" -> true;
+          default -> throw new IOException("timing 仅支持 full 或 countdown");
+        };
+    return new PidsStylePack(
+        id,
+        pages,
+        sheet.theme(true, round, countdownOnly),
+        sheet.theme(false, round, countdownOnly));
   }
 
   private static void add(Map<String, PidsLayout> pages, PidsLayout layout) {
@@ -188,21 +204,24 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
       if (!"true".equals(root.getAttribute("single-platform"))
           || widgets.stream().anyMatch(w -> "platform".equals(w.get("type")))
           || widgets.stream()
-              .noneMatch(w -> w.get("element") instanceof PidsElement e && e.index() >= 0)) {
-        throw new IllegalArgumentException("single-platform 仅适用于无站台号组件的到发循环，值为 true");
+              .noneMatch(
+                  w ->
+                      "stop-list".equals(w.get("type"))
+                          || (w.get("element") instanceof PidsElement e && e.index() >= 0))) {
+        throw new IllegalArgumentException("single-platform 仅适用于无站台号组件的到发循环或停站表，值为 true");
       }
       widgets.add(Map.of("element", new PidsLayout.SinglePlatform()));
     }
     if (root.hasAttribute("commuter")) {
       var mode =
           PidsLayout.Commuter.valueOf(
-              root.getAttribute("commuter").toUpperCase(java.util.Locale.ROOT));
+              root.getAttribute("commuter").toUpperCase(java.util.Locale.ROOT).replace('-', '_'));
       boolean horizontal =
           "1".equals(root.getAttribute("rows"))
               && java.util.Set.of("3", "4").contains(root.getAttribute("cols"));
       boolean valid =
           switch (mode) {
-            case ISLAND -> horizontal && widgets.isEmpty();
+            case ISLAND, ISLAND_ETA -> horizontal && widgets.isEmpty();
             case PORTRAIT -> "2".equals(root.getAttribute("rows"))
                 && "1".equals(root.getAttribute("cols"))
                 && widgets.stream().anyMatch(w -> "stop-list".equals(w.get("type")));

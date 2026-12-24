@@ -1,0 +1,13 @@
+<screen name="城市地铁 停站屏 2×1" rows="2" cols="1" single-platform="true">
+  <stop-list x="0" y="0" width="128" height="248" inset="4">
+    <header height="36" badge-x="4" minutes="24">
+      <badge class="badge-stops" />
+      <unit class="unit-next" />
+    </header>
+    <destination class="destination-compact" />
+    <note gap="4" height="22" />
+    <stops list-gap="4" row="26" size="12" secondary="10" gap="1" />
+    <footer height="12" size="10" />
+  </stop-list>
+  <line-band x="0" y="252" width="128" height="4" />
+</screen>

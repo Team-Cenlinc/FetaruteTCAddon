@@ -26,7 +26,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsTheme;
 
 /**
- * 布局目录：内置 Classic 和 Commuter、{@code pids/style/} 中的 ZIP 与 {@code pids/layouts/} 下的用户布局。
+ * 布局目录：内置 Classic、Commuter 和 Metro、{@code pids/style/} 中的 ZIP 与 {@code pids/layouts/} 下的用户布局。
  *
  * <ul>
  *   <li>内置布局始终从 jar 读取，插件更新即生效；不写出到目录，避免“文件不存在才生成”让旧服务器拿不到修正。
@@ -125,17 +125,20 @@ public final class PidsLayoutRegistry {
     }
 
     // 附加样式参与选择，不能改变丢失布局时 Classic 的尺寸回退顺序。
-    try (InputStream stream = resources.apply("pids/style/commuter.zip")) {
-      if (stream != null) {
-        var commuter = PidsStylePack.read(stream);
-        if (!commuter.id().equals("commuter")) {
-          throw new IOException("Commuter 样式 ID 不匹配");
+    for (String name : List.of("commuter", "metro")) {
+      try (InputStream stream = resources.apply("pids/style/" + name + ".zip")) {
+        if (stream == null) {
+          continue;
         }
-        loadedBuiltIn.putAll(new java.util.TreeMap<>(commuter.pages()));
-        commuter.pages().keySet().forEach(id -> styles.put(id, commuter));
+        var pack = PidsStylePack.read(stream);
+        if (!pack.id().equals(name)) {
+          throw new IOException("样式 ID 不匹配");
+        }
+        loadedBuiltIn.putAll(new java.util.TreeMap<>(pack.pages()));
+        pack.pages().keySet().forEach(id -> styles.put(id, pack));
+      } catch (IOException ex) {
+        logger.warning("内置样式 " + name + " 加载失败 " + ex);
       }
-    } catch (IOException ex) {
-      logger.warning("内置 Commuter 加载失败 " + ex);
     }
     Map<String, PidsLayout> merged = new LinkedHashMap<>(loadedBuiltIn);
     var packs = externalPacks();

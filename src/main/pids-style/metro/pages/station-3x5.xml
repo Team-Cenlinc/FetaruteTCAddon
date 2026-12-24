@@ -1,0 +1,27 @@
+<screen name="城市地铁 车站 3×5" rows="3" cols="5">
+  <text x="12" y="4" width="246" size="24" min-size="12">{station.primary}</text>
+  <text x="12" y="31" width="246" class="sub" overflow="words">{station.secondary}</text>
+  <text x="466" y="17" width="68" class="right small" color="muted">{page.number}/{page.count}</text>
+  <text x="542" y="10" width="86" size="24" class="right">{clock}</text>
+  <rect y="48" width="640" height="34" color="panel" />
+  <text x="12" y="52" width="54" class="small" align="center">{header.line.primary}</text>
+  <text x="12" y="66" width="54" class="sub" align="center">{header.line.secondary}</text>
+  <text x="80" y="52" width="418" class="small" align="left">{header.destination.primary}</text>
+  <text x="80" y="66" width="418" class="sub" align="left">{header.destination.secondary}</text>
+  <text x="526" y="52" width="102" class="small" align="right">{header.arrival.primary}</text>
+  <text x="526" y="66" width="102" class="sub" align="right">{header.arrival.secondary}</text>
+  <text x="12" y="196" width="616" class="center large" when="empty">{empty.primary}</text>
+  <text x="12" y="232" width="616" class="center small" color="muted" when="empty">{empty.secondary}</text>
+  <repeat arrival-fill="line" items="{departures}" y="82" limit="6" height="50" page-seconds="12">
+    <rect width="640" height="50" color="background" />
+    <line-badge x="12" y="5" width="54" height="40" />
+    <text x="80" y="8" width="418" class="medium" when="no-brand">{train.destination.primary}</text>
+    <text x="80" y="30" width="418" class="sub" when="no-brand" overflow="words">{train.destination.secondary}</text>
+    <text x="80" y="8" width="260" class="medium" when="brand">{train.destination.primary}</text>
+    <text x="80" y="30" width="260" class="sub" when="brand">{train.destination.secondary}</text>
+    <text x="352" y="12" width="146" class="small">{train.brand.primary}</text>
+    <text x="352" y="30" width="146" class="sub">{train.brand.secondary}</text>
+    <arrival-cell x="508" y="5" width="120" height="40" />
+    <line x="12" y="49" width="616" color="outline" />
+  </repeat>
+</screen>

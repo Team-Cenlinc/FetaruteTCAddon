@@ -11,7 +11,17 @@ import org.w3c.dom.Element;
 /** 将固定像素的行、列和叠放容器展开到地图坐标。只允许一层到发循环，限制单页展开量。 */
 final class PidsElementCompiler {
   private static final Set<String> TAGS =
-      Set.of("text", "rect", "line", "row", "column", "stack", "repeat", "spacer");
+      Set.of(
+          "arrival-cell",
+          "line-badge",
+          "text",
+          "rect",
+          "line",
+          "row",
+          "column",
+          "stack",
+          "repeat",
+          "spacer");
   private final PidsStyleSheet sheet;
   private final List<Map<String, Object>> target;
   private final Optional<PidsSlide.Kind> slide;
@@ -37,10 +47,10 @@ final class PidsElementCompiler {
   private record Extent(int width, int height) {}
 
   void add(Element root) {
-    emit(root, 0, 0, -1);
+    emit(root, 0, 0, -1, false);
   }
 
-  private Extent emit(Element element, int left, int top, int index) {
+  private Extent emit(Element element, int left, int top, int index, boolean arrivalFill) {
     String tag = element.getTagName();
     if (!supports(element) || --budget < 0) {
       throw new IllegalArgumentException("不支持的基础组件或超出展开上限 " + tag);
@@ -60,6 +70,12 @@ final class PidsElementCompiler {
             || !value(attrs, "as", "train").equals("train")) {
           throw new IllegalArgumentException("repeat 仅支持一层 {departures}，变量名 train");
         }
+        arrivalFill =
+            switch (value(attrs, "arrival-fill", "none")) {
+              case "none" -> false;
+              case "line" -> true;
+              default -> throw new IllegalArgumentException("arrival-fill 仅支持 none 或 line");
+            };
         count = take(attrs, "limit", 0);
         offset = take(attrs, "offset", 0);
         if (offset + count > 32 || (offset != 0 && attrs.containsKey("page-seconds"))) {
@@ -89,7 +105,8 @@ final class PidsElementCompiler {
       for (int i = 0; i < count; i++) {
         int cursorX = 0, cursorY = repeat ? i * (height + gap) : 0;
         for (Element child : children) {
-          Extent childSize = emit(child, x + cursorX, y + cursorY, repeat ? offset + i : index);
+          Extent childSize =
+              emit(child, x + cursorX, y + cursorY, repeat ? offset + i : index, arrivalFill);
           if (repeat && childSize.height() > height) {
             throw new IllegalArgumentException("repeat 子组件超出单行高度");
           }
@@ -115,6 +132,20 @@ final class PidsElementCompiler {
       requireLeaf(element, false);
     } else {
       boolean isText = tag.equals("text");
+      var content =
+          switch (tag) {
+            case "line-badge" -> PidsElement.Content.LINE_BADGE;
+            case "arrival-cell" -> PidsElement.Content.ARRIVAL_CELL;
+            default -> PidsElement.Content.BASIC;
+          };
+      if (content == PidsElement.Content.ARRIVAL_CELL
+          && (index < 0 || width < 48 || height < 24 || attrs.containsKey("color"))) {
+        throw new IllegalArgumentException("arrival-cell 仅用于到发循环，至少 48×24，颜色由主题提供");
+      }
+      if (content == PidsElement.Content.LINE_BADGE
+          && (index < 0 || width < 20 || height < 20 || attrs.containsKey("color"))) {
+        throw new IllegalArgumentException("line-badge 仅用于到发循环，宽高至少 20，颜色由班次提供");
+      }
       requireLeaf(element, isText);
       Optional<PidsElement.Text> text = Optional.empty();
       if (isText) {
@@ -186,7 +217,11 @@ final class PidsElementCompiler {
           && (slide.isPresent() || (index < 0) != (when == PidsElement.Condition.EMPTY))) {
         throw new IllegalArgumentException("条件与绑定范围不符 " + when);
       }
-      target.add(Map.of("element", new PidsElement(x, y, width, height, index, when, color, text)));
+      target.add(
+          Map.of(
+              "element",
+              new PidsElement(
+                  x, y, width, height, index, when, color, text, arrivalFill, content)));
     }
     if (!attrs.isEmpty()) {
       throw new IllegalArgumentException(tag + " 未知属性 " + attrs.keySet());

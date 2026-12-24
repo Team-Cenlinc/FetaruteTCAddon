@@ -779,7 +779,7 @@ public final class PidsComposer {
             PidsCarousel.remarks(station, now, settings.get().render(), rotating),
             callsOf(screen, layout));
     // 已确定股道的禁乘列车抢占单站台屏，包括自定义页面；多站台到发表保留其他班次。
-    if (!layout.has(PidsLayout.Commuter.ISLAND)
+    if (!layout.island()
         && (rotating
             || layout.stopList().isPresent()
             || layout.widgets().stream().anyMatch(PidsElement.class::isInstance))
@@ -806,7 +806,7 @@ public final class PidsComposer {
     if (stopList.isPresent()) {
       return stopList(screen, layout, stopList.get(), snapshot, request, now);
     }
-    boolean island = layout.has(PidsLayout.Commuter.ISLAND);
+    boolean island = layout.island();
     PidsView view =
         views.build(
             request,

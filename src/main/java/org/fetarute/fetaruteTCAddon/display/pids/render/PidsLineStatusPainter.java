@@ -336,6 +336,10 @@ final class PidsLineStatusPainter {
 
   /** 线路色牌：代码居中；原字号放不下时改用 12 号，再放不下省略。 */
   private void drawBadge(StatusRow row, int left, int top, LineChip chip) {
+    if (theme.roundLineBadges()) {
+      p.lineBadge(left, top, row.badgeWidth(), row.badgeHeight(), chip.code(), chip.color(), false);
+      return;
+    }
     p.fill(left, top, row.badgeWidth(), row.badgeHeight(), chip.color());
     int room = row.badgeWidth() - BADGE_PAD * 2;
     int size =

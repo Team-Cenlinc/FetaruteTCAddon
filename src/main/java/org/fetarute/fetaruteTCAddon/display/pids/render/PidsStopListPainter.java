@@ -159,8 +159,34 @@ final class PidsStopListPainter {
       Arrival arrival,
       Names minutes,
       int numberSize) {
-    renderer.drawBadgeAt(
-        p, badgeX, top + (height - list.badge().height()) / 2, list.badge(), badge);
+    int badgeTop = top + (height - list.badge().height()) / 2;
+    if (theme.countdownOnly() && theme.roundLineBadges() && arrival.highlightColor().isPresent()) {
+      p.fill(list.x(), top, list.width(), height, arrival.highlightColor().getAsInt());
+      p.lineBadge(
+          badgeX,
+          badgeTop,
+          list.badge().width(),
+          list.badge().height(),
+          badge.code(),
+          arrival.inkOnHighlight(badge.color()),
+          badge.hollow());
+    } else {
+      renderer.drawBadgeAt(p, badgeX, badgeTop, list.badge(), badge);
+    }
+    if (theme.countdownOnly() && arrival.mode() != ArrivalMode.DASH) {
+      int left = badgeX + list.badge().width() + MINUTES_GAP;
+      int width = list.x() + list.width() - list.inset() - left;
+      if (width >= 48 && height >= 24) {
+        // 停站屏的计划、变更提示另有说明行，倒计时格只接管分钟和进站状态。
+        var cell =
+            arrival.mode() == ArrivalMode.COUNTDOWN
+                ? new Arrival(
+                    arrival.mode(), arrival.minutes(), arrival.minutesTone(), Optional.empty())
+                : arrival;
+        p.arrivalCell(left, top, width, height, cell, minutes);
+        return;
+      }
+    }
     TextStyle unit = list.unit();
     renderer.drawStackedArrival(
         p,

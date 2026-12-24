@@ -1432,6 +1432,29 @@ public final class PidsRenderer {
     if (!element.visible(view, row)) {
       return;
     }
+    if (element.content() == PidsElement.Content.ARRIVAL_CELL) {
+      p.arrivalCell(
+          element.x(),
+          element.y(),
+          element.width(),
+          element.height(),
+          row.orElseThrow().arrival(),
+          view.labels().minutes());
+      return;
+    }
+    if (element.content() == PidsElement.Content.LINE_BADGE) {
+      var train = row.orElseThrow();
+      var badge = train.badge();
+      p.lineBadge(
+          element.x(),
+          element.y(),
+          element.width(),
+          element.height(),
+          badge.code(),
+          element.arrivalFill() ? train.arrival().inkOnHighlight(badge.color()) : badge.color(),
+          badge.hollow());
+      return;
+    }
     drawPrimitive(p, element, row, text -> text.resolve(view, row));
   }
 
@@ -1461,6 +1484,14 @@ public final class PidsRenderer {
               .orElse(p.theme.text());
           default -> Integer.parseInt(element.color().substring(1), 16);
         };
+    if (element.arrivalFill()) {
+      var arrival = row.orElseThrow().arrival();
+      if (element.text().isPresent()) {
+        color = arrival.inkOnHighlight(color);
+      } else if (element.color().equals("background") || element.color().equals("panel")) {
+        color = arrival.highlightColor().orElse(color);
+      }
+    }
     if (element.text().isEmpty()) {
       p.fill(element.x(), element.y(), element.width(), element.height(), color);
       return;
@@ -1750,6 +1781,10 @@ public final class PidsRenderer {
   }
 
   void drawBadgeAt(Painter p, int x, int y, BadgeStyle style, PidsView.Badge badge) {
+    if (p.theme.roundLineBadges()) {
+      p.lineBadge(x, y, style.width(), style.height(), badge.code(), badge.color(), badge.hollow());
+      return;
+    }
     int ink;
     if (badge.hollow()) {
       p.outline(x, y, style.width(), style.height(), badge.color());
@@ -2299,6 +2334,147 @@ public final class PidsRenderer {
     @Override
     public String ellipsizeWords(String text, int size, int maxWidth) {
       return fonts.ellipsizeWords(font(text, size), text, maxWidth);
+    }
+
+    void fit(String s, int x, int y, int w, int size, int color, int align) {
+      if (s.isBlank() || w <= 0) {
+        return;
+      }
+      int font = fittedSize(s, w, size);
+      String value = ellipsizeWords(s, font, w);
+      int offset = (w - width(value, font)) * align / 2;
+      text(value, font, x + offset, y + (size - font) / 2, color);
+    }
+
+    private int fittedSize(String s, int w, int size) {
+      int font = size;
+      while (font > 10 && width(s, font) > w) {
+        do {
+          font--;
+        } while (font > 10 && !PidsFonts.supports(font));
+      }
+      return font;
+    }
+
+    /** 进站文字按字形右缘对齐，避免主副语言的字形留白不同造成错位。 */
+    private void arrivalText(String value, int right, int top, int width, int size, int ink) {
+      int font = fittedSize(value, width, size);
+      textInkRight(ellipsizeWords(value, font, width), font, right, top + (size - font) / 2, ink);
+    }
+
+    /** 分钟和双语单位共用右缘。进站时反白，窄格优先完整显示改站、通过等提示。 */
+    void arrivalCell(int x, int y, int w, int h, Arrival arrival, Names unit) {
+      int mid = y + h / 2;
+      boolean highlight = arrival.mode() == PidsView.ArrivalMode.HIGHLIGHT;
+      var label = arrival.status();
+      int room = w;
+      if (label.isPresent()) {
+        var status = label.get();
+        boolean split =
+            arrival.mode() == PidsView.ArrivalMode.COUNTDOWN
+                && (w >= 108 || (status.boxed() && w >= 76));
+        int timeWidth = w >= 108 ? 48 : 38;
+        int area = split ? w - timeWidth : w;
+        int background = arrival.highlightColor().orElse(theme.info());
+        int ink = color(status.tone());
+        if (highlight) {
+          ink = arrival.inkOnHighlight(theme.background());
+          fill(x, y, w, h, background);
+        }
+        int size = h >= 52 ? 30 : h >= 34 ? 20 : 12;
+        int top = mid - (size + 12) / 2;
+        if (arrival.highlightColor().isPresent()) {
+          // 与下方 20 像素单位栏的可见右缘对齐，窄格优先给长译文留空间。
+          int inset = Math.min(4, Math.max(0, area - width(status.text().secondary(), 10)));
+          int right = x + area - inset;
+          arrivalText(status.text().primary(), right, top, area - inset, size, ink);
+          arrivalText(status.text().secondary(), right, top + size + 2, area - inset, 10, ink);
+        } else {
+          fit(status.text().primary(), x, top, area, size, ink, 1);
+          fit(status.text().secondary(), x, top + size + 2, area, 10, ink, 1);
+        }
+        if (!split) {
+          return;
+        }
+        room = timeWidth;
+      }
+      if (arrival.mode() != PidsView.ArrivalMode.COUNTDOWN) {
+        fit("-", x, mid - 10, w, 20, theme.muted(), 1);
+        return;
+      }
+      int ink = arrival.minutesTone() == Tone.MUTED ? theme.muted() : theme.info();
+      int size = h >= 50 ? 48 : h >= 40 ? 36 : h >= 32 ? 24 : 20;
+      boolean largeUnit = h >= 50 && room >= 80;
+      int units = largeUnit ? 32 : 20;
+      int right = x + w;
+      fit(
+          Integer.toString(arrival.minutes()),
+          right - room,
+          mid - size / 2,
+          room - units - 2,
+          size,
+          ink,
+          2);
+      fit(
+          unit.primary(),
+          right - units,
+          mid - (largeUnit ? 17 : 12),
+          units,
+          largeUnit ? 20 : 12,
+          ink,
+          1);
+      fit(
+          unit.secondary(),
+          right - units,
+          mid + (largeUnit ? 5 : 2),
+          units,
+          largeUnit ? 12 : 10,
+          ink,
+          1);
+    }
+
+    /** 线路标取短边作直径，按字形外框能否放进圆内选字号。取消班次仅画外圈。 */
+    void lineBadge(int x, int y, int w, int h, String code, int color, boolean hollow) {
+      boolean round = theme.roundLineBadges();
+      int diameter = Math.min(w, h);
+      int cx = x + w / 2, cy = y + h / 2;
+      if (round) {
+        g.setColor(new Color(color));
+        int left = cx - diameter / 2, top = cy - diameter / 2;
+        if (hollow) {
+          g.drawOval(left, top, diameter - 1, diameter - 1);
+        } else {
+          g.fillOval(left, top, diameter, diameter);
+        }
+      } else if (hollow) {
+        outline(x, y, w, h, color);
+      } else {
+        fill(x, y, w, h, color);
+      }
+      int inset = hollow ? 4 : 2;
+      int size = Math.min(48, h - inset);
+      int room = 0;
+      for (; size >= 10; size--) {
+        if (!PidsFonts.supports(size)) {
+          continue;
+        }
+        room =
+            round
+                ? (int)
+                    Math.sqrt(Math.max(0, (diameter - inset) * (diameter - inset) - size * size))
+                : w - inset;
+        if (size == 10 || width(code, size) <= room) {
+          break;
+        }
+      }
+      if (size >= 10 && room > 0) {
+        textCentered(
+            ellipsize(code, size, room),
+            size,
+            cx,
+            cy - size / 2,
+            hollow ? color : PidsTheme.textOn(color));
+      }
     }
 
     void fill(int x, int y, int width, int height, int rgb) {

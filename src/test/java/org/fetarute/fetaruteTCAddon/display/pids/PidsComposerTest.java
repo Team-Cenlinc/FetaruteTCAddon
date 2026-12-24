@@ -217,6 +217,27 @@ class PidsComposerTest {
     assertEquals(PidsTheme.DARK, theme(screen), "世界未加载时取深色");
   }
 
+  /** Metro 正晚点不挤占分钟栏，进站状态仍由实际站牌投影提供。 */
+  @Test
+  void metroCountdownKeepsArrivals() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "metro--platform-1x3", 1, 3);
+    rows = List.of(row("WS", 60));
+    var frame = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+    var arrival =
+        assertInstanceOf(PidsComposer.LiveKey.class, frame.key())
+            .view()
+            .rows()
+            .getFirst()
+            .arrival();
+    assertTrue(arrival.status().isEmpty());
+    assertEquals(1, arrival.minutes());
+    rows = List.of(arriving("3"));
+    var active = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+    var view = assertInstanceOf(PidsComposer.LiveKey.class, active.key()).view();
+    assertEquals(PidsView.ArrivalMode.HIGHLIGHT, view.rows().getFirst().arrival().mode());
+    assertEquals(0x70deee, active.image().get().getRGB(0, 0) & 0xffffff);
+  }
+
   /** 不画站台号仍然只服务所选站台，轮播期间禁乘列车必须抢占。 */
   @Test
   void commuterKeepsLineColorAndPlatformPriority() {

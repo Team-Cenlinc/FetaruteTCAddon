@@ -74,7 +74,14 @@ class PidsLayoutRegistryTest {
             "commuter--platform-1x4",
             "commuter--platform-2x1",
             "commuter--station-3x5",
-            "commuter--status-3x5"));
+            "commuter--status-3x5",
+            "metro--island-1x3",
+            "metro--island-1x4",
+            "metro--platform-1x3",
+            "metro--platform-1x4",
+            "metro--platform-2x1",
+            "metro--station-3x5",
+            "metro--status-3x5"));
     assertEquals(expected, registry.all().stream().map(PidsLayout::id).toList());
     assertTrue(Files.isDirectory(directory));
     try (var files = Files.list(directory)) {

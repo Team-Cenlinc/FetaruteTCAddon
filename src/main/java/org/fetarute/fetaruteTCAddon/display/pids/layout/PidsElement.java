@@ -14,7 +14,9 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Row;
  * 一条已排版的 XML 绘制指令。容器、重复与 CSS 在读包时展开，运行时只读当前屏幕过滤后的视图。
  *
  * @param index 到发行下标，-1 表示屏幕级内容，不依赖列车
- * @param text 空时填充矩形，否则绘制经过宽度裁切的文字
+ * @param text 经过宽度裁切的文字
+ * @param arrivalFill 所属到发行在载客进站时使用线路底色和对比文字
+ * @param content 普通图文或由当前班次提供数据的专用组件
  */
 public record PidsElement(
     int x,
@@ -24,8 +26,16 @@ public record PidsElement(
     int index,
     Condition condition,
     String color,
-    Optional<Text> text)
+    Optional<Text> text,
+    boolean arrivalFill,
+    Content content)
     implements PidsLayout.Widget, PidsSlide.Layer {
+  public enum Content {
+    BASIC,
+    LINE_BADGE,
+    ARRIVAL_CELL
+  }
+
   public enum Condition {
     ALWAYS,
     EMPTY,
@@ -33,6 +43,7 @@ public record PidsElement(
     NO_BRAND,
     CANCELLED,
     COUNTDOWN,
+    NO_COUNTDOWN,
     SCHEDULED,
     UNSCHEDULED
   }
@@ -75,6 +86,8 @@ public record PidsElement(
     UNIT_SECONDARY("minutes.secondary"),
     PAGE("page.number"),
     PAGES("page.count"),
+    HEADER_ARRIVAL("header.arrival.primary"),
+    HEADER_ARRIVAL_SECONDARY("header.arrival.secondary"),
     HEADER_LINE("header.line.primary"),
     HEADER_LINE_SECONDARY("header.line.secondary"),
     HEADER_DESTINATION("header.destination.primary"),
@@ -133,6 +146,8 @@ public record PidsElement(
         case UNIT_SECONDARY -> view.labels().minutes().secondary();
         case PAGE -> Integer.toString(view.pageNumber());
         case PAGES -> Integer.toString(view.pageCount());
+        case HEADER_ARRIVAL -> view.labels().headerArrival().primary();
+        case HEADER_ARRIVAL_SECONDARY -> view.labels().headerArrival().secondary();
         case HEADER_LINE -> view.labels().headerLine().primary();
         case HEADER_LINE_SECONDARY -> view.labels().headerLine().secondary();
         case HEADER_DESTINATION -> view.labels().headerDestination().primary();
@@ -247,6 +262,7 @@ public record PidsElement(
       case CANCELLED -> row.orElseThrow().destination().struck();
       case SCHEDULED -> row.orElseThrow().departure().isPresent();
       case UNSCHEDULED -> row.orElseThrow().departure().isEmpty();
+      case NO_COUNTDOWN -> row.orElseThrow().arrival().mode() != PidsView.ArrivalMode.COUNTDOWN;
       case COUNTDOWN -> row.orElseThrow().arrival().mode() == PidsView.ArrivalMode.COUNTDOWN;
     };
   }

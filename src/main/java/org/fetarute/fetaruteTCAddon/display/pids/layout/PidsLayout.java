@@ -190,12 +190,18 @@ public record PidsLayout(
     COMPACT,
     NUMBERED,
     ISLAND,
+    ISLAND_ETA,
     PORTRAIT
   }
 
   /** 由样式包声明，改包名或布局名不影响画法。 */
   public boolean has(Commuter kind) {
     return widgets.contains(kind);
+  }
+
+  /** 双站台的两种时间口径共享股道排序、选台限制和分侧警示。 */
+  public boolean island() {
+    return has(Commuter.ISLAND) || has(Commuter.ISLAND_ETA);
   }
 
   /** 横向单站台屏使用带本班、后续班次的副页。 */

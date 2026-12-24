@@ -43,7 +43,7 @@ public final class PidsPlatformSelection {
 
   /** 布局对站台数的上限；车站统屏时为空，表示任意几个或全部。 */
   public static OptionalInt limit(PidsLayout layout) {
-    if (layout.has(PidsLayout.Commuter.ISLAND)) {
+    if (layout.island()) {
       return OptionalInt.of(2);
     }
     if (layout.widgets().stream().anyMatch(PidsLayout.SinglePlatform.class::isInstance)) {

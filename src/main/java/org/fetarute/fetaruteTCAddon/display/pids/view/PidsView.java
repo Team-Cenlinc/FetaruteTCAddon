@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.display.pids.view;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsTheme;
 
 /**
@@ -271,10 +272,35 @@ public record PidsView(
    * @param minutes 分钟数；仅 {@link ArrivalMode#COUNTDOWN} 有意义
    * @param minutesTone 分钟数的色调（计划班次为次要色）
    * @param status 状态或提示
+   * @param highlightColor 进站提示的线路底色，未指定时沿用主题提示色
    */
-  public record Arrival(ArrivalMode mode, int minutes, Tone minutesTone, Optional<Label> status) {
+  public record Arrival(
+      ArrivalMode mode,
+      int minutes,
+      Tone minutesTone,
+      Optional<Label> status,
+      OptionalInt highlightColor) {
+    public Arrival(ArrivalMode mode, int minutes, Tone minutesTone, Optional<Label> status) {
+      this(mode, minutes, minutesTone, status, OptionalInt.empty());
+    }
+
+    /** 仅载客进站使用本班线路色，避免通过和停靠共用高亮形态时混淆。 */
+    public static Arrival arriving(Names text, int lineColor) {
+      return new Arrival(
+          ArrivalMode.HIGHLIGHT,
+          0,
+          Tone.NORMAL,
+          Optional.of(Label.of(text, Tone.NORMAL)),
+          OptionalInt.of(lineColor));
+    }
+
+    /** 进站行的文字和圆标共用同一对比色，昼夜切换时保持不变。 */
+    public int inkOnHighlight(int fallback) {
+      return highlightColor.isPresent() ? PidsTheme.textOn(highlightColor.getAsInt()) : fallback;
+    }
 
     public Arrival {
+      Objects.requireNonNull(highlightColor, "highlightColor");
       Objects.requireNonNull(mode, "mode");
       Objects.requireNonNull(minutesTone, "minutesTone");
       status = status == null ? Optional.empty() : status;

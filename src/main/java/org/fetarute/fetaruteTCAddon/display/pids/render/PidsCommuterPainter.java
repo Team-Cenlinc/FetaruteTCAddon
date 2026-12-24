@@ -48,7 +48,11 @@ public final class PidsCommuterPainter {
           for (int i = 0; i < sides.size(); i++) {
             f.side(sides.get(i), i == 1);
           }
-          f.p.fill(width / 2 - 1, 92, 1, 30, theme.outline());
+          if (layout.has(PidsLayout.Commuter.ISLAND_ETA)) {
+            f.p.fill(width / 2 - 1, 33, 2, 95, theme.outline());
+          } else {
+            f.p.fill(width / 2 - 1, 92, 1, 30, theme.outline());
+          }
         });
   }
 
@@ -225,18 +229,7 @@ public final class PidsCommuterPainter {
     }
 
     void text(String s, int x, int y, int w, int size, int color, int align) {
-      if (s.isBlank() || w <= 0) {
-        return;
-      }
-      int font = size;
-      while (font > 10 && p.width(s, font) > w) {
-        do {
-          font--;
-        } while (font > 10 && !PidsFonts.supports(font));
-      }
-      String value = p.ellipsizeWords(s, font, w);
-      int offset = (w - p.width(value, font)) * align / 2;
-      p.text(value, font, x + offset, y + (size - font) / 2, color);
+      p.fit(s, x, y, w, size, color, align);
     }
 
     void left(String s, int x, int y, int w, int size, int color) {
@@ -263,12 +256,12 @@ public final class PidsCommuterPainter {
     }
 
     String time(Row r) {
-      return r.departure()
-          .orElseGet(
-              () ->
-                  r.arrival().mode() == PidsView.ArrivalMode.COUNTDOWN
-                      ? r.arrival().minutes() + " " + labels.minutes().primary()
-                      : "--");
+      if (r.departure().isPresent()) {
+        return r.departure().get();
+      }
+      return r.arrival().mode() == PidsView.ArrivalMode.COUNTDOWN
+          ? r.arrival().minutes() + " " + labels.minutes().primary()
+          : "--";
     }
 
     Names type(Row r) {
@@ -366,19 +359,107 @@ public final class PidsCommuterPainter {
       }
     }
 
+    /** 站台号始终贴近股道。警示只能覆盖本站台的内容区，不能盖住号码。 */
+    void metroSide(Side side, boolean right, int x, int half) {
+      var view = side.board();
+      int edge = right ? x + half - 40 : x;
+      int caption = right ? edge - 52 : edge + 47;
+      p.fill(edge, 0, 40, 32, t.text());
+      center(view.platforms().getFirst(), edge, 1, 40, 30, t.background());
+      text(labels.platform().primary(), caption, 3, 44, 12, t.text(), right ? 2 : 0);
+      text(labels.platform().secondary(), caption, 17, 44, 10, t.muted(), right ? 2 : 0);
+      p.fill(x, 32, half, 1, t.outline());
+      if (!side.warning().isEmpty()) {
+        p.fill(x, 33, half, 95, PidsTheme.DARK.background());
+        int pitch = 95 / side.warning().size();
+        for (int i = 0; i < side.warning().size(); i++) {
+          var line = side.warning().get(i);
+          int y = 33 + i * pitch + (pitch - 31) / 2;
+          center(line.primary(), x + 6, y, half - 12, 20, PidsTheme.DARK.amber());
+          center(line.secondary(), x + 6, y + 21, half - 12, 10, PidsTheme.PAPER);
+        }
+        return;
+      }
+      if (view.rows().isEmpty()) {
+        pair(view.emptyMessages().getFirst(), x + 8, 65, half - 16, 12, t.muted(), false);
+        return;
+      }
+      var first = view.rows().getFirst();
+      boolean wide = half > 200;
+      boolean crowded =
+          first.arrival().minutes() > 9
+              && p.width(first.destination().terminus().primary(), 20) > 80;
+      int diameter = wide ? (crowded ? 36 : 42) : (crowded ? 32 : 36);
+      int start = x + 8 + diameter + 7;
+      for (int i = 0; i < Math.min(2, view.rows().size()); i++) {
+        var row = view.rows().get(i);
+        boolean lead = i == 0;
+        var arrival = row.arrival();
+        if (!lead || arrival.highlightColor().isPresent()) {
+          p.fill(
+              x, lead ? 33 : 88, half, lead ? 55 : 40, arrival.highlightColor().orElse(t.panel()));
+        }
+        int cy = lead ? 61 : 108;
+        int size = lead ? diameter : 28;
+        var badge = row.badge();
+        p.lineBadge(
+            x + 8 + (diameter - size) / 2,
+            cy - size / 2,
+            size,
+            size,
+            badge.code(),
+            arrival.inkOnHighlight(badge.color()),
+            badge.hollow());
+        int cell =
+            switch (arrival.mode()) {
+              case HIGHLIGHT -> 48;
+              case DASH -> 68;
+              case COUNTDOWN -> arrival
+                  .status()
+                  .map(label -> label.boxed() ? 76 : 68)
+                  .orElse(!lead || (arrival.minutes() > 9 && !crowded) ? 60 : 48);
+            };
+        int end = x + half - 6 - cell;
+        var dest = row.destination().terminus();
+        left(
+            dest.primary(),
+            start,
+            lead ? (wide ? 37 : 40) : 91,
+            end - start - 3,
+            lead ? (wide ? 30 : 24) : 20,
+            arrival.inkOnHighlight(p.color(row.destination().tone())));
+        left(
+            dest.secondary(),
+            start,
+            lead ? (wide ? 70 : 68) : 114,
+            end - start - 3,
+            lead ? 12 : 10,
+            arrival.inkOnHighlight(t.muted()));
+        int height = lead ? 40 : 32;
+        p.arrivalCell(end, cy - height / 2, cell, height, arrival, labels.minutes());
+      }
+    }
+
+    /** 站台号固定在靠股道的外缘，空屏和分侧警示也保留号码。 */
     void side(Side side, boolean right) {
       var view = side.board();
-      int half = width / 2,
-          x = right ? half : 0,
-          edge = right ? width - 50 : 0,
-          base = right ? half : 50;
-      center(view.platforms().get(0), edge + 2, 10, 46, 40, t.text());
-      center(labels.platform().primary(), edge, 53, 50, 12, t.text());
-      center(labels.platform().secondary(), edge, 67, 50, 10, t.text());
-      int room = half - 64;
+      boolean metro = layout.has(PidsLayout.Commuter.ISLAND_ETA);
+      int half = width / 2;
+      int x = right ? half : 0;
+      if (metro) {
+        metroSide(side, right, x, half);
+        return;
+      }
+      int gutter = 50;
+      int base = right ? x : gutter;
+      int edge = right ? width - gutter : 0;
+      center(view.platforms().getFirst(), edge + 2, 10, 46, 40, t.text());
+      center(labels.platform().primary(), edge, 53, gutter, 12, t.text());
+      center(labels.platform().secondary(), edge, 67, gutter, 10, t.text());
+      int room = half - gutter - 14;
       int left = base + 7;
       if (!side.warning().isEmpty()) {
-        p.fill(base, 0, half - 50, 128, PidsTheme.DARK.background());
+        p.fill(base, 0, half - gutter, 128, PidsTheme.DARK.background());
         for (int i = 0; i < side.warning().size(); i++) {
           var line = side.warning().get(i);
           center(line.primary(), left, 9 + i * 39, room, 20, PidsTheme.DARK.amber());
@@ -390,9 +471,10 @@ public final class PidsCommuterPainter {
         pair(view.emptyMessages().get(0), left, 25, room, 12, t.muted(), false);
         return;
       }
-      var r = view.rows().get(0);
+
+      var r = view.rows().getFirst();
       int bg = r.badge().color(), ink = PidsTheme.textOn(bg);
-      p.fill(base, 0, half - 50, 87, bg);
+      p.fill(base, 0, half - gutter, 87, bg);
       left(time(r), left, 6, 55, 20, ink);
       right(status(r).primary(), left + 57, 3, room - 57, 12, ink);
       right(status(r).secondary(), left + 57, 16, room - 57, 10, ink);

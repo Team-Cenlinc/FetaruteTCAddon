@@ -1267,7 +1267,8 @@ public final class PidsViewBuilder {
 
   private PidsView.Row row(PidsRow row, Request request) {
     boolean cancelled = row.status() == PidsRow.Status.CANCELLED;
-    Arrival arrival = arrival(row, cancelled, request.now());
+    Badge badge = badge(row, cancelled, request.theme());
+    Arrival arrival = arrival(row, cancelled, request, badge);
     if (arrival.mode() == ArrivalMode.COUNTDOWN
         && !row.restricted()
         && row.trainName().filter(request.calls().extraTrains()::contains).isPresent()) {
@@ -1294,7 +1295,7 @@ public final class PidsViewBuilder {
     }
     boolean changed = !cancelled && !row.passing() && row.previousPlatform().isPresent();
     return new PidsView.Row(
-        badge(row, cancelled, request.theme()),
+        badge,
         destination(row, cancelled, request),
         new PlatformCell(row.platform(), cancelled || row.platformPending(), changed),
         changed ? platformChanged(row, request, arrival) : arrival,
@@ -1387,7 +1388,8 @@ public final class PidsViewBuilder {
         brand);
   }
 
-  private Arrival arrival(PidsRow row, boolean cancelled, Instant now) {
+  private Arrival arrival(PidsRow row, boolean cancelled, Request request, Badge badge) {
+    Instant now = request.now();
     if (cancelled) {
       return new Arrival(
           ArrivalMode.DASH, 0, Tone.MUTED, Optional.of(Label.of(vocabulary.cancelled(), Tone.RED)));
@@ -1403,7 +1405,12 @@ public final class PidsViewBuilder {
                 : vocabulary.boarding());
       }
       case ARRIVING -> {
-        return highlight(row.passing() ? vocabulary.passing() : vocabulary.arriving());
+        if (row.passing()) {
+          return highlight(vocabulary.passing());
+        }
+        return row.restricted()
+            ? highlight(vocabulary.arriving())
+            : Arrival.arriving(vocabulary.arriving(), badge.lineColor());
       }
       case PLANNED -> {
         return new Arrival(
@@ -1416,7 +1423,9 @@ public final class PidsViewBuilder {
         Optional<Label> status =
             row.passing()
                 ? Optional.of(Label.of(vocabulary.passing(), Tone.NORMAL))
-                : delayStatus(row.delaySeconds());
+                : request.theme().countdownOnly()
+                    ? Optional.empty()
+                    : delayStatus(row.delaySeconds());
         return new Arrival(
             ArrivalMode.COUNTDOWN, minutesUntil(row.expectedAt(), now), Tone.NORMAL, status);
       }
