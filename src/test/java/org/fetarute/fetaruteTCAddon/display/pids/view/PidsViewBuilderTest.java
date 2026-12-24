@@ -52,8 +52,10 @@ class PidsViewBuilderTest {
               List.of("3", "4"),
               2,
               false,
-              Optional.of(new PidsViewBuilder.Placement(WORLD, right, 0)));
+              Optional.of(new PidsViewBuilder.Placement(WORLD, right, 0)),
+              right == 1);
       var sides = builder.sides(request);
+      assertTrue(sides.stream().allMatch(side -> side.remarks() == request.remarks()));
       int east = right == 1 ? 1 : 0;
       assertEquals(List.of("3"), sides.get(east).platformLabels());
       assertEquals(1, builder.build(sides.get(east)).rows().size());

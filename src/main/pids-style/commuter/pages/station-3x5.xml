@@ -24,7 +24,7 @@
     <rect x="100" y="10" width="48" height="28" color="{train.badge.color}" />
     <text x="100" y="14" width="48" class="next" align="center" color="{train.badge.ink}">{train.line.code}</text>
     <text x="169" y="8" width="80" class="next">{train.type.primary}</text>
-    <text x="169" y="30" width="80" class="secondary">{train.type.secondary}</text>
+    <text x="169" y="30" width="80" class="secondary">{train.type.secondary-or-via}</text>
     <text x="255" y="8" width="156" class="next" when="no-brand">{train.destination.primary}</text>
     <text x="255" y="30" width="156" class="secondary" when="no-brand">{train.destination.secondary}</text>
     <text x="255" y="8" width="86" class="next" when="brand">{train.destination.primary}</text>

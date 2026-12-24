@@ -71,6 +71,7 @@ class PidsLayoutRegistryTest {
             "commuter--island-1x4",
             "commuter--platform-1x3",
             "commuter--platform-1x3-a",
+            "commuter--platform-1x3-a-right",
             "commuter--platform-1x4",
             "commuter--platform-2x1",
             "commuter--station-3x5",

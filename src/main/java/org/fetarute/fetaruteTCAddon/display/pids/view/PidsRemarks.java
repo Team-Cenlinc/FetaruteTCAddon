@@ -71,31 +71,28 @@ final class PidsRemarks {
                     List.of(stationName(joining.stationId())),
                     Optional.empty()))
         .ifPresent(parts::add);
-    trip(row)
-        .ifPresent(
-            trip -> {
-              through(trip)
-                  .map(
-                      through ->
-                          new RemarkPart(
-                              vocabulary.throughTag(),
-                              through.color().orElse(theme.outline()),
-                              List.of(through.name()),
-                              through.name().equals(through.code())
-                                  ? Optional.empty()
-                                  : Optional.of(through.code())))
-                  .ifPresent(parts::add);
-              List<String> via = via(row, trip);
-              if (!via.isEmpty()) {
-                parts.add(
-                    new RemarkPart(
-                        vocabulary.viaTag(),
-                        theme.amber(),
-                        via.stream().map(this::stationName).toList(),
-                        Optional.empty()));
-              }
-            });
-    return parts.isEmpty() ? Optional.empty() : Optional.of(new Remark(parts));
+    var journey = trip(row);
+    journey
+        .flatMap(this::through)
+        .map(
+            through ->
+                new RemarkPart(
+                    vocabulary.throughTag(),
+                    through.color().orElse(theme.outline()),
+                    List.of(through.name()),
+                    through.name().equals(through.code())
+                        ? Optional.empty()
+                        : Optional.of(through.code())))
+        .ifPresent(parts::add);
+    var stations =
+        journey.stream().flatMap(trip -> via(row, trip).stream()).map(this::stationName).toList();
+    Optional<String> firstVia = Optional.empty();
+    if (!stations.isEmpty()) {
+      String tag = vocabulary.viaTag();
+      parts.add(new RemarkPart(tag, theme.amber(), stations, Optional.empty()));
+      firstVia = Optional.of(tag + " " + stations.getFirst());
+    }
+    return parts.isEmpty() ? Optional.empty() : Optional.of(new Remark(parts, firstVia));
   }
 
   /**

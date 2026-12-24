@@ -576,6 +576,53 @@ class PidsRendererTest {
               List.of(WS),
               List.of(via, second, third),
               v.labels());
+      // 备注切换只能改变车种译名那一格，站名、站台号、发车时刻和后续班次逐像素保持原样。
+      var note =
+          new PidsView.Remark(
+              List.of(
+                  new PidsView.RemarkPart("经由", theme.amber(), List.of("海湾"), Optional.empty())),
+              Optional.of("经由 海湾"));
+      var tagged =
+          new PidsView.Row(
+              via.badge(),
+              new Destination(
+                  first.destination().terminus(), Tone.NORMAL, false, Optional.of(note)),
+              via.platform(),
+              via.arrival(),
+              via.departure(),
+              via.via());
+      var marked =
+          new PidsView(
+              theme,
+              board.clock(),
+              board.platforms(),
+              board.station(),
+              board.lines(),
+              board.bandColors(),
+              List.of(tagged, second, third),
+              board.labels());
+      assertEquals("Local", second.secondaryTypeOrVia());
+      assertEquals("经由 海湾", tagged.secondaryTypeOrVia());
+      for (String id :
+          List.of("platform-1x3", "platform-1x3-a", "platform-1x3-a-right", "platform-1x4")) {
+        var page = registry.find("commuter--" + id).orElseThrow();
+        var normal = renderer.render(page, board);
+        var changed = renderer.render(page, marked);
+        if (id.equals("platform-1x4")) {
+          assertArrayEquals(pixels(normal), pixels(changed), "宽屏首班经由已有独立栏");
+          continue;
+        }
+        int end = id.endsWith("-right") ? 318 : 199;
+        int start = id.equals("platform-1x3") ? 60 : end - 84;
+        assertFalse(Arrays.equals(pixels(normal), pixels(changed)), id);
+        for (int y = 0; y < normal.getHeight(); y++) {
+          for (int x = 0; x < normal.getWidth(); x++) {
+            if (normal.getRGB(x, y) != changed.getRGB(x, y)) {
+              assertTrue(x >= start && x < end && y >= 20 && y < 30, id);
+            }
+          }
+        }
+      }
       var statusLayout = registry.find("commuter--status-3x5").orElseThrow();
       var statusWidget = statusLayout.lineStatus().orElseThrow();
       assertEquals(6, statusWidget.rowsPerPage(statusWidget.compact()));
@@ -605,6 +652,7 @@ class PidsRendererTest {
                   List.of("SURC", "SURN"),
                   0));
       assertEquals(WS, rgb(service, 14, 93));
+      assertBadgeCentered(service.getSubimage(14, 93, 48, 28), PidsTheme.textOn(WS));
       assertEquals(theme.background(), rgb(service, 278, 133));
       assertTrue(countColor(service, 278, 132, 145, 49, theme.amber()) > 0);
       assertTrue(countColor(service, 278, 182, 145, 49, theme.red()) > 0);
@@ -671,10 +719,31 @@ class PidsRendererTest {
                       second.arrival(),
                       Optional.of("08:12"))),
               v.labels());
-      for (String id : List.of("platform-1x3-a", "platform-1x4", "station-3x5")) {
+      for (String id :
+          List.of("platform-1x3-a", "platform-1x3-a-right", "platform-1x4", "station-3x5")) {
         var page = registry.find("commuter--" + id).orElseThrow();
         var frame = renderer.render(page, id.startsWith("station") ? hall : board);
         if (page.tileRows() == 1) {
+          int x =
+              switch (id) {
+                case "platform-1x3-a" -> 65;
+                case "platform-1x3-a-right" -> 184;
+                default -> 10;
+              };
+          assertBadgeCentered(frame.getSubimage(x, 6, 43, 24), WS);
+        }
+        if (id.equals("platform-1x3-a-right")) {
+          var left =
+              renderer.render(registry.find("commuter--platform-1x3-a").orElseThrow(), board);
+          assertArrayEquals(
+              left.getRGB(210, 0, 174, 128, null, 0, 174),
+              frame.getRGB(0, 0, 174, 128, null, 0, 174));
+          assertArrayEquals(
+              left.getRGB(65, 0, 134, 128, null, 0, 134),
+              frame.getRGB(184, 0, 134, 128, null, 0, 134));
+          assertArrayEquals(
+              left.getRGB(2, 0, 49, 128, null, 0, 49), frame.getRGB(333, 0, 49, 128, null, 0, 49));
+        } else if (page.tileRows() == 1) {
           assertEquals(WS, rgb(frame, 0, 0));
         } else {
           assertEquals(theme.background(), rgb(frame, 0, 0));
@@ -686,16 +755,48 @@ class PidsRendererTest {
       for (String id : List.of("island-1x3", "island-1x4")) {
         var page = registry.find("commuter--" + id).orElseThrow();
         var painter = new PidsCommuterPainter(renderer, page, v.labels());
-        var frame =
-            painter.island(
-                theme,
-                List.of(
-                    new PidsCommuterPainter.Side(board, List.of()),
-                    new PidsCommuterPainter.Side(opposite, List.of())));
+        var sides =
+            List.of(
+                new PidsCommuterPainter.Side(board, List.of()),
+                new PidsCommuterPainter.Side(opposite, List.of()));
+        var frame = painter.island(theme, sides);
+        var translated =
+            new PidsCommuterPainter(renderer, page, v.labels(), true).island(theme, sides);
+        assertFalse(
+            Arrays.equals(
+                pixels(frame.getSubimage(91, 68, page.width() / 2 - 98, 18)),
+                pixels(translated.getSubimage(91, 68, page.width() / 2 - 98, 18))));
+        assertArrayEquals(
+            pixels(frame.getSubimage(0, 0, page.width(), 68)),
+            pixels(translated.getSubimage(0, 0, page.width(), 68)));
+        if (page.width() == 384) {
+          var primary = colorBounds(frame.getSubimage(7, 110, 57, 12), theme.muted());
+          var secondary = colorBounds(translated.getSubimage(7, 110, 57, 12), theme.muted());
+          assertTrue(primary.width > 0 && primary.width <= 20, "只显示各停");
+          assertTrue(secondary.width > 20 && secondary.width <= 32, "只显示 Local");
+          var viaFrame =
+              painter.island(
+                  theme, List.of(new PidsCommuterPainter.Side(marked, List.of()), sides.getLast()));
+          assertFalse(
+              Arrays.equals(
+                  pixels(frame.getSubimage(91, 68, 94, 18)),
+                  pixels(viaFrame.getSubimage(91, 68, 94, 18))));
+          writePreview(viaFrame, palette, output.resolve(id + "-via" + suffix));
+        }
+        writePreview(translated, palette, output.resolve(id + "-translated" + suffix));
         assertEquals(2, PidsPlatformSelection.limit(page).orElseThrow());
         assertEquals(WS, rgb(frame, 50, 0));
         assertEquals(other.badge().color(), rgb(frame, page.width() - 51, 0));
         assertEquals(theme.background(), rgb(frame, page.width() - 50, 0));
+        // 左右两侧的车种、终点译名和状态译名都要落在同一条副语言行内。
+        int half = page.width() / 2;
+        for (int side : List.of(0, half)) {
+          int typeX = half > 200 ? 132 : 7;
+          for (int column : List.of(typeX, 68, half - 65)) {
+            var ink = colorBounds(frame.getSubimage(side + column, 109, 57, 19), theme.muted());
+            assertTrue(ink.y >= 1 && ink.y + ink.height <= 11, ink.toString());
+          }
+        }
         writePreview(frame, palette, output.resolve(id + suffix));
       }
       var portrait = registry.find("commuter--platform-2x1").orElseThrow();
@@ -706,6 +807,17 @@ class PidsRendererTest {
       var next = vertical.portrait(list, via, List.of(second, third), 2);
       assertArrayEquals(
           stops.getRGB(0, 0, 128, 102, null, 0, 128), next.getRGB(0, 0, 128, 102, null, 0, 128));
+      assertBadgeCentered(stops.getSubimage(6, 6, 34, 19), WS);
+      var translatedStops =
+          new PidsCommuterPainter(renderer, portrait, v.labels(), true)
+              .portrait(list, via, List.of(), 2);
+      assertFalse(
+          Arrays.equals(
+              pixels(stops.getSubimage(45, 6, 77, 19)),
+              pixels(translatedStops.getSubimage(45, 6, 77, 19))));
+      assertArrayEquals(
+          pixels(stops.getSubimage(0, 25, 128, 231)),
+          pixels(translatedStops.getSubimage(0, 25, 128, 231)));
       writePreview(stops, palette, output.resolve("stops" + suffix));
       writePreview(next, palette, output.resolve("following" + suffix));
       var compact =
@@ -741,14 +853,44 @@ class PidsRendererTest {
               board, v.platformChanged(), v.labels().platform(), Optional.empty(), true),
           palette,
           output.resolve("compact-change" + suffix));
-      var work =
-          compact.warning(
-              "3",
-              List.of(
-                  v.restrictedTrain("maintenance"),
-                  new Names("禁止乘坐", "Do not board"),
-                  new Names("即将通过", "Passing soon")));
+      var warning =
+          List.of(
+              v.restrictedTrain("maintenance"),
+              new Names("禁止乘坐", "Do not board"),
+              new Names("即将通过", "Passing soon"));
+      var work = compact.warning("3", warning);
+      assertWarningPlatformCentered(work, 28);
+      assertWarningPlatformCentered(compact.warning("12", warning), 21);
+      assertWarningPlatformCentered(compact.warning("2A", warning), 18);
       assertEquals(PidsTheme.DARK.amber(), rgb(work, 0, 0));
+      // 号码独立居中，其余各列仍保持原来的下缘。
+      for (int[] slot :
+          List.of(
+              new int[] {42, 48}, new int[] {94, 1}, new int[] {106, 179}, new int[] {289, 86})) {
+        assertInkBottom(work, slot[0], 5, slot[1], 46, 42);
+      }
+      for (int start : List.of(9, 192)) {
+        assertInkBottom(work, start, 52, 177, 71, 106);
+      }
+      for (int[] slot :
+          List.of(
+              new int[] {9, 71},
+              new int[] {84, 37},
+              new int[] {131, 63},
+              new int[] {198, 92},
+              new int[] {294, 31},
+              new int[] {327, 48})) {
+        assertGroupCentered(promo, theme.background(), slot[0], 0, slot[1], 41);
+      }
+      for (int[] slot :
+          List.of(
+              new int[] {9, 57},
+              new int[] {72, 55},
+              new int[] {131, 63},
+              new int[] {198, 92},
+              new int[] {296, 79})) {
+        assertGroupCentered(promo, theme.background(), slot[0], 92, slot[1], 36);
+      }
       writePreview(work, palette, output.resolve("compact-work" + suffix));
       var front = Optional.of(PidsVacancyView.Front.RIGHT);
       var cars =
@@ -777,7 +919,10 @@ class PidsRendererTest {
                   v.vacancyLabels(),
                   List.of(WS)));
       assertEquals(theme.outline(), rgb(seats, 9, 64));
-      assertEquals(theme.red(), rgb(seats, 374, 64));
+      assertEquals(theme.red(), rgb(seats, 373, 64));
+      assertEquals(theme.background(), rgb(seats, 374, 64));
+      assertEquals(30, countColor(seats, 365, 67, 6, 5, theme.text()));
+      assertCommuterCars(compact, board, via, v, palette, output, suffix);
       writePreview(seats, palette, output.resolve("compact-seats" + suffix));
       var parts =
           List.of(
@@ -839,6 +984,99 @@ class PidsRendererTest {
             frame.getValue(),
             palette,
             output.resolve(frame.getKey() + (night ? "-dark.png" : "-light.png")));
+      }
+    }
+  }
+
+  /** 短编组按八节基准居中，长编组缩窄；翻转朝向只改变首节的位置，窗标不可盖住车号。 */
+  private static void assertCommuterCars(
+      PidsCommuterPainter painter,
+      PidsView board,
+      PidsView.Row lead,
+      PidsVocabulary v,
+      PidsMapPalette palette,
+      Path output,
+      String suffix)
+      throws Exception {
+    var theme = board.theme();
+    for (int count : List.of(3, 8, 12, 16)) {
+      int w =
+          switch (count) {
+            case 12 -> 27;
+            case 16 -> 20;
+            default -> 43;
+          };
+      int start = (384 - count * w - (count - 1) * 3) / 2;
+      int end = start + count * w + (count - 1) * 3;
+      var cars =
+          java.util.Collections.nCopies(
+              count, new PidsVacancyView.Car(PidsVacancyView.Level.MANY, 12));
+      var segments =
+          List.of(
+              new PidsDivisionView.Segment(
+                  count / 2,
+                  v.joinSegment(PidsVocabulary.JoinPart.OWN_HERE, count / 2, Optional.empty()),
+                  PidsDivisionView.Style.SOLID,
+                  false),
+              new PidsDivisionView.Segment(
+                  count - count / 2,
+                  v.joinSegment(
+                      PidsVocabulary.JoinPart.JOINING, count - count / 2, Optional.empty()),
+                  PidsDivisionView.Style.DASHED,
+                  false));
+      for (var dir : PidsVacancyView.Front.values()) {
+        var front = Optional.of(dir);
+        boolean right = dir == PidsVacancyView.Front.RIGHT;
+        int head = right ? end - w : start;
+        int windowWidth = count == 16 ? 3 : 6;
+        int window = right ? end - 3 - windowWidth : start + 3;
+        var seats =
+            painter.seats(
+                board,
+                lead,
+                new PidsVacancyView(
+                    theme,
+                    lead.badge(),
+                    lead.destination().names(),
+                    lead.arrival(),
+                    cars,
+                    front,
+                    v.vacancyLabels(),
+                    List.of(WS)));
+        assertEquals(theme.background(), rgb(seats, start - 1, 64));
+        assertEquals(theme.background(), rgb(seats, end, 64));
+        assertEquals(w, countColor(seats, start, 64, w, 1, theme.green()));
+        assertEquals(3, countColor(seats, start + w, 64, 3, 1, theme.background()));
+        assertTrue(
+            countColor(seats, right ? end - 7 : start + 2, 66, 5, 3, theme.text()) >= 8,
+            "首节两位数余座旁的小窗可辨认");
+        var join =
+            painter.division(
+                board,
+                lead,
+                new PidsDivisionView(
+                    theme,
+                    lead.badge(),
+                    v.joinTitle(Optional.empty(), count, lead.destination().terminus()),
+                    lead.arrival(),
+                    segments,
+                    front,
+                    v.labels().minutes(),
+                    List.of(WS)));
+        int ink = PidsTheme.textOn(WS);
+        int windowHeight = Math.min(5, windowWidth);
+        assertEquals(
+            windowWidth * windowHeight,
+            countColor(join, window, 68, windowWidth, windowHeight, ink));
+        assertTrue(countColor(join, head + w / 2 - 3, 68, 7, 12, ink) > 0, "首节仍有车号");
+        int opposite = right ? head + 3 : head + w - 3 - windowWidth;
+        assertEquals(0, countColor(join, opposite, 68, windowWidth, windowHeight, ink));
+        if (count == 3 && !right) {
+          writePreview(seats, palette, output.resolve("compact-seats-three" + suffix));
+        }
+        if (count == 8 && right) {
+          writePreview(join, palette, output.resolve("compact-join" + suffix));
+        }
       }
     }
   }
@@ -1538,6 +1776,70 @@ class PidsRendererTest {
         assertEquals(primary, secondary, status.primary() + " 与 " + status.secondary() + " 的右缘");
       }
     }
+  }
+
+  /** 可见笔画与色块的中心差最多半个像素。 */
+  private static void assertBadgeCentered(BufferedImage badge, int ink) {
+    var letters = colorBounds(badge, ink);
+    assertEquals(badge.getWidth() / 2.0, letters.getCenterX(), 0.5, letters.toString());
+    assertEquals(badge.getHeight() / 2.0, letters.getCenterY(), 0.5, letters.toString());
+  }
+
+  /** 单个数字与工程车双语标题上下各差一像素，多字符号码缩字后仍对准标题中线。 */
+  private static void assertWarningPlatformCentered(BufferedImage image, int expectedHeight) {
+    var digits = colorBounds(image.getSubimage(9, 5, 31, 46), PidsTheme.DARK.text());
+    var title = image.getSubimage(106, 5, 179, 46);
+    var names =
+        colorBounds(title, PidsTheme.DARK.amber())
+            .union(colorBounds(title, PidsTheme.DARK.muted()));
+    assertEquals(30, names.height);
+    assertEquals(expectedHeight, digits.height);
+    assertEquals(31 / 2.0, digits.getCenterX(), 0.5);
+    assertEquals(names.getCenterY(), digits.getCenterY(), 0.5);
+  }
+
+  /** 警示页按最后一排非背景像素验收，字形基线不能代替实际下缘。 */
+  private static void assertInkBottom(
+      BufferedImage image, int x, int y, int w, int h, int expected) {
+    for (int j = y + h - 1; j >= y; j--) {
+      for (int i = x; i < x + w; i++) {
+        if (rgb(image, i, j) != PidsTheme.DARK.background()) {
+          assertEquals(expected, j, "列起点 " + x);
+          return;
+        }
+      }
+    }
+    throw new AssertionError("空白列 " + x);
+  }
+
+  /** 统计主副语言全部笔画，检查整组在可用行内的上下留白，包含奇数高度的取整误差。 */
+  private static void assertGroupCentered(BufferedImage image, int bg, int x, int y, int w, int h) {
+    int first = h, last = -1;
+    for (int j = 0; j < h; j++) {
+      for (int i = 0; i < w; i++) {
+        if (rgb(image, x + i, y + j) != bg) {
+          first = Math.min(first, j);
+          last = Math.max(last, j);
+        }
+      }
+    }
+    assertTrue(last >= first);
+    assertEquals(first, h - 1 - last, 1, "列起点 " + x + "，区域顶部 " + y);
+  }
+
+  private static Rectangle colorBounds(BufferedImage image, int color) {
+    Rectangle bounds = new Rectangle(0, 0, -1, -1);
+    for (int y = 0; y < image.getHeight(); y++) {
+      for (int x = 0; x < image.getWidth(); x++) {
+        if (rgb(image, x, y) == color) {
+          bounds.add(x, y);
+        }
+      }
+    }
+    assertTrue(bounds.width >= 0 && bounds.height >= 0, () -> "缺少颜色 " + Integer.toHexString(color));
+    bounds.width++;
+    bounds.height++;
+    return bounds;
   }
 
   /** 区域 {@code [fromX, 宽) × [0, height)} 里某色最右的一列；没有时为 -1。 */

@@ -71,15 +71,6 @@ public final class PidsRenderer {
   /** 空位页：到站分钟数字号。像素字体只有 10、12 的倍数，40 号数字墨迹高 28 像素，与终点两行合起来最接近。 */
   private static final int VACANCY_NUMBER = 40;
 
-  /** 空位页：车厢最宽按这么多节铺满算，编组短时不拉宽、整列居中。 */
-  private static final int VACANCY_FULL_TRAIN = 8;
-
-  /** 空位页：车头小窗的宽、高与离车头端、车顶的距离。 */
-  private static final int VACANCY_WINDOW_WIDTH = 6;
-
-  private static final int VACANCY_WINDOW_HEIGHT = 5;
-  private static final int VACANCY_WINDOW_INSET = 3;
-
   /** 空位页：站台线离车厢的距离与粗细。 */
   private static final int VACANCY_PLATFORM_GAP = 3;
 
@@ -765,7 +756,7 @@ public final class PidsRenderer {
                 drawDividedTrain(
                     p, view.segments(), view.badge().color(), frontRight, left, right, cars, false);
             int below = drawPlatformLine(p, cars, width);
-            drawSegmentLabels(p, view.segments(), spans, below, left, right);
+            drawSegmentLabels(p, view.segments(), spans, below, left, right, cars.centerInk());
           }
         });
   }
@@ -796,25 +787,12 @@ public final class PidsRenderer {
     if (count <= 0) {
       return spans;
     }
-    int available = right - left;
-    int gap = style.gap();
-    int widest = (available - (VACANCY_FULL_TRAIN - 1) * gap) / VACANCY_FULL_TRAIN;
-    int carWidth = Math.min(widest, (available - (count - 1) * gap) / count);
-    if (carWidth < 6) {
-      gap = 1;
-      carWidth = (available - (count - 1) * gap) / count;
-    }
-    // 已经拆开的两段之间留空：占三节之间的间距，从车厢宽度里匀出来
     int splits = (int) segments.stream().filter(PidsDivisionView.Segment::gapBefore).count();
-    int split = Math.max(1, gap) * 3;
-    if (splits > 0) {
-      carWidth = Math.min(carWidth, (available - (count - 1) * gap - splits * split) / count);
-    }
+    var strip = PidsCarStrip.fit(left, right, count, splits, style);
+    int carWidth = strip.width();
     if (carWidth < 2) {
       return spans;
     }
-    int trainWidth = count * carWidth + (count - 1) * gap + splits * split;
-    int start = left + (available - trainWidth) / 2;
     int top = style.y();
     int height = style.height();
     int background = p.theme.background();
@@ -824,13 +802,12 @@ public final class PidsRenderer {
     int offset = 0;
     for (PidsDivisionView.Segment segment : segments) {
       if (segment.gapBefore() && index > 0) {
-        offset += split;
+        offset += strip.split();
       }
       int spanLeft = Integer.MAX_VALUE;
       int spanRight = Integer.MIN_VALUE;
       for (int k = 0; k < segment.cars(); k++, index++) {
-        int slot = index * (carWidth + gap) + offset;
-        int x = frontRight ? start + trainWidth - slot - carWidth : start + slot;
+        int x = strip.x(index, offset, frontRight);
         spanLeft = Math.min(spanLeft, x);
         spanRight = Math.max(spanRight, x + carWidth);
         int outline =
@@ -839,7 +816,8 @@ public final class PidsRenderer {
               case HOLLOW, DASHED -> stroke;
               case INACTIVE -> p.theme.muted();
             };
-        if (segment.style() == PidsDivisionView.Style.SOLID) {
+        boolean solid = segment.style() == PidsDivisionView.Style.SOLID;
+        if (solid) {
           p.fill(x, top, carWidth, height, color);
         } else if (segment.style() == PidsDivisionView.Style.HOLLOW) {
           p.fill(x, top, carWidth, height, outline);
@@ -853,28 +831,15 @@ public final class PidsRenderer {
         p.fill(x + carWidth - 1, top + height - 1, 1, 1, background);
         if (numbered) {
           String number = Integer.toString(index + 1);
+          int ink = solid ? PidsTheme.textOn(color) : p.theme.text();
+          if (index == 0) {
+            p.carWindow(strip, x, frontRight, ink, number, 12);
+          }
           if (p.width(number, 12) <= carWidth - 2) {
-            p.textCentered(
-                number,
-                12,
-                x + carWidth / 2,
-                top + (height - 12) / 2,
-                segment.style() == PidsDivisionView.Style.SOLID
-                    ? PidsTheme.textOn(color)
-                    : p.theme.text());
+            p.carLabel(number, 12, x, carWidth, style, ink);
           }
         } else if (index == 0) {
-          int windowWidth = Math.min(VACANCY_WINDOW_WIDTH, carWidth / 4);
-          int windowX =
-              frontRight
-                  ? x + carWidth - VACANCY_WINDOW_INSET - windowWidth
-                  : x + VACANCY_WINDOW_INSET;
-          p.fill(
-              windowX,
-              top + VACANCY_WINDOW_INSET,
-              windowWidth,
-              VACANCY_WINDOW_HEIGHT,
-              segment.style() == PidsDivisionView.Style.SOLID ? background : outline);
+          strip.window(p, x, frontRight, solid ? background : outline, 0, 0);
         }
       }
       spans.add(new int[] {spanLeft, spanRight});
@@ -912,7 +877,8 @@ public final class PidsRenderer {
       List<int[]> spans,
       int below,
       int left,
-      int right) {
+      int right,
+      boolean centerInk) {
     if (spans.size() != segments.size()) {
       return;
     }
@@ -946,10 +912,24 @@ public final class PidsRenderer {
       int labelWidth = Math.max(p.width(primary, CARD_TEXT), p.regularWidth(secondary, CARD_SMALL));
       int center = (spans.get(i)[0] + spans.get(i)[1]) / 2;
       int x = Math.max(cursor, Math.min(center - labelWidth / 2, right - labelWidth));
-      int primaryX = x + (labelWidth - p.width(primary, CARD_TEXT)) / 2;
-      int secondaryX = x + (labelWidth - p.regularWidth(secondary, CARD_SMALL)) / 2;
-      p.text(primary, CARD_TEXT, primaryX, top, p.theme.text());
-      p.regular(secondary, CARD_SMALL, secondaryX, top + CARD_TEXT + 2, p.theme.muted(), false);
+      if (centerInk) {
+        p.aligned(primary, CARD_TEXT, x, top, labelWidth, CARD_TEXT, p.theme.text(), 1);
+        p.aligned(
+            secondary,
+            CARD_SMALL,
+            x,
+            top + CARD_TEXT + 2,
+            labelWidth,
+            CARD_SMALL,
+            p.theme.muted(),
+            1,
+            false);
+      } else {
+        int primaryX = x + (labelWidth - p.width(primary, CARD_TEXT)) / 2;
+        int secondaryX = x + (labelWidth - p.regularWidth(secondary, CARD_SMALL)) / 2;
+        p.text(primary, CARD_TEXT, primaryX, top, p.theme.text());
+        p.regular(secondary, CARD_SMALL, secondaryX, top + CARD_TEXT + 2, p.theme.muted(), false);
+      }
       cursor = x + labelWidth + VACANCY_INSET;
     }
   }
@@ -1044,22 +1024,15 @@ public final class PidsRenderer {
     if (count == 0) {
       return;
     }
-    int available = right - left;
-    int gap = style.gap();
-    int widest = (available - (VACANCY_FULL_TRAIN - 1) * gap) / VACANCY_FULL_TRAIN;
-    int carWidth = Math.min(widest, (available - (count - 1) * gap) / count);
-    if (carWidth < 6) {
-      gap = 1;
-      carWidth = (available - (count - 1) * gap) / count;
-    }
+    var strip = PidsCarStrip.fit(left, right, count, 0, style);
+    int carWidth = strip.width();
     if (carWidth < 2) {
       return;
     }
-    int start = left + (available - (count * carWidth + (count - 1) * gap)) / 2;
     int top = style.y();
     int height = style.height();
     for (int i = 0; i < count; i++) {
-      int x = start + (frontRight ? count - 1 - i : i) * (carWidth + gap);
+      int x = strip.x(i, 0, frontRight);
       PidsVacancyView.Car car = cars.get(i);
       int color = levelColor(p.theme, car.level());
       boolean hollow = car.level() == PidsVacancyView.Level.NONE;
@@ -1073,20 +1046,6 @@ public final class PidsRenderer {
       p.fill(x + carWidth - 1, top, 1, 1, background);
       p.fill(x, top + height - 1, 1, 1, background);
       p.fill(x + carWidth - 1, top + height - 1, 1, 1, background);
-      if (i == 0) {
-        // 车头：前进方向一端挖一个小窗（空心车厢反过来填色）
-        int windowWidth = Math.min(VACANCY_WINDOW_WIDTH, carWidth / 4);
-        int windowX =
-            frontRight
-                ? x + carWidth - VACANCY_WINDOW_INSET - windowWidth
-                : x + VACANCY_WINDOW_INSET;
-        p.fill(
-            windowX,
-            top + VACANCY_WINDOW_INSET,
-            windowWidth,
-            VACANCY_WINDOW_HEIGHT,
-            hollow ? color : background);
-      }
       String vacant = hollow ? "-" : Integer.toString(car.vacant());
       var label = style.label();
       String seats = label.resolve(i + 1, vacant);
@@ -1095,13 +1054,12 @@ public final class PidsRenderer {
         seats = vacant;
         size = CARD_TEXT;
       }
+      if (i == 0) {
+        p.carWindow(strip, x, frontRight, hollow ? color : background, seats, size);
+      }
       if (p.width(seats, size) <= carWidth - 2) {
-        p.textCentered(
-            seats,
-            size,
-            x + carWidth / 2,
-            top + (height - size) / 2,
-            hollow ? p.theme.muted() : PidsTheme.textOn(color));
+        p.carLabel(
+            seats, size, x, carWidth, style, hollow ? p.theme.muted() : PidsTheme.textOn(color));
       }
     }
   }
@@ -1512,24 +1470,17 @@ public final class PidsRenderer {
     if (value.isEmpty()) {
       return;
     }
-    int space = Math.max(0, element.width() - p.width(value, size));
-    int offset =
+    int align =
         switch (text.align()) {
           case LEFT -> 0;
-          case CENTER -> space / 2;
-          case RIGHT -> space;
+          case CENTER -> 1;
+          case RIGHT -> 2;
         };
     var clip = p.g.getClip();
     try {
       p.g.clipRect(element.x(), element.y(), element.width(), element.height());
-      Font font = p.font(value, size);
-      p.textAtBaseline(
-          value,
-          font,
-          element.x() + offset,
-          element.y() + (element.height() - size) / 2 + fonts.fittedBaseline(font, value),
-          color,
-          p.bold(size));
+      p.aligned(
+          value, size, element.x(), element.y(), element.width(), element.height(), color, align);
     } finally {
       p.g.setClip(clip);
     }
@@ -2342,8 +2293,111 @@ public final class PidsRenderer {
       }
       int font = fittedSize(s, w, size);
       String value = ellipsizeWords(s, font, w);
-      int offset = (w - width(value, font)) * align / 2;
-      text(value, font, x + offset, y + (size - font) / 2, color);
+      aligned(value, font, x, y, w, size, color, align);
+    }
+
+    /** 先缩字再按可见笔画计算双语块高度。不同字号的块共享同一中线，缺少译名时主行独立居中。 */
+    void centeredBlock(
+        PidsView.Names names,
+        int x,
+        int cy,
+        int w,
+        int size,
+        int color,
+        int secondaryColor,
+        int align) {
+      if (w <= 0) {
+        return;
+      }
+      var primary = fittedInk(names.primary(), w, size);
+      var secondary = fittedInk(names.secondary(), w, 10);
+      int gap = primary.height() == 0 || secondary.height() == 0 ? 0 : 3;
+      int top = cy - (primary.height() + gap + secondary.height()) / 2;
+      primary.draw(x, top, w, color, align);
+      secondary.draw(x, top + primary.height() + gap, w, secondaryColor, align);
+    }
+
+    /** 警示牌按可见笔画的下缘对齐。bottom 是留白的第一行，副行有下伸笔画时也不能侵入留白。 */
+    void bottomBlock(
+        PidsView.Names names, int x, int bottom, int w, int size, int color, int align) {
+      if (w <= 0) {
+        return;
+      }
+      var primary = fittedInk(names.primary(), w, size);
+      var secondary = fittedInk(names.secondary(), w, 10);
+      int reserve = secondary.height() == 0 ? 0 : Math.max(12, secondary.height() + 2);
+      primary.draw(x, bottom - reserve - primary.height(), w, color, align);
+      secondary.draw(x, bottom - secondary.height(), w, theme.muted(), align);
+    }
+
+    /** 整行数字或文字按实际着色范围垂直居中，横向仍遵循列的对齐方式。 */
+    void centeredLine(String value, int x, int cy, int w, int size, int color, int align) {
+      if (w <= 0 || value.isBlank()) {
+        return;
+      }
+      var line = fittedInk(value, w, size);
+      line.draw(x, cy - line.height() / 2, w, color, align);
+    }
+
+    private InkLine fittedInk(String value, int w, int size) {
+      int actual = fittedSize(value, w, size);
+      return new InkLine(ellipsizeWords(value, actual, w), actual, bold(actual));
+    }
+
+    /** 只在当前帧使用的已排版行，测量与绘制共用字体、字重和字形边界。 */
+    private final class InkLine {
+      private final String value;
+      private final Font face;
+      private final java.awt.Rectangle ink;
+      private final boolean heavy;
+
+      InkLine(String value, int size, boolean heavy) {
+        this.value = value;
+        face = font(value, size);
+        ink = fonts.pixelBounds(face, value);
+        this.heavy = heavy;
+      }
+
+      int height() {
+        return value.isBlank() ? 0 : ink.height;
+      }
+
+      void draw(int x, int top, int w, int color, int align) {
+        if (!value.isBlank()) {
+          int space = Math.max(0, w - ink.width - (heavy ? 1 : 0));
+          textAtBaseline(value, face, x + space * align / 2 - ink.x, top - ink.y, color, heavy);
+        }
+      }
+    }
+
+    /** 车头小窗避开实际绘制的车号或余座，长编组缩字后仍保留窗口。 */
+    void carWindow(PidsCarStrip strip, int x, boolean right, int color, String label, int size) {
+      var line = fittedInk(label, strip.width() - 2, size);
+      strip.window(this, x, right, color, line.ink.width + (line.heavy ? 1 : 0), line.height());
+    }
+
+    /** 车号和余座共用车厢内框，点阵字体按着色边界消除数字两侧留白的差异。 */
+    private void carLabel(String value, int size, int x, int width, Cars style, int color) {
+      if (style.centerInk()) {
+        aligned(value, size, x, style.y(), width, style.height(), color, 1);
+      } else {
+        textCentered(value, size, x + width / 2, style.y() + (style.height() - size) / 2, color);
+      }
+    }
+
+    /** XML 与组合页面共用实际像素边界，避免时间、双语状态和车种因字形边距错列。 */
+    private void aligned(String value, int size, int x, int y, int w, int h, int color, int align) {
+      aligned(value, size, x, y, w, h, color, align, bold(size));
+    }
+
+    private void aligned(
+        String value, int size, int x, int y, int w, int h, int color, int align, boolean heavy) {
+      var line = new InkLine(value, size, heavy);
+      int top =
+          align == 1
+              ? Math.floorDiv(h - line.height(), 2)
+              : (h - size) / 2 + fonts.fittedBaseline(line.face, line.ink) + line.ink.y;
+      line.draw(x, y + top, w, color, align);
     }
 
     private int fittedSize(String s, int w, int size) {
@@ -2468,13 +2522,14 @@ public final class PidsRenderer {
         }
       }
       if (size >= 10 && room > 0) {
-        textCentered(
-            ellipsize(code, size, room),
-            size,
-            cx,
-            cy - size / 2,
-            hollow ? color : PidsTheme.textOn(color));
+        centeredCode(code, size, room, x, y, w, h, hollow ? color : PidsTheme.textOn(color));
       }
+    }
+
+    /** 号牌的可用字宽和色块尺寸分别计算，缩字或省略后仍按整个色块居中。 */
+    void centeredCode(String code, int size, int room, int x, int y, int w, int h, int color) {
+      int actual = fittedSize(code, room, size);
+      aligned(ellipsize(code, actual, room), actual, x, y, w, h, color, 1);
     }
 
     void fill(int x, int y, int width, int height, int rgb) {

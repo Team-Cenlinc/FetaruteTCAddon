@@ -346,11 +346,14 @@ final class PidsLineStatusPainter {
         p.width(chip.code(), row.badgeSize()) <= room
             ? row.badgeSize()
             : Math.min(BADGE_SMALL, row.badgeSize());
-    p.textCentered(
-        p.ellipsize(chip.code(), size, room),
+    p.centeredCode(
+        chip.code(),
         size,
-        left + row.badgeWidth() / 2,
-        top + (row.badgeHeight() - size) / 2,
+        room,
+        left,
+        top,
+        row.badgeWidth(),
+        row.badgeHeight(),
         PidsTheme.textOn(chip.color()));
   }
 

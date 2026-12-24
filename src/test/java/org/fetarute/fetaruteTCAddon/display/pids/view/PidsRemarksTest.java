@@ -75,6 +75,9 @@ class PidsRemarksTest {
     net.via.put(ROUTE, List.of("kpo", "SPB", "PPK"));
 
     assertEquals(
+        Optional.of("pids.board.remark.via KPO 站"),
+        remarks.of(row(0, false), PidsTheme.DARK).orElseThrow().firstVia());
+    assertEquals(
         List.of("KPO 站", "主城湾"), via(remarks.of(row(0, false), PidsTheme.DARK)), "按配置顺序；本站不算经由");
     assertEquals(List.of("KPO 站"), via(remarks.of(row(2, false), PidsTheme.DARK)), "已经过的站不写");
   }

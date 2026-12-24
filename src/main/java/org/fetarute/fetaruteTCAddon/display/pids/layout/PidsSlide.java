@@ -30,7 +30,18 @@ public record PidsSlide(List<Layer> layers) {
   }
 
   /** 车头朝向、空位等级及分段来自运行时。分行目的地随车厢行移动。 */
-  public record Cars(int y, int inset, int height, int gap, CarLabel label) implements Layer {
+  public record Cars(int y, int inset, int height, int gap, CarLabel label, boolean centerInk)
+      implements Layer {
+    /** 旧版布局按字体度量居中。 */
+    public Cars(int y, int inset, int height, int gap, CarLabel label) {
+      this(y, inset, height, gap, label, false);
+    }
+
+    /** 紧凑页调整位置时保留原有的标注方式。 */
+    public Cars withGeometry(int top, int margin, int carHeight, int spacing) {
+      return new Cars(top, margin, carHeight, spacing, label, centerInk);
+    }
+
     public Cars {
       if (label.size() > height
           || y < 0
@@ -189,7 +200,13 @@ public record PidsSlide(List<Layer> layers) {
   /** 空位页可指定每节车上的文字。分行页的标注由实际分段和去向决定。 */
   private static Cars cars(Element list, Kind kind, PidsStyleSheet sheet) {
     var attrs = sheet.properties(list);
-    if (!Set.of("y", "inset", "height", "gap", "items").containsAll(attrs.keySet())
+    boolean centerInk =
+        switch (attrs.getOrDefault("center-ink", "false")) {
+          case "true" -> true;
+          case "false" -> false;
+          default -> throw new IllegalArgumentException("center-ink 仅接受 true 或 false");
+        };
+    if (!Set.of("y", "inset", "height", "gap", "items", "center-ink").containsAll(attrs.keySet())
         || !attrs.getOrDefault("items", "{train.cars}").equals("{train.cars}")) {
       throw new IllegalArgumentException("car-list 属性或集合无效");
     }
@@ -223,7 +240,8 @@ public record PidsSlide(List<Layer> layers) {
         number(attrs, "inset", STANDARD.inset),
         number(attrs, "height", STANDARD.height),
         number(attrs, "gap", STANDARD.gap),
-        label);
+        label,
+        centerInk);
   }
 
   private static int number(Map<String, String> attrs, String key, int fallback) {

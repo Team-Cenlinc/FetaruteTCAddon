@@ -292,7 +292,10 @@ public final class PidsComposer {
   private record PanelKey(PidsLayout layout, PidsView board, Object content) {}
 
   private record IslandKey(
-      PidsLayout layout, PidsTheme theme, List<PidsCommuterPainter.Side> sides) {}
+      PidsLayout layout,
+      PidsTheme theme,
+      List<PidsCommuterPainter.Side> sides,
+      boolean translated) {}
 
   private record PortraitKey(
       PidsLayout layout,
@@ -300,7 +303,8 @@ public final class PidsComposer {
       PidsView.Row lead,
       List<PidsView.Row> following,
       int pages,
-      PidsView.Labels captions) {}
+      PidsView.Labels captions,
+      boolean translated) {}
 
   /** 活动页的内容标识。 */
   record CampaignKey(PidsLayout layout, PidsCampaignView view) {}
@@ -812,7 +816,11 @@ public final class PidsComposer {
             request,
             round,
             layout.binds("train.via.primary") || layout.binds("train.via.secondary"));
-    var compact = new PidsCommuterPainter(renderer, layout, view.labels());
+    var render = settings.get().render();
+    boolean translated =
+        layout.has(PidsLayout.Commuter.ISLAND)
+            && PidsCarousel.translatedService(station, now, render, rotating);
+    var compact = new PidsCommuterPainter(renderer, layout, view.labels(), translated);
     if (rotating) {
       var sides = island ? islandSides(screen, request) : List.<PidsCommuterPainter.Side>of();
       boolean alert = sides.stream().anyMatch(side -> !side.warning().isEmpty());
@@ -832,7 +840,6 @@ public final class PidsComposer {
               courtesy(request),
               schedule(now).activeIds(),
               postings.stream().map(Posting::info).toList());
-      var render = settings.get().render();
       var slide =
           island
               ? carousel.rotation(screen.id(), station, signals, now, render)
@@ -840,7 +847,7 @@ public final class PidsComposer {
       PidsContent home =
           island
               ? new PidsContent(
-                  new IslandKey(layout, request.theme(), sides),
+                  new IslandKey(layout, request.theme(), sides, translated),
                   () -> compact.island(request.theme(), sides))
               : new PidsContent(new LiveKey(layout, view), () -> renderer.render(layout, view));
       if (island && (alert || slide.isEmpty())) {
@@ -1051,10 +1058,12 @@ public final class PidsComposer {
               : List.<PidsView.Row>of();
       int total = pages + (!arrivingHere(screen, snapshot) && views.hasFollowing(request) ? 1 : 0);
       var captions = vocabulary.labels();
+      boolean translated =
+          PidsCarousel.translatedService(station, now, settings.get().render(), false);
       return new PidsContent(
-          new PortraitKey(layout, stops, lead, next, total, captions),
+          new PortraitKey(layout, stops, lead, next, total, captions, translated),
           () ->
-              new PidsCommuterPainter(renderer, layout, captions)
+              new PidsCommuterPainter(renderer, layout, captions, translated)
                   .portrait(stops, lead, next, total));
     }
     return switch (slide) {

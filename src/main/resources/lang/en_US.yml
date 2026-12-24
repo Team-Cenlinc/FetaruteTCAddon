@@ -2597,8 +2597,6 @@ pids:
       front-secondary: "车头"
       seats: "Available seats"
       seats-secondary: "各车厢空位"
-      total: "<count> seats available"
-      total-secondary: "全列剩余 <count> 座"
       stops: "Stops"
       stops-secondary: "沿途停站"
       safe: "Stand behind the safety line"

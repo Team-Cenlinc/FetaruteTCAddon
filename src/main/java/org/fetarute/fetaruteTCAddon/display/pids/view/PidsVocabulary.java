@@ -61,7 +61,6 @@ public final class PidsVocabulary {
                 "next",
                 "front",
                 "seats",
-                "total",
                 "stops",
                 "safe",
                 "incoming",

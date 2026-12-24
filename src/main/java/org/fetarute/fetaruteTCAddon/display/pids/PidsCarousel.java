@@ -471,17 +471,29 @@ public final class PidsCarousel {
    */
   public static boolean remarks(
       PidsStationKey station, Instant now, PidsSettings.RenderSettings render, boolean rotating) {
-    long remark = render.remarkSeconds();
-    if (remark <= 0) {
-      return false;
-    }
+    return render.remarkSeconds() > 0
+        && textSecond(station, now, render, rotating) >= render.englishSeconds();
+  }
+
+  /** 通勤屏单行车种在非备注时段先写主语言，再写副语言。备注时段由各班的经由优先占用。 沿用现有的站内时钟，关掉备注后仍能换语言，不需要独立定时器。 */
+  static boolean translatedService(
+      PidsStationKey station, Instant now, PidsSettings.RenderSettings render, boolean rotating) {
     long english = render.englishSeconds();
-    long cycle = english + remark;
-    long elapsed =
-        rotating && render.slideNoticeSeconds() > 0
-            ? Math.floorMod(position(station, now, render), period(render))
-            : Math.floorMod(now.getEpochSecond() + offset(station, cycle), cycle);
-    return elapsed % cycle >= english;
+    if (english < 2) {
+      return Math.floorMod(now.getEpochSecond(), 2) == 1;
+    }
+    long second = textSecond(station, now, render, rotating);
+    return second * 2 >= english && second < english;
+  }
+
+  /** 同站的车种和经由从同一段主页起算，换回主页时回到第一格。 */
+  private static long textSecond(
+      PidsStationKey station, Instant now, PidsSettings.RenderSettings render, boolean rotating) {
+    long cycle = (long) render.englishSeconds() + render.remarkSeconds();
+    if (rotating && render.slideNoticeSeconds() > 0) {
+      return Math.floorMod(position(station, now, render), period(render)) % cycle;
+    }
+    return Math.floorMod(now.getEpochSecond() + offset(station, cycle), cycle);
   }
 
   /** 同站站台屏此刻有没有公告：公告从主页借时间，大屏插播要避开。 */

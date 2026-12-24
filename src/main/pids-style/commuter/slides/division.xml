@@ -1,5 +1,5 @@
 <slide>
   <train-header />
-  <car-list class="consist" />
+  <car-list class="consist" center-ink="true" />
   <line-band />
 </slide>

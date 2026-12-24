@@ -113,6 +113,7 @@ public record PidsElement(
     LINE("train.line.code"),
     TYPE("train.type.primary"),
     TYPE_SECONDARY("train.type.secondary"),
+    TYPE_SECONDARY_OR_VIA("train.type.secondary-or-via"),
     END("train.destination.primary"),
     END_SECONDARY("train.destination.secondary"),
     BRAND("train.brand.primary"),
@@ -175,6 +176,7 @@ public record PidsElement(
         case LINE -> train.orElseThrow().badge().code();
         case TYPE -> train.orElseThrow().badge().type().orElse("");
         case TYPE_SECONDARY -> train.orElseThrow().badge().secondaryType();
+        case TYPE_SECONDARY_OR_VIA -> train.orElseThrow().secondaryTypeOrVia();
         case END -> train.orElseThrow().destination().terminus().primary();
         case END_SECONDARY -> train.orElseThrow().destination().terminus().secondary();
         case BRAND -> train.orElseThrow().destination().brand().map(Names::primary).orElse("");

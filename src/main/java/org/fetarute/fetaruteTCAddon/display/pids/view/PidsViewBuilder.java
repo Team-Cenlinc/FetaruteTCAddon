@@ -315,7 +315,7 @@ public final class PidsViewBuilder {
                   2,
                   false,
                   request.placement(),
-                  false,
+                  request.remarks(),
                   request.calls());
             })
         .toList();

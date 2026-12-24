@@ -1,16 +1,26 @@
 # Commuter 通勤铁路站台屏 · 样式探索
 
-## 已实现 · 八个可选布局
+## 已实现 · 九个可选布局
 
 配置棍聊天菜单的「布局」中可以直接切换同尺寸样式。[布局 ID、使用说明与 XML 接口](../../dev/pids-style.md#commuter-通勤铁路) · [内置样式包](../../../src/main/pids-style/commuter/pages/)
 
 以下用固定班次经过插件渲染器和 Minecraft 地图调色板生成，保留原始像素。昼夜切换只改屏幕底色、普通文字和提示色。双站台的号码始终在外侧，竖屏上方保留本班。进站提示跟随班次状态，实际声音继续由原有广播模块负责。滚动到下方可对照早期设计稿。
 
+### 车种译名与经由
+
+同一块 3×5 出发屏上，只有经由海湾的两班 WS 各停会切换车种副行。对照两帧，站名、车种主行、站台和时刻保持原位。横屏使用同一节奏，1×4 单站台首班保留独立的双语经由栏。双行车种回到主页时，副行先显示译名。
+
+![车种译名，默认 6 秒](commuter/runtime-service-en.png)
+
+![经由站，默认 4 秒](commuter/runtime-service-via.png)
+
 ### 单站台与大厅
 
 ![1×3 原版](commuter/runtime-board-dark.png)
 
-![1×3 A](commuter/runtime-platform-1x3-a-dark.png)
+![1×3 A 站台号在左](commuter/runtime-platform-1x3-a-dark.png)
+
+![1×3 A 站台号在右](commuter/runtime-platform-1x3-a-right-dark.png)
 
 ![1×4 单站台](commuter/runtime-platform-1x4-dark.png)
 
@@ -23,7 +33,9 @@
 
 ![1×3 原版](commuter/runtime-board-light.png)
 
-![1×3 A](commuter/runtime-platform-1x3-a-light.png)
+![1×3 A 站台号在左](commuter/runtime-platform-1x3-a-light.png)
+
+![1×3 A 站台号在右](commuter/runtime-platform-1x3-a-right-light.png)
 
 ![1×4 单站台](commuter/runtime-platform-1x4-light.png)
 
@@ -35,7 +47,13 @@
 
 ### 双站台与竖屏
 
-![1×3 双站台](commuter/runtime-island-1x3-dark.png)
+双站台首班、1×3 双站台的后续班次和竖屏表头用同一格轮换车种。以下三帧中，左侧后续班次先显示「各停」，再显示「Local」。首班经由海湾时，第三帧在首班车种栏显示「经由 海湾」。站名、时刻和状态保持原位。
+
+![1×3 双站台，车种主语言](commuter/runtime-island-1x3-dark.png)
+
+![1×3 双站台，车种副语言](commuter/runtime-island-1x3-translated-dark.png)
+
+![1×3 双站台，首班经由海湾](commuter/runtime-island-1x3-via-dark.png)
 
 ![1×4 双站台](commuter/runtime-island-1x4-dark.png)
 
@@ -58,9 +76,15 @@
 
 ### 紧凑副页
 
+同尺寸屏幕按八节编组确定车厢宽度上限。对照三节和八节的余座图，短编组居中，首节的小窗靠车头一侧。联挂时车号与小窗同时显示，虚线表示待联挂车厢。
+
 ![进站](commuter/runtime-compact-arrival-dark.png)
 
-![空位](commuter/runtime-compact-seats-dark.png)
+![三节，车头朝左](commuter/runtime-compact-seats-three-dark.png)
+
+![八节，车头朝右](commuter/runtime-compact-seats-dark.png)
+
+![本站联挂，车头朝右](commuter/runtime-compact-join-dark.png)
 
 ![解挂](commuter/runtime-compact-split-dark.png)
 
@@ -77,7 +101,11 @@
 
 ![进站](commuter/runtime-compact-arrival-light.png)
 
-![空位](commuter/runtime-compact-seats-light.png)
+![三节，车头朝左](commuter/runtime-compact-seats-three-light.png)
+
+![八节，车头朝右](commuter/runtime-compact-seats-light.png)
+
+![本站联挂，车头朝右](commuter/runtime-compact-join-light.png)
 
 ![解挂](commuter/runtime-compact-split-light.png)
 

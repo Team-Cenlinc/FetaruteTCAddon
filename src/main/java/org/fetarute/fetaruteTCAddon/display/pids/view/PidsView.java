@@ -227,10 +227,17 @@ public record PidsView(
    * <p>放不下时渲染器从最后一段起删减：先把多个经由站减到一个，再把直通线路名换成线路代码，再整段去掉；只剩一段还放不下时截断文字。 一段也放不下就照常写英文。
    *
    * @param parts 各段，至少一段
+   * @param firstVia 当页首个有效经由站，含本地化标签，供窄栏单独显示
    */
-  public record Remark(List<RemarkPart> parts) {
+  public record Remark(List<RemarkPart> parts, Optional<String> firstVia) {
+
+    /** 手工组合的备注默认不指定经由，避免从翻译后的标签反推内容类型。 */
+    public Remark(List<RemarkPart> parts) {
+      this(parts, Optional.empty());
+    }
 
     public Remark {
+      Objects.requireNonNull(firstVia, "firstVia");
       parts = List.copyOf(parts);
       if (parts.isEmpty()) {
         throw new IllegalArgumentException("备注至少要有一段");
@@ -355,6 +362,11 @@ public record PidsView(
     /** 未关联时刻表的行不显示表定时间。 */
     public Row(Badge badge, Destination destination, PlatformCell platform, Arrival arrival) {
       this(badge, destination, platform, arrival, Optional.empty());
+    }
+
+    /** 仅在备注相位且本班有经由时借用车种译名栏，终点、爱称和状态始终保留。 */
+    public String secondaryTypeOrVia() {
+      return destination.remark().flatMap(Remark::firstVia).orElse(badge.secondaryType());
     }
 
     public Row {
