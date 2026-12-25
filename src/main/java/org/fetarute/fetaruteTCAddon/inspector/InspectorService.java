@@ -66,6 +66,9 @@ public final class InspectorService {
   /** 两次呼叫信号员的最短间隔。 */
   static final Duration CALL_COOLDOWN = Duration.ofSeconds(10);
 
+  /** 聊天提示、顶部倒计时和服务端判定共用的答题时限。 */
+  static final int QUIZ_SECONDS = 15;
+
   /** 上岗的结果。 */
   public enum DutyStart {
     STARTED,
@@ -504,14 +507,14 @@ public final class InspectorService {
       return DutyStart.CHEST_UNSAFE;
     }
     duties.put(player, duty);
+    messenger.alert(player, "inspector.duty.started", Map.of("depot", depot));
     examiner.onDutyStarted(player, depot, duty.since);
     dutyListener.started(player);
     if (examiner.practicing(player)) {
       messenger.send(player, "inspector.lesson.start", Map.of());
-    } else {
+    } else if (!examiner.examining(player)) {
       messenger.tip(player, InspectorMessenger.Tip.ON_DUTY);
     }
-    messenger.alert(player, "inspector.duty.started", Map.of("depot", depot));
     return DutyStart.STARTED;
   }
 
@@ -526,7 +529,9 @@ public final class InspectorService {
     dutyListener.ended(player);
     messenger.send(
         player,
-        "inspector.duty.ended." + reason.name().toLowerCase(Locale.ROOT).replace('_', '-'),
+        reason == InspectorShift.EndReason.EXAM && examiner.practicing(player)
+            ? "inspector.duty.ended.practice"
+            : "inspector.duty.ended." + reason.name().toLowerCase(Locale.ROOT).replace('_', '-'),
         Map.of());
     settlement.settle(
         new InspectorShift(
@@ -751,8 +756,7 @@ public final class InspectorService {
     }
     Optional<InspectorWorld.Train> train = world.train(trainName);
     if (train.isEmpty()
-        || InspectionPoint.layout(train.get(), settings.sideOffsetBlocks()).size()
-            < settings.minPoints()) {
+        || InspectionPoint.layout(train.get(), settings).size() < settings.minPoints()) {
       dropJob(duty);
       return;
     }
@@ -938,7 +942,7 @@ public final class InspectorService {
   }
 
   private void setProtection(Duty duty, Job job, InspectorConfig settings, Instant now) {
-    List<InspectionPoint> pool = InspectionPoint.layout(job.train, settings.sideOffsetBlocks());
+    List<InspectionPoint> pool = InspectionPoint.layout(job.train, settings);
     if (pool.size() < settings.minPoints()) {
       dropJob(duty);
       return;
@@ -1201,7 +1205,7 @@ public final class InspectorService {
     KnockSound[] sounds = KnockSound.values();
     KnockSound sound = sounds[random.nextInt(sounds.length)];
     UUID id = UUID.randomUUID();
-    duty.quiz = new Quiz(id, sound, clock.get().plusSeconds(15));
+    duty.quiz = new Quiz(id, sound, clock.get().plusSeconds(QUIZ_SECONDS));
     messenger.quiz(player, id, sound, spot.get().feet());
     return true;
   }
@@ -1228,11 +1232,13 @@ public final class InspectorService {
       duty.quizRight++;
     }
     duty.nextQuizAt = now.plusSeconds(300);
-    messenger.send(
-        duty.player,
-        result == SiteExaminer.Event.SIM_RIGHT ? "inspector.quiz.right" : "inspector.quiz.wrong",
-        Map.of());
-    messenger.send(duty.player, "inspector.quiz." + correct.key(), Map.of());
+    String feedback =
+        switch (result) {
+          case SIM_RIGHT -> "inspector.quiz.right";
+          case SIM_MISSED -> "inspector.quiz.timeout";
+          default -> "inspector.quiz.wrong";
+        };
+    messenger.quizResult(duty.player, feedback, correct);
     examiner.onEvent(duty.player, result);
   }
 
@@ -1315,14 +1321,13 @@ public final class InspectorService {
                   job.order == null ? 0 : job.order.knockedCount(),
                   job.order == null ? 0 : job.order.size()));
     }
-    long rest =
-        duty.restUntil == null || !now.isBefore(duty.restUntil)
-            ? 0L
-            : Math.max(1L, secondsUntil(duty.restUntil, now));
+    long rest = duty.restUntil == null ? 0 : remainingSeconds(duty.restUntil, now);
     ScoreRules.Result score = InspectorScore.evaluate(duty.counts());
     return Optional.of(
         new InspectorDisplay.Snapshot(
             duty.depot,
+            examiner.progress(player),
+            duty.quiz == null ? 0 : remainingSeconds(duty.quiz.deadline(), now),
             current,
             holdingOf(duty, settings),
             rest,
@@ -1330,7 +1335,12 @@ public final class InspectorService {
             duty.trains,
             score.points(),
             score.grade().name(),
-            reviewing(duty) ? Math.max(1L, secondsUntil(duty.review.until(), now)) : 0L));
+            duty.review == null ? 0 : remainingSeconds(duty.review.until(), now)));
+  }
+
+  /** 界面倒计时不足一秒也显示一秒，过期即归零。出库派单的时间预算仍按整秒向下取整。 */
+  private static long remainingSeconds(Instant deadline, Instant now) {
+    return Math.max(0L, Math.ceilDiv(Duration.between(now, deadline).toMillis(), 1000L));
   }
 
   private static InspectorDisplay.State stateOf(Job job) {

@@ -14,7 +14,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup.SpawnMode;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
+import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -26,6 +28,24 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 import org.junit.jupiter.api.Test;
 
 class TrainCartsDepotSpawnerTest {
+
+  @Test
+  void depotAnchorKeepsTailOnRailsWithoutMovingThroughTracks() {
+    TrackWalkingPoint behind = mock(TrackWalkingPoint.class);
+    when(behind.move(5.0)).thenReturn(true);
+    assertEquals(
+        SpawnMode.DEFAULT, TrainCartsDepotSpawner.depotSpawnMode(behind, 10).orElseThrow());
+    verify(behind).skipFirst();
+
+    TrackWalkingPoint terminal = mock(TrackWalkingPoint.class);
+    terminal.failReason = TrackWalkingPoint.FailReason.NO_RAIL;
+    assertEquals(
+        SpawnMode.DEFAULT_EDGE, TrainCartsDepotSpawner.depotSpawnMode(terminal, 9.6).orElseThrow());
+    verify(terminal).move(4.8);
+    terminal.failReason = TrackWalkingPoint.FailReason.LOOP_DETECTED;
+    assertTrue(TrainCartsDepotSpawner.depotSpawnMode(terminal, 10).isEmpty());
+    assertTrue(TrainCartsDepotSpawner.depotSpawnMode(terminal, Double.NaN).isEmpty());
+  }
 
   /** 已选出库节点也必须符合原始 DYNAMIC；不能借票据字段绕过空集合或受限选择器。 */
   @Test

@@ -150,6 +150,12 @@ class InspectorServiceTest {
         }
 
         @Override
+        public void quizResult(UUID player, String feedbackKey, KnockSound correct) {
+          messages.add(feedbackKey);
+          assertEquals(knocks.get(knocks.size() - 1), correct);
+        }
+
+        @Override
         public void knock(UUID player, InspectorWorld.Spot at, KnockSound sound) {
           knocks.add(sound);
         }
@@ -270,8 +276,24 @@ class InspectorServiceTest {
     assertTrue(service.drill(id));
     service.answer(id, first, knocks.get(0).key());
     assertFalse(service.drill(id));
-    advance(15000);
+    advance(14500);
+    var snapshot = service.snapshot(id).orElseThrow();
+    var bar = InspectorDisplay.bar(snapshot, 90);
+    assertEquals("inspector.bar.quiz", bar.key());
+    assertEquals("1", bar.values().get("seconds"));
+    assertTrue(
+        InspectorDisplay.rows(snapshot).stream()
+            .anyMatch(
+                row ->
+                    row.valueKey().equals("inspector.sidebar.value.quiz")
+                        && "1".equals(row.values().get("seconds"))));
+    advance(500);
     service.answer(id, question.toString(), knocks.get(1).key());
+    assertTrue(messages.contains("inspector.quiz.timeout"));
+    assertEquals(0, service.snapshot(id).orElseThrow().quizSeconds());
+    assertTrue(service.drill(id));
+    service.answer(
+        id, question.toString(), knocks.get(2) == KnockSound.NORMAL ? "loose" : "normal");
     assertTrue(messages.contains("inspector.quiz.wrong"));
     service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
     assertEquals(1, settled.get(0).counts().quizRight());
@@ -853,6 +875,31 @@ class InspectorServiceTest {
     feet = spot(500.0, 500.0);
     service.use(id, InspectorService.Tool.HAMMER, OptionalInt.empty(), client);
     assertTrue(messages.contains("inspector.cue.aim"));
+  }
+
+  @Test
+  void sidebarShowsOnlyCurrentExaminerTargets() {
+    on();
+    var regular = InspectorDisplay.rows(service.snapshot(id).orElseThrow());
+    assertTrue(
+        regular.stream().anyMatch(r -> r.valueKey().equals("inspector.sidebar.value.regular")));
+    assertFalse(
+        regular.stream().anyMatch(r -> r.labelKey().equals("inspector.sidebar.label.quiz")));
+    service.setExaminer(
+        new SiteExaminer() {
+          @Override
+          public Optional<Progress> progress(UUID player) {
+            return Optional.of(new Progress(true, 2, 5, true));
+          }
+        });
+    var practice = InspectorDisplay.rows(service.snapshot(id).orElseThrow());
+    assertTrue(
+        practice.stream().anyMatch(r -> r.valueKey().equals("inspector.sidebar.value.practice")));
+    assertTrue(
+        practice.stream().anyMatch(r -> r.valueKey().equals("inspector.sidebar.value.quiz-done")));
+    assertTrue(
+        practice.stream()
+            .anyMatch(r -> "2".equals(r.values().get("n")) && "5".equals(r.values().get("max"))));
   }
 
   @Test

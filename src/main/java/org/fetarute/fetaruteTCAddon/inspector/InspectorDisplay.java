@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import org.fetarute.fetaruteTCAddon.drive.crew.SiteExaminer;
 import org.fetarute.fetaruteTCAddon.drive.hud.DriveSidebarRows;
 
 /** 列检员的快捷栏样子、侧边栏与 Boss 栏内容。本类不依赖服务器对象。 */
@@ -118,6 +119,8 @@ final class InspectorDisplay {
    * 侧边栏与 Boss 栏的内容。
    *
    * @param depot 车库代码
+   * @param progress 考官记录的进度，普通值守为空
+   * @param quizSeconds 当前听音题剩余秒数，向上取整，没有待答题时为 0
    * @param current 当前这一列；歇着时为空
    * @param holding 正按住的动作；没有时为空
    * @param restSeconds 手上没车时还要歇几秒才排下一列；已歇够时为 0
@@ -129,6 +132,8 @@ final class InspectorDisplay {
    */
   record Snapshot(
       String depot,
+      Optional<SiteExaminer.Progress> progress,
+      long quizSeconds,
       Optional<TrainRow> current,
       Optional<Holding> holding,
       long restSeconds,
@@ -150,6 +155,13 @@ final class InspectorDisplay {
 
   /** Boss 栏此刻的内容。 */
   static Bar bar(Snapshot snapshot, int leadSeconds) {
+    if (snapshot.quizSeconds() > 0) {
+      return new Bar(
+          BAR + "quiz",
+          Map.of("seconds", String.valueOf(snapshot.quizSeconds())),
+          fraction(snapshot.quizSeconds(), InspectorService.QUIZ_SECONDS),
+          false);
+    }
     if (snapshot.holding().isPresent()) {
       Holding holding = snapshot.holding().get();
       return new Bar(
@@ -196,6 +208,11 @@ final class InspectorDisplay {
   /** 侧边栏各行：一行只写一件事、值都很短。 */
   static List<DriveSidebarRows.Row> rows(Snapshot snapshot) {
     List<DriveSidebarRows.Row> rows = new ArrayList<>();
+    rows.add(
+        row(
+            "mode",
+            snapshot.progress().map(p -> p.practice() ? "practice" : "exam").orElse("regular"),
+            Map.of()));
     snapshot
         .current()
         .ifPresentOrElse(
@@ -203,10 +220,12 @@ final class InspectorDisplay {
               rows.add(row("train", "train", Map.of("train", train.train())));
               rows.add(row("track", "track", Map.of("track", train.track())));
               rows.add(
-                  row(
-                      "work",
-                      train.state().key(),
-                      Map.of("seconds", String.valueOf(Math.max(0L, train.seconds())))));
+                  train.state() == State.WAITING_TRAIN && snapshot.reviewSeconds() > 0
+                      ? idleWork(snapshot)
+                      : row(
+                          "work",
+                          train.state().key(),
+                          Map.of("seconds", String.valueOf(Math.max(0L, train.seconds())))));
               rows.add(
                   row(
                       "departure",
@@ -224,21 +243,44 @@ final class InspectorDisplay {
                             String.valueOf(train.total()))));
               }
             },
+            () -> rows.add(idleWork(snapshot)));
+    snapshot
+        .progress()
+        .ifPresentOrElse(
+            p -> {
+              rows.add(
+                  row(
+                      "trains",
+                      "progress",
+                      Map.of(
+                          "n",
+                          String.valueOf(p.completed()),
+                          "max",
+                          String.valueOf(p.required()))));
+              rows.add(row("quiz", p.drillDone() ? "quiz-done" : "quiz-pending", Map.of()));
+            },
             () ->
                 rows.add(
-                    snapshot.restSeconds() > 0
-                        ? row(
-                            "work",
-                            "rest",
-                            Map.of("seconds", String.valueOf(snapshot.restSeconds())))
-                        : row("work", "no-train", Map.of())));
-    rows.add(row("trains", "trains", Map.of("trains", String.valueOf(snapshot.trains()))));
+                    row("trains", "trains", Map.of("trains", String.valueOf(snapshot.trains())))));
     rows.add(
         new DriveSidebarRows.Row(
             "drive.sidebar.label.score",
             "drive.sidebar.value.score",
             Map.of("points", String.valueOf(snapshot.points()), "grade", snapshot.grade())));
     return rows;
+  }
+
+  /** 空档中答题或复盘时，侧边栏与顶部提示使用相同的优先级。 */
+  private static DriveSidebarRows.Row idleWork(Snapshot snapshot) {
+    if (snapshot.quizSeconds() > 0) {
+      return row("work", "quiz", Map.of("seconds", String.valueOf(snapshot.quizSeconds())));
+    }
+    if (snapshot.reviewSeconds() > 0) {
+      return row("work", "review", Map.of("seconds", String.valueOf(snapshot.reviewSeconds())));
+    }
+    return snapshot.restSeconds() > 0
+        ? row("work", "rest", Map.of("seconds", String.valueOf(snapshot.restSeconds())))
+        : row("work", "no-train", Map.of());
   }
 
   private static DriveSidebarRows.Row row(String label, String value, Map<String, String> values) {

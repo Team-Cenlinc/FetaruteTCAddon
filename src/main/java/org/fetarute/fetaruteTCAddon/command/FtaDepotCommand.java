@@ -2,11 +2,7 @@ package org.fetarute.fetaruteTCAddon.command;
 
 import com.bergerkiller.bukkit.tc.TrainCarts;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
-import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
-import com.bergerkiller.bukkit.tc.controller.components.RailState;
 import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup;
-import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup.SpawnLocationList;
-import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup.SpawnMode;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.time.Duration;
 import java.time.Instant;
@@ -24,7 +20,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.command.CommandSender;
-import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.company.api.CompanyQueryService;
 import org.fetarute.fetaruteTCAddon.company.model.Company;
@@ -64,6 +59,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnPlan;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.TicketAssigner;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.TrainCartsDepotSpawner;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry.SignNodeInfo;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
@@ -386,7 +382,8 @@ public final class FtaDepotCommand {
                     return;
                   }
 
-                  Optional<MinecartGroup> spawnedOpt = spawnAtAnchors(world, spawnable, anchors);
+                  Optional<MinecartGroup> spawnedOpt =
+                      TrainCartsDepotSpawner.spawnAtAnchors(world, spawnable, anchors);
                   if (spawnedOpt.isEmpty()) {
                     sender.sendMessage(
                         locale.component(
@@ -1122,47 +1119,6 @@ public final class FtaDepotCommand {
     return access.findNearestRailBlocks(center, 4);
   }
 
-  private static Optional<MinecartGroup> spawnAtAnchors(
-      World world, SpawnableGroup spawnable, Set<RailBlockPos> anchors) {
-    for (RailBlockPos anchor : anchors) {
-      Optional<MinecartGroup> spawned = spawnAtAnchor(world, spawnable, anchor);
-      if (spawned.isPresent()) {
-        return spawned;
-      }
-    }
-    return Optional.empty();
-  }
-
-  private static Optional<MinecartGroup> spawnAtAnchor(
-      World world, SpawnableGroup spawnable, RailBlockPos anchor) {
-    if (world == null || spawnable == null || anchor == null) {
-      return Optional.empty();
-    }
-    Block railBlock = world.getBlockAt(anchor.x(), anchor.y(), anchor.z());
-    RailPiece piece = RailPiece.create(railBlock);
-    if (piece == null || piece.isNone()) {
-      return Optional.empty();
-    }
-    RailState state = RailState.getSpawnState(piece);
-    if (state == null) {
-      return Optional.empty();
-    }
-    Vector direction = state.motionVector();
-    if (direction == null) {
-      return Optional.empty();
-    }
-    SpawnLocationList locations = findSpawnLocations(spawnable, piece, direction);
-    if (locations == null) {
-      return Optional.empty();
-    }
-    locations.loadChunks();
-    if (locations.isOccupied()) {
-      return Optional.empty();
-    }
-    MinecartGroup group = spawnable.spawn(locations);
-    return Optional.ofNullable(group);
-  }
-
   /**
    * 加载 depot 周边区块，并持有短期 chunk ticket 防止立刻卸载。
    *
@@ -1209,21 +1165,6 @@ public final class FtaDepotCommand {
               },
               holdTicks);
     }
-  }
-
-  private static SpawnLocationList findSpawnLocations(
-      SpawnableGroup spawnable, RailPiece piece, Vector direction) {
-    SpawnLocationList locations = spawnable.findSpawnLocations(piece, direction, SpawnMode.DEFAULT);
-    if (locations != null && locations.can_move) {
-      return locations;
-    }
-    Vector reversed = direction.clone().multiply(-1.0);
-    SpawnLocationList reversedLocations =
-        spawnable.findSpawnLocations(piece, reversed, SpawnMode.DEFAULT);
-    if (reversedLocations != null && reversedLocations.can_move) {
-      return reversedLocations;
-    }
-    return locations != null ? locations : reversedLocations;
   }
 
   /**

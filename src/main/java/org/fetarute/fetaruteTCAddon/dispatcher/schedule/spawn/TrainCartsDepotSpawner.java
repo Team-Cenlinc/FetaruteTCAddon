@@ -7,6 +7,7 @@ import com.bergerkiller.bukkit.tc.controller.components.RailState;
 import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup;
 import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup.SpawnLocationList;
 import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup.SpawnMode;
+import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -716,7 +717,8 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
     return access.findNearestRailBlocks(center, 4);
   }
 
-  private static Optional<MinecartGroup> spawnAtAnchors(
+  /** 自动与手动出库共用的实体生成步骤。按候选锚点尝试，车身完整落轨且未被占用才生成。 */
+  public static Optional<MinecartGroup> spawnAtAnchors(
       World world, SpawnableGroup spawnable, Set<RailBlockPos> anchors) {
     for (RailBlockPos anchor : anchors) {
       Optional<MinecartGroup> spawned = spawnAtAnchor(world, spawnable, anchor);
@@ -741,14 +743,22 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
     if (state == null) {
       return Optional.empty();
     }
-    Vector direction = state.motionVector();
-    if (direction == null) {
+    if (state.motionVector() == null || spawnable.getMembers().isEmpty()) {
       return Optional.empty();
     }
-    SpawnLocationList locations = findSpawnLocations(spawnable, piece, direction);
-    if (locations == null) {
+    double tailLength = spawnable.getMembers().getFirst().getLength();
+    Optional<SpawnLocationList> candidate = depotLocations(spawnable, state, tailLength);
+    if (candidate.isEmpty() || !candidate.get().can_move) {
+      Optional<SpawnLocationList> reverse =
+          depotLocations(spawnable, state.cloneAndInvertMotion(), tailLength);
+      if (candidate.isEmpty() || reverse.filter(list -> list.can_move).isPresent()) {
+        candidate = reverse;
+      }
+    }
+    if (candidate.isEmpty()) {
       return Optional.empty();
     }
+    SpawnLocationList locations = candidate.get();
     locations.loadChunks();
     if (locations.isOccupied()) {
       return Optional.empty();
@@ -907,19 +917,25 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
         .runTaskLater(plugin, () -> world.removePluginChunkTicket(cx, cz, plugin), holdTicks);
   }
 
-  private static SpawnLocationList findSpawnLocations(
-      SpawnableGroup spawnable, RailPiece piece, Vector direction) {
-    SpawnLocationList locations = spawnable.findSpawnLocations(piece, direction, SpawnMode.DEFAULT);
-    if (locations != null && locations.can_move) {
-      return locations;
+  /** TC 从尾车向车头布置编组。先反向量出锚点后方能否容纳半节尾车， 再由 TC 沿同一条轨道放置全列。端部对齐失败时不能退回会越界的中心对齐。 */
+  private static Optional<SpawnLocationList> depotLocations(
+      SpawnableGroup group, RailState state, double tailLength) {
+    TrackWalkingPoint behind = new TrackWalkingPoint(state.cloneAndInvertMotion());
+    return depotSpawnMode(behind, tailLength).map(mode -> group.findSpawnLocations(state, mode));
+  }
+
+  /** 仅明确走到轨端时将锚点视作车尾边缘，轨道导航异常时放弃这个方向。 */
+  static Optional<SpawnMode> depotSpawnMode(TrackWalkingPoint behind, double tailLength) {
+    if (!Double.isFinite(tailLength) || tailLength <= 0) {
+      return Optional.empty();
     }
-    Vector reversed = direction.clone().multiply(-1.0);
-    SpawnLocationList reversedLocations =
-        spawnable.findSpawnLocations(piece, reversed, SpawnMode.DEFAULT);
-    if (reversedLocations != null && reversedLocations.can_move) {
-      return reversedLocations;
+    behind.skipFirst();
+    if (behind.move(tailLength / 2.0)) {
+      return Optional.of(SpawnMode.DEFAULT);
     }
-    return locations != null ? locations : reversedLocations;
+    return behind.failReason == TrackWalkingPoint.FailReason.NO_RAIL
+        ? Optional.of(SpawnMode.DEFAULT_EDGE)
+        : Optional.empty();
   }
 
   private static void addTags(

@@ -20,6 +20,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
@@ -121,7 +122,7 @@ public final class InspectorModule implements Listener {
       refreshBoardAt = now.plusSeconds(5);
     }
     if (entries.isEmpty()) {
-      player.sendMessage(locale.component("inspector.command.depots.empty"));
+      player.sendMessage(locale.component("inspector.command.depots.no-tracks"));
       return;
     }
     board.open(player, locale, entries);
@@ -699,19 +700,37 @@ public final class InspectorModule implements Listener {
         return;
       }
       preview(online, sound);
-      Component prompt = manager.component("inspector.quiz.prompt");
+      Component prompt =
+          manager.component(
+              "inspector.quiz.prompt",
+              Map.of("seconds", String.valueOf(InspectorService.QUIZ_SECONDS)));
+      Component hover = manager.component("inspector.quiz.hover");
       for (KnockSound choice : KnockSound.values()) {
         prompt =
             prompt
-                .append(Component.space())
+                .append(Component.text("  "))
                 .append(
                     manager
                         .component("inspector.quiz.option-" + choice.key())
+                        .hoverEvent(hover)
                         .clickEvent(
-                            net.kyori.adventure.text.event.ClickEvent.runCommand(
+                            ClickEvent.runCommand(
                                 "/fta inspector answer " + question + " " + choice.key())));
       }
       online.sendMessage(prompt);
+    }
+
+    @Override
+    public void quizResult(UUID player, String feedbackKey, KnockSound correct) {
+      Player online = Bukkit.getPlayer(player);
+      LocaleManager manager = locale.get();
+      if (online != null && manager != null) {
+        online.sendMessage(
+            Component.empty()
+                .append(manager.component(feedbackKey))
+                .append(Component.space())
+                .append(manager.component("inspector.quiz." + correct.key())));
+      }
     }
 
     @Override

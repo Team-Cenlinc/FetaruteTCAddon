@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.drive.crew;
 
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
 
 /** 站长和列检员的操作许可证考官：考试或练习中的这一班，岗位服务把上岗、作业与下岗报给它。由操作许可证服务实现；岗位服务不依赖它的实现。只在主线程调用，不抛异常。 */
@@ -8,6 +9,14 @@ public interface SiteExaminer {
 
   /** 没有考官：谁都不在考。 */
   SiteExaminer NONE = new SiteExaminer() {};
+
+  /** 考官认定的当班进度，模拟题完成条件随练习与考试规则而定。 */
+  record Progress(boolean practice, int completed, int required, boolean drillDone) {}
+
+  /** 供岗位侧边栏读取本次练习或考试的进度，普通值守没有考核目标。 */
+  default Optional<Progress> progress(UUID player) {
+    return Optional.empty();
+  }
 
   /** 作业事件。 */
   enum Event {

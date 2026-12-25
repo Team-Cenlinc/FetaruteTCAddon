@@ -24,6 +24,9 @@ interface InspectorMessenger {
     knock(player, at, sound);
   }
 
+  /** 一条聊天消息同时说明作答结果与正确答案，答案不再绑定点击事件。 */
+  void quizResult(UUID player, String feedbackKey, KnockSound correct);
+
   /** 风管漏风的嘶嘶声与白汽，只给本人。 */
   void leak(UUID player, InspectorWorld.Spot at);
 

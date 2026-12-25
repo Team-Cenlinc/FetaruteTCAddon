@@ -130,6 +130,21 @@ final class SiteExams implements SiteExaminer {
   }
 
   @Override
+  public Optional<Progress> progress(UUID player) {
+    Run run = runs.get(player);
+    if (run == null || !run.onDuty) {
+      return Optional.empty();
+    }
+    return licenses
+        .config()
+        .find(run.classId)
+        .map(
+            license ->
+                new Progress(
+                    run.practice, run.signals, license.examStops(), run.drill == Drill.DONE));
+  }
+
+  @Override
   public void onDutyStarted(UUID id, String station, Instant now) {
     Run run = runs.get(id);
     Player player = Bukkit.getPlayer(id);
@@ -155,11 +170,6 @@ final class SiteExams implements SiteExaminer {
     if (inspector && run.practice) {
       return;
     }
-    if (inspector
-        && run.drill == Drill.DUE
-        && plugin.getInspectorService().map(service -> service.drill(id)).orElse(false)) {
-      run.drill = Drill.OUT;
-    }
     licenses
         .config()
         .find(run.classId)
@@ -169,6 +179,12 @@ final class SiteExams implements SiteExaminer {
               values.put("station", run.station);
               licenses.tell(player, "drive.license.exam." + role + ".started", values);
             });
+    // 先告知考试开始，再把可点击的听音题留在聊天栏末尾。
+    if (inspector
+        && run.drill == Drill.DUE
+        && plugin.getInspectorService().map(service -> service.drill(id)).orElse(false)) {
+      run.drill = Drill.OUT;
+    }
   }
 
   @Override
@@ -340,6 +356,7 @@ final class SiteExams implements SiteExaminer {
     }
     if (player != null) {
       Map<String, String> values = progress(license, run);
+      values.put("class", license.id());
       values.put("done", String.valueOf(runsDone));
       values.put("required", String.valueOf(license.trainingRuns()));
       licenses.tell(

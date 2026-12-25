@@ -33,9 +33,10 @@ record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spo
    * 整列车的点池：车厢两侧分开算，这样敲完必须绕车。每节两台转向架 × 左右、车下设备 × 左右，相邻两节之间的车钩 × 左右。
    *
    * @param train 列车
-   * @param sideOffset 检查点离轨道中心线多少格（车体外缘再往外一点）
+   * @param settings 车体外侧偏移与客户端点击箱尺寸
    */
-  static List<InspectionPoint> layout(InspectorWorld.Train train, double sideOffset) {
+  static List<InspectionPoint> layout(InspectorWorld.Train train, InspectorConfig settings) {
+    double sideOffset = settings.sideOffsetBlocks();
     List<InspectionPoint> points = new ArrayList<>();
     List<InspectorWorld.Car> cars = train.cars();
     // 左侧 = 前进方向逆时针转 90 度（y 轴向上、z 轴向南时为 (fz, -fx)）
@@ -61,7 +62,31 @@ record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spo
         }
       }
     }
-    return List.copyOf(points);
+    // 同一车轮可能回退到车心，偏心转向架也可能贴近相邻车钩。抽题前统一消除相交点，
+    // 保留从车头开始的教学顺序，避免出现两个任务共用一个点击区域。
+    List<InspectionPoint> distinct = new ArrayList<>();
+    for (InspectionPoint point : points) {
+      if (separated(point.spot(), distinct, settings)) {
+        distinct.add(point);
+      }
+    }
+    return List.copyOf(distinct);
+  }
+
+  /** Interaction 是轴对齐的方柱，斜轨也按世界坐标比较。最小间距半格，给发光方块留出轮廓。 */
+  private static boolean separated(
+      InspectorWorld.Spot spot, List<InspectionPoint> placed, InspectorConfig settings) {
+    double width = Math.max(0.5, settings.hitboxWidth());
+    double height = Math.max(0.5, settings.hitboxHeight());
+    for (InspectionPoint point : placed) {
+      InspectorWorld.Spot other = point.spot();
+      if (Math.abs(spot.x() - other.x()) <= width
+          && Math.abs(spot.z() - other.z()) <= width
+          && Math.abs(spot.y() - other.y()) <= height) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static InspectorWorld.Spot shifted(

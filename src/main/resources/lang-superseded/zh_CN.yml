@@ -430,8 +430,19 @@ drive:
         chat: ["<white>结束驾驶：</white><gray>按</gray> <yellow>Shift</yellow> <gray>离座，或输入 /fta drive off 结束驾驶；行驶中离座时列车自动制动停车。结束驾驶即完成教程。</gray>"]
         subtitle: ["<yellow>按 Shift 离座结束驾驶</yellow>"]
   license:
+    abandon:
+      inspector-on-duty: ["<prefix> <yellow>你正在当列检员，输入 <white>/fta inspector off</white> 下岗即了结本次<white><name></white>考试或练习（考试不计成绩）</yellow>"]
     exam:
+      in-progress-inspector: ["<prefix> <yellow>你已报名<white><name></white>考试，请在时限内到车库用 /fta inspector on 上岗</yellow> <click:run_command:'/fta license abandon'><hover:show_text:'<gray>放弃本次考试（不计成绩）</gray>'><gray>[放弃本次考试]</gray></hover></click>"]
+      inspector:
+        started: ["<prefix> <station> 列检考核开始，已完成 <signals>/<trains> 列"]
+        progress: ["<prefix> <gray>列检员考试 <white><signals></white>/<white><trains></white> 列 · 当前 <white><points></white> 分</gray>"]
+        deduct-sim: ["<prefix> <yellow>模拟事件处置不当，扣分 · 当前 <white><points></white> 分</yellow>"]
+      need-training-inspector: ["<prefix> <yellow>报考<white><name></white>前，须先完成 <white><required></white> 次列检员练习（已完成 <white><done></white> 次）：输入 <white>/fta license practice <class></white> 后到车库上岗</yellow>"]
+      inspector-on-duty: ["<prefix> <red>当列检员期间不能报名考试或练习，请先下岗（/fta inspector off）</red>"]
       brief:
+        inspector:
+          header: ["<prefix> <white>已报名<aqua><name></aqua>考试，<white><window></white> 分钟内到车库上岗（/fta inspector on）</white>"]
         road-test:
           how: ["<prefix> <white>开始方式：</white><gray>列车进站后坐进车头驾驶室，按提示确认座位并输入 <aqua>/fta drive on</aqua>。</gray> <click:run_command:'/fta drive task goto'><hover:show_text:'<gray>传送到列车旁</gray>'><green>[前往列车]</green></hover></click>"]
           feedback: ["<prefix> <gray>每到一站会点评停车结果，出现不及格项会马上提示。</gray>"]
@@ -473,6 +484,14 @@ drive:
         tip:
           points: ["<prefix> <gray>要领：盯住列车表里「入口等待」的车，选中后按「排列进路」；接近的车可以提前排好。标题栏亮起呼叫牌时点它，选一条回复。</gray>"]
     practice:
+      inspector:
+        in-progress: ["<prefix> <yellow>你已报名<white><name></white>练习，请到车库上岗（/fta inspector on）</yellow>"]
+        review:
+          unfinished: ["<prefix> 练习未完成，已检 <signals>/<trains> 列，听音须答对。累计 <done>/<required> 次"]
+        brief:
+          header: ["<prefix> <white>已报名<aqua><name></aqua>练习：到车库上岗（/fta inspector on），与考试同一做法，不发证</white>"]
+          pass: ["<prefix> <gray>按考试标准折算得分供参考：每次扣 <white><penalty></white> 分，及格 <white><min></white> 分</gray>"]
+          how: ["<prefix> 完整检车 <trains> 列并手动撤防护，听音答错可重试。"]
       warn:
         overrun: ["<prefix> <red>练习：在 <station> 停过头或越站，路考中出现即不及格</red>"]
         hint: ["<prefix> <gray>请继续开到下车站完成练习，结束时给出讲评。</gray>"]
@@ -528,11 +547,11 @@ drive:
     top: ["<prefix> <gold>你已取得全部等级的驾驶证</gold>"]
   handbook:
     inspector:
-      page-1: ["用 /fta inspector tasks 看出库计划。到对应车库点选任务，或用 /fta inspector on 上岗。离岗过久会自动下岗。"]
-      page-2: ["到车头标线按第 3 格设防护。选第 1 格对准每个亮点，按住右键直到变白。白色只表示敲过。"]
-      page-3: ["长而明亮的余音为正常，不用处理。金属碎响为松动，闷响为损伤。按 F 可试听。听音题在聊天栏点选答案。"]
-      page-4: ["用第 2 格处理。松动时按到就地处理再松手，损伤时继续按到扣修。正常点不要处理。"]
-      page-5: ["敲完全部点，回车头按第 3 格及时撤防护。漏敲或系统代撤不计件。用 /fta inspector off 下岗，stats 查记录。"]
+      page-1: ["用 /fta inspector tasks 看出库计划。到对应车库点选任务，或用 /fta inspector on 上岗。离岗过久会自动下岗。", "<bold>1  到车库上岗</bold>\n\n/fta inspector tasks\n查看出库计划。\n\n到车库点选任务，或用\n/fta inspector on\n上岗。请留在车库内。"]
+      page-2: ["到车头标线按第 3 格设防护。选第 1 格对准每个亮点，按住右键直到变白。白色只表示敲过。", "<bold>2  防护与敲检</bold>\n\n先到车头发光标线，\n选第 3 格，点右键。\n\n换第 1 格，对准亮点\n按住右键约 3 秒。\n变白再松手。\n白色只表示敲过。"]
+      page-3: ["长而明亮的余音为正常，不用处理。金属碎响为松动，闷响为损伤。按 F 可试听。听音题在聊天栏点选答案。", "<bold>3  听声音</bold>\n\n清脆长音 · 正常\n继续敲下一个点。\n\n金属碎响 · 松动\n低沉短音 · 损伤\n留在原点处置。\n\n按 F 试听三种声音。\n听音题在聊天栏作答。"]
+      page-4: ["用第 2 格处理。松动时按到就地处理再松手，损伤时继续按到扣修。正常点不要处理。", "<bold>4  处置异常</bold>\n\n选第 2 格，对准原点\n按住右键。\n\n松动 · 约 3 秒\n看到就地处理就松手。\n\n损伤 · 约 15 秒\n持续按到扣修完成。\n以屏幕倒计时为准。"]
+      page-5: ["敲完全部点，回车头按第 3 格及时撤防护。漏敲或系统代撤不计件。用 /fta inspector off 下岗，stats 查记录。", "<bold>5  撤防与休息</bold>\n\n敲完所有点，回车头\n用第 3 格右键撤防。\n漏敲或代撤不计件。\n\n休息时第 3 格右键\n可提前接下一列。\n\n/fta inspector off\n下岗，stats 查记录。"]
     driver:
       page-4: ["<dark_blue><bold>三、领任务与接班</bold></dark_blue>\n<black>在车站输入 /fta drive tasks 打开任务板：左键人工驾驶，右键 ATO。列车到站后坐进车头驾驶室，确认座位后输入 /fta drive on 接班。</black>"]
       page-9: ["<dark_blue><bold>八、终点与换端</bold></dark_blue>\n<black>到终点站开门后结算本趟成绩，可以结束驾驶，也可以接着驾驶本车的下一趟。\n需要换端时，车门可以开着，走到另一端驾驶室坐下；驾驶座未标记的列车须确认座位。</black>"]
@@ -695,10 +714,77 @@ signaller:
     incoming-general-bar: ["<gold>列车 <white><train></white> 呼叫信号楼</gold>"]
 
 inspector:
+  lesson:
+    start: ["<prefix> <aqua>列检练习</aqua> 等车时按 F 试听三种声音。第一列会教你敲检和处置，之后再做听音题。"]
+    protect: ["<prefix> <aqua>设防护</aqua> 走到车头发光标线，选第 3 格，点一下右键。"]
+    knock: ["<prefix> <aqua>敲检</aqua> 从首车左侧靠车头的亮点开始。第 1 格对准亮点，按住右键 <knock> 秒，等点变白再松手。"]
+    normal: ["<prefix> <green>正常 · 清脆长音</green> 无需处置。用第 1 格继续敲下一个亮点。"]
+    loose: ["<prefix> <yellow>松动 · 金属碎响</yellow> 第 2 格对准原点，按住右键 <local> 秒，看到提示就松手，就地处理。"]
+    damaged: ["<prefix> <red>损伤 · 低沉短音</red> 第 2 格对准原点，持续按住右键 <repair> 秒，直到扣修完成。"]
+    progress: ["<prefix> <aqua>列检练习</aqua> 已完成 <signals>/<trains> 列。"]
+  sidebar:
+    value:
+      inspecting: ["<white>敲击检查</white>"]
+      learn-repair: ["<yellow>扣修</yellow>"]
+    label:
+      points: ["<gray>已检</gray>"]
+  cue:
+    protected: ["<green>防护已设：检查 <white><total></white> 个发光的点，右键按住检车锤敲击</green>"]
+    short-treat: ["<yellow>处置未完成。第 2 格按住右键 <local> 秒后松手就地处理，按满 <repair> 秒扣修。</yellow>"]
+    short-knock: ["<yellow>松手太早。第 1 格按住右键 <knock> 秒，等点变白再松手。</yellow>"]
+    reviewing: ["<gray>复盘中：用检车锤点检查点，可再听一次它真实的声音</gray>"]
+  menu:
+    hint:
+      listen:
+        normal: ["<gray>叮——余音明亮：走向下一个点</gray>"]
+        loose: ["<gray>当、咔啦——有碎响：就地处理</gray>"]
+        damaged: ["<gray>咚——戛然而止：扣修</gray>"]
+  tips:
+    on-duty: ["<prefix> <gray>列检员：系统排到你时，列车会提前出库。走到车头按“防护”，车身上亮起检查点。F 菜单可试听三种敲击声</gray>"]
+    protect: ["<prefix> <gray>车头有一道发光标线，车身一闪一闪的就是这一列。站到标线附近，选中快捷栏第 3 格右键设防护</gray>"]
+    knock: ["<prefix> <gray>对准发光的点，右键按住检车锤敲击，听余音：叮——正常；当、咔啦——就地处理；咚——扣修。敲完不告诉好坏，回车头撤防护时结算</gray>"]
+    review: ["<prefix> <gray>复盘：撤防护后检查点按结果亮一阵——绿色判对、红色漏判、黄色误判、灰色没敲。用检车锤点一下，可以再听这个点真实的声音，对照刚才听到的</gray>"]
+  duty:
+    started: ["<prefix> <green>已在 <aqua><depot></aqua> 上岗。</green> <gray>系统一次排一列（看 Boss 栏），列车提前出库后到车头设防护；离开车库过久即下岗。F 打开菜单</gray>"]
+    ended:
+      exam: ["<prefix> 列检考核结束，已下岗"]
+    start:
+      already-on-duty: ["<prefix> <yellow>已在当列检员；/fta inspector off 下岗</yellow>"]
+      not-at-depot: ["<prefix> <red>附近没有可作业的车库，请到车库内再上岗（/fta inspector depots 查看）</red>"]
+  command:
+    not-on-duty: ["<prefix> <gray>当前未在当列检员</gray>"]
+  job:
+    assigned: ["<prefix> <aqua>列车 <white><train></white> 已到 <white><track></white> 道：请到车头设防护</aqua>"]
+    settled: ["<prefix> <gray>列车 <white><train></white> 结算：处置正确 <white><handled></white> 处，漏检 <white><missed-points></white> 点，漏判 <white><missed-faults></white> 处，误判 <white><false-calls></white> 处</gray>"]
+  result:
+    detail: ["<prefix> <gray>处置正确 <white><handled></white> 处 · 漏检 <white><missed-points></white> 点 · 漏判 <white><missed-faults></white> 处 · 误判 <white><false-calls></white> 处 · 防护超时 <white><timeouts></white> 次 · 未赶上 <white><missed-trains></white> 列</gray>"]
+  quiz:
+    right: ["<green>回答正确</green>"]
+    wrong: ["<yellow>答错或超时</yellow>"]
+    prompt: ["<prefix> 听音练习，15 秒内点选"]
+    option-normal: ["[正常]"]
+    normal: ["[正常]"]
+    option-loose: ["[松动]"]
+    loose: ["[松动]"]
+    option-damaged: ["[损伤]"]
+    damaged: ["[损伤]"]
   bar:
+    review: ["<gray>复盘 <white><seconds></white> 秒：</gray><green>绿 判对</green> <red>红 漏判</red> <yellow>黄 误判</yellow> <gray>灰 没敲 · 检车锤点一下可再听</gray>"]
+    review-next: ["<gray>复盘 <seconds> 秒 · 绿对 红漏 黄误 灰未敲 · 第 3 格右键跳过休息</gray>"]
+    rest-next: ["<gray>休息 <seconds> 秒 · 第 3 格右键提前结束</gray>"]
+    learn-repair: ["<yellow>损伤 · 选第 2 格，对原点按住右键直到扣修完成</yellow>"]
+    learn-local: ["<yellow>松动 · 选第 2 格，对原点按住右键，提示后松手</yellow>"]
+    hold-repair: ["<yellow>损伤 · 不要松手，再按 <remaining> 秒完成扣修</yellow>"]
+    release-local: ["<green>松动 · 现在松开右键，就地处理</green>"]
+    choose-repair: ["<green>现在松手就地处理</green> · 继续按 <remaining> 秒扣修"]
+    hold-knock: ["<aqua>敲检 · 按住右键，还需 <remaining> 秒</aqua>"]
+    hold-local: ["<aqua>按住右键 · 再过 <remaining> 秒可松手就地处理</aqua>"]
+    inspecting: ["<white><train></white> <gray>已敲</gray> <white><knocked></white>/<white><total></white> <gray>· <white><seconds></white> 秒后出库</gray>"]
     go-protect: ["<aqua><white><train></white> · <white><track></white> 道：到车头设防护 · <white><seconds></white> 秒后出库</aqua>"]
     go-withdraw: ["<green><white><train></white> 已敲完：回车头撤防护 · <white><seconds></white> 秒后出库</green>"]
   button:
+    treat: ["<white>处理</white>"]
     hint:
-      treat: ["<gray>按住 3 秒就地处理，继续按住到 15 秒扣修</gray>"]
-      protect: ["<gray>在车头右键：设防护或撤防护并结算</gray>"]
+      hammer: ["<gray>对准发光的点，右键按住敲击</gray>"]
+      treat: ["<gray>按住 3 秒就地处理，继续按住到 15 秒扣修</gray>", "<gray>按住右键，按提示松手就地处理或继续按至扣修</gray>"]
+      protect: ["<gray>在车头右键：设防护或撤防护并结算</gray>", "<gray>车头右键设撤防护，休息时右键排下一列</gray>"]

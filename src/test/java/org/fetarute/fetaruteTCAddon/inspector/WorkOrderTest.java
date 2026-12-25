@@ -33,7 +33,7 @@ class WorkOrderTest {
 
   @Test
   void threeCarTrainHasTwentyTwoPointsOnBothSides() {
-    List<InspectionPoint> pool = InspectionPoint.layout(train(), 1.7);
+    List<InspectionPoint> pool = InspectionPoint.layout(train(), InspectorConfig.defaults());
 
     assertEquals(22, pool.size());
     assertEquals(11, pool.stream().filter(InspectionPoint::left).count());
@@ -47,17 +47,47 @@ class WorkOrderTest {
   }
 
   @Test
+  void displacedBogieAndCouplerCannotShareAHitbox() {
+    var cars =
+        List.of(
+            new InspectorWorld.Car(spot(0, 0), spot(1.95, 0), spot(-5.75, 0)),
+            new InspectorWorld.Car(spot(-10, 0), spot(-6.15, 0), spot(-13.85, 0)));
+    var train = new InspectorWorld.Train("T", spot(5, 0), 1, 0, cars);
+    var pool = InspectionPoint.layout(train, InspectorConfig.defaults());
+    for (int i = 0; i < pool.size(); i++) {
+      var a = pool.get(i).spot();
+      for (int k = 0; k < i; k++) {
+        var b = pool.get(k).spot();
+        assertTrue(Math.abs(a.x() - b.x()) > 1 || Math.abs(a.z() - b.z()) > 1);
+      }
+    }
+    assertEquals(10, pool.size());
+    assertEquals(
+        List.of(KnockSound.NORMAL, KnockSound.LOOSE, KnockSound.DAMAGED),
+        WorkOrder.lesson(pool, 8, 3).entries().stream().map(WorkOrder.Entry::sound).toList());
+  }
+
+  @Test
+  void missingWheelPositionsLeaveOneTargetPerSide() {
+    var center = spot(0, 0);
+    var train =
+        new InspectorWorld.Train(
+            "T", center, 1, 0, List.of(new InspectorWorld.Car(center, center, center)));
+    assertEquals(2, InspectionPoint.layout(train, InspectorConfig.defaults()).size());
+  }
+
+  @Test
   void leftIsLeftOfTravel() {
     // 朝 +X 走，左手边是 -Z（Minecraft 的 z 轴向南）
     assertTrue(
-        InspectionPoint.layout(train(), 1.7).stream()
+        InspectionPoint.layout(train(), InspectorConfig.defaults()).stream()
             .filter(InspectionPoint::left)
             .allMatch(point -> point.spot().z() < 0.0));
   }
 
   @Test
   void drawnOrderHasBothSidesAndTheWantedCount() {
-    List<InspectionPoint> pool = InspectionPoint.layout(train(), 1.7);
+    List<InspectionPoint> pool = InspectionPoint.layout(train(), InspectorConfig.defaults());
     for (long seed = 0; seed < 200; seed++) {
       WorkOrder order = WorkOrder.draw(pool, 8, 0.0, 0.0, new SplittableRandom(seed));
       assertEquals(8, order.size());
@@ -70,7 +100,7 @@ class WorkOrderTest {
 
   @Test
   void faultsAreOnTheOrderAndFitThePoint() {
-    List<InspectionPoint> pool = InspectionPoint.layout(train(), 1.7);
+    List<InspectionPoint> pool = InspectionPoint.layout(train(), InspectorConfig.defaults());
     int faulty = 0;
     for (long seed = 0; seed < 500; seed++) {
       WorkOrder order = WorkOrder.draw(pool, 8, 1.0, 0.5, new SplittableRandom(seed));
@@ -87,7 +117,12 @@ class WorkOrderTest {
   @Test
   void noFaultsAtZeroRate() {
     WorkOrder order =
-        WorkOrder.draw(InspectionPoint.layout(train(), 1.7), 8, 0.0, 1.0, new SplittableRandom(1L));
+        WorkOrder.draw(
+            InspectionPoint.layout(train(), InspectorConfig.defaults()),
+            8,
+            0.0,
+            1.0,
+            new SplittableRandom(1L));
     assertTrue(order.entries().stream().allMatch(entry -> entry.fault().isEmpty()));
   }
 
