@@ -94,7 +94,9 @@ class ThroughServiceApiTest {
         new StationApiImpl(
             provider.stations(), provider.companies(), provider.operators(), directory);
     snapshots = new TrainSnapshotStore();
-    trains = new TrainApiImpl(snapshots, new RouteProgressRegistry(), routes, null, directory);
+    trains =
+        new TrainApiImpl(
+            snapshots, new RouteProgressRegistry(), routes, null, directory, Optional.empty());
   }
 
   @AfterEach
@@ -163,6 +165,14 @@ class ThroughServiceApiTest {
 
   @Test
   void trainSnapshotCarriesTheTrainsConsist() {
+    var plans =
+        org.mockito.Mockito.mock(
+            org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistPlanService.class);
+    org.mockito.Mockito.when(plans.passengerName(net.surc.id(), "sh_a8"))
+        .thenReturn(Optional.of("SH A8"));
+    trains =
+        new TrainApiImpl(
+            snapshots, new RouteProgressRegistry(), routes, null, directory, Optional.of(plans));
     snapshots.update(
         "t-consist",
         new TrainRuntimeSnapshot(
@@ -189,7 +199,10 @@ class ThroughServiceApiTest {
     assertEquals(
         Optional.of("sh_a8"), trains.getTrainSnapshot("t-consist").orElseThrow().consist());
 
+    assertEquals(
+        Optional.of("SH A8"), trains.getTrainSnapshot("t-consist").orElseThrow().consistName());
     sample("t-plain", wsThrough, 2, null, null);
+    assertTrue(trains.getTrainSnapshot("t-plain").orElseThrow().consistName().isEmpty());
     assertTrue(trains.getTrainSnapshot("t-plain").orElseThrow().consist().isEmpty(), "车上没有车型标签");
   }
 

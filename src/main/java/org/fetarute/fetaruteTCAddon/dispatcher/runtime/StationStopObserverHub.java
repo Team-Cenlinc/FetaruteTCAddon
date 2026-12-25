@@ -50,6 +50,11 @@ public final class StationStopObserverHub implements StationStopObserver {
   }
 
   @Override
+  public void onLayoverDeparture(String previousTrainName, StationStopEvent event) {
+    publish(observer -> observer.onLayoverDeparture(previousTrainName, event));
+  }
+
+  @Override
   public void onTrainReleased(String trainName, String reason) {
     publish(observer -> observer.onTrainReleased(trainName, reason));
   }

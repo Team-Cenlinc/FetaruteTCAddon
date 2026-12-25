@@ -22,6 +22,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 import org.bukkit.Bukkit;
 import org.bukkit.block.BlockFace;
 import org.bukkit.util.Vector;
@@ -41,6 +42,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPassThrough;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner.Alignment;
@@ -850,24 +852,35 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         .orElse(false);
   }
 
-  /** 信号员令越过的站：本站不停、不开门、不挂进站刹车；到站与发车照常记下（交路进度往前走，晚点照算），多模车涉及内燃的换模推迟到下一个停车点，下一拍调度按新进度重新控车。 */
-  private void passSkippedStation(
-      SignActionEvent info, SignNodeDefinition definition, MinecartGroup group, String trainName) {
+  /**
+   * 两种越站都推进交路，但只有调度确认本站后才能报发车。到发都在越站作用域内， 避免护照把通过算作停车、换模器在运行中切换内燃模式。
+   *
+   * @param afterDeparture 仅在本站确认发车后调用，参数为已提交的停靠下标
+   */
+  private void reportPassThrough(
+      MinecartGroup group, SignNodeDefinition definition, IntConsumer afterDeparture) {
     plugin
         .getRuntimeDispatchService()
         .ifPresent(
-            dispatch -> {
-              Runnable arrival = () -> dispatch.handleStationArrival(group, definition);
-              plugin
-                  .getPowerModeSwitcher()
-                  .ifPresentOrElse(power -> power.passThrough(arrival), arrival);
-              if (dispatch
-                  .stationStops()
-                  .confirmedArrivalIndex(group.getProperties(), definition.nodeId())
-                  .isPresent()) {
-                dispatch.stationStops().handleDeparture(group, definition);
-              }
-            });
+            dispatch ->
+                StationPassThrough.run(
+                    () -> {
+                      dispatch.handleStationArrival(group, definition);
+                      var stops = dispatch.stationStops();
+                      stops
+                          .confirmedArrivalIndex(group.getProperties(), definition.nodeId())
+                          .ifPresent(
+                              index -> {
+                                stops.handleDeparture(group, definition);
+                                afterDeparture.accept(index);
+                              });
+                    }));
+  }
+
+  /** 信号员令越过的站不挂进站刹车，取消停靠已由信号员办理。 */
+  private void passSkippedStation(
+      SignActionEvent info, SignNodeDefinition definition, MinecartGroup group, String trainName) {
+    reportPassThrough(group, definition, ignored -> {});
     Bukkit.getScheduler()
         .runTask(
             plugin,
@@ -895,26 +908,10 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     if (plugin == null) {
       return;
     }
-    plugin
-        .getRuntimeDispatchService()
-        .ifPresent(
-            dispatch -> {
-              // 本站不停：多模车涉及内燃的换模推迟到下一个停车点
-              Runnable arrival = () -> dispatch.handleStationArrival(group, definition);
-              plugin
-                  .getPowerModeSwitcher()
-                  .ifPresentOrElse(power -> power.passThrough(arrival), arrival);
-              dispatch
-                  .stationStops()
-                  .confirmedArrivalIndex(group.getProperties(), definition.nodeId())
-                  .ifPresent(
-                      index -> {
-                        dispatch.stationStops().handleDeparture(group, definition);
-                        plugin
-                            .getTimetableService()
-                            .ifPresent(table -> table.skipStop(trainName, index));
-                      });
-            });
+    reportPassThrough(
+        group,
+        definition,
+        index -> plugin.getTimetableService().ifPresent(table -> table.skipStop(trainName, index)));
     Bukkit.getScheduler()
         .runTask(
             plugin,

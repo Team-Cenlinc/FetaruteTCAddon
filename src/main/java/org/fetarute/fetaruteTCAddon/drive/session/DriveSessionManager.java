@@ -6939,6 +6939,13 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     }
   }
 
+  private java.util.function.Consumer<DriveTaskRecord> recorded = record -> {};
+
+  /** 四类岗位共用的入库成功通知。在主线程注册及回调，通知失败不得触发原记录重写。 */
+  public void setRecordListener(java.util.function.Consumer<DriveTaskRecord> listener) {
+    recorded = Objects.requireNonNull(listener, "listener");
+  }
+
   /** 重载时存储连接池会被换掉：写入失败隔这么久用新的连接池再试一次。 */
   private static final long RECORD_RETRY_TICKS = 100L;
 
@@ -6967,6 +6974,11 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         return;
       }
       plugin.getLogger().warning("保存驾驶任务记录失败: " + record.tripCode() + " " + ex);
+      return;
+    }
+    // 停服时不再安排任务。已入库但尚未收到回调的记录在下次护照查询时补算。
+    if (plugin.isEnabled()) {
+      Bukkit.getScheduler().runTask(plugin, () -> recorded.accept(record));
     }
   }
 

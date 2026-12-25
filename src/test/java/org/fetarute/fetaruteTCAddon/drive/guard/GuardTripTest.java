@@ -16,6 +16,7 @@ import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
 import org.fetarute.fetaruteTCAddon.drive.driver.task.DriverTask;
 import org.fetarute.fetaruteTCAddon.drive.driver.task.TaskKey;
+import org.fetarute.fetaruteTCAddon.passport.CareerProgress;
 import org.junit.jupiter.api.Test;
 
 /** 车掌值乘按车次分趟：车次换了才结算，结算时的成绩包括离站后才采完的出站监视。 */
@@ -120,6 +121,39 @@ class GuardTripTest {
     assertEquals(
         DriverTask.State.ABANDONED,
         GuardTrip.taskStateFor(GuardSession.EndReason.COMMAND, -1, GuardTask.SOURCE_BOARD));
+  }
+
+  /** 联挂和分行的成绩记录必须与当前车次任务一致，否则护照会把中断的区间任务计成 S 级完乘。 */
+  @Test
+  void interruptedIntervalDoesNotCreditGuardAchievements() {
+    var trip = new GuardTrip(TRIP, "L1-A", Instant.EPOCH);
+    trip.addStop("A", new GuardStopWork(GuardConfig.defaults()), false);
+    GuardTask task = mock(GuardTask.class);
+    when(task.key()).thenReturn(TRIP);
+    when(task.state()).thenReturn(GuardTask.State.ON_DUTY);
+    when(task.source()).thenReturn(GuardTask.SOURCE_BOARD);
+    when(task.handoverStopSequence()).thenReturn(5);
+    var duty = Optional.of(task);
+    for (var reason :
+        List.of(
+            GuardSession.EndReason.SPLIT_END,
+            GuardSession.EndReason.SPLIT_SWITCH,
+            GuardSession.EndReason.COUPLING)) {
+      var state = trip.settlementState(reason, duty);
+      assertEquals(DriverTask.State.INTERRUPTED, state);
+      assertEquals(
+          CareerProgress.EMPTY, CareerProgress.EMPTY.include("GUARD", state.name(), "S", "{}"));
+      assertEquals(DriverTask.State.COMPLETED, trip.settlementState(reason, Optional.empty()));
+    }
+    assertEquals(
+        DriverTask.State.COMPLETED, trip.settlementState(GuardSession.EndReason.HANDOVER, duty));
+    when(task.handoverStopSequence()).thenReturn(-1);
+    when(task.source()).thenReturn(DriverTask.SOURCE_EXAM);
+    assertEquals(
+        DriverTask.State.INTERRUPTED, trip.settlementState(GuardSession.EndReason.COUPLING, duty));
+    when(task.key()).thenReturn(new TaskKey(TRIP.timetableId(), "1025", TRIP.serviceDate()));
+    assertEquals(
+        DriverTask.State.COMPLETED, trip.settlementState(GuardSession.EndReason.COUPLING, duty));
   }
 
   /** 站结算时进队列，同一拍里下一站开始也不会丢。 */

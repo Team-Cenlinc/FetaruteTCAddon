@@ -139,6 +139,13 @@ public final class GuardTrip {
     return hasStops() && !Objects.equals(key, current);
   }
 
+  /** 当前车次的成绩与任务必须采用同一终态。车掌可能提前上车，下一车次的交班限制不适用于正在值乘的这一趟。 */
+  DriverTask.State settlementState(GuardSession.EndReason reason, Optional<GuardTask> task) {
+    return task.filter(t -> t.key().equals(key) && !t.state().finished())
+        .map(t -> taskStateFor(reason, t.handoverStopSequence(), t.source()))
+        .orElseGet(() -> stateFor(reason));
+  }
+
   /** 值乘结束的原因对应的终态：中途离开为放弃、被撤下或列车不在为中断、连续超时与漏乘等为未完成。 */
   public static DriverTask.State stateFor(GuardSession.EndReason reason) {
     return switch (reason) {

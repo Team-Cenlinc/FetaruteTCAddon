@@ -13,6 +13,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.fetarute.fetaruteTCAddon.company.model.Company;
 import org.fetarute.fetaruteTCAddon.company.model.Line;
 import org.fetarute.fetaruteTCAddon.company.model.Operator;
@@ -269,7 +270,7 @@ public final class StationDirectory {
 
     private final Map<UUID, Company> companiesById;
     private final Map<UUID, Operator> operatorsById;
-    private final Map<String, Operator> operatorsByCode;
+    private final Map<String, List<Operator>> operatorsByCode;
     private final Map<UUID, Line> linesById;
     private final Map<String, Line> linesByOperatorAndCode;
     private final Map<UUID, StationEntry> stationsById;
@@ -282,7 +283,7 @@ public final class StationDirectory {
         boolean loaded,
         Map<UUID, Company> companiesById,
         Map<UUID, Operator> operatorsById,
-        Map<String, Operator> operatorsByCode,
+        Map<String, List<Operator>> operatorsByCode,
         Map<UUID, Line> linesById,
         Map<String, Line> linesByOperatorAndCode,
         Map<UUID, StationEntry> stationsById,
@@ -293,7 +294,11 @@ public final class StationDirectory {
       this.loaded = loaded;
       this.companiesById = Map.copyOf(companiesById);
       this.operatorsById = Map.copyOf(operatorsById);
-      this.operatorsByCode = Map.copyOf(operatorsByCode);
+      this.operatorsByCode =
+          operatorsByCode.entrySet().stream()
+              .collect(
+                  java.util.stream.Collectors.toUnmodifiableMap(
+                      Map.Entry::getKey, e -> List.copyOf(e.getValue())));
       this.linesById = Map.copyOf(linesById);
       this.linesByOperatorAndCode = Map.copyOf(linesByOperatorAndCode);
       this.stationsById = Map.copyOf(stationsById);
@@ -307,7 +312,7 @@ public final class StationDirectory {
     static Catalog load(StorageProvider provider, Consumer<String> debugLogger) {
       Map<UUID, Company> companiesById = new HashMap<>();
       Map<UUID, Operator> operatorsById = new HashMap<>();
-      Map<String, Operator> operatorsByCode = new HashMap<>();
+      Map<String, List<Operator>> operatorsByCode = new HashMap<>();
       for (Company company : provider.companies().listAll()) {
         if (company == null) {
           continue;
@@ -320,8 +325,10 @@ public final class StationDirectory {
           operatorsById.put(operator.id(), operator);
           String operatorKey = lower(operator.code());
           if (!operatorKey.isEmpty()) {
-            // 跨公司同代码时先到先得（与 HUD 公司显示同一规则）。
-            operatorsByCode.putIfAbsent(operatorKey, operator);
+            // 保留全部候选及加载顺序，HUD 和公开 API 仍取第一家。
+            operatorsByCode
+                .computeIfAbsent(operatorKey, ignored -> new ArrayList<>())
+                .add(operator);
           }
         }
       }
@@ -389,10 +396,25 @@ public final class StationDirectory {
           : Optional.ofNullable(stationsById.get(stationId));
     }
 
+    private Optional<Operator> firstOperator(String code) {
+      return operatorsByCode.getOrDefault(lower(code), List.of()).stream().findFirst();
+    }
+
+    /** 按完整条件判唯一，不能因同运营商代码下的第一家公司没有目标车站或线路就漏掉后续公司。 */
+    private <T> Optional<T> uniqueMatch(
+        Optional<UUID> company, String operatorCode, Function<Operator, Optional<T>> lookup) {
+      var matches =
+          operatorsByCode.getOrDefault(lower(operatorCode), List.of()).stream()
+              .filter(operator -> company.isEmpty() || company.get().equals(operator.companyId()))
+              .flatMap(operator -> lookup.apply(operator).stream())
+              .limit(2)
+              .toList();
+      return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
+    }
+
     /** 运营商代码所属的公司；跨公司同代码时先到先得，与 {@link #findStation} 同一规则。 */
     Optional<Company> companyOfOperator(String operatorCode) {
-      return Optional.ofNullable(operatorsByCode.get(lower(operatorCode)))
-          .map(operator -> companiesById.get(operator.companyId()));
+      return firstOperator(operatorCode).map(operator -> companiesById.get(operator.companyId()));
     }
 
     /**
@@ -413,12 +435,8 @@ public final class StationDirectory {
           return Optional.of(entry);
         }
       }
-      Operator operator = operatorsByCode.get(lower(operatorCode));
-      if (operator == null) {
-        return Optional.empty();
-      }
-      return Optional.ofNullable(
-          stationsByOperatorAndCode.get(stationKey(operator.id(), stationCode)));
+      return firstOperator(operatorCode)
+          .map(operator -> stationsByOperatorAndCode.get(stationKey(operator.id(), stationCode)));
     }
 
     /**
@@ -455,12 +473,12 @@ public final class StationDirectory {
           return Optional.of(new LineAtStation(line, operator(line.operatorId(), preferred)));
         }
       }
-      Operator operator = operatorsByCode.get(lower(operatorCode));
-      if (operator == null) {
-        return Optional.empty();
-      }
-      Line line = linesByOperatorAndCode.get(stationKey(operator.id(), lineCode));
-      return line == null ? Optional.empty() : Optional.of(new LineAtStation(line, operator));
+      return firstOperator(operatorCode).flatMap(operator -> lineOf(operator, lineCode));
+    }
+
+    private Optional<LineAtStation> lineOf(Operator operator, String lineCode) {
+      return Optional.ofNullable(linesByOperatorAndCode.get(stationKey(operator.id(), lineCode)))
+          .map(line -> new LineAtStation(line, operator));
     }
 
     /**
@@ -836,6 +854,28 @@ public final class StationDirectory {
      */
     public Optional<LineAtStation> findLine(String operatorCode, String lineCode) {
       return catalog.findLine(operatorCode, lineCode, null);
+    }
+
+    /** 只有运营商代码在所有公司中唯一时才返回，供缺少公司信息的历史记录恢复归属。 */
+    public Optional<Operator> uniqueOperator(String operatorCode) {
+      return catalog.uniqueMatch(Optional.empty(), operatorCode, Optional::of);
+    }
+
+    /** 按公司、运营商和站码严格查找。公司未知时要求全库仅有一个匹配项，已知时绝不回退到其他公司。 */
+    public Optional<StationEntry> uniqueStation(
+        Optional<UUID> company, String operatorCode, String stationCode) {
+      return catalog.uniqueMatch(
+          company,
+          operatorCode,
+          op ->
+              Optional.ofNullable(
+                  catalog.stationsByOperatorAndCode.get(stationKey(op.id(), stationCode))));
+    }
+
+    /** 按公司、运营商和线码严格查找。省略公司时只返回跨公司唯一匹配的线路。 */
+    public Optional<LineAtStation> uniqueLine(
+        Optional<UUID> company, String operatorCode, String lineCode) {
+      return catalog.uniqueMatch(company, operatorCode, op -> catalog.lineOf(op, lineCode));
     }
 
     /**

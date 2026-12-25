@@ -945,4 +945,21 @@
         <Class name="org.fetarute.fetaruteTCAddon.dispatcher.consist.CompositeSpawnPattern$Parsed"/>
         <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
     </Match>
+    <!-- 旅行护照只在构造时保存插件生命周期句柄，用于主线程回调和获取当前存储。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.passport.PassportService"/>
+        <Method name="&lt;init&gt;"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+    <!-- 护照的所有集合已经在紧凑构造器中用 Set.copyOf / Map.copyOf 隔离。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.passport.Passport"/>
+        <Method name="~(lines|stations|models|variants|patterns|operators|unlocked|cursors)"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <!-- 表前缀和 upsert 语法来自存储方言，身份与进度全部使用预编译参数。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcPassportRepository"/>
+        <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
+    </Match>
 </FindBugsFilter>

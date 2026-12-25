@@ -49,12 +49,20 @@ public final class JdbcPlayerIdentityRepository extends JdbcRepositorySupport
 
   @Override
   public Optional<PlayerIdentity> findByPlayerUuid(UUID playerUuid) {
+    try (var connection = openConnection()) {
+      return findByPlayerUuid(connection, playerUuid);
+    } catch (SQLException ex) {
+      throw new StorageException("按玩家 UUID 查询身份失败", ex);
+    }
+  }
+
+  private Optional<PlayerIdentity> findByPlayerUuid(ConnectionResource connection, UUID playerUuid)
+      throws SQLException {
     String sql =
         "SELECT id, player_uuid, name, auth_type, external_ref, metadata, created_at, updated_at FROM "
             + table("player_identities")
             + " WHERE player_uuid = ?";
-    try (var connection = openConnection();
-        var statement = connection.prepareStatement(sql)) {
+    try (var statement = connection.prepareStatement(sql)) {
       setUuid(statement, 1, playerUuid);
       try (var rs = statement.executeQuery()) {
         if (rs.next()) {
@@ -62,8 +70,6 @@ public final class JdbcPlayerIdentityRepository extends JdbcRepositorySupport
         }
         return Optional.empty();
       }
-    } catch (SQLException ex) {
-      throw new StorageException("按玩家 UUID 查询身份失败", ex);
     }
   }
 
@@ -85,17 +91,39 @@ public final class JdbcPlayerIdentityRepository extends JdbcRepositorySupport
     }
   }
 
+  private String insertSql() {
+    return "INSERT INTO "
+        + table("player_identities")
+        + " (id, player_uuid, name, auth_type, external_ref, metadata, created_at, updated_at)"
+        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+  }
+
+  @Override
+  public PlayerIdentity createIfAbsent(PlayerIdentity candidate) {
+    var key = List.of("player_uuid");
+    String sql = dialect.applyUpsert(insertSql(), key, key);
+    // 冲突时只写回相同的 UUID。用同一事务连接读回真实主键，避免 SQLite 单连接池二次借用。
+    try {
+      return inTransaction(
+          connection -> {
+            try (var statement = connection.prepareStatement(sql)) {
+              writeIdentity(statement, candidate);
+              statement.executeUpdate();
+            }
+            return findByPlayerUuid(connection, candidate.playerUuid())
+                .orElseThrow(() -> new SQLException("建档后找不到玩家身份"));
+          });
+    } catch (SQLException ex) {
+      throw new StorageException("创建玩家身份失败", ex);
+    }
+  }
+
   @Override
   public PlayerIdentity save(PlayerIdentity identity) {
-    String insert =
-        "INSERT INTO "
-            + table("player_identities")
-            + " (id, player_uuid, name, auth_type, external_ref, metadata, created_at, updated_at)"
-            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
     // 按主键 upsert，冲突时覆盖玩家 uuid/name/auth_type 等字段
     String sql =
         dialect.applyUpsert(
-            insert,
+            insertSql(),
             List.of("id"),
             List.of("player_uuid", "name", "auth_type", "external_ref", "metadata", "updated_at"));
     try (var connection = openConnection();

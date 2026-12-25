@@ -14,6 +14,9 @@ public interface PlayerIdentityRepository {
 
   List<PlayerIdentity> listAll();
 
+  /** 按玩家 UUID 原子建档。并发创建时返回胜出的身份，保留其主键、外部关联和元数据。 */
+  PlayerIdentity createIfAbsent(PlayerIdentity candidate);
+
   PlayerIdentity save(PlayerIdentity identity);
 
   void delete(UUID id);

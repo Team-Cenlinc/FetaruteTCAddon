@@ -30,6 +30,7 @@ import org.fetarute.fetaruteTCAddon.display.template.repository.HudLineBindingRe
 import org.fetarute.fetaruteTCAddon.display.template.repository.HudTemplateRepository;
 import org.fetarute.fetaruteTCAddon.drive.driver.record.DriveTaskRecordRepository;
 import org.fetarute.fetaruteTCAddon.drive.license.LicenseRepository;
+import org.fetarute.fetaruteTCAddon.passport.PassportRepository;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageTransactionManager;
@@ -45,6 +46,7 @@ import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcHudTemplateRepos
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcLicenseRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcLineRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcOperatorRepository;
+import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcPassportRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcPendingCallRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcPidsBulletinRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcPidsScreenRepository;
@@ -94,6 +96,7 @@ public final class JdbcStorageProvider implements StorageProvider {
   private final RailComponentCautionRepository railComponentCautionRepository;
   private final RailGraphSnapshotRepository railGraphSnapshotRepository;
   private final RailInterlockingSnapshotRepository railInterlockingSnapshotRepository;
+  private final PassportRepository passports;
   private final DriveTaskRecordRepository driveTaskRecordRepository;
   private final LicenseRepository licenseRepository;
   private final PortalLinkRepository portalLinkRepository;
@@ -152,6 +155,7 @@ public final class JdbcStorageProvider implements StorageProvider {
         new JdbcRailGraphSnapshotRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.railInterlockingSnapshotRepository =
         new JdbcRailInterlockingSnapshotRepository(dataSource, dialect, tablePrefix, logger::warn);
+    this.passports = new JdbcPassportRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.driveTaskRecordRepository =
         new JdbcDriveTaskRecordRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.licenseRepository =
@@ -277,6 +281,11 @@ public final class JdbcStorageProvider implements StorageProvider {
   @Override
   public RailInterlockingSnapshotRepository railInterlockingSnapshots() {
     return railInterlockingSnapshotRepository;
+  }
+
+  @Override
+  public PassportRepository passports() {
+    return passports;
   }
 
   @Override

@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.logging.Level;
 import org.bukkit.command.CommandSender;
@@ -35,6 +36,7 @@ import org.fetarute.fetaruteTCAddon.command.FtaLicenseCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaLineCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaOccupancyCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaOperatorCommand;
+import org.fetarute.fetaruteTCAddon.command.FtaPassportCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaPidsBulletinCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaPidsCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaRootCommand;
@@ -149,6 +151,7 @@ import org.fetarute.fetaruteTCAddon.drive.license.LicenseService;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
 import org.fetarute.fetaruteTCAddon.integration.traincarts.TransferFunctionInputPlayerNearby;
 import org.fetarute.fetaruteTCAddon.interlink.ServerIdentity;
+import org.fetarute.fetaruteTCAddon.passport.PassportService;
 import org.fetarute.fetaruteTCAddon.signaller.SignallerModule;
 import org.fetarute.fetaruteTCAddon.signaller.SignallerService;
 import org.fetarute.fetaruteTCAddon.stationmaster.StationMasterModule;
@@ -226,6 +229,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private LayoverRegistry layoverRegistry;
   private DwellRegistry dwellRegistry;
   private StationStopObserverHub stationStopHub;
+  private PassportService passports;
   private StationPresenceTracker stationPresence;
   private org.fetarute.fetaruteTCAddon.api.internal.ApiEventBridge apiEventBridge;
   private org.fetarute.fetaruteTCAddon.dispatcher.health.HealthAlertBus apiEventAlertBus;
@@ -332,6 +336,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
     reconcileRailGraphWithRoutes();
     initConsistPlans();
     initRuntimeDispatch();
+    passports = new PassportService(this);
+    getServer().getPluginManager().registerEvents(passports, this);
+    if (stationStopHub != null) {
+      stationStopHub.register("passport", passports);
+    }
     initTimetable();
     initSpawnScheduler();
     initReclaimManager();
@@ -460,6 +469,9 @@ public final class FetaruteTCAddon extends JavaPlugin {
       timetableReloadTask = null;
     }
     if (storageManager != null) {
+      if (passports != null) {
+        passports.close();
+      }
       storageManager.shutdown();
     }
   }
@@ -552,6 +564,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
         licenseService.reload(driveSessionManager.config().license());
       }
     }
+    passports.reload();
     this.storageManager.apply(configManager.current());
     if (hudTemplateService != null) {
       hudTemplateService.reload();
@@ -637,6 +650,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
       driveSessionManager.shutdown();
     }
     this.driveSessionManager = new DriveSessionManager(this, readDriveConfig());
+    driveSessionManager.setRecordListener(passports::onDutyRecorded);
     getServer()
         .getPluginManager()
         .registerEvents(new DriveListener(this, driveSessionManager), this);
@@ -1207,6 +1221,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     new FtaPidsCommand(this).register(commandManager);
     new FtaPidsBulletinCommand(this).register(commandManager);
     new FtaTripCommand(this).register(commandManager);
+    FtaPassportCommand.register(commandManager, passports);
     new org.fetarute.fetaruteTCAddon.command.FtaCallCommand(this).register(commandManager);
     new FtaAnnounceCommand(this).register(commandManager);
     new org.fetarute.fetaruteTCAddon.command.FtaCouplerCommand(this).register(commandManager);
@@ -2626,6 +2641,21 @@ public final class FetaruteTCAddon extends JavaPlugin {
     return Optional.ofNullable(reclaimManager);
   }
 
+  /** 当前列车上的司机与车掌。清客、乘车统计使用相同的乘务人员排除规则。 */
+  public List<UUID> trainCrew(String trainName) {
+    var drive = getDriveSessionManager();
+    if (drive == null || trainName == null) {
+      return List.of();
+    }
+    // 乘务员各按自己的车名认车：改名、联挂过渡期名字可能对不上，逐个名字问一遍。
+    Set<UUID> crew = new LinkedHashSet<>();
+    for (String name : trainNames(trainName)) {
+      drive.driverSide().driverOf(name).ifPresent(crew::add);
+      drive.guards().flatMap(guards -> guards.guardOfTrainName(name)).ifPresent(crew::add);
+    }
+    return List.copyOf(crew);
+  }
+
   /**
    * 一列车的各个名字：传进来的名字、调度解析出的车名、TrainCarts 车名与调度逻辑名（叫车、乘务员任务各按自己的车名认车）。
    *
@@ -3395,7 +3425,8 @@ public final class FetaruteTCAddon extends JavaPlugin {
             routeProgressRegistry,
             routeDefinitionCache,
             etaService,
-            stationDirectory);
+            stationDirectory,
+            getConsistPlanService());
     org.fetarute.fetaruteTCAddon.api.route.RouteApi routeApi =
         new org.fetarute.fetaruteTCAddon.api.internal.RouteApiImpl(
             routeDefinitionCache, stationDirectory);

@@ -5,7 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -39,6 +42,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspectPo
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 /**
  * 折返复用换交路后，列车的种别标签与车名字母跟着新交路走。
@@ -166,10 +170,25 @@ class RuntimeDispatchLayoverPatternTest {
             10,
             ServiceTicket.TicketMode.OPERATION);
 
+    var hub = new StationStopObserverHub(null);
+    var listener = mock(StationStopObserver.class);
+    hub.register("passport", listener);
+    service.stationStops().setObserver(hub);
     LayoverDispatchResult result =
         service.dispatchLayover(candidate, ticket, tags.properties(), train);
 
     assertTrue(result.dispatched(), result.reason());
+    // 复用首站走独立回调，此时新车次还没有绑定，不能让普通到发观察者提前消费。
+    var captured = ArgumentCaptor.forClass(StationStopEvent.class);
+    verify(listener).onLayoverDeparture(eq(PREVIOUS), captured.capture());
+    var departure = captured.getValue();
+    assertEquals(result.trainName().orElseThrow(), departure.trainName());
+    assertEquals(Optional.of(ticketRouteId), departure.routeUuid());
+    assertEquals(route.id().value(), departure.routeKey());
+    assertEquals(terminal.value(), departure.nodeId());
+    assertEquals(0, departure.stopIndex());
+    verify(listener, never()).onStationDeparture(any());
+    verify(listener, never()).onStationArrival(any());
     return new Reused(result.trainName().orElseThrow(), tags);
   }
 

@@ -312,6 +312,22 @@ public final class ConsistPlanService {
         snapshot.membersByCompany().getOrDefault(operator.companyId(), Map.of()).get(key));
   }
 
+  /** 乘客图鉴按乘车时的公司查询当前公开名称。交路可能已经撤销，不依赖原交路仍在缓存中。 档案缺失或未命名时留空，禁止用出车编组写法代替。 */
+  public Optional<String> passengerName(UUID companyId, String key) {
+    return passengerProfile(companyId, key).flatMap(ConsistProfile::displayName);
+  }
+
+  /** 编组图鉴可用节数区分同名的长短编组，不向玩家发送编组写法。 */
+  public Optional<Integer> passengerCars(UUID companyId, String key) {
+    return passengerProfile(companyId, key).map(ConsistProfile::cars);
+  }
+
+  private Optional<ConsistProfile> passengerProfile(UUID companyId, String key) {
+    return Optional.ofNullable(
+            catalog.membersByCompany().getOrDefault(companyId, Map.of()).get(key))
+        .flatMap(ResolvedConsistPlan.Member::profile);
+  }
+
   /**
    * route 绑定的方案。
    *

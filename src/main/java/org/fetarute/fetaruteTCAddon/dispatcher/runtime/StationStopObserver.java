@@ -31,6 +31,14 @@ public interface StationStopObserver {
   void onStationDeparture(StationStopEvent event);
 
   /**
+   * 折返复用成功，新交路从原车所在的实际股道直接发车。此时车次绑定尚未移交， 单独通知需要在发车瞬间采样的观察者，避免向时刻表或公开 API 重放普通停站事件。
+   *
+   * @param previousTrainName 折返前的列车名，供清理旧会话
+   * @param event 新车名、新交路和实际出发股道
+   */
+  default void onLayoverDeparture(String previousTrainName, StationStopEvent event) {}
+
+  /**
    * 列车离开运行时管辖（销毁、卸载、改派交路或异常清理）。
    *
    * @param trainName 规范列车名
