@@ -3819,6 +3819,7 @@ class RuntimeDispatchServiceTest {
     verify(occupancyManager, org.mockito.Mockito.never()).releaseByTrain("train-1");
   }
 
+  /** 出库首拍先刷新信号，再收到车库进入事件。门控释放前两条入口都不能启动车辆。 */
   @Test
   void handleSignalTickKeepsStopWhileDepartureGateIsHeld() {
     NodeId current = NodeId.of("ST");
@@ -3869,7 +3870,7 @@ class RuntimeDispatchServiceTest {
             null,
             new TrainConfigResolver(),
             null);
-    service.acquireDepartureGate("train-1", "sid-1", "test_hold");
+    service.acquireDepartureGate("train-1", "early-spawn", "early_spawn");
 
     FakeTrain train = new FakeTrain(worldId, tags.properties(), false);
     service.handleSignalTick(train, false);
@@ -3879,6 +3880,18 @@ class RuntimeDispatchServiceTest {
     assertTrue(service.hasDepartureGate("train-1"));
     SignalAspect aspect = service.snapshotProgressEntries().get("train-1").lastSignal();
     assertEquals(SignalAspect.STOP, aspect);
+    var event = mock(com.bergerkiller.bukkit.tc.events.SignActionEvent.class);
+    var world = mock(org.bukkit.World.class);
+    when(world.getUID()).thenReturn(worldId);
+    when(event.getWorld()).thenReturn(world);
+    when(event.getAction()).thenReturn(SignActionType.GROUP_ENTER);
+    var depot = new SignNodeDefinition(current, NodeType.DEPOT, Optional.empty(), Optional.empty());
+    service.handleProgressTrigger(train, event, depot);
+    assertEquals(0, train.launchCalls);
+    assertEquals(SignalAspect.STOP, service.snapshotProgressEntries().get("train-1").lastSignal());
+    assertTrue(service.releaseDepartureGate("train-1", "early-spawn"));
+    service.handleSignalTick(train, true);
+    assertEquals(1, train.launchCalls);
   }
 
   @Test

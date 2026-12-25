@@ -990,11 +990,17 @@ public final class InspectorService {
     if (index < 0 || index >= job.order.size()) {
       return;
     }
+    WorkOrder.Entry entry = job.order.entries().get(index);
+    // 点击箱只在客户端存在，原版不会替它校验距离。按住后准星可偏移，但人必须仍在点位附近。
+    if ((point.isPresent() || live) && !withinReach(player, entry.point().spot())) {
+      duty.hold = null;
+      messenger.cue(player, "inspector.cue.aim", Map.of());
+      return;
+    }
     if (live && hold.index == index) {
       hold.lastSeen = Math.max(hold.lastSeen, now);
       return;
     }
-    WorkOrder.Entry entry = job.order.entries().get(index);
     if (tool == Tool.TREAT && !entry.knocked()) {
       messenger.cue(player, "inspector.cue.knock-first", Map.of());
       return;
@@ -1048,6 +1054,15 @@ public final class InspectorService {
     }
     duty.replayIndex = index;
     messenger.knock(duty.player, review.spots().get(index), review.sounds().get(index));
+  }
+
+  /** 直接命中和续按都按眼睛到检查点的距离校验，跨世界、离线或死亡时不能继续作业。 */
+  private boolean withinReach(UUID player, InspectorWorld.Spot point) {
+    return world
+        .player(player)
+        .filter(InspectorWorld.PlayerSpot::alive)
+        .filter(spot -> spot.eye().distance(point) <= SIGHT_REACH_BLOCKS)
+        .isPresent();
   }
 
   private OptionalInt sightTarget(Duty duty, List<InspectorWorld.Spot> spots) {

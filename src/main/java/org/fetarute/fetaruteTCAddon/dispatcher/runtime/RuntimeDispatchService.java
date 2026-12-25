@@ -6606,6 +6606,14 @@ public final class RuntimeDispatchService {
               + route.id().value());
       return;
     }
+    // 车组生成后，车库牌的 MEMBER_ENTER / GROUP_ENTER 可能晚于首拍 STOP。
+    // 这是出库起点的重复触发，不能借推进授权启动扣着的车。放行由门控持有者刷新信号。
+    if (currentIndex == 0
+        && definition.nodeType() == NodeType.DEPOT
+        && hasDepartureGate(trainName)) {
+      debugLogger.accept("车库起点等待发车门控: train=" + trainName + " node=" + definition.nodeId().value());
+      return;
+    }
     NodeId currentNode = definition.nodeId();
 
     // 回退检测：检查是否走回头路（异常反弹）

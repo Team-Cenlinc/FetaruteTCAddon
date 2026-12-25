@@ -210,6 +210,7 @@ class InspectorServiceTest {
 
   /** 按住一个工具 {@code seconds} 秒：每 200 毫秒一个右键包、一次采样。 */
   private void hold(InspectorService.Tool tool, int point, double seconds) {
+    feet = service.marks(id).orElseThrow().points().get(point).spot();
     long steps = Math.round(seconds * 5.0);
     for (long i = 0; i <= steps; i++) {
       service.use(id, tool, OptionalInt.of(point), client);
@@ -352,6 +353,7 @@ class InspectorServiceTest {
   @Test
   void bunchedPacketsUnderLagDoNotBreakTheHold() {
     protect();
+    feet = service.marks(id).orElseThrow().points().get(0).spot();
     service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
     // 弱网：服务器这边一秒多没收到包，客户端时钟（tick 结束包同样晚到）也没往前走
     for (int i = 0; i < 6; i++) {
@@ -373,6 +375,7 @@ class InspectorServiceTest {
   @Test
   void aGapOfMoreThanSixClientTicksIsARelease() {
     protect();
+    feet = service.marks(id).orElseThrow().points().get(0).spot();
     service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
     client += 200L;
     service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
@@ -407,6 +410,7 @@ class InspectorServiceTest {
   @Test
   void treatmentNeedsAKnockFirst() {
     protect();
+    feet = service.marks(id).orElseThrow().points().get(0).spot();
     service.use(id, InspectorService.Tool.TREAT, OptionalInt.of(0), client);
     assertTrue(messages.contains("inspector.cue.knock-first"));
   }
@@ -464,6 +468,7 @@ class InspectorServiceTest {
     release();
     hold(InspectorService.Tool.TREAT, 0, 3.0);
     advance(200L);
+    feet = service.marks(id).orElseThrow().points().get(1).spot();
     service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(1), client);
     assertEquals(
         InspectorDisplay.PointState.TREATED,
@@ -809,6 +814,20 @@ class InspectorServiceTest {
     assertTrue(service.onDuty(id));
     service.pressOff(id);
     assertFalse(service.onDuty(id));
+  }
+
+  @Test
+  void leavingThePointCancelsTheHoldEvenWhenUsePacketsContinue() {
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 2.8);
+    feet = spot(40, 40);
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.empty(), client);
+    service.sample();
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
+    service.sample();
+    assertEquals(0, service.snapshot(id).orElseThrow().current().orElseThrow().knocked());
+    assertEquals(3, knocks.size());
+    assertTrue(messages.contains("inspector.cue.aim"));
   }
 
   @Test

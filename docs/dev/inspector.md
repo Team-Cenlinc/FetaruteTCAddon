@@ -49,7 +49,7 @@
 - `drive/hud/InspectionMarks`：每个点一个发光小方块（`ClientBlockDisplay`）和一个看不见的点击范围（`ClientInteraction`，发包的 `Interaction` 实体），都只发给本人，服务器上没有实体。琥珀色未敲、白色已敲、黄色在修、绿色已处理。
 - 车头一道发光标线（`CrewMarks#showStand`），设防护之前车身闪烁（`CrewMarks#showCars`）。
 - 客户端点到点击范围照常发 `IN_USE_ENTITY`：`DrivePacketListener` 当班时先取消实体交互包，仅读取右键 INTERACT_AT，把实体编号经 `CrewHotbar#onUseEntity` 交给 `InspectorHotbar`，切回主线程按编号认点（`InspectionMarks#pointAt`）。
-- 兜底：模型的 `HITBOX` 附件可能抢点击。点到车厢或空气时按视线找点（`WorkOrder#inSight`，3.5 格、30 度以内）。按住时准星略偏不算换点。
+- 兜底：模型的 `HITBOX` 附件可能抢点击。点到车厢或空气时按视线找点（`WorkOrder#inSight`，3.5 格、30 度以内）。按住时准星略偏不算换点。直接命中和续按同样校验眼睛到检查点的距离，超过 3.5 格或跨世界立即中断续按。
 
 ### 防误击
 
