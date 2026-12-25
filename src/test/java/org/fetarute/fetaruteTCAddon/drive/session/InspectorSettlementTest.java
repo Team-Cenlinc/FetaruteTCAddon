@@ -17,19 +17,20 @@ import org.fetarute.fetaruteTCAddon.drive.driver.DriveRewards;
 import org.fetarute.fetaruteTCAddon.drive.driver.record.DriveTaskRecord;
 import org.junit.jupiter.api.Test;
 
-/** 列检班次结算：没经手不写记录，经手的写记录、发奖励，只按亲手检完的车计。 */
+/** 列检班次结算：没经手不写记录，经手的写记录、发奖励，按整班计件与听音合计。 */
 class InspectorSettlementTest {
 
   private final List<DriveTaskRecord> records = new ArrayList<>();
   private final List<String> told = new ArrayList<>();
   private final List<DriveRewards.Reward> paid = new ArrayList<>();
 
+  private DriveRewardConfig config = DriveRewardConfig.defaults();
+
   private final SettlementHost host =
       new SettlementHost() {
         @Override
         public DriveRewardConfig rewards() {
-          return new DriveRewardConfig(
-              true, 10, 2, 20, 5, 0.5, Map.of(), "", "FRD", 3, 0.5, 1.0, 0.5, 0.5);
+          return config;
         }
 
         @Override
@@ -76,7 +77,7 @@ class InspectorSettlementTest {
 
   @Test
   void practiceAndExamNeverPayAndOnlyExamWritesHistory() {
-    var base = shift(new InspectorShift.Counts(3, 16, 1, 0, 1, 0, 0, 0, 0, 2, 1));
+    var base = shift(new InspectorShift.Counts(3, 16, 1, 0, 1, 0, 0, 0, 0, 2, 1, 1, 0, 0));
     for (boolean practice : List.of(true, false)) {
       settlement.settle(
           new InspectorShift(
@@ -97,6 +98,67 @@ class InspectorSettlementTest {
     assertEquals("50%", summary.get("detected"));
     assertEquals("50%", summary.get("missed"));
     assertEquals("3", summary.get("trains"));
+  }
+
+  @Test
+  void defaultSGradePricesMatchTheTemplate() throws Exception {
+    var file = new org.bukkit.configuration.file.YamlConfiguration();
+    file.load(new java.io.File("src/main/resources/drive.yml"));
+    config =
+        DriveRewardConfig.from(
+            file.getConfigurationSection("rewards"),
+            message -> {
+              throw new AssertionError(message);
+            });
+    assertEquals(DriveRewardConfig.defaults().inspector(), config.inspector());
+    for (int n = 0; n < 3; n++) {
+      int local = n == 1 ? 1 : 0;
+      int repair = n == 2 ? 1 : 0;
+      int faults = local + repair;
+      settlement.settle(
+          shift(
+              new InspectorShift.Counts(
+                  1, 8, faults, 0, 0, 0, 0, 0, 0, faults, faults, local, repair, 0)));
+    }
+    assertEquals(List.of(7.5, 10.5, 13.5), paid.stream().map(DriveRewards.Reward::money).toList());
+  }
+
+  @Test
+  void allFiveItemsShareOneGradeAndRoundOnce() {
+    settlement.settle(shift(new InspectorShift.Counts(3, 24, 2, 0, 0, 0, 0, 0, 0, 2, 2, 1, 1, 1)));
+    assertEquals(32.25, paid.get(0).money());
+    assertEquals(12, paid.get(0).experience());
+    assertTrue(records.get(0).detailJson().contains("\"quizRight\":1"));
+  }
+
+  @Test
+  void quizOnlyAndPartialWorkAreIndependent() {
+    settlement.settle(shift(new InspectorShift.Counts(0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1)));
+    assertEquals(0.75, paid.get(0).money());
+    assertEquals(0, paid.get(0).experience());
+  }
+
+  @Test
+  void configuredRatesAllowZeroAndRetainLegacyTrainPrice() {
+    var section = new org.bukkit.configuration.MemoryConfiguration();
+    section.set("inspector-per-train-ratio", 0.5);
+    section.set("inspector-per-detection-ratio", 0);
+    section.set("inspector-per-local-ratio", 0.4);
+    section.set("inspector-per-repair-ratio", 1.0);
+    section.set("inspector-per-quiz-ratio", 0.2);
+    config =
+        DriveRewardConfig.from(
+            section,
+            message -> {
+              throw new AssertionError(message);
+            });
+    settlement.settle(shift(new InspectorShift.Counts(2, 16, 2, 0, 0, 0, 0, 0, 0, 2, 2, 1, 1, 1)));
+    assertEquals(19.5, paid.get(0).money());
+    assertEquals(7, paid.get(0).experience());
+    section.set("enabled", false);
+    config = DriveRewardConfig.from(section, null);
+    settlement.settle(shift(new InspectorShift.Counts(1, 8, 0, 0, 0, 0, 0, 0)));
+    assertEquals(1, paid.size());
   }
 
   @Test

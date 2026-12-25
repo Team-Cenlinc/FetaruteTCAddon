@@ -91,7 +91,25 @@ TrainCarts 可能先把模型点击转成对矿车的攻击。`DriveListener` �
 
 `InspectorScore`：满分 100，漏检每点 1 分，漏判 5 分，误判 3 分，防护超时 5 分，没赶上 2 分。有毛病的点没敲既算漏检也算漏判。把一般毛病就地处理算漏判；好点做了处置、轻微毛病送了扣修算误判。
 
-下岗时结算（`InspectorSettlement`）：记录写 `drive_task_records`，mode 为 `INSPECTOR`，交路代码一栏记车库代码，不进驾驶排行。奖励按亲手检完的车计，单价是驾驶员人工停站单价的 `rewards.inspector-per-train-ratio` 倍（默认 0.5），再乘评级系数。
+下岗时结算（`InspectorSettlement`）：记录写 `drive_task_records`，mode 为 `INSPECTOR`，交路代码一栏记车库代码，不进驾驶排行。普通值守的工作量在下岗时一次性结算，练习和考试不发薪。只答对了听音题也可结算，单纯等待没有收入。
+
+### 收入配置
+
+`drive.yml` 的 `rewards` 段使用人工停站单价。每项可独立设为 0，关闭总开关 `rewards.enabled` 则全部停发。以下金额按默认每站 5 FRD 计算，尚未乘班次评级。
+
+| 配置键 | 默认倍数 | 金额 | 计件条件 |
+| --- | ---: | ---: | --- |
+| `inspector-per-train-ratio` | 1.0 | 5 FRD | 全部点敲完并按时手动撤防 |
+| `inspector-per-detection-ratio` | 0.2 | 1 FRD | 正确识别并处置一处故障 |
+| `inspector-per-local-ratio` | 0.2 | 1 FRD | 轻微故障正确就地处理 |
+| `inspector-per-repair-ratio` | 0.6 | 3 FRD | 一般故障正确扣修 |
+| `inspector-per-quiz-ratio` | 0.1 | 0.5 FRD | 普通值守听音题限时内首次回答正确 |
+
+每处故障可领发现奖和对应的一项处置奖。漏敲或系统代撤的车不计列数，也不发该车的故障奖金。误判严重程度时仍按原统计口径记录检出率，该点两项奖金均为零。`InspectorRecordCodec` 明细第 3 版增加 `paidLocal`、`paidRepair`、`quizRight` 供核对。
+
+把各项次数乘以各自倍数后求和，复用 `DriveRewards.perTrain` 统一乘班次评级与停站单价。钱币四舍五入到分，经验向下取整。例如 S 级完整检车一列，正常车得 7.50 FRD，正确就地处理一处得 10.50 FRD，正确扣修一处得 13.50 FRD。
+
+升级时自动补缺失项，保留原有设置。若旧配置已写 `inspector-per-train-ratio: 0.5`，采用新单价时改为 `1.0` 并执行 `/fta reload`。
 
 ## 快捷栏与菜单
 
@@ -105,7 +123,7 @@ TrainCarts 可能先把模型点击转成对矿车的攻击。`DriveListener` �
 2. 报名 `/fta license exam inspector` 后在时限内上岗。先听一道模拟敲击声，在聊天中选择正常、松动或损伤。15 秒后超时，旧题和重复点击无效。考核满分 100，漏做一列、每列出现处置错误、听音答错或超时各扣 10 分，低于及格线即结束。中途下岗不计考试成绩。考试班次按普通作业规则另记成绩，不发薪。
 3. 考过授予 `fetarute.inspector`。报名期间临时授权，结束后收回临时权限。若要限制持证上岗，避免另外通过 `fetarute.drive.player`、OP 或权限组直接授予列检权限。
 
-普通值守满一分钟后空闲时触发听音练习，之后间隔五分钟，不影响工资。三种敲击声、试听和听音题共用 `inspector.knock-sounds` 配置，默认组合原版音效。PKHI 资源包提供工具与菜单图标。
+普通值守满一分钟后空闲时触发听音练习，之后间隔五分钟。答对有奖金，答错或超时不扣普通班次分。三种敲击声、试听和听音题共用 `inspector.knock-sounds` 配置，默认组合原版音效。PKHI 资源包提供工具与菜单图标。
 
 ## 性能与验收
 

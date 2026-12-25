@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.drive.crew;
 
+import org.fetarute.fetaruteTCAddon.drive.driver.DriveRewardConfig.InspectorRates;
 import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
 
 /**
@@ -13,7 +14,7 @@ import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
  *   <li>排到手上却没赶上设防护：每次 2 分。
  * </ul>
  *
- * <p>值守时长不加分，免得挂机刷分；奖励按亲手检完的车算。
+ * <p>值守时长不加分，免得挂机刷分；奖励按完整检车、正确处置与听音答对次数算。
  */
 public final class InspectorScore {
 
@@ -42,8 +43,12 @@ public final class InspectorScore {
     return new ScoreRules.Result(points, ScoreRules.gradeOf(points, true));
   }
 
-  /** 计奖励的车数：亲手检完的车。 */
-  public static double rewardUnits(InspectorShift shift) {
-    return shift.counts().trains();
+  /** 将整班各项奖励折合为人工停站次数，交给共用的按列结算逻辑统一乘评级并取整。 发现奖只看完整作业中的正确处置，避免把历史统计中处理过轻、过重的点也算进来。 */
+  public static double rewardUnits(InspectorShift.Counts counts, InspectorRates rates) {
+    return counts.trains() * rates.train()
+        + (counts.paidLocal() + counts.paidRepair()) * rates.detection()
+        + counts.paidLocal() * rates.local()
+        + counts.paidRepair() * rates.repair()
+        + counts.quizRight() * rates.quiz();
   }
 }

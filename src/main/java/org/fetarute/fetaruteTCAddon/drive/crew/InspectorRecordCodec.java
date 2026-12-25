@@ -18,7 +18,7 @@ import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
 public final class InspectorRecordCodec {
 
   /** 明细格式版本。 */
-  public static final int FORMAT_VERSION = 2;
+  public static final int FORMAT_VERSION = 3;
 
   private InspectorRecordCodec() {}
 
@@ -93,6 +93,9 @@ public final class InspectorRecordCodec {
     root.addProperty("exam", shift.examined());
     root.addProperty("incomplete", counts.incomplete());
     root.addProperty("trains", counts.trains());
+    root.addProperty("paidLocal", counts.paidLocal());
+    root.addProperty("paidRepair", counts.paidRepair());
+    root.addProperty("quizRight", counts.quizRight());
     root.addProperty("knocked", counts.knocked());
     root.addProperty("faultsHandled", counts.faultsHandled());
     root.addProperty("missedPoints", counts.missedPoints());

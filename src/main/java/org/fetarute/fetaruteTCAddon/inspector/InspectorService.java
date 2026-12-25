@@ -209,6 +209,9 @@ public final class InspectorService {
     int incomplete;
     int faults;
     int detected;
+    int paidLocal;
+    int paidRepair;
+    int quizRight;
     Instant nextLeakAt;
     Job job;
     Hold hold;
@@ -249,7 +252,10 @@ public final class InspectorService {
           missedTrains,
           incomplete,
           faults,
-          detected);
+          detected,
+          paidLocal,
+          paidRepair,
+          quizRight);
     }
   }
 
@@ -876,6 +882,8 @@ public final class InspectorService {
     if (!timedOut) {
       if (tally.missedPoints() == 0) {
         duty.trains++;
+        duty.paidLocal += tally.local();
+        duty.paidRepair += tally.repair();
       } else {
         duty.incomplete++;
         messenger.send(duty.player, "inspector.job.incomplete", Map.of());
@@ -1100,6 +1108,9 @@ public final class InspectorService {
   private void finishQuiz(Duty duty, SiteExaminer.Event result, Instant now) {
     KnockSound correct = duty.quiz.sound();
     duty.quiz = null;
+    if (result == SiteExaminer.Event.SIM_RIGHT && !examiner.examining(duty.player)) {
+      duty.quizRight++;
+    }
     duty.nextQuizAt = now.plusSeconds(300);
     messenger.send(
         duty.player,

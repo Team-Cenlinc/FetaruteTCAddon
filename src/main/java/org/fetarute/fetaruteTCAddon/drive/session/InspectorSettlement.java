@@ -12,7 +12,7 @@ import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
 /**
  * 列检员班次结算：算成绩、写记录、发奖励，并把成绩告诉在线的列检员。与站长班次结算同一套做法。
  *
- * <p>一列车也没经手的班次不结算：不写记录、不发奖励，只告诉列检员本班次未经手列车。奖励按亲手检完的车算。只在主线程调用，不抛异常。
+ * <p>无作业且未答对听音题时不结算。普通值守按各项工作量结算，练习和考试不发奖励。只在主线程调用，不抛异常。
  */
 final class InspectorSettlement implements InspectorShift.Settlement {
 
@@ -40,7 +40,7 @@ final class InspectorSettlement implements InspectorShift.Settlement {
   }
 
   private void settleNow(InspectorShift shift) {
-    if (shift.trainsHandled() <= 0) {
+    if (shift.trainsHandled() <= 0 && shift.counts().quizRight() == 0) {
       host.tell(shift.player(), "inspector.result.no-trains", Map.of("depot", shift.depot()));
       return;
     }
@@ -54,8 +54,8 @@ final class InspectorSettlement implements InspectorShift.Settlement {
         host.payPerTrain(
             shift.player(),
             shift.playerName(),
-            host.rewards().inspectorTrainRatio(),
-            InspectorScore.rewardUnits(shift),
+            1.0,
+            InspectorScore.rewardUnits(shift.counts(), host.rewards().inspector()),
             result.grade());
     InspectorShift.Counts counts = shift.counts();
     host.tell(

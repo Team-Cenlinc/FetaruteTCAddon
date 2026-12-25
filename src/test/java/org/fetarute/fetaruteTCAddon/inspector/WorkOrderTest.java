@@ -109,24 +109,24 @@ class WorkOrderTest {
     WorkOrder minor = order(Optional.of(Fault.LOOSE_BOLT));
     minor.knock(0);
     assertTrue(minor.treat(0, WorkOrder.Treatment.LOCAL));
-    assertEquals(new WorkOrder.Tally(1, 1, 0, 0, 0), minor.tally(false));
+    assertEquals(new WorkOrder.Tally(1, 1, 0, 0, 0, 0), minor.tally(false));
 
     WorkOrder general = order(Optional.of(Fault.WHEEL_FLAT));
     general.knock(0);
     assertTrue(general.treat(0, WorkOrder.Treatment.REPAIR));
-    assertEquals(new WorkOrder.Tally(1, 1, 0, 0, 0), general.tally(false));
+    assertEquals(new WorkOrder.Tally(1, 0, 1, 0, 0, 0), general.tally(false));
   }
 
   @Test
   void passingAFaultOrUnderTreatingIsMissed() {
     WorkOrder passed = order(Optional.of(Fault.LOOSE_BOLT));
     passed.knock(0);
-    assertEquals(new WorkOrder.Tally(1, 0, 0, 1, 0), passed.tally(false));
+    assertEquals(new WorkOrder.Tally(1, 0, 0, 0, 1, 0), passed.tally(false));
 
     WorkOrder under = order(Optional.of(Fault.WHEEL_FLAT));
     under.knock(0);
     under.treat(0, WorkOrder.Treatment.LOCAL);
-    assertEquals(new WorkOrder.Tally(1, 0, 0, 1, 0), under.tally(false));
+    assertEquals(new WorkOrder.Tally(1, 0, 0, 0, 1, 0), under.tally(false));
   }
 
   @Test
@@ -134,23 +134,23 @@ class WorkOrderTest {
     WorkOrder good = order(Optional.empty());
     good.knock(0);
     good.treat(0, WorkOrder.Treatment.LOCAL);
-    assertEquals(new WorkOrder.Tally(1, 0, 0, 0, 1), good.tally(false));
+    assertEquals(new WorkOrder.Tally(1, 0, 0, 0, 0, 1), good.tally(false));
 
     WorkOrder over = order(Optional.of(Fault.LOOSE_BOLT));
     over.knock(0);
     over.treat(0, WorkOrder.Treatment.REPAIR);
-    assertEquals(new WorkOrder.Tally(1, 0, 0, 0, 1), over.tally(false));
+    assertEquals(new WorkOrder.Tally(1, 0, 0, 0, 0, 1), over.tally(false));
   }
 
   @Test
   void skippedPointIsMissedUnlessTimedOut() {
     WorkOrder clean = order(Optional.empty());
-    assertEquals(new WorkOrder.Tally(0, 0, 1, 0, 0), clean.tally(false));
-    assertEquals(new WorkOrder.Tally(0, 0, 0, 0, 0), clean.tally(true));
+    assertEquals(new WorkOrder.Tally(0, 0, 0, 1, 0, 0), clean.tally(false));
+    assertEquals(new WorkOrder.Tally(0, 0, 0, 0, 0, 0), clean.tally(true));
 
     WorkOrder faulty = order(Optional.of(Fault.WHEEL_FLAT));
-    assertEquals(new WorkOrder.Tally(0, 0, 1, 1, 0), faulty.tally(false));
-    assertEquals(new WorkOrder.Tally(0, 0, 0, 0, 0), faulty.tally(true));
+    assertEquals(new WorkOrder.Tally(0, 0, 0, 1, 1, 0), faulty.tally(false));
+    assertEquals(new WorkOrder.Tally(0, 0, 0, 0, 0, 0), faulty.tally(true));
   }
 
   @Test

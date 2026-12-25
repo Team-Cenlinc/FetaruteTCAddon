@@ -73,12 +73,19 @@ final class WorkOrder {
    * 结算结果。
    *
    * @param knocked 敲过的点
-   * @param handled 处置对了的毛病
+   * @param local 正确就地处理数
+   * @param repair 正确扣修数
    * @param missedPoints 漏检
    * @param missedFaults 漏判
    * @param falseCalls 误判
    */
-  record Tally(int knocked, int handled, int missedPoints, int missedFaults, int falseCalls) {}
+  record Tally(
+      int knocked, int local, int repair, int missedPoints, int missedFaults, int falseCalls) {
+    /** 每处故障只按最终处置计一次。 */
+    int handled() {
+      return local + repair;
+    }
+  }
 
   private final List<Entry> entries;
 
@@ -195,7 +202,8 @@ final class WorkOrder {
    */
   Tally tally(boolean timedOut) {
     int knocked = 0;
-    int handled = 0;
+    int local = 0;
+    int repair = 0;
     int missedPoints = 0;
     int missedFaults = 0;
     int falseCalls = 0;
@@ -207,32 +215,20 @@ final class WorkOrder {
       } else {
         missedPoints++;
       }
-      Optional<Fault> fault = entry.fault;
-      switch (entry.treatment) {
-        case NONE -> {
-          if (fault.isPresent()) {
-            missedFaults++;
+      switch (verdictOf(entry, timedOut)) {
+        case MISSED_FAULT -> missedFaults++;
+        case FALSE_CALL -> falseCalls++;
+        case RIGHT -> {
+          if (entry.treatment == Treatment.LOCAL) {
+            local++;
+          } else if (entry.treatment == Treatment.REPAIR) {
+            repair++;
           }
         }
-        case LOCAL -> {
-          if (fault.isEmpty()) {
-            falseCalls++;
-          } else if (fault.get().severity() == Fault.Severity.MINOR) {
-            handled++;
-          } else {
-            missedFaults++;
-          }
-        }
-        case REPAIR -> {
-          if (fault.isPresent() && fault.get().severity() == Fault.Severity.GENERAL) {
-            handled++;
-          } else {
-            falseCalls++;
-          }
-        }
+        case SKIPPED -> {}
       }
     }
-    return new Tally(knocked, handled, missedPoints, missedFaults, falseCalls);
+    return new Tally(knocked, local, repair, missedPoints, missedFaults, falseCalls);
   }
 
   /**

@@ -432,8 +432,13 @@ rewards:
   signaller-per-train-ratio: 1.0
   # 站长按班次结算：每亲手发一次发车信号（超时由系统代发的不计）按驾驶员人工停站单价的几倍发，模拟事件处置正确一次折半次，再乘班次评级的系数
   station-master-per-train-ratio: 0.5
-  # 列检员按班次结算：每亲手检完一列车（亲手撤防护，系统代撤的不计）按驾驶员人工停站单价的几倍发，再乘班次评级的系数
-  inspector-per-train-ratio: 0.5
+  # 列检各项均为人工停站单价的倍数，0 关闭对应项。整班合计后统一乘评级，钱币与经验一起结算。
+  # 敲完所有点并按时亲手撤防才计列数和故障奖金。判对一处可叠加发现奖和对应的处置奖。
+  inspector-per-train-ratio: 1.0       # 完整检车
+  inspector-per-detection-ratio: 0.2   # 正确发现
+  inspector-per-local-ratio: 0.2       # 正确就地处理
+  inspector-per-repair-ratio: 0.6      # 正确扣修
+  inspector-per-quiz-ratio: 0.1        # 普通值守听音答对，练习和考试不发
 
 # 车掌：坐车尾驾驶室，停站时开关门、下站台监视，门全关后回座确认出站信号、按发车铃；驾驶员（或 ATO）收到发车信号才起步。
 # 有车掌时车门归车掌。各步时限按秒；发车铃那一步只累计出站放行着的时间（闭塞、按表扣车时不计）。

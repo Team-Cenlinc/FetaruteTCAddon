@@ -271,6 +271,8 @@ class InspectorServiceTest {
     advance(15000);
     service.answer(id, question.toString(), knocks.get(1).key());
     assertTrue(messages.contains("inspector.quiz.wrong"));
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertEquals(1, settled.get(0).counts().quizRight());
   }
 
   @Test
@@ -466,6 +468,30 @@ class InspectorServiceTest {
     assertEquals(
         InspectorDisplay.PointState.TREATED,
         service.marks(id).orElseThrow().points().get(0).state());
+  }
+
+  @Test
+  void correctlyTreatedFaultOnlyEarnsOnceAfterCompleteInspection() {
+    config = config(1.0);
+    service = newService();
+    service.setSettlement(settled::add);
+    protect();
+    int total = service.snapshot(id).orElseThrow().current().orElseThrow().total();
+    for (int point = 0; point < total; point++) {
+      hold(InspectorService.Tool.HAMMER, point, 3.2);
+      release();
+      KnockSound sound = knocks.get(knocks.size() - 1);
+      if (sound != KnockSound.NORMAL) {
+        hold(InspectorService.Tool.TREAT, point, sound == KnockSound.LOOSE ? 3.2 : 15.4);
+        release();
+      }
+    }
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    InspectorShift.Counts counts = settled.get(0).counts();
+    assertEquals(1, counts.trains());
+    assertEquals(1, counts.paidLocal() + counts.paidRepair());
   }
 
   @Test

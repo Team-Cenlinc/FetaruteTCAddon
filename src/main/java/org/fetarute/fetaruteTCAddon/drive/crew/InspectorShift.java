@@ -61,7 +61,10 @@ public record InspectorShift(
    * @param falseCalls 误判：好点做了处置，或轻微毛病送了扣修
    * @param protectionTimeouts 过了时限防护还没撤、由系统代撤
    * @param faults 纳入计分的异常点数
-   * @param detected 发现且采取了处置的异常点数
+   * @param detected 发现且采取了处置的异常点数，含处置不当，不用于计奖
+   * @param paidLocal 完整检车中正确就地处理的点数
+   * @param paidRepair 完整检车中正确扣修的点数
+   * @param quizRight 普通值守中答对的听音题数
    * @param incomplete 漏检后亲手撤防的车，计成绩但不给列数奖励
    * @param missedTrains 排到手上却没赶上设防护的车
    */
@@ -76,7 +79,10 @@ public record InspectorShift(
       int missedTrains,
       int incomplete,
       int faults,
-      int detected) {
+      int detected,
+      int paidLocal,
+      int paidRepair,
+      int quizRight) {
     /** 兼容未单列提前撤防的作业计数。 */
     public Counts(
         int trains,
@@ -98,12 +104,18 @@ public record InspectorShift(
           missedTrains,
           0,
           0,
+          0,
+          0,
+          0,
           0);
     }
 
     public static final Counts NONE = new Counts(0, 0, 0, 0, 0, 0, 0, 0);
 
     public Counts {
+      paidLocal = Math.max(0, paidLocal);
+      paidRepair = Math.max(0, paidRepair);
+      quizRight = Math.max(0, quizRight);
       incomplete = Math.max(0, incomplete);
       trains = Math.max(0, trains);
       knocked = Math.max(0, knocked);
