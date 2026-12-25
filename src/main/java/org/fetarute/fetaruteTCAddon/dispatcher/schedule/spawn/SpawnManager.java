@@ -57,6 +57,15 @@ public interface SpawnManager {
     return List.of();
   }
 
+  /**
+   * 排队中的票是否已被其他出车计划取代，不应进入站牌预测。
+   *
+   * <p>只供 ETA 读取队列快照时判断，不撤票，也不改变调度计数与重载快照。
+   */
+  default boolean supersededForBoard(SpawnTicket ticket) {
+    return false;
+  }
+
   /** 返回重载所需的队列、服务生成游标与全局序号快照。 */
   default ReplacementSnapshot snapshotForReplacement() {
     return new ReplacementSnapshot(snapshotQueue(), Map.of(), 0L);

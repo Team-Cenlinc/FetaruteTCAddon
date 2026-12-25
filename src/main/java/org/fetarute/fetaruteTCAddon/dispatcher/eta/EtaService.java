@@ -1172,7 +1172,7 @@ public final class EtaService implements AutoCloseable {
       SpawnManager manager = spawnManager;
       if (manager != null) {
         for (SpawnTicket ticket : manager.snapshotQueue()) {
-          if (ticket == null) {
+          if (ticket == null || manager.supersededForBoard(ticket)) {
             continue;
           }
           if (seen.add(ticket.id())) {

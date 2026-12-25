@@ -218,7 +218,9 @@ class EtaBoardRowFieldsTest {
     SpawnTicket forecast = fixture.ticket(due.plusSeconds(240), Optional.empty());
     SpawnManager manager =
         mock(SpawnManager.class, withSettings().extraInterfaces(SpawnForecastSupport.class));
-    when(manager.snapshotQueue()).thenReturn(List.of(timetableTicket, headwayTicket));
+    SpawnTicket superseded = fixture.ticket(due.plusSeconds(90), Optional.empty());
+    when(manager.snapshotQueue()).thenReturn(List.of(timetableTicket, headwayTicket, superseded));
+    when(manager.supersededForBoard(superseded)).thenReturn(true);
     when(((SpawnForecastSupport) manager).snapshotForecast(any(), any(), anyInt()))
         .thenReturn(List.of(forecast));
     TicketAssigner assigner = mock(TicketAssigner.class);

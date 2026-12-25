@@ -168,6 +168,7 @@ class TimetableSpawnManagerTest {
         fixture.manager.pollDueTickets(fixture.provider, DAY.plusSeconds(8 * 3600 - 180)).get(0);
     fixture.manager.requeue(create);
     assertEquals(fixture.manager.snapshotQueue().size(), fixture.manager.queuedTicketCount());
+    assertFalse(fixture.manager.supersededForBoard(create), "按表出票的重试仍须在站牌显示");
     fixture.manager.pollDueTickets(fixture.provider, create.dueAt().plusSeconds(301));
     var display = table.legTrip(table.duties().get(0), RouteOperationType.CREATE).orElseThrow();
     assertTrue(
@@ -1512,6 +1513,11 @@ class TimetableSpawnManagerTest {
             TripSource.SCHEDULED,
             0);
     when(delegate.pollDueTickets(any(), any())).thenReturn(List.of(call, headway));
+    when(delegate.snapshotQueue()).thenReturn(List.of(call, headway));
+    assertTrue(manager.supersededForBoard(headway), "底层间隔票在等待出队时也不应上屏");
+    assertFalse(manager.supersededForBoard(call), "人工叫车仍然上屏");
+    assertEquals(List.of(call, headway), manager.snapshotQueue(), "预测不能改写调度队列");
+    verify(delegate, never()).complete(headway);
 
     List<SpawnTicket> released = manager.pollDueTickets(fixture.provider, now);
 

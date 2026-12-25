@@ -127,10 +127,7 @@ public final class TimetableSpawnManager
 
     List<SpawnTicket> out = new ArrayList<>(delegated.size());
     for (SpawnTicket ticket : delegated) {
-      if (ticket != null
-          && ticket.service() != null
-          && ticket.source() != TripSource.ON_DEMAND
-          && managed.contains(ticket.service().routeId())) {
+      if (supersededByTimetable(ticket, managed)) {
         // 叫车的按需票照常放行：叫来的车不进时刻表，也不占表里的车次。
         // 拦下 headway 票，同时向 delegate 报完成：否则它的 backlog 会一直涨到上限然后停止生成，
         // 等到时刻表被下架时，这条 route 会静悄悄地一辆车都发不出来。
@@ -1378,12 +1375,29 @@ public final class TimetableSpawnManager
         .isPresent();
   }
 
+  /** 底层间隔票会分多轮出队。站牌不应提前展示将被拦下的票，表定重试票和按需加开仍保留。 */
+  @Override
+  public boolean supersededForBoard(SpawnTicket ticket) {
+    return timetableService != null
+        && supersededByTimetable(ticket, managedRoutes())
+        && !ownedTickets.containsKey(ticket.id());
+  }
+
+  /** 只对底层计划生成的票应用按表接管规则，派车与待发预测共用。 */
+  private static boolean supersededByTimetable(SpawnTicket ticket, Set<UUID> managed) {
+    return ticket != null
+        && ticket.service() != null
+        && ticket.source() != TripSource.ON_DEMAND
+        && managed.contains(ticket.service().routeId());
+  }
+
   private Set<UUID> managedRoutes() {
     TimetableService.Settings settings = timetableService.settings();
     if (!settings.enabled() || !settings.spawnEnabled()) {
       return Set.of();
     }
-    return new HashSet<>(timetableService.managedRoutes());
+    // 直接读取已发布的不可变快照，避免每张待发票都复制一次线路集合。
+    return timetableService.managedRoutes();
   }
 
   private List<SpawnTicket> drainRetries(Instant now) {
