@@ -40,7 +40,7 @@ class FtaPidsCommandScopeTest {
             "fta signal console give layout",
             "fta signal console list page",
             "fta signal console info screen",
-            "fta signal console menu screen",
+            "fta signal console menu screen style page",
             "fta signal console set screen operator operator",
             "fta signal console set screen zone value",
             "fta signal console set screen layout value",
@@ -63,6 +63,7 @@ class FtaPidsCommandScopeTest {
     Set<String> paths = paths(FtaPidsCommand.Scope.PIDS);
 
     assertTrue(paths.stream().allMatch(path -> path.startsWith("fta pids")), () -> "" + paths);
+    assertTrue(paths.contains("fta pids menu screen style page"));
     for (String sub : STATION_ONLY) {
       assertTrue(
           paths.stream().anyMatch(path -> path.startsWith("fta pids " + sub)),

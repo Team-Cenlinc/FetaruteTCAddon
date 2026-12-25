@@ -656,6 +656,8 @@ for (EtaApi.BoardRow row : board.rows()) {
 }
 ```
 
+`BoardResult.capturedAt()` 给出本次结果所用输入的采集时刻。后台刷新期间可能返回旧值，叠加缓存时应从该时刻起算。手工构造且未提供采集时刻时为空。
+
 站牌行的 `lineName`（线路代码）与 `getBoard` 的线路过滤按列车到达本站时所属的线路（1.7.0，直通运转换线后为新线路，换线站本身即新线路）。
 
 #### 结构化字段（1.9.0）
@@ -678,11 +680,12 @@ for (EtaApi.BoardRow row : board.rows()) {
 
 | 字段 | 含义 |
 |---|---|
-| `etaEpochMillis` / `eta()` | 预计到达或通过本站；已在站为查询时刻 |
+| `etaEpochMillis` / `eta()` | 预计到达或通过本站；已在站为站牌输入的采集时刻 |
 | `phase` | `FORECAST` 未出票预测、`PENDING` 已出票未发车、`EN_ROUTE` 运行中、`ARRIVING` 即将到达或通过、`AT_STATION` 停在本站 |
 | `stopSequence` | 本站停靠序号（0 起下标，与 RouteApi、TimetableApi 同一口径） |
 | `passing` / `terminating` / `outOfService` | 本站通过不停 / 本站是运营终点 / 列车在回库途中 |
 | `trainName` | 运行中列车的列车名；票据与预测为空 |
+| `serviceTripId` | 票据、预测或折返下一班的可选调度标识。公开车次号按时刻表查询，当前运行班次按列车绑定查询 |
 | `delaySeconds` | 按表运行时相对计划的偏差（正数为晚点）：运行中为到达，已在站为发车，未发车为起点发车；不按表运行时为空 |
 | `platformPending` / `platformCandidates` | 站台待定：本站是动态站台（DYNAMIC）停靠，列车还没有选台，时刻表也没有计划站台；此时 `platform` 为 `-`，候选为图上存在的股道号（升序，候选未知时为空）。只有一条候选时站台已经确定，不算待定 |
 | `cars` / `vacantSeats()` | 运行中列车各节车的座位与在座乘客（`EtaApi.CarLoad`，车头在前）与全车空位数；票据、预测与读不到车辆模型时为空。座位数取车辆模型里的座位个数，在座取坐在这节车上的玩家 |
@@ -1108,6 +1111,7 @@ public class BlueMapBridge extends JavaPlugin {
 
 | 版本 | 变更 |
 |------|------|
+| 未发布 | `EtaApi.BoardResult` 增加 `capturedAt`，`EtaApi.BoardRow` 增加 `serviceTripId`。保留原构造器，使用记录模式解构的调用方需补上新增分量 |
 | 1.20.0 | 增加普通轨与 TCC 只读信号推演，公开接口签名不变。离线回放凭据不对外提供 |
 | 1.17.0 | 新增站长岗位，公开接口签名不变。`GuardApi` 车掌单站记录的 `closedEarly` 恒为 false（车掌在提前关门的窗口之前关不了门），下一次不兼容的 API 版本移除；站长按班次记录，与信号员一样不进 `DriveApi` 的驾驶记录 |
 | 1.16.0 | `TrainApi.TrainSnapshot` 增加 `beforeService`（出库途中：还没到当前交路的第一个载客站）；保留 1.11.0 起的十五参构造器（`beforeService` 为 false），按旧签名 `new` 的代码源码与二进制均兼容，使用记录模式解构的代码需补上新增分量 |

@@ -56,6 +56,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.ScheduleWindow;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.ServiceTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.planner.SchedulePlanner;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DepotSpawnPattern;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnDirectiveParser;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnPhysicsProperties;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnPlan;
@@ -95,7 +97,7 @@ public final class FtaDepotCommand {
   }
 
   /** 注册 {@code /fta depot spawn} 与 depot 计划诊断命令。 */
-  public void register(CommandManager<CommandSender> manager) {
+  public void register(CommandManager<CommandSender> manager, FtaRouteCommand routeCommand) {
     SuggestionProvider<CommandSender> companySuggestions = companySuggestions();
     SuggestionProvider<CommandSender> operatorSuggestions = operatorSuggestions();
     SuggestionProvider<CommandSender> lineSuggestions = lineSuggestions();
@@ -129,6 +131,24 @@ public final class FtaDepotCommand {
                 }));
 
     var extraFlag = CommandFlag.<CommandSender>builder("extra").build();
+    var bookFlag = CommandFlag.<CommandSender>builder("route-book").build();
+    var syncFlag = CommandFlag.<CommandSender>builder("sync-config").build();
+    var typeFlag =
+        CommandFlag.<CommandSender>builder("type")
+            .withComponent(
+                CommandComponent.<CommandSender, String>builder("type", StringParser.stringParser())
+                    .suggestionProvider(
+                        CommandSuggestionProviders.enumValues(ExtraOptions.Type.class, "<type>"))
+                    .build())
+            .build();
+    var consistFlag =
+        CommandFlag.<CommandSender>builder("consist")
+            .withComponent(
+                CommandComponent.<CommandSender, String>builder(
+                        "consist", StringParser.quotedStringParser())
+                    .suggestionProvider(patternSuggestions())
+                    .build())
+            .build();
     var atFlag =
         CommandFlag.<CommandSender>builder("at")
             .withComponent(
@@ -169,6 +189,10 @@ public final class FtaDepotCommand {
             .required("node", StringParser.quotedStringParser(), depotSuggestions)
             .flag(patternFlag)
             .flag(extraFlag)
+            .flag(syncFlag)
+            .flag(bookFlag)
+            .flag(typeFlag)
+            .flag(consistFlag)
             .flag(atFlag)
             .handler(
                 ctx -> {
@@ -212,9 +236,57 @@ public final class FtaDepotCommand {
                   }
                   boolean patternGiven = ctx.flags().getValue(patternFlag, null) != null;
                   String atRaw = ctx.flags().getValue(atFlag, null);
+                  String rawType = ctx.flags().getValue(typeFlag, null);
+                  String rawConsist = ctx.flags().getValue(consistFlag, null);
+                  boolean sync = ctx.flags().hasFlag(syncFlag);
+                  boolean useBook = ctx.flags().hasFlag(bookFlag);
+                  if (!ctx.flags().hasFlag(extraFlag)
+                      && (rawType != null || rawConsist != null || sync || useBook)) {
+                    sender.sendMessage(locale.component("command.depot.extra.needs-extra"));
+                    return;
+                  }
                   // 加开：表外加开一班，有表、无表的线路都可以，从这个车库出车、跑完回库。
                   if (ctx.flags().hasFlag(extraFlag)) {
-                    spawnExtra(sender, locale, resolved.route(), depotId, atRaw, patternGiven);
+                    var type = ExtraOptions.Type.parse(rawType);
+                    if (rawType != null && type.isEmpty()) {
+                      sender.sendMessage(locale.component("command.depot.extra.invalid-type"));
+                      return;
+                    }
+                    if (rawConsist != null
+                        && plugin
+                            .getConsistPlanService()
+                            .flatMap(
+                                plans ->
+                                    plans.extraChoice(resolved.route().id(), rawConsist).pattern())
+                            .isEmpty()) {
+                      sender.sendMessage(
+                          locale.component(
+                              "command.depot.spawn.pattern-invalid",
+                              Map.of("pattern", rawConsist)));
+                      return;
+                    }
+                    Optional<List<RouteStop>> book = Optional.empty();
+                    if (useBook) {
+                      if (!(sender instanceof org.bukkit.entity.Player player)) {
+                        sender.sendMessage(locale.component("command.depot.extra.editor-required"));
+                        return;
+                      }
+                      book =
+                          routeCommand.readExtraBook(
+                              locale, player, provider, resolved.operator().id());
+                      if (book.isEmpty()) {
+                        return;
+                      }
+                    }
+                    spawnExtra(
+                        sender,
+                        locale,
+                        resolved.route(),
+                        depotId,
+                        atRaw,
+                        patternGiven,
+                        new ExtraOptions(type, Optional.ofNullable(rawConsist), sync),
+                        book);
                     return;
                   }
                   if (atRaw != null) {
@@ -1377,7 +1449,15 @@ public final class FtaDepotCommand {
             .map(service -> service.requiresCoordinatedMaterializedSpawn())
             .orElse(false);
     if (dispatchOwnsSpawning) {
-      spawnExtra(sender, locale, route, depotId, null, patternGiven);
+      spawnExtra(
+          sender,
+          locale,
+          route,
+          depotId,
+          null,
+          patternGiven,
+          ExtraOptions.DEFAULT,
+          Optional.empty());
     }
     return dispatchOwnsSpawning;
   }
@@ -1393,7 +1473,9 @@ public final class FtaDepotCommand {
       Route target,
       NodeId depotId,
       String atRaw,
-      boolean patternGiven) {
+      boolean patternGiven,
+      ExtraOptions options,
+      Optional<List<RouteStop>> book) {
     Optional<org.fetarute.fetaruteTCAddon.call.CallService> calls = plugin.getCallService();
     if (calls.isEmpty()) {
       sender.sendMessage(locale.component("command.depot.extra.unavailable"));
@@ -1416,7 +1498,12 @@ public final class FtaDepotCommand {
         sender instanceof org.bukkit.entity.Player player
             ? player.getUniqueId()
             : org.fetarute.fetaruteTCAddon.call.CallService.CONSOLE;
-    var result = calls.get().addExtra(target.id(), depotId.value(), departAt, issuer);
+    var result =
+        book.isPresent()
+            ? calls
+                .get()
+                .addBookExtra(target.id(), depotId.value(), departAt, issuer, options, book.get())
+            : calls.get().addExtra(target.id(), depotId.value(), departAt, issuer, options);
     String route = target.code();
     switch (result.outcome()) {
       case ISSUED -> {
@@ -1435,6 +1522,23 @@ public final class FtaDepotCommand {
                     shortId(id),
                     "full_id",
                     id)));
+        book.ifPresent(
+            stops ->
+                sender.sendMessage(
+                    locale.component(
+                        "command.depot.extra.book-summary",
+                        Map.of(
+                            "from",
+                                SpawnDirectiveParser.findDirectiveTarget(stops.get(0), "CRET")
+                                    .orElseThrow(),
+                            "to",
+                                SpawnDirectiveParser.findDirectiveTarget(
+                                        stops.get(stops.size() - 1), "DSTY")
+                                    .orElseThrow(),
+                            "stops", Long.toString(stops.stream().filter(RouteStop::stops).count()),
+                            "pass",
+                                Long.toString(
+                                    stops.stream().filter(stop -> !stop.stops()).count() - 2)))));
         if (patternGiven) {
           sender.sendMessage(locale.component("command.depot.extra.pattern-ignored"));
         }

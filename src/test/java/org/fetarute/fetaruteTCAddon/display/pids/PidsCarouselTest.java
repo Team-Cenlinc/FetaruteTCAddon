@@ -164,6 +164,23 @@ class PidsCarouselTest {
     assertTrue(PidsCarousel.remarks(HHU, start.plusSeconds(20), RENDER, true));
   }
 
+  /** 车种翻译与经由共用主页时钟，关闭备注只取消经由，不取消副语言。 */
+  @Test
+  void singleLineServiceSharesTheRemarkClock() {
+    var render = new PidsSettings.RenderSettings(20, 5, 30, 12, 4, 15, 6, 4, 6);
+    var start = roundStart();
+    for (int second = 0; second < 10; second++) {
+      var now = start.plusSeconds(second);
+      assertEquals(
+          second >= 3 && second < 6, PidsCarousel.translatedService(HHU, now, render, true));
+      assertEquals(second >= 6, PidsCarousel.remarks(HHU, now, render, true));
+    }
+    assertFalse(PidsCarousel.translatedService(HHU, start.plusSeconds(16), render, true));
+    var off = new PidsSettings.RenderSettings(20, 5, 30, 12, 4, 15, 6, 0, 6);
+    assertFalse(PidsCarousel.translatedService(HHU, cycleStart(6), off, false));
+    assertTrue(PidsCarousel.translatedService(HHU, cycleStart(6).plusSeconds(3), off, false));
+  }
+
   /** 不轮播的屏（车站统屏）按时钟交替，英文与备注可以不等长。 */
   @Test
   void otherScreensAlternateByTheClockWithTheirOwnLengths() {

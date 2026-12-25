@@ -1,0 +1,18 @@
+/* 线路与警示色取自班次。仅右栏和副页使用昼夜底色。 */
+.dark { background: #191919; muted: #b4b4b4; outline: #505050; amber: #faee4d; }
+.light { background: #ffffff; muted: #484848; outline: #cccccc; amber: #985924; }
+.right { align: right; }
+.secondary { size: 10px; color: muted; }
+.lead { size: 30px; min-size: 12px; }
+.next { size: 20px; min-size: 12px; }
+.detail { size: 12px; min-size: 10px; }
+.consist { y: 44px; height: 26px; inset: 12px; gap: 3px; }
+.badge-stops { width: 40px; height: 24px; code-width: 24px; code: 12px; type: 10px; type-gap: 1px; }
+.unit-next { size: 12px; secondary: 10px; gap: 1px; }
+.destination-compact { height: 34px; size: 20px; secondary: 10px; gap: 2px; }
+/* 状态屏与出发表共用 50 像素行距，线路数量只影响页数。 */
+.service-row { height: 50px; gap: 0px; }
+.service-code { width: 48px; height: 28px; code: 20px; }
+.service-name { size: 20px; secondary: 10px; gap: 2px; fallback: 12px; }
+.service-state { width: 144px; height: 34px; inset: 0px; size: 20px; secondary: 10px; gap: 2px; }
+.service-detail { size: 12px; secondary: 10px; gap: 2px; }

@@ -1,0 +1,10 @@
+<slide>
+  <train-header />
+  <car-list class="consist" center-ink="true" items="{train.cars}">
+    <car color="{car.level.color}">
+      <text size="12">{car.vacant}</text>
+    </car>
+  </car-list>
+  <legend />
+  <line-band />
+</slide>

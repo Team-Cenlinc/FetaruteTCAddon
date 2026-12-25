@@ -536,7 +536,8 @@ public final class RuntimeDispatchListener implements Listener {
   }
 
   private void containMemberRemove(MinecartMember<?> member, MinecartGroup sourceGroup) {
-    MinecartGroup detachedGroup = member != null ? member.getGroup() : null;
+    MinecartGroup detachedGroup =
+        member == null ? null : PendingUnexpectedSplit.currentGroup(member).orElse(null);
     boolean sourceFta = hasFtaRuntimeTag(sourceGroup);
     boolean detachedFta = hasFtaRuntimeTag(detachedGroup);
     boolean sourceDerailed = RuntimeSignalMonitor.isDerailed(sourceGroup);
@@ -544,7 +545,9 @@ public final class RuntimeDispatchListener implements Listener {
     if (!sourceFta && !detachedFta && !sourceDerailed && !detachedDerailed) {
       return;
     }
-    if (sourceFta || detachedFta) {
+    // 正常收车仍排下一拍残编核验，只跳过立即隔离。整组移除后才取消检查并释放占用。
+    if ((sourceFta || detachedFta)
+        && !dispatchService.isDispatchMemberRemoval(sourceGroup, detachedGroup)) {
       List<MinecartGroup> potentialPhysicalGroups = new ArrayList<>();
       potentialPhysicalGroups.add(sourceGroup);
       potentialPhysicalGroups.add(detachedGroup);

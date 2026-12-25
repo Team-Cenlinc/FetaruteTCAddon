@@ -1,0 +1,15 @@
+<screen name="通勤铁路 停站屏 2×1" rows="2" cols="1" commuter="portrait">
+  <platform x="4" y="2" box="24" number="20" label-gap="0">
+    <label size="0" secondary="0" gap="0" />
+  </platform>
+  <stop-list x="0" y="0" width="128" height="256" inset="4">
+    <header height="84" badge-x="32" minutes="24">
+      <badge class="badge-stops" />
+      <unit class="unit-next" />
+    </header>
+    <destination class="destination-compact" />
+    <note gap="4" height="22" />
+    <stops list-gap="6" row="28" size="12" secondary="10" gap="1" />
+    <footer height="12" size="10" />
+  </stop-list>
+</screen>

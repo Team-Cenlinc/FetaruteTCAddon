@@ -14,13 +14,18 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
  * @param period 活动月份
  */
 record AnniversaryArt(String brand, Names title, Names body, String period)
-    implements PidsCampaignArt {
+    implements PidsCampaignArt.Branded {
 
   AnniversaryArt {
     Objects.requireNonNull(brand, "brand");
     Objects.requireNonNull(title, "title");
     Objects.requireNonNull(body, "body");
     Objects.requireNonNull(period, "period");
+  }
+
+  @Override
+  public int paintLogo(PidsCanvas canvas, int x, int y, int size) {
+    return new AnniversaryPainter(canvas).drawLogo(x, y, size);
   }
 
   @Override

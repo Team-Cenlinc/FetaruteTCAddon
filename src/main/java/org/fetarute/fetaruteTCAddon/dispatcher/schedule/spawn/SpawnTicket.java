@@ -264,4 +264,14 @@ public record SpawnTicket(
         priority,
         nextConsist);
   }
+
+  /** 门控、占用或线路封锁导致的退避。派发和替补让行共用同一判断，重试时仍需重新过门控。 */
+  static boolean isDepotGateFailure(String error) {
+    if (error == null) {
+      return false;
+    }
+    return error.contains("gate-blocked")
+        || error.contains("occupancy")
+        || error.contains("route-blocked");
+  }
 }

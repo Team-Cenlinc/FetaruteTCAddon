@@ -24,6 +24,7 @@ import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -61,7 +62,12 @@ class FtaDepotCommandUntimetabledSpawnTest {
     when(plugin.getCallService()).thenReturn(Optional.of(calls));
     when(locale.component(eq("command.depot.extra.issued-now"), anyMap())).thenReturn(ISSUED);
     when(locale.component("command.depot.extra.pattern-ignored")).thenReturn(PATTERN_IGNORED);
-    when(calls.addExtra(eq(route.id()), eq(DEPOT.value()), any(), eq(CallService.CONSOLE)))
+    when(calls.addExtra(
+            eq(route.id()),
+            eq(DEPOT.value()),
+            any(),
+            eq(CallService.CONSOLE),
+            eq(ExtraOptions.DEFAULT)))
         .thenReturn(
             new CallService.ExtraResult(
                 CallService.ExtraOutcome.ISSUED,
@@ -75,7 +81,13 @@ class FtaDepotCommandUntimetabledSpawnTest {
 
     assertTrue(command.issueExtraForUntimetabledLine(sender, locale, route, DEPOT, false));
 
-    verify(calls).addExtra(eq(route.id()), eq(DEPOT.value()), any(), eq(CallService.CONSOLE));
+    verify(calls)
+        .addExtra(
+            eq(route.id()),
+            eq(DEPOT.value()),
+            any(),
+            eq(CallService.CONSOLE),
+            eq(ExtraOptions.DEFAULT));
     verify(sender).sendMessage(ISSUED);
     verify(sender, never()).sendMessage(PATTERN_IGNORED);
   }

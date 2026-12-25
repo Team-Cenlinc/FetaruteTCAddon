@@ -116,18 +116,24 @@ final class PidsStopListPainter {
       // 用站名的字号：终点那么大的字写不下“暂无后续列车”
       drawStacked(list, view.labels().noMoreTrains(), list.stop(), theme.muted(), theme.muted());
     }
+    drawBody(list, view, false);
+  }
+
+  /** 通勤屏复用经由、联挂、分行及换乘标记，页号另在标题显示。 */
+  void drawBody(PidsLayout.StopList list, PidsStopListView view, boolean compact) {
+    var train = view.train();
     view.note().ifPresent(note -> drawNote(list, note));
     view.coupling().ifPresent(coupling -> drawCoupling(list, coupling));
     boolean noted = view.noted();
     int pages = train.map(found -> list.pages(found.stops().size(), noted)).orElse(1);
     int page = Math.floorMod(view.page(), pages);
-    train.ifPresent(found -> drawStops(list, found, noted, page, view.labels()));
+    train.ifPresent(found -> drawStops(list, found, noted, page, view.labels(), compact));
     Optional<Label> footer =
         train
             .flatMap(Train::status)
             .or(() -> train.flatMap(Train::advice).map(advice -> Label.of(advice, Tone.NORMAL)))
             .or(view::callHint);
-    drawFooter(list, footer, page, pages);
+    drawFooter(list, footer, page, compact ? 1 : pages);
   }
 
   /** 首行：色牌，靠右的多久到达；分钟数伸到色牌上时改用小字号（与空位页同一画法）。 */
@@ -153,8 +159,34 @@ final class PidsStopListPainter {
       Arrival arrival,
       Names minutes,
       int numberSize) {
-    renderer.drawBadgeAt(
-        p, badgeX, top + (height - list.badge().height()) / 2, list.badge(), badge);
+    int badgeTop = top + (height - list.badge().height()) / 2;
+    if (theme.countdownOnly() && theme.roundLineBadges() && arrival.highlightColor().isPresent()) {
+      p.fill(list.x(), top, list.width(), height, arrival.highlightColor().getAsInt());
+      p.lineBadge(
+          badgeX,
+          badgeTop,
+          list.badge().width(),
+          list.badge().height(),
+          badge.code(),
+          arrival.inkOnHighlight(badge.color()),
+          badge.hollow());
+    } else {
+      renderer.drawBadgeAt(p, badgeX, badgeTop, list.badge(), badge);
+    }
+    if (theme.countdownOnly() && arrival.mode() != ArrivalMode.DASH) {
+      int left = badgeX + list.badge().width() + MINUTES_GAP;
+      int width = list.x() + list.width() - list.inset() - left;
+      if (width >= 48 && height >= 24) {
+        // 停站屏的计划、变更提示另有说明行，倒计时格只接管分钟和进站状态。
+        var cell =
+            arrival.mode() == ArrivalMode.COUNTDOWN && arrival.status().isPresent()
+                ? new Arrival(
+                    arrival.mode(), arrival.minutes(), arrival.minutesTone(), Optional.empty())
+                : arrival;
+        p.arrivalCell(left, top, width, height, cell, minutes);
+        return;
+      }
+    }
     TextStyle unit = list.unit();
     renderer.drawStackedArrival(
         p,
@@ -416,7 +448,8 @@ final class PidsStopListPainter {
       Train train,
       boolean noted,
       int page,
-      PidsStopListView.Labels labels) {
+      PidsStopListView.Labels labels,
+      boolean compact) {
     List<Stop> stops = train.stops();
     if (stops.isEmpty()) {
       return;
@@ -440,12 +473,19 @@ final class PidsStopListPainter {
     if (to < stops.size()) {
       int last = top + (shown.size() - 1) * list.rowHeight() + centerOffset;
       int tail = shown.get(shown.size() - 1).after();
-      p.fill(lineX, last, lineWidth(stops.get(to)), bottom - ARROW_HEIGHT - last, tail);
-      int cx = list.x() + DOT_CENTER;
-      p.triangle(
-          new int[] {cx - ARROW_WIDTH / 2, cx + ARROW_WIDTH / 2, cx},
-          new int[] {bottom - ARROW_HEIGHT, bottom - ARROW_HEIGHT, bottom},
+      p.fill(
+          lineX,
+          last,
+          lineWidth(stops.get(to)),
+          bottom - (compact ? 0 : ARROW_HEIGHT) - last,
           tail);
+      if (!compact) {
+        int cx = list.x() + DOT_CENTER;
+        p.triangle(
+            new int[] {cx - ARROW_WIDTH / 2, cx + ARROW_WIDTH / 2, cx},
+            new int[] {bottom - ARROW_HEIGHT, bottom - ARROW_HEIGHT, bottom},
+            tail);
+      }
     }
     for (int i = 0; i < shown.size(); i++) {
       drawStop(list, shown.get(i), top + i * list.rowHeight(), labels);
@@ -515,7 +555,10 @@ final class PidsStopListPainter {
     tag.ifPresent(
         found -> {
           int tagX = textX + nameWidth + TAG_GAP;
-          p.fill(tagX, rowTop + 1, tagWidth, TAG_SIZE, found.color());
+          // 经由字形会落到字号框的最后一行，利用主文字下方余量保留一像素底边。
+          int bottom =
+              stop.kind() == PidsStopListView.Kind.VIA && style.size() >= TAG_SIZE + 2 ? 1 : 0;
+          p.fill(tagX, rowTop + 1, tagWidth, TAG_SIZE + bottom, found.color());
           p.regular(
               found.text(),
               TAG_SIZE,

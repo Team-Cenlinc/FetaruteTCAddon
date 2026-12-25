@@ -1179,14 +1179,15 @@ public final class FetaruteTCAddon extends JavaPlugin {
     new FtaCompanyCommand(this).register(commandManager);
     new FtaOperatorCommand(this).register(commandManager);
     new FtaLineCommand(this).register(commandManager);
-    new FtaRouteCommand(this).register(commandManager);
+    FtaRouteCommand routeCommand = new FtaRouteCommand(this);
+    routeCommand.register(commandManager);
     new FtaStationCommand(this).register(commandManager);
     new FtaStationGroupCommand(this).register(commandManager);
     new FtaSignalCommand(this).register(commandManager);
     new FtaSignallerCommand(this).register(commandManager);
     new FtaStationMasterCommand(this).register(commandManager);
     new FtaPidsCommand(this, FtaPidsCommand.Scope.CONSOLE).register(commandManager);
-    new FtaDepotCommand(this).register(commandManager);
+    new FtaDepotCommand(this).register(commandManager, routeCommand);
     new FtaEtaCommand(this).register(commandManager);
     new FtaOccupancyCommand(this).register(commandManager);
     new FtaSpawnCommand(this).register(commandManager);
@@ -1431,14 +1432,14 @@ public final class FetaruteTCAddon extends JavaPlugin {
   }
 
   /**
-   * 交路首站是不是 CRET：查交路缓存；缓存未就绪或查不到交路时拿不准，按是处理（不派替补、不取消）。
+   * 交路首站是不是 CRET：查交路缓存；缓存未就绪或查不到交路时返回空，既不能判为续班，也不能当成出库凭证。
    *
    * <p>查到的结果按交路记下，交路缓存一变就整张作废：替补与空缺的逐班扫描会对同一条交路反复问。拿不准的不记，缓存就绪后重新查。
    */
-  private boolean routeStartsWithCret(java.util.UUID routeId) {
+  private Optional<Boolean> routeStartsWithCret(java.util.UUID routeId) {
     RouteDefinitionCache cache = routeDefinitionCache;
     if (cache == null || routeId == null) {
-      return true;
+      return Optional.empty();
     }
     long version = routeNodeUsageVersion.get();
     VersionedCretRoutes current = cretRoutes;
@@ -1449,7 +1450,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     VersionedCretRoutes memo = current;
     Boolean known = memo.byRoute.get(routeId);
     if (known != null) {
-      return known;
+      return Optional.of(known);
     }
     Optional<Boolean> found =
         cache
@@ -1467,7 +1468,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
                         .findDirectiveTarget(stops.get(0), "CRET")
                         .isPresent());
     found.ifPresent(cret -> memo.byRoute.putIfAbsent(routeId, cret));
-    return found.orElse(true);
+    return found;
   }
 
   /** 交路首站是不是 CRET 的查询结果，带查询时的交路缓存版本。 */
@@ -2254,6 +2255,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     etaService.attachConfigSources(
         signNodeRegistry, () -> configManager == null ? null : configManager.current());
     // 未发车票据的车型：票上指定了车型（按表出的票）按它，否则 route 绑了编组方案时按方案下一班预计的车型。
+    etaService.attachExtraPlans(getConsistPlanService());
     etaService.attachPlannedConsist(
         (routeId, consist) -> {
           if (consistPlanService == null) {
@@ -2285,13 +2287,24 @@ public final class FetaruteTCAddon extends JavaPlugin {
             .runTaskTimer(
                 this,
                 new RuntimeSignalMonitor(
-                    runtimeDispatchService,
-                    etaRuntimeSampler,
-                    trainSnapshotStore,
-                    dwellRegistry,
-                    routeProgressRegistry,
-                    routeDefinitionCache,
-                    interval),
+                        runtimeDispatchService,
+                        etaRuntimeSampler,
+                        trainSnapshotStore,
+                        dwellRegistry,
+                        routeProgressRegistry,
+                        routeDefinitionCache,
+                        interval)
+                    .onOwnersChecked(
+                        names -> {
+                          if (timetableService != null) {
+                            try {
+                              timetableService.checkMissingOwners(names, java.time.Instant.now());
+                            } catch (RuntimeException failure) {
+                              // 排班核对异常不应进入信号巡检的全网授权故障边界。
+                              getLogger().warning("本轮信号巡检未完成排班归属核对 " + failure);
+                            }
+                          }
+                        }),
                 1L,
                 1L);
   }
@@ -2399,8 +2412,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
           new org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService(
               java.time.Instant::now, loggerManager::debug);
       timetableService.setWarningLogger(getLogger()::warning);
-      timetableService.setDutyStore(
-          new org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsTimetableDutyStore());
+      var dutyStore =
+          new org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsTimetableDutyStore(
+              getLogger()::info);
+      timetableService.setDutyStore(dutyStore);
+      getServer().getPluginManager().registerEvents(dutyStore, this);
     }
     ConfigManager.TimetableSettings settings = configManager.current().timetableSettings();
     timetableService.applySettings(
@@ -2581,7 +2597,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
       }
     }
     // 已保存的离线编组仍拥有交路，由服务按注入的交路记录一并保留；站台存在状态仍只使用真实在线 group。
-    timetableService.retain(activeNames);
+    // 现场重建期间名单可能不完整，不能凭这一轮的缺席认定交路失车。
+    if (runtimeDispatchService.captureReadyStartupRecoveryEpoch().isPresent()) {
+      timetableService.retain(activeNames);
+    }
     if (stationPresence != null) {
       stationPresence.retain(java.util.Set.copyOf(activeNames));
     }
@@ -2914,7 +2933,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
               consistTagOf(trainName)
                   .flatMap(org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistKey::of));
       // 班次是不是自己从车库出车，与发车侧同一个依据：交路首站带 CRET。替补与取消据此跳过这类班次。
-      timetableService.setRouteStartsWithCret(this::routeStartsWithCret);
+      timetableService.setCretLookup(this::routeStartsWithCret);
     }
     if (etaService != null) {
       etaService.attachTicketSources(spawnManager, spawnTicketAssigner);

@@ -7,6 +7,7 @@ import java.time.ZonedDateTime;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
 
 /**
  * 加开（表外加开一班）的标识与规则：管理员在 {@code /fta depot spawn … --extra} 上从车库加开一班，复用叫车的票与生命周期——不进时刻表、
@@ -30,7 +31,10 @@ public final class ExtraTrips {
    * @param routeId 交路
    * @param depotNode 命令里写的车库节点（只用来认车库，股道照交路的出库写法选）
    */
-  record Key(UUID routeId, String depotNode) {
+  record Key(UUID routeId, String depotNode, ExtraOptions options) {
+    Key(UUID routeId, String depotNode) {
+      this(routeId, depotNode, ExtraOptions.DEFAULT);
+    }
 
     Key {
       Objects.requireNonNull(routeId, "routeId");
@@ -39,7 +43,11 @@ public final class ExtraTrips {
 
     /** 写进待派单方向一栏的文本。 */
     String format() {
-      return KEY_PREFIX + routeId + ":" + depotNode;
+      return KEY_PREFIX
+          + routeId
+          + ":"
+          + depotNode
+          + (options.equals(ExtraOptions.DEFAULT) ? "" : "|" + options.encode());
     }
 
     /**
@@ -57,8 +65,12 @@ public final class ExtraTrips {
         return Optional.empty();
       }
       try {
+        String[] parts = rest.substring(colon + 1).split("\\|", 2);
         return Optional.of(
-            new Key(UUID.fromString(rest.substring(0, colon)), rest.substring(colon + 1)));
+            new Key(
+                UUID.fromString(rest.substring(0, colon)),
+                parts[0],
+                parts.length == 1 ? ExtraOptions.DEFAULT : ExtraOptions.decode(parts[1])));
       } catch (IllegalArgumentException ex) {
         return Optional.empty();
       }

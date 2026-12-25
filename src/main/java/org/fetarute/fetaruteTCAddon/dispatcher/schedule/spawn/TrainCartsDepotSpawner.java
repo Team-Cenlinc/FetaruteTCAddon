@@ -484,7 +484,7 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
     try {
       return consistArbiter.chooseSpawn(ticket);
     } catch (RuntimeException | LinkageError ex) {
-      if (ticket.consist().isPresent()) {
+      if (ticket.consist().isPresent() || OnDemandTrip.isExtra(ticket.serviceTripId())) {
         debugLogger.accept("车型裁决异常，指定车型的票不出车: ticket=" + ticket.id() + " error=" + ex);
         return ConsistArbiter.SpawnChoice.blocked("consist-arbiter-error");
       }

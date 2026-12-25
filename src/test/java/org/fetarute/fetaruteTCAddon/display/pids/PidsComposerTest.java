@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.awt.image.BufferedImage;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -22,6 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.logging.Logger;
+import javax.imageio.ImageIO;
 import org.bukkit.Location;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -33,8 +35,10 @@ import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletinFixtures;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaign;
 import org.fetarute.fetaruteTCAddon.display.pids.campaign.PidsCampaignArt;
 import org.fetarute.fetaruteTCAddon.display.pids.fixtures.PidsFixtures;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsElement;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.map.PidsContent;
+import org.fetarute.fetaruteTCAddon.display.pids.map.PidsMapPalette;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsCanvas;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsFonts;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsRenderer;
@@ -77,6 +81,7 @@ class PidsComposerTest {
   private static final PidsStationKey HHU = new PidsStationKey("SURC", "HHU");
 
   @TempDir Path dir;
+  private PidsLayoutRegistry layouts;
   private final PidsScreenRegistry registry = new PidsScreenRegistry();
   private boolean loaded = true;
   private OptionalLong worldTime = OptionalLong.of(6000);
@@ -109,7 +114,7 @@ class PidsComposerTest {
         new InputStreamReader(
             getClass().getClassLoader().getResourceAsStream("lang/zh_CN.yml"),
             StandardCharsets.UTF_8));
-    PidsLayoutRegistry layouts =
+    layouts =
         new PidsLayoutRegistry(
             dir, getClass().getClassLoader()::getResourceAsStream, Logger.getLogger("test"));
     layouts.reload();
@@ -212,6 +217,196 @@ class PidsComposerTest {
     assertEquals(PidsTheme.DARK, theme(screen), "世界未加载时取深色");
   }
 
+  /** 车站到发屏不随站点时钟切到远期班次。模拟八页车次，跨过原来的十二秒翻页边界。 */
+  @Test
+  void builtInStationBoardsKeepNearestDepartures() {
+    rows = java.util.stream.IntStream.rangeClosed(1, 48).mapToObj(i -> row("WS", 60 * i)).toList();
+    for (var id : List.of("station-3x5", "commuter--station-3x5", "metro--station-3x5")) {
+      var screen = registerPaged(PidsScreen.Mode.LIVE, id);
+      var layout = layouts.find(id).orElseThrow();
+      assertTrue(layout.pagination().isEmpty(), id);
+      for (int second : List.of(0, 12, 24, 36, 48)) {
+        now = NOW.plusSeconds(second);
+        var content = composer.content(Optional.of(screen.id()), 640, 384).orElseThrow();
+        var view = assertInstanceOf(PidsComposer.LiveKey.class, content.key()).view();
+        assertEquals(1, view.pageCount(), id);
+        assertEquals(layout.rowCapacity(), view.rows().size(), id);
+        for (int i = 0; i < view.rows().size(); i++) {
+          assertEquals(i + 1, view.rows().get(i).arrival().minutes(), id);
+        }
+      }
+    }
+  }
+
+  /** Metro 正晚点不挤占分钟栏，进站状态仍由实际站牌投影提供。 */
+  @Test
+  void metroCountdownKeepsArrivals() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "metro--platform-1x3", 1, 3);
+    rows = List.of(row("WS", 60));
+    var frame = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+    var arrival =
+        assertInstanceOf(PidsComposer.LiveKey.class, frame.key())
+            .view()
+            .rows()
+            .getFirst()
+            .arrival();
+    assertTrue(arrival.status().isEmpty());
+    assertEquals(1, arrival.minutes());
+    assertFalse(arrival.live(), "只有预计时间，没有已关联列车");
+    for (var status :
+        List.of(PidsRow.Status.PLANNED, PidsRow.Status.PENDING, PidsRow.Status.EN_ROUTE)) {
+      rows = List.of(atPlatform("3", status));
+      var content = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+      var cell =
+          assertInstanceOf(PidsComposer.LiveKey.class, content.key())
+              .view()
+              .rows()
+              .getFirst()
+              .arrival();
+      assertTrue(cell.status().isEmpty());
+      assertEquals(status == PidsRow.Status.EN_ROUTE, cell.live());
+      assertEquals(cell.live() ? PidsView.Tone.NORMAL : PidsView.Tone.MUTED, cell.minutesTone());
+    }
+    settings = withSlides(12, 4);
+    now = roundStart().plusSeconds(13);
+    rows = List.of(arriving("3"));
+    var active = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+    var view = assertInstanceOf(PidsComposer.LiveKey.class, active.key()).view();
+    assertEquals(PidsView.ArrivalMode.HIGHLIGHT, view.rows().getFirst().arrival().mode());
+    assertEquals(0x70deee, active.image().get().getRGB(0, 0) & 0xffffff);
+    assertEquals("进站", view.rows().getFirst().arrival().status().orElseThrow().text().primary());
+
+    rows = List.of(atPlatform("3", PidsRow.Status.BOARDING), arriving("3"));
+    var stopped = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+    var boarding =
+        assertInstanceOf(PidsComposer.LiveKey.class, stopped.key())
+            .view()
+            .rows()
+            .getFirst()
+            .arrival();
+    assertEquals("停靠中", boarding.status().orElseThrow().text().primary());
+    assertEquals(0x70deee, boarding.highlightColor().orElseThrow());
+    assertEquals(0x70deee, stopped.image().get().getRGB(0, 0) & 0xffffff);
+    rows = List.of(arriving("3"));
+    var next = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+    assertEquals(active.key(), next.key(), "前车离站后下一班恢复进站提示");
+  }
+
+  /** 不画站台号仍然只服务所选站台，轮播期间禁乘列车必须抢占。 */
+  @Test
+  void commuterKeepsLineColorAndPlatformPriority() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--platform-1x3", 1, 3);
+    var work = PidsSpecialService.Maintenance.INSTANCE;
+    rows = List.of(row("WS", 60));
+    for (long tick : List.of(6000L, 18000L)) {
+      worldTime = OptionalLong.of(tick);
+      var frame = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+      assertInstanceOf(PidsComposer.LiveKey.class, frame.key());
+      assertEquals(0x70deee, frame.image().get().getRGB(0, 0) & 0xffffff);
+    }
+    settings = withSlides(12, 4);
+    now = roundStart().plusSeconds(13);
+    rows = rows();
+    assertInstanceOf(
+        PidsComposer.NoticeKey.class,
+        composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key());
+    rows = List.of(special(work, PidsRow.Status.ARRIVING, true, false));
+    assertInstanceOf(
+        PidsComposer.MaintenanceKey.class,
+        composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key());
+  }
+
+  /** 通过车离开快照后仍只锁定原股道，两侧先后通过时各自到期。 */
+  @Test
+  void commuterIslandPinsEachPlatformIndependently() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--island-1x3", 1, 3);
+    registry.put(screen.withBinding(screen.station(), Set.of("3", "4"), Set.of(), NOW));
+    int pin = settings.render().noticePinSeconds();
+    int warning = PidsTheme.DARK.background();
+    int line = 0x70deee;
+    rows = List.of(passing("3"), arriving("4"));
+    assertIslandColors(screen, warning, line);
+    now = NOW.plusSeconds(1);
+    rows = List.of(arriving("3"), arriving("4"));
+    assertIslandColors(screen, warning, line);
+    now = NOW.plusSeconds(2);
+    rows = List.of(arriving("3"), passing("4"));
+    assertIslandColors(screen, warning, warning);
+    rows = List.of(arriving("3"), arriving("4"));
+    now = NOW.plusSeconds(pin);
+    assertIslandColors(screen, line, warning);
+    now = NOW.plusSeconds(pin + 2);
+    assertIslandColors(screen, line, line);
+  }
+
+  private void assertIslandColors(PidsScreen screen, int left, int right) {
+    var image = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().image().get();
+    assertEquals(left, image.getRGB(50, 0) & 0xffffff);
+    assertEquals(right, image.getRGB(192, 0) & 0xffffff);
+  }
+
+  /** 礼仪副页的右上角必须保留取消和待定提示，不能用屏幕绑定的站台号替代。 */
+  @Test
+  void commuterNumberedHeaderKeepsCancelledAndPendingStatus() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--platform-1x3-a", 1, 3);
+    settings = withSlides(12, 4);
+    now = roundStart().plusSeconds(13);
+    for (long time : List.of(6000L, 18000L)) {
+      worldTime = OptionalLong.of(time);
+      for (boolean pending : List.of(false, true)) {
+        rows =
+            List.of(
+                new PidsRow(
+                    pending ? PidsRow.Status.EN_ROUTE : PidsRow.Status.CANCELLED,
+                    "WS",
+                    "SURC:WS:R1",
+                    "TPC",
+                    Optional.of("SURC:TPC"),
+                    pending ? "-" : "3",
+                    now.plusSeconds(120),
+                    OptionalLong.empty(),
+                    2,
+                    false,
+                    false,
+                    false,
+                    Optional.empty(),
+                    pending,
+                    pending ? List.of("3", "4") : List.of()));
+        var frame = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+        var theme = assertInstanceOf(PidsComposer.NoticeKey.class, frame.key()).view().theme();
+        var header = frame.image().get().getRGB(297, 7, 78, 12, null, 0, 78);
+        int color = pending ? theme.amber() : theme.red();
+        assertTrue(
+            java.util.Arrays.stream(header).anyMatch(rgb -> (rgb & 0xffffff) == color),
+            pending ? "应显示站台待定" : "应显示取消");
+      }
+    }
+  }
+
+  /** 正式合成入口应按尺寸选择通勤组件。单侧工程车不能把另一侧站台的正常班次盖住。 */
+  @Test
+  void commuterRendersBoundScreensAndKeepsIslandWarningsLocal() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--island-1x3", 1, 3);
+    registry.put(screen.withBinding(screen.station(), Set.of("3", "4"), Set.of(), NOW));
+    rows =
+        List.of(
+            special(PidsSpecialService.Maintenance.INSTANCE, PidsRow.Status.ARRIVING, true, false),
+            arriving("4"));
+    var image = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().image().get();
+    assertEquals(0x70deee, image.getRGB(192, 0) & 0xffffff);
+    assertEquals(PidsTheme.DARK.background(), image.getRGB(50, 0) & 0xffffff);
+    rows = List.of(arriving("3"));
+    var portrait = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--platform-2x1", 2, 1);
+    var stops = composer.content(Optional.of(portrait.id()), 128, 256).orElseThrow().image().get();
+    assertEquals(0x70deee, stops.getRGB(0, 0) & 0xffffff);
+    var numbered = register(PidsScreen.Mode.LIVE, Set.of(), "commuter--platform-1x3-a", 1, 3);
+    var arrival = composer.content(Optional.of(numbered.id()), 384, 128).orElseThrow();
+    assertEquals(0x70deee, arrival.image().get().getRGB(84, 8) & 0xffffff);
+    rows = List.of(passing("3"));
+    var warning = composer.content(Optional.of(numbered.id()), 384, 128).orElseThrow();
+    assertEquals(PidsTheme.DARK.amber(), warning.image().get().getRGB(0, 0) & 0xffffff);
+  }
+
   @Test
   void platformScreensRotateCourtesyPagesWithTheSameBand() {
     settings = withSlides(12, 4);
@@ -220,7 +415,7 @@ class PidsComposerTest {
 
     PidsContent content = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
 
-    PidsNoticeView notice = assertInstanceOf(PidsNoticeView.class, content.key());
+    PidsNoticeView notice = assertInstanceOf(PidsComposer.NoticeKey.class, content.key()).view();
     assertEquals(PidsNotice.ORDER, notice.notice());
     assertEquals("先下后上", notice.title().primary());
     now = roundStart();
@@ -502,7 +697,8 @@ class PidsComposerTest {
     PidsContent content = composer.content(Optional.of(screen.id()), 128, 256).orElseThrow();
 
     assertEquals(
-        PidsNotice.PASSING, assertInstanceOf(PidsNoticeView.class, content.key()).notice());
+        PidsNotice.PASSING,
+        assertInstanceOf(PidsComposer.NoticeKey.class, content.key()).view().notice());
     assertEquals(256, content.image().get().getHeight());
   }
 
@@ -562,7 +758,7 @@ class PidsComposerTest {
             row("MT", 120));
 
     assertInstanceOf(
-        PidsNoticeView.class,
+        PidsComposer.NoticeKey.class,
         composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key());
   }
 
@@ -574,7 +770,7 @@ class PidsComposerTest {
     now = roundStart().plusSeconds(13);
     rows = List.of(arriving("5"), row("MT", 120));
     assertInstanceOf(
-        PidsNoticeView.class,
+        PidsComposer.NoticeKey.class,
         composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key(),
         "别的站台的进站车不算");
 
@@ -650,7 +846,8 @@ class PidsComposerTest {
     PidsContent content = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
 
     assertEquals(
-        PidsNotice.PASSING, assertInstanceOf(PidsNoticeView.class, content.key()).notice());
+        PidsNotice.PASSING,
+        assertInstanceOf(PidsComposer.NoticeKey.class, content.key()).view().notice());
   }
 
   /** 2×1 停站屏：取本站台下一班可以上车的车（通过车不算）。 */
@@ -885,8 +1082,9 @@ class PidsComposerTest {
 
   private PidsNotice noticeOn(PidsScreen screen, int width, int height) {
     return assertInstanceOf(
-            PidsNoticeView.class,
+            PidsComposer.NoticeKey.class,
             composer.content(Optional.of(screen.id()), width, height).orElseThrow().key())
+        .view()
         .notice();
   }
 
@@ -915,6 +1113,7 @@ class PidsComposerTest {
             notices),
         defaults.pages(),
         new PidsSettings.CampaignSettings(10, Map.of("alpha", JANUARY)),
+        defaults.specialServices(),
         defaults.limits(),
         defaults.font(),
         defaults.layout(),
@@ -928,9 +1127,184 @@ class PidsComposerTest {
     return Instant.ofEpochSecond(base - Math.floorMod(base + PidsCarousel.offset(HHU, 160), 160));
   }
 
-  private static PidsRow arriving(String platform) {
+  /** 工程车与有爱称的特急使用同一交路夹具，避免依赖线路名称猜测。 */
+  private static PidsRow special(
+      PidsSpecialService service, PidsRow.Status status, boolean passing, boolean pending) {
     return new PidsRow(
-        PidsRow.Status.ARRIVING,
+        status,
+        "WS",
+        "SURC:WS:R1",
+        "TPC",
+        Optional.of("SURC:TPC"),
+        "3",
+        NOW.plusSeconds(20),
+        OptionalLong.of(0),
+        2,
+        passing,
+        false,
+        false,
+        Optional.of("train"),
+        pending,
+        List.of("3"),
+        List.of(new PidsRow.Car(8, 0)),
+        Optional.empty(),
+        false,
+        Optional.empty(),
+        Optional.empty(),
+        false,
+        Optional.of(service));
+  }
+
+  @Test
+  void maintenanceTakesOnlyItsConfirmedPlatformAndReleasesIt() {
+    PidsScreen screen = register(PidsScreen.Mode.LIVE, Set.of());
+    var work = PidsSpecialService.Maintenance.INSTANCE;
+    for (boolean passing : List.of(true, false)) {
+      rows = List.of(special(work, PidsRow.Status.ARRIVING, passing, false));
+      PidsContent content = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+      var labels = assertInstanceOf(PidsComposer.MaintenanceKey.class, content.key()).labels();
+      assertEquals("禁止乘坐", labels.get(1).primary());
+      assertEquals(passing ? "即将通过" : "即将进站", labels.get(2).primary());
+      assertEquals(384, content.image().get().getWidth());
+    }
+    rows = List.of(special(work, PidsRow.Status.BOARDING, false, false));
+    PidsScreen narrow = register(PidsScreen.Mode.LIVE, Set.of(), "platform-2x1", 2, 1);
+    var stopped = composer.content(Optional.of(narrow.id()), 128, 256).orElseThrow();
+    assertEquals(
+        "停车作业",
+        assertInstanceOf(PidsComposer.MaintenanceKey.class, stopped.key())
+            .labels()
+            .get(2)
+            .primary());
+    assertEquals(256, stopped.image().get().getHeight());
+    rows = rows();
+    assertInstanceOf(
+        PidsComposer.LiveKey.class,
+        composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().key());
+  }
+
+  /** 实际加载外部 ZIP，取数、分页、绘制、变更快照和工程车抢占均走生产路径。 */
+  @Test
+  void xmlDuoBindsBothLanguagesAndCyclesThroughFilteredRows() throws Exception {
+    try (var input = getClass().getResourceAsStream("/pids/examples/duo.zip")) {
+      Files.copy(input, dir.resolve("style/duo.zip"));
+    }
+    layouts.reload();
+    var output = Files.createDirectories(Path.of("build/reports/pids"));
+    var limited = new PidsSpecialService.LimitedExpress("海风 01", Optional.of("Umikaze 01"));
+    var first = special(limited, PidsRow.Status.EN_ROUTE, false, false);
+    var work =
+        special(PidsSpecialService.Maintenance.INSTANCE, PidsRow.Status.EN_ROUTE, true, false);
+    worldTime = OptionalLong.of(18000);
+    for (String id : List.of("duo--board", "duo--vertical")) {
+      var layout = layouts.find(id).orElseThrow();
+      assertEquals(2, layout.rowCapacity());
+      var screen =
+          register(PidsScreen.Mode.LIVE, Set.of("WS"), id, layout.tileRows(), layout.tileCols());
+      rows = List.of(first, row("MT", 40), work, row("WS", 600));
+      var pages = new java.util.HashSet<Integer>();
+      for (int i = 0; i < 2; i++) {
+        var frame =
+            composer
+                .content(Optional.of(screen.id()), layout.width(), layout.height())
+                .orElseThrow();
+        var view = assertInstanceOf(PidsComposer.LiveKey.class, frame.key()).view();
+        assertEquals(2, view.pageCount());
+        pages.add(view.pageNumber());
+        var image = frame.image().get();
+        if (view.pageNumber() == 1) {
+          assertEquals(2, view.rows().size());
+          var train = view.rows().get(0);
+          assertEquals(new Names("大港城", "The Port City"), train.destination().terminus());
+          assertEquals(new Names("海风 01", "Umikaze 01"), train.destination().brand().orElseThrow());
+          assertTrue(train.destination().names().secondary().startsWith("Umikaze 01"));
+          assertEquals("Ltd. Express", train.badge().secondaryType());
+          assertEquals("Maintenance", view.rows().get(1).destination().terminus().secondary());
+          var values =
+              layout.widgets().stream()
+                  .filter(PidsElement.class::isInstance)
+                  .map(PidsElement.class::cast)
+                  .filter(e -> e.index() == 0)
+                  .flatMap(e -> e.text().stream())
+                  .map(text -> text.resolve(view, Optional.of(train)))
+                  .toList();
+          assertTrue(values.stream().anyMatch(label -> label.contains("Umikaze 01")));
+          assertTrue(values.contains("The Port City"));
+          assertEquals(0x70deee, image.getRGB(7, id.endsWith("board") ? 24 : 34) & 0xffffff);
+        } else {
+          assertEquals(1, view.rows().size());
+          assertEquals(
+              view.theme().background(),
+              image.getRGB(7, id.endsWith("board") ? 74 : 136) & 0xffffff);
+        }
+        var palette = PidsMapPalette.minecraft();
+        for (int y = 0; y < image.getHeight(); y++) {
+          for (int x = 0; x < image.getWidth(); x++) {
+            image.setRGB(
+                x, y, 0xff000000 | palette.rgb(palette.code(image.getRGB(x, y) & 0xffffff)));
+          }
+        }
+        ImageIO.write(image, "png", output.resolve(id + "-" + view.pageNumber() + ".png").toFile());
+        now = now.plusSeconds(8);
+      }
+      assertEquals(Set.of(1, 2), pages);
+      rows = List.of(row("WS", 60));
+      var reduced =
+          composer.content(Optional.of(screen.id()), layout.width(), layout.height()).orElseThrow();
+      var reducedView = assertInstanceOf(PidsComposer.LiveKey.class, reduced.key()).view();
+      assertEquals(1, reducedView.pageNumber());
+      assertEquals(1, reducedView.pageCount());
+      assertTrue(reducedView.rows().get(0).destination().brand().isEmpty());
+      rows = List.of();
+      var empty =
+          composer.content(Optional.of(screen.id()), layout.width(), layout.height()).orElseThrow();
+      assertEquals(1, assertInstanceOf(PidsComposer.LiveKey.class, empty.key()).view().pageCount());
+      assertEquals(layout.width(), empty.image().get().getWidth());
+      rows =
+          List.of(
+              special(
+                  PidsSpecialService.Maintenance.INSTANCE, PidsRow.Status.ARRIVING, true, false));
+      assertInstanceOf(
+          PidsComposer.MaintenanceKey.class,
+          composer
+              .content(Optional.of(screen.id()), layout.width(), layout.height())
+              .orElseThrow()
+              .key());
+    }
+  }
+
+  @Test
+  void existingStyleKeepsSpecialRowsAndCancellation() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of());
+    var express = new PidsSpecialService.LimitedExpress("海风 01");
+    rows =
+        List.of(
+            special(PidsSpecialService.Maintenance.INSTANCE, PidsRow.Status.ARRIVING, false, true),
+            special(express, PidsRow.Status.EN_ROUTE, false, false),
+            special(express, PidsRow.Status.CANCELLED, false, false));
+    var content = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+    var shown = assertInstanceOf(PidsComposer.LiveKey.class, content.key()).view().rows();
+    assertEquals("工程", shown.get(0).badge().type().orElseThrow());
+    assertEquals("Maintenance", shown.get(0).destination().names().secondary());
+    assertEquals(PidsTheme.DARK.amber(), shown.get(0).badge().color());
+    assertEquals(PidsTheme.INK, PidsTheme.textOn(shown.get(0).badge().color()));
+    assertEquals(
+        List.of(0x70DEEE),
+        assertInstanceOf(PidsComposer.LiveKey.class, content.key()).view().bandColors());
+    assertEquals("特急", shown.get(1).badge().type().orElseThrow());
+    assertTrue(shown.get(1).destination().names().secondary().startsWith("海风 01"));
+    assertTrue(shown.get(2).badge().hollow());
+    assertTrue(shown.get(2).destination().struck());
+    assertEquals(128, content.image().get().getHeight());
+  }
+
+  private static PidsRow arriving(String platform) {
+    return atPlatform(platform, PidsRow.Status.ARRIVING);
+  }
+
+  private static PidsRow atPlatform(String platform, PidsRow.Status status) {
+    return new PidsRow(
+        status,
         "WS",
         "SURC:WS:R1",
         "TPC",

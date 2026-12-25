@@ -141,6 +141,8 @@ TC 在第一节车厢的前轮进入轨道段时发牌子事件，而 TCC 的一
 ## 信号变化监测
 - `RuntimeSignalMonitor` 每 tick 接收轻量 heartbeat；`runtime.dispatch-tick-interval-ticks` 只限制新一轮候选快照的开始频率。
 - 一份候选快照的列车处理采用 5 ms 协作预算。预算耗尽时保留 FIFO 游标，下一 tick 继续处理同一快照；不会为追赶周期而重新扫描、插队或丢弃候选。
+- 清车后，即使进度、占用和折返候选都已移除，迟到的信号回调仍可能留下阻塞快照、授权令牌、发车抑制和停车状态。
+  完整周期收尾时复用规范车名集合清理这些派生缓存。仅有缓存的车名不会触发物理资源释放。现场重建期间跳过这一步，出库实体化、站停锁定和启动足迹保护中的车名也保留。
 - 只有完整候选周期结束后才执行 orphan、ETA snapshot 与 dwell 收尾，且收尾前重新读取当前 FTA 编组 owner，避免 Depot materialization、改名或实体销毁期间误删新授权。
 - `RuntimeSignalMonitor` 只负责巡检、异常清理与 ETA 采样，实际信号控制仍由 `RuntimeDispatchService.handleSignalTick(...)` 完成。
 - 完整 `handleSignalTick(...)` 只在首次观测、列车正运动或物理运动状态发生变化时由周期巡检调用。稳定静止列车已经完成本轮 STOP/queue 决定，周期巡检不得把它重新送入方向解析、进路构建或占用触碰。资源释放会唤醒直接队首以及在该资源上显式登记的动态容量等待者；Gate Queue 资格变化仍只唤醒该队首。没有新资源事实的持续静止异常由 `TrainHealthMonitor` 的冷却恢复路径处理。
@@ -214,6 +216,8 @@ TC 在第一节车厢的前轮进入轨道段时发牌子事件，而 TCC 的一
 - Depot 物理实体生成后不会立即完成 SpawnTicket。Spawner 在物理 group 创建后立即返回 `MaterializedSpawn`，调用方取得 identity 后才执行 tags/warm-up 等可失败初始化；owner tag 是第一项写入，确保其余初始化失败时残留实体仍可被启动恢复识别。调度器随后以同一 READY recovery epoch 登记 provisional physical identity，并保持硬停车；周期巡检取得完整实时 rail footprint、原子替换本车现场资源并 promotion 后，TicketAssigner 才提交票据与成功计数。等待超过 4 秒（小于 `SpawnControl` 的 5 秒租约 TTL）、物理 identity 丢失、刷新异常或 epoch 改变时，事务原子进入 `ROLLBACK_REQUIRED`，同时写入 runtime 物理 quarantine；硬停、销毁安排与账务重排完成后转入 `AWAITING_REMOVAL`，继续保留事务并重试销毁，直到 TrainCarts 精确发出 GroupRemove。`group.isValid()==false` 可能只是 GroupUnload，禁止把它合成为移除；卸载前的 quarantine 会通过持久化回滚标签转移到重载后的新物理身份。离线编组则只通过 TrainCarts `OfflineGroupManager.destroyGroupAsync` 的成功结果确认收容，启动恢复会从 `TrainPropertiesStore` 重新发现 tombstone，清理完成前保持 STOP_FIRST。外部 GroupCreate/周期信号入口在这两个阶段都只能保持硬停。收容或账务动作失败会保留记录；同 ticket 只允许一个活动实体化事务，额外 group 独立收容但不重复完成/重排票据；owner 先移除时，逻辑 claims 仍保留到同名额外 identity 全部精确移除。`destroy()` 已安排但精确 `GroupRemove` 尚未到达的窗口仍视为 live rollback identity，同名票据不得再次 spawn 或登记 provisional 身份。达到普通尝试上限或通用 queue age 的实体化失败会继续退避保留票据，不能把水合竞态记作班次完成。重载或停用前先把全部 pending identity 登记 quarantine，再逐一销毁；重载中止后现场恢复任务继续调用旧 assigner 推进收容。成功替换调度器时按 UUID 去重恢复 queue 与 layover pending，并原样迁移服务 `nextDueAt` 与全局 sequence。重试时间下限为 1 tick，避免回滚票据在同一 tick 再次实体化。持久化 `FTA_SPAWN_ORIGIN_PENDING` 仅用于生命周期恢复，不能单独充当 expected-spawn 授权。
 - 常规 Depot 发车与 Layover fallback 在物理 group 出现前共用同一 `PreparedDepotSpawn` 预检：固定实际 depot、构造动态 authority 与 gate request、确认 smart-admission/preview、捕获 READY recovery epoch。预检失败必须在 `spawn()` 前撤销动态 authority、释放租约并保留各入口的重试原因；普通 due-ticket 会在预分配阶段记录 depot，超时回库 fallback 则在预检固化实际股道后写入同一 tick 的共享选择账本。待复用 fallback、普通 due-ticket 与其直接 fallback 共用该账本，避免同轮所有实际 Depot 发车连续压入同一短股道，同时避免普通票据在预检时重复计数。
 - Depot 出车先把实际选择的 depot 固化为 MovementPlan 起点，并只沿选定路径持有到首个可证明清出点；该原子窗口保留路径内全部 switcher/单线冲突令牌。无向图上的支线 BFS 不属于列车 Movement Authority，分支回库或交叉进路必须通过双方共享的联锁令牌互斥，不能把整片邻域的物理边塞进出库请求。
+- 正常回库销毁分两步。调度发出销毁指令时只结算一次班次并记录物理编组，仍保留占用。接下来的成员移除若属于同一已核实编组、同一恢复轮次且在 30 秒窗口内，跳过立即隔离，保留下一 tick 的残编检查。整组移除时确认没有新主人接管，才释放原车资源。超时只使销毁凭据失效，不释放占用。异组、真实拆编和跨轮次回调仍走原有保护。
+- 全网重建恰逢进站时，核对 [AutoStation 对位会话](autostation.md#进站制动中断后的扣停)。`awaitingSettle=false` 表示不能靠后续停妥事件恢复，需核查实际车体和进度。
 - 异常清理：`RuntimeSignalMonitor` 会检测所有 TrainCarts 编组的 `TrainStatus.Derailed` 并做安全销毁；`MemberRemoveEvent`（split/脱挂）默认只在源/目标编组携带 FTA runtime tag 时触发异常回收，但若事件编组本身已带 `Derailed` 状态，普通 TrainCarts 列车也会按安全兜底销毁。FTA member-remove 在事件当下先按物理实例硬停车、撤销旧 token 并安装临时 quarantine，原 claim 保持不释放；下一 tick 才分类异常，正常整组移除则由精确 GroupRemove/Unload 解除隔离并清理。
 - stale/no-progress 清理只针对“无 progress entry 但仍携带 FTA route/operator 标签”的脱管列车；已有 progress entry 的列车即使 STOP 等待也不会进入该清理计数。
 - 异常清理对同一列车启用短窗去重（默认 2 秒）：同一波 `member-remove` 事件风暴只执行一次清理，避免重复日志与重复 destroy。
@@ -602,3 +606,10 @@ Java 11 起嵌套类访问外部类私有成员走 nestmate，也不会在外部
 
 ## 后续预留
 - 计划把 SignalAspectPolicy 与速度曲线联动，形成更接近 CBTC 的移动闭塞（远期）。
+
+### 信号巡检与时刻表失车核对
+
+`RuntimeSignalMonitor` 只在完整一轮收尾、现场授权已恢复时把即时车名集合交给排班。
+`TimetableService.checkMissingOwners` 独立节流，缺席先查随车归属，再走既有失车、改名、补车和取消流程。
+预算续跑中的部分名单不能触发失车。核对失败留给后续重试，不把排班异常当作全网信号故障。
+该回调不碰列车速度、进路、占用或目的地，原有定期清理继续保留。具体窗口和出票规则见[时刻表说明](timetable.md)。

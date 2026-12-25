@@ -122,7 +122,9 @@ public final class CallCatalog {
     Set<String> screen = normalizePlatforms(screenPlatforms);
     Map<String, Builder> byKey = new LinkedHashMap<>();
     for (RouteDefinitionCache.RouteEntry entry : entries) {
-      if (entry == null || !callable.test(entry.record().line())) {
+      if (entry == null
+          || entry.record().route().bookSource().isPresent()
+          || !callable.test(entry.record().line())) {
         continue;
       }
       List<RouteStop> stops = entry.stops();
@@ -235,7 +237,9 @@ public final class CallCatalog {
     }
     Set<PidsStationKey> out = new java.util.LinkedHashSet<>();
     for (RouteDefinitionCache.RouteEntry entry : entries) {
-      if (entry == null || !lineId.equals(entry.record().line().id())) {
+      if (entry == null
+          || entry.record().route().bookSource().isPresent()
+          || !lineId.equals(entry.record().line().id())) {
         continue;
       }
       List<RouteStop> stops = entry.stops();

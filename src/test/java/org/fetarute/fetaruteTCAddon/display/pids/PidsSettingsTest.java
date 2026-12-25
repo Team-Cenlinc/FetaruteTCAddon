@@ -49,6 +49,26 @@ class PidsSettingsTest {
   }
 
   @Test
+  void specialServicesRequireFullCodesAndKeepFirstValidEntry() throws Exception {
+    List<String> warnings = new ArrayList<>();
+    YamlConfiguration yaml = new YamlConfiguration();
+    yaml.loadFromString(
+        """
+        special-services:
+          - {route: WORK, kind: MAINTENANCE}
+          - {route: 'OP:L:X1', kind: LIMITED_EXPRESS}
+          - {route: 'OP:L:W.1', kind: maintenance}
+          - {route: 'op:l:w.1', kind: LIMITED_EXPRESS, name: 海风}
+        """);
+    var settings = PidsSettings.parse(yaml, loggerCollecting(warnings));
+    assertEquals(3, warnings.size());
+    assertEquals(1, settings.specialServices().size());
+    assertEquals(
+        Optional.of(PidsSpecialService.Maintenance.INSTANCE), settings.specialService("op:L:w.1"));
+    assertTrue(settings.specialService("OP:B:W.1").isEmpty());
+  }
+
+  @Test
   void parsesCustomValues() {
     YamlConfiguration yaml = new YamlConfiguration();
     yaml.set("enabled", false);

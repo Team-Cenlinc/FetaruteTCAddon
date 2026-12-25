@@ -106,6 +106,23 @@ class PidsFrameQueueTest {
     assertEquals(List.of("B", "C", "B"), order, "出错的内容下次检查再取");
   }
 
+  /** 到站先于进站帧绘完，旧任务完成也不得让站牌闪回。 */
+  @Test
+  void arrivingFrameCannotOverwriteBoarding() {
+    PidsFrameQueue queue = new PidsFrameQueue(LENGTH);
+    queue.offer(content("approaching"), later);
+    queue.offerLatest(content("boarding"), later, false);
+    queue.offerLatest(content("boarding"), later, false);
+    started.get("approaching").complete(frame(1));
+    assertTrue(queue.poll().isEmpty());
+    started.get("boarding").complete(frame(2));
+    assertEquals("boarding", queue.poll().orElseThrow().key());
+    queue.offerLatest(content("boarding"), later, false);
+    assertEquals(2, order.size());
+    queue.offerLatest(content("boarding"), later, true);
+    assertEquals(3, order.size(), "只写了一半的帧仍需补完");
+  }
+
   @Test
   void resetDropsTheFrameBeingRendered() {
     PidsFrameQueue queue = new PidsFrameQueue(LENGTH);

@@ -14,7 +14,7 @@ import org.fetarute.fetaruteTCAddon.drive.crew.CallerRole;
 import org.fetarute.fetaruteTCAddon.signaller.console.SignalboxState;
 
 /**
- * 站台屏文案。中英文同时显示，每条文案取两个键：{@code <键>} 为中文，{@code <键>-secondary} 为英文。
+ * 站台屏文案。主副语言同时显示。{@code <键>} 为主语言，{@code <键>-secondary} 为副语言，单节车厢两种语言都取 {@code -one} 变体。
  *
  * <p>文案来自语言文件 {@code pids.board.*}，按纯文本读取；含 {@code <minutes>} 等占位符的条目由这里替换。
  */
@@ -52,7 +52,22 @@ public final class PidsVocabulary {
         names("header.line"),
         names("header.destination"),
         names("header.platform"),
-        names("header.arrival"));
+        names("header.arrival"),
+        java.util.stream.Stream.of(
+                "departures",
+                "departure",
+                "service",
+                "status",
+                "next",
+                "front",
+                "seats",
+                "stops",
+                "safe",
+                "incoming",
+                "change")
+            .collect(
+                java.util.stream.Collectors.toUnmodifiableMap(
+                    Function.identity(), k -> names("commuter." + k))));
   }
 
   /** 叫车提示：“可右键本屏叫车”。 */
@@ -150,6 +165,16 @@ public final class PidsVocabulary {
   /** 回库（代替终点名）。 */
   public Names outOfService() {
     return names("destination.out-of-service");
+  }
+
+  /** 工程车到发行与整屏提示共用中英文名称。 */
+  public Names restrictedTrain(String purpose) {
+    return names(purpose + ".train");
+  }
+
+  /** 工程车和有爱称的特急沿用线路色牌内的双字种别。 */
+  public Names specialType(Optional<String> purpose) {
+    return names(purpose.map(key -> key + ".type").orElse("type.express"));
   }
 
   /** 宣传页、安全提示页的标题。 */
@@ -348,7 +373,7 @@ public final class PidsVocabulary {
   private Names filled(String key, String variant, int cars, Names end, Names place) {
     String secondary = text.apply(PREFIX + key + variant + SECONDARY);
     return new Names(
-        fill(primary(key), end.primary(), cars, place.primary()),
+        fill(primary(key + variant), end.primary(), cars, place.primary()),
         fill(secondary, secondaryOrPrimary(end), cars, secondaryOrPrimary(place)));
   }
 
@@ -511,10 +536,13 @@ public final class PidsVocabulary {
 
   /** 色牌上的停站类型；普通、其他不显示。 */
   public Optional<String> type(RouteApi.OperationType type) {
+    return typeNames(type).map(Names::primary);
+  }
+
+  /** 色牌与自定义模板共用停站种别的两种文案。 */
+  public Optional<Names> typeNames(RouteApi.OperationType type) {
     return switch (type) {
-      case LOCAL -> Optional.of(primary("type.local"));
-      case RAPID -> Optional.of(primary("type.rapid"));
-      case EXPRESS -> Optional.of(primary("type.express"));
+      case LOCAL, RAPID, EXPRESS -> Optional.of(names("type." + keyOf(type)));
       case NORMAL, OTHER -> Optional.empty();
     };
   }

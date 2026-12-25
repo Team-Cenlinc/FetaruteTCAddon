@@ -26,6 +26,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableDutyStore;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableRoutePlan;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableStatus;
@@ -167,6 +168,7 @@ class TimetableSpawnManagerTest {
         fixture.manager.pollDueTickets(fixture.provider, DAY.plusSeconds(8 * 3600 - 180)).get(0);
     fixture.manager.requeue(create);
     assertEquals(fixture.manager.snapshotQueue().size(), fixture.manager.queuedTicketCount());
+    assertFalse(fixture.manager.supersededForBoard(create), "按表出票的重试仍须在站牌显示");
     fixture.manager.pollDueTickets(fixture.provider, create.dueAt().plusSeconds(301));
     var display = table.legTrip(table.duties().get(0), RouteOperationType.CREATE).orElseThrow();
     assertTrue(
@@ -248,6 +250,83 @@ class TimetableSpawnManagerTest {
             .filter(line -> line.startsWith("TIMETABLE_DUTY_VACANCY_CLOSED"))
             .count();
     assertEquals(1, closed, fixture.logs::toString);
+  }
+
+  /** 正常票从门控重试恢复时优先，替补只在另一股道或车库有余量时尝试。 */
+  @Test
+  void gateRetryAlwaysPrecedesReliefOnTheSelectedTrack() {
+    Fixture fixture = fixture(timetable(), demandPlan());
+    Instant now = DAY.plusSeconds(8 * 3600 + 7 * 60);
+    fixture.manager.pollDueTickets(fixture.provider, now.minusSeconds(120));
+    SpawnTicket replacement =
+        fixture
+            .manager
+            .pollDueTickets(fixture.provider, now)
+            .getFirst()
+            .withSelectedDepot("OP:D:DEP:1");
+    var normal =
+        new SpawnTicket(
+            UUID.randomUUID(),
+            replacement.service(),
+            now,
+            now,
+            0,
+            0,
+            Optional.of("op:d:dep:1"),
+            Optional.of("route-blocked:origin"));
+    var other = normal.withSelectedDepot("OP:D:DEP:2");
+    assertEquals(
+        List.of(normal, other, replacement),
+        fixture.manager.replacementLast(List.of(normal, replacement, other)));
+    assertTrue(fixture.manager.yieldsToDepotTicket(replacement, List.of(normal)));
+    assertFalse(fixture.manager.yieldsToDepotTicket(replacement, List.of(other)));
+    assertFalse(fixture.manager.yieldsToDepotTicket(normal, List.of(replacement)));
+  }
+
+  /** 排队期间接班目标被取消，重试不能继续放车，也不能改绑到别的班次。 */
+  @Test
+  void queuedReplacementRechecksTargetAfterDepotWasBusy() {
+    Fixture fixture = fixture(timetable(), demandPlan());
+    fixture.service.setPendingTicketProbe(fixture.manager::hasPendingTicket);
+    Instant now = DAY.plusSeconds(8 * 3600 + 7 * 60);
+    fixture.manager.pollDueTickets(fixture.provider, now.minusSeconds(120));
+    SpawnTicket replacement = fixture.manager.pollDueTickets(fixture.provider, now).getFirst();
+    var intent = fixture.manager.ticketIntentOf(replacement).orElseThrow();
+    var target = fixture.manager.pickupTripOf(replacement).orElseThrow();
+    fixture.manager.requeue(replacement.delayedUntil(now.plusSeconds(1), "busy"));
+    var retry = fixture.manager.pollDueTickets(fixture.provider, now.plusSeconds(1)).getFirst();
+    assertEquals(replacement.id(), retry.id());
+    fixture.manager.requeue(retry.delayedUntil(now.plusSeconds(2), "busy"));
+    fixture.service.cancelUndispatched(target, "withdrawn");
+    assertTrue(fixture.manager.pollDueTickets(fixture.provider, now.plusSeconds(2)).isEmpty());
+    assertFalse(fixture.manager.hasPendingTicket(intent));
+    assertTrue(
+        fixture.service.cancellationOf(TIMETABLE, TRIP_TWO, target.serviceDate()).isPresent());
+  }
+
+  /** 归属读失败时不放出库重试，恢复后原车已经接手就静默撤票，不连带取消运营班次。 */
+  @Test
+  void queuedReplacementWaitsForRecoveryAndYieldsToSurvivor() {
+    Fixture fixture = fixture(timetable(), demandPlan());
+    fixture.service.setPendingTicketProbe(fixture.manager::hasPendingTicket);
+    Instant now = DAY.plusSeconds(8 * 3600 + 7 * 60);
+    fixture.manager.pollDueTickets(fixture.provider, now.minusSeconds(120));
+    SpawnTicket replacement = fixture.manager.pollDueTickets(fixture.provider, now).get(0);
+    var intent = fixture.manager.ticketIntentOf(replacement).orElseThrow();
+    fixture.manager.requeue(replacement.delayedUntil(now.plusSeconds(1), "busy"));
+    var store = mock(TimetableDutyStore.class);
+    when(store.read()).thenThrow(new IllegalStateException("offline")).thenReturn(Map.of());
+    fixture.service.setDutyStore(store);
+    assertTrue(fixture.manager.pollDueTickets(fixture.provider, now.plusSeconds(2)).isEmpty());
+    assertTrue(fixture.manager.hasPendingTicket(intent));
+    fixture.service.bindDuty("survivor", intent.key(), "test-survivor");
+    assertTrue(fixture.manager.pollDueTickets(fixture.provider, now.plusSeconds(3)).isEmpty());
+    assertFalse(fixture.manager.hasPendingTicket(intent));
+    assertTrue(
+        fixture
+            .service
+            .cancellationOf(TIMETABLE, TRIP_TWO, java.time.LocalDate.ofInstant(now, ZONE))
+            .isEmpty());
   }
 
   /** 替补票派出时交路已被别的车接下（重启后留在线上的车按时间绑回）：不能再把第二辆车绑上同一交路。 */
@@ -1270,6 +1349,16 @@ class TimetableSpawnManagerTest {
    */
   @Test
   void aVacantDutyGetsAReplacementCreateTicket() {
+    assertReplacementCreateTicket(false);
+  }
+
+  /** 漏掉移除事件也只派一张出库票，弃票允许重试，实体化成功后不再补车。 */
+  @Test
+  void aMissingDutyOwnerGetsAReplacementCreateTicket() {
+    assertReplacementCreateTicket(true);
+  }
+
+  private void assertReplacementCreateTicket(boolean missedRemoval) {
     Timetable table = passengerCreateTimetable();
     java.util.concurrent.atomic.AtomicReference<Instant> clock =
         new java.util.concurrent.atomic.AtomicReference<>(DAY.plusSeconds(8 * 3600 + 5));
@@ -1290,7 +1379,11 @@ class TimetableSpawnManagerTest {
 
     service.scheduledDepartureAt(stop("train-A", 0, clock.get()));
     clock.set(DAY.plusSeconds(8 * 3600 + 5 * 60));
-    service.release("train-A", "train-removed");
+    if (missedRemoval) {
+      service.retain(List.of());
+    } else {
+      service.release("train-A", "train-removed");
+    }
     assertEquals(1, service.vacantDutyCount(), "车被清掉，交路空缺");
     assertTrue(manager.pollDueTickets(provider, clock.get()).isEmpty(), "替补按计划 08:07 出库");
 
@@ -1350,6 +1443,21 @@ class TimetableSpawnManagerTest {
     service.release("train-A", "train-removed");
     clock.set(DAY.plusSeconds(8 * 3600 + 7 * 60));
     SpawnTicket replacement = manager.pollDueTickets(provider, clock.get()).get(0);
+    String openingId =
+        manager.snapshotForecast(DAY.plusSeconds(7 * 3600), Duration.ofHours(2), 5).stream()
+            .filter(ticket -> ticket.service().routeId().equals(CREATE_ROUTE))
+            .findFirst()
+            .orElseThrow()
+            .serviceTripId()
+            .orElseThrow();
+    assertEquals(0, manager.intentOfServiceTrip(openingId).orElseThrow().tripIndex());
+    String reliefId = replacement.serviceTripId().orElseThrow();
+    assertFalse(openingId.equals(reliefId), "排队中的替补和原带客出库不能共用站牌标识");
+    assertTrue(manager.intentOfServiceTrip(reliefId).isEmpty(), "走行票没有原班表定时刻");
+    assertTrue(replacement.timetableDriven());
+    assertEquals(
+        reliefId,
+        replacement.delayedUntil(clock.get().plusSeconds(1), "busy").serviceTripId().orElseThrow());
     manager.onDispatched(replacement, "train-B");
 
     clock.set(DAY.plusSeconds(8 * 3600 + 8 * 60));
@@ -1405,6 +1513,11 @@ class TimetableSpawnManagerTest {
             TripSource.SCHEDULED,
             0);
     when(delegate.pollDueTickets(any(), any())).thenReturn(List.of(call, headway));
+    when(delegate.snapshotQueue()).thenReturn(List.of(call, headway));
+    assertTrue(manager.supersededForBoard(headway), "底层间隔票在等待出队时也不应上屏");
+    assertFalse(manager.supersededForBoard(call), "人工叫车仍然上屏");
+    assertEquals(List.of(call, headway), manager.snapshotQueue(), "预测不能改写调度队列");
+    verify(delegate, never()).complete(headway);
 
     List<SpawnTicket> released = manager.pollDueTickets(fixture.provider, now);
 
@@ -1857,6 +1970,14 @@ class TimetableSpawnManagerTest {
     registry.register("Rapid", two.value(), two, now, Map.of());
     registry.register("Local", one.value(), one, now, Map.of("FTA_PRIORITY", "1"));
     assertEquals(ready, manager.orderReadyDepartures(ready, Function.identity(), registry, now));
+    var wrongOne = new NodeId("OP:S:OTHER:1");
+    var wrongTwo = new NodeId("OP:S:OTHER:2");
+    registry.register("Local", wrongOne.value(), wrongOne, now, Map.of());
+    registry.register("Rapid", wrongTwo.value(), wrongTwo, now, Map.of());
+    assertEquals(
+        ready,
+        manager.orderReadyDepartures(ready, Function.identity(), registry, now),
+        "两车所在站与表定始发不符，不得抢发");
     assertEquals(slow, manager.ticketIntentOf(ready.getFirst()).orElseThrow().dutyId());
   }
 

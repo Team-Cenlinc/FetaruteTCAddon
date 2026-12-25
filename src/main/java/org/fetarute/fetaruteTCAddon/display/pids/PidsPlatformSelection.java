@@ -14,7 +14,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
  * <ul>
  *   <li>单站台屏（站台号组件 {@code max: 1}，内置 1×3、1×4）：恰好一个站台，菜单里点哪个就换成哪个。
  *   <li>多站台屏（{@code max} 大于 1，内置多站台 1×3、1×4）：一到 {@code max} 个，增删切换，不能全去掉，也不能选全部。
- *   <li>车站统屏（没有站台号组件，内置 3×5）：任意几个，或全部（空集合）。
+ *   <li>车站统屏（没有站台号组件或单站台声明，内置 3×5）：任意几个，或全部（空集合）。
  * </ul>
  */
 public final class PidsPlatformSelection {
@@ -41,15 +41,21 @@ public final class PidsPlatformSelection {
     }
   }
 
-  /** 布局对站台数的上限；没有站台号组件（车站统屏）时为空，表示任意几个或全部。 */
+  /** 布局对站台数的上限；车站统屏时为空，表示任意几个或全部。 */
   public static OptionalInt limit(PidsLayout layout) {
+    if (layout.island()) {
+      return OptionalInt.of(2);
+    }
+    if (layout.widgets().stream().anyMatch(PidsLayout.SinglePlatform.class::isInstance)) {
+      return OptionalInt.of(1);
+    }
     return layout.widgets().stream()
         .filter(PidsLayout.Platform.class::isInstance)
         .mapToInt(widget -> ((PidsLayout.Platform) widget).max())
         .findFirst();
   }
 
-  /** 布局有自己的轮播：带站台号组件的（站台屏、多站台屏、停站屏）轮播宣传页、公告与空位页，不能与别的布局组合翻页； 车站统屏、线路运行状况屏没有。 */
+  /** 布局有自己的轮播：声明单站台或带站台号组件的（站台屏、多站台屏、停站屏）轮播宣传页、公告与空位页，不能与别的布局组合翻页； 车站统屏、线路运行状况屏没有。 */
   public static boolean hasCarousel(PidsLayout layout) {
     return limit(layout).isPresent();
   }

@@ -1,0 +1,5 @@
+<slide variant="round">
+  <train-header />
+  <car-list class="consist" />
+  <line-band />
+</slide>

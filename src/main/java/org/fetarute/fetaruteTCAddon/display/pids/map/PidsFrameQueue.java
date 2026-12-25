@@ -93,7 +93,24 @@ public final class PidsFrameQueue {
 
   /** 清空（屏幕重新挂上、服务换了）：正在取的帧不要了。 */
   public void reset() {
-    shownKey = null;
+    discard(true);
+  }
+
+  /** 现场状态已变，放弃尚未显示的旧帧。共享任务可能也被其他屏幕使用，只丢弃本会话的引用。 上一帧若已完整写出则保留内容标识，避免没有视觉变化时重画。 */
+  public void offerLatest(
+      PidsContent content,
+      Function<PidsContent, CompletableFuture<byte[]>> render,
+      boolean partial) {
+    if (!content.key().equals(renderingKey)) {
+      discard(partial);
+    }
+    offer(content, render);
+  }
+
+  private void discard(boolean partial) {
+    if (partial) {
+      shownKey = null;
+    }
     renderingKey = null;
     rendering = null;
     wanted = null;

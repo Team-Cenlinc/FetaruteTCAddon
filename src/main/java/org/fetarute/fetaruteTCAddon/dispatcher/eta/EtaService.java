@@ -24,6 +24,7 @@ import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistPlanService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.cache.EtaCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.PathProgressModel;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.RunCurveModel;
@@ -40,6 +41,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLineChanges;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPresenceTracker;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DepotSpawnPattern;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DutyContinuitySupport;
@@ -221,6 +223,10 @@ public final class EtaService implements AutoCloseable {
   private final ConcurrentMap<String, InFlight> refreshing = new ConcurrentHashMap<>();
 
   private final AtomicLong inputSequence = new AtomicLong();
+
+  /** 显式失效前已经开始采集的输入不得复用或重新写回。 */
+  private volatile long invalidatedThrough;
+
   private final AtomicInteger boardPuts = new AtomicInteger();
 
   /** 最近一次拷贝的站牌输入，{@link #BOARD_INPUT_SHARE} 内的后台刷新共用。 */
@@ -241,6 +247,13 @@ public final class EtaService implements AutoCloseable {
 
   private volatile java.util.function.BiFunction<UUID, Optional<String>, Optional<TrainConfig>>
       plannedConsist = (routeId, consist) -> Optional.empty();
+
+  private volatile Optional<ConsistPlanService> extraPlans = Optional.empty();
+
+  /** 加开的方案外编组只能在主线程解析；后台使用站牌快照中已解析的动力配置。 */
+  public void attachExtraPlans(Optional<ConsistPlanService> plans) {
+    extraPlans = plans;
+  }
 
   private volatile SpawnManager spawnManager;
   private volatile java.util.function.Supplier<List<SpawnTicket>> pendingTicketSupplier;
@@ -594,7 +607,10 @@ public final class EtaService implements AutoCloseable {
   }
 
   /** 丢弃各站牌的缓存，下一次查询现算：某列车的停站计划变了（信号员令越站或撤销），旧站牌会把它画错好几秒。 */
-  public void invalidateBoards() {
+  public synchronized void invalidateBoards() {
+    invalidatedThrough = inputSequence.get();
+    sharedInput = null;
+    refreshing.clear();
     boards.clear();
   }
 
@@ -756,6 +772,9 @@ public final class EtaService implements AutoCloseable {
       String lineId,
       Duration horizon) {
     try {
+      if (input.sequence() <= invalidatedThrough) {
+        return;
+      }
       long startNanos = System.nanoTime();
       BoardResult result = computeBoard(input, stationId, lineId, horizon);
       long elapsedNanos = System.nanoTime() - startNanos;
@@ -781,7 +800,16 @@ public final class EtaService implements AutoCloseable {
             input.graphVersion(),
             input.trainsVersion(),
             input.sequence());
-    boards.merge(key, entry, (old, fresh) -> fresh.sequence() >= old.sequence() ? fresh : old);
+    // 判断放在同键的原子写入内，避免检查后、写回前刚好执行了失效。
+    boards.compute(
+        key,
+        (ignored, old) -> {
+          if (entry.sequence() <= invalidatedThrough
+              || (old != null && old.sequence() > entry.sequence())) {
+            return old;
+          }
+          return entry;
+        });
     if (boardPuts.incrementAndGet() % BOARD_PURGE_EVERY == 0) {
       Instant now = clock.instant();
       boards
@@ -809,6 +837,7 @@ public final class EtaService implements AutoCloseable {
   private EtaBoardInput sharedInput(Instant now, Duration window, long graphVersion) {
     EtaBoardInput shared = this.sharedInput;
     if (shared != null
+        && shared.sequence() > invalidatedThrough
         && shared.graphVersion() == graphVersion
         && shared.window().equals(window)
         && !now.isBefore(shared.capturedAt())
@@ -927,6 +956,11 @@ public final class EtaService implements AutoCloseable {
   BoardResult computeBoardFromLiveSources(
       String stationId, String lineId, Duration horizon, Instant now) {
     return liveCalculator().computeBoard(stationId, lineId, horizon, now);
+  }
+
+  /** 仅在站牌缺少已确认到站的列车时补查单行，调用方须在主线程、调度回调之外调用。 */
+  public Optional<BoardResult.BoardRow> confirmedArrival(StationStopEvent event) {
+    return liveCalculator().confirmedArrival(event);
   }
 
   /** 查询运行时采样快照（用于调试输出）。 */
@@ -1111,8 +1145,18 @@ public final class EtaService implements AutoCloseable {
 
   /** 未发车票据的车型：票上指定或编组方案预计的车型优先，否则按 CRET 车库推断（读牌子，只能在主线程）。 */
   private TrainConfig resolveTicketTrainConfig(
-      UUID routeUuid, Optional<String> consist, ConfigManager.ConfigView config, Instant now) {
-    Optional<TrainConfig> planned = plannedConsist.apply(routeUuid, consist);
+      EtaSources.TicketMotion motion, ConfigManager.ConfigView config, Instant now) {
+    UUID routeUuid = motion.routeUuid();
+    var plans = extraPlans;
+    if (motion.extra().isPresent() && plans.isPresent()) {
+      return plans
+          .get()
+          .extraTrainConfig(
+              routeUuid,
+              motion.extra().get(),
+              () -> spawnTrainConfigs.resolve(routeUuid, config.trainConfigSettings(), now));
+    }
+    Optional<TrainConfig> planned = plannedConsist.apply(routeUuid, motion.consist());
     return planned.isPresent()
         ? planned.get()
         : spawnTrainConfigs.resolve(routeUuid, config.trainConfigSettings(), now);
@@ -1128,7 +1172,7 @@ public final class EtaService implements AutoCloseable {
       SpawnManager manager = spawnManager;
       if (manager != null) {
         for (SpawnTicket ticket : manager.snapshotQueue()) {
-          if (ticket == null) {
+          if (ticket == null || manager.supersededForBoard(ticket)) {
             continue;
           }
           if (seen.add(ticket.id())) {

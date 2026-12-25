@@ -1,0 +1,18 @@
+/* 炭黑底与浅灰底共用线路原色。青色用于到站分钟，红、黄留给运营提示。 */
+.dark { background: #171a1c; panel: #303438; text: #ffffff; muted: #b4c4d4; outline: #435267; info: #5eead4; }
+.light { background: #ffffff; panel: #e3ebef; text: #191d20; muted: #505353; outline: #a9b7be; info: #00695e; }
+.center { align: center; }
+.right { align: right; }
+.small { size: 12px; min-size: 10px; }
+.sub { size: 10px; color: muted; }
+.medium { size: 20px; min-size: 12px; }
+.large { size: 30px; min-size: 12px; }
+.consist { y: 48px; height: 24px; inset: 8px; gap: 3px; }
+.badge-stops { width: 36px; height: 32px; code-width: 24px; code: 12px; type: 10px; type-gap: 1px; }
+.unit-next { size: 12px; secondary: 10px; gap: 1px; }
+.destination-compact { height: 34px; size: 20px; secondary: 10px; gap: 2px; }
+.service-row { height: 50px; gap: 0px; }
+.service-code { width: 48px; height: 40px; code: 20px; }
+.service-name { size: 20px; secondary: 10px; gap: 2px; fallback: 12px; }
+.service-state { width: 144px; height: 34px; inset: 0px; size: 20px; secondary: 10px; gap: 2px; }
+.service-detail { size: 12px; secondary: 10px; gap: 2px; }

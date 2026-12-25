@@ -388,6 +388,41 @@ class TimetableSoftMarginGuardTest {
     assertTrue(strict.allowance().isEmpty());
   }
 
+  /** 原有条件相同，仍须跳过把折返晚点转嫁给快车的档位。 */
+  @Test
+  void downgradeWhenRecoveryOrDisturbanceGetsWorse() {
+    var base = new TimetableResilience(2, 2, 1, 1, 10, 1, 5);
+    assertTrue(new TimetableResilience(2, 1, 1, 1, 10, 1, 5).worseThan(base).isPresent());
+    assertTrue(new TimetableResilience(2, 2, 0, 1, 10, 1, 5).worseThan(base).isPresent());
+    assertTrue(new TimetableResilience(2, 2, 1, 1, 11, 1, 5).worseThan(base).isPresent());
+    var plain = new Outcome().result();
+    var chosen =
+        TimetableBuilder.chooseSoftMargin(
+            List.of(5, 3),
+            plain,
+            step -> plain,
+            step -> new TimetableResilience(2, 2, 1, 0, 0, 1, step + 1).worseThan(base));
+    assertEquals(3, chosen.step());
+  }
+
+  /** 一分钟后失车与前车晚到一分钟是独立试验。折返余量在扣掉必需停站后计算。 */
+  @Test
+  void measureUsesActualTurnAndVerifiedDepotLead() {
+    var table = TimetableDutyReplacementTest.passengerFirst(RouteOperationType.OPERATION);
+    var delayed = new RapidCatchUp.Measure(0, 0, List.of(), 0);
+    var turns = TurnaroundTable.ofSeconds(Map.of(), 21);
+    var actual =
+        TimetableResilience.measure(
+            table, turns, java.util.Set.of(TimetableServiceTest.CREATE_ROUTE), id -> "", delayed);
+    assertEquals(new TimetableResilience(2, 2, 1, 1, 21, 0, 0), actual);
+    assertEquals(
+        0,
+        TimetableResilience.measure(table, turns, java.util.Set.of(), id -> "", delayed)
+            .reachable());
+    assertTrue(PeriodicSolver.turnPenalty(5, 15, false) > PeriodicSolver.turnPenalty(5, 15, true));
+    assertEquals(0, PeriodicSolver.turnPenalty(60, 15, false));
+  }
+
   private static List<Integer> offsets(int... seconds) {
     List<Integer> out = new ArrayList<>();
     for (int value : seconds) {

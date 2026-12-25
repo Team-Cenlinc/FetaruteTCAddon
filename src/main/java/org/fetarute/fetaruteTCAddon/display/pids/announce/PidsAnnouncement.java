@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 import org.fetarute.fetaruteTCAddon.display.Lateness;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSettings.BroadcastSettings;
@@ -102,6 +103,15 @@ public record PidsAnnouncement(
    */
   public static List<PidsAnnouncement> active(
       PidsSnapshot snapshot, Instant now, BroadcastSettings settings) {
+    return active(snapshot, now, settings, train -> false);
+  }
+
+  /** 提前量只用于可接近的列车，避免列车已被扣停，广播却按旧预计时间报进站或通过。 */
+  static List<PidsAnnouncement> active(
+      PidsSnapshot snapshot,
+      Instant now,
+      BroadcastSettings settings,
+      Predicate<PidsRow> approachBlocked) {
     List<PidsAnnouncement> active = new ArrayList<>();
     PidsStationKey station = snapshot.station();
     Instant lead = now.plusSeconds(settings.arrivingLeadSeconds());
@@ -124,7 +134,7 @@ public record PidsAnnouncement(
         continue;
       }
       String id = train.get() + "|" + row.routeId() + "|" + row.stopSequence();
-      if (row.skipped() && settings.triggers().cancelled()) {
+      if (!row.restricted() && row.skipped() && settings.triggers().cancelled()) {
         active.add(
             new PidsAnnouncement(Kind.SKIPPED, key(Kind.SKIPPED, station, id), station, row));
       }
@@ -134,10 +144,13 @@ public record PidsAnnouncement(
       Kind approach = row.passing() ? Kind.PASSING : Kind.ARRIVING;
       boolean approachEnabled =
           row.passing() ? settings.triggers().passing() : settings.triggers().arriving();
-      if (approaching && approachEnabled && !row.platformPending()) {
+      if (approaching && approachEnabled && !row.platformPending() && !approachBlocked.test(row)) {
         active.add(
             new PidsAnnouncement(
                 approach, key(approach, station, id + "|" + row.platform()), station, row));
+      }
+      if (row.restricted()) {
+        continue;
       }
       boolean severelyLate =
           !row.passing()

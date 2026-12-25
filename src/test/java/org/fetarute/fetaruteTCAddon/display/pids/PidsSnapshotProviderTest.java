@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.fetarute.fetaruteTCAddon.api.eta.EtaApi;
 import org.fetarute.fetaruteTCAddon.api.route.RouteApi;
 import org.fetarute.fetaruteTCAddon.api.timetable.TimetableApi;
+import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
 import org.junit.jupiter.api.Test;
 
 /** 站台屏快照：站牌行与时刻表取消行合并、标出末班车、按车站缓存、失败时沿用旧数据。 */
@@ -46,6 +47,28 @@ class PidsSnapshotProviderTest {
   private final PidsSnapshotProvider provider =
       new PidsSnapshotProvider(
           eta, timetables, routes, PidsSettings::defaults, now::get, logs::add);
+
+  @Test
+  void configuredServicesApplyToLiveAndCancelledRowsByFullCode() throws Exception {
+    board(boardRow(EtaApi.BoardPhase.EN_ROUTE, T0.plusSeconds(120), Optional.of("t1")));
+    departures(departure(true, "SURN:S:CCC:2", T0.plusSeconds(300)));
+    when(routes.getRoute(ROUTE)).thenReturn(Optional.of(routeChangingToL2AtCcc()));
+    for (boolean work : List.of(true, false)) {
+      var yaml = new org.bukkit.configuration.file.YamlConfiguration();
+      yaml.loadFromString(
+          "special-services:\n  - route: surn:l1:r1\n    kind: "
+              + (work ? "MAINTENANCE" : "LIMITED_EXPRESS\n    name: 海风 01"));
+      var settings = PidsSettings.parse(yaml, java.util.logging.Logger.getLogger("test"));
+      var source =
+          new PidsSnapshotProvider(eta, timetables, routes, () -> settings, now::get, logs::add);
+      var rows = source.snapshot(CCC).rows();
+      assertEquals(work ? 1 : 2, rows.size());
+      for (var row : rows) {
+        assertEquals(work, row.maintenance());
+        assertEquals(work ? Optional.empty() : Optional.of("海风 01"), row.expressName());
+      }
+    }
+  }
 
   @Test
   void boardAndCancelledRowsAreMergedInTimeOrder() {
@@ -172,6 +195,26 @@ class PidsSnapshotProviderTest {
     verify(eta, times(2)).getBoard(any(), any(), any(), any());
   }
 
+  /** 进站时间窗只提高真实列车的取数频率。预报班次即使更近也不能触发快刷或抢先报进站。 */
+  @Test
+  void nearbyPassingTrainRefreshesFasterWithoutInferringArrival() {
+    departures();
+    board(boardRow(EtaApi.BoardPhase.EN_ROUTE, T0.plusSeconds(30), Optional.of("t1"), true));
+    var first = provider.snapshot(CCC);
+    assertEquals(PidsRow.Status.EN_ROUTE, first.rows().getFirst().status());
+    now.set(T0.plusSeconds(2).minusMillis(1));
+    assertTrue(first == provider.snapshot(CCC));
+    board(
+        boardRow(EtaApi.BoardPhase.FORECAST, T0.plusSeconds(5), Optional.empty()),
+        boardRow(EtaApi.BoardPhase.EN_ROUTE, T0.plusSeconds(90), Optional.of("t2")));
+    now.set(T0.plusSeconds(2));
+    var next = provider.snapshot(CCC);
+    assertEquals(PidsRow.Status.PLANNED, next.rows().getFirst().status());
+    now.set(T0.plusSeconds(2).plus(TTL).minusMillis(1));
+    assertTrue(next == provider.snapshot(CCC));
+    verify(eta, times(2)).getBoard(any(), any(), any(), any());
+  }
+
   @Test
   void stationsAreCachedSeparately() {
     board();
@@ -185,7 +228,7 @@ class PidsSnapshotProviderTest {
   }
 
   @Test
-  // 查询失败沿用旧行、时间戳记为本次：下一个有效期再重试，不会每块屏每次刷新都重试。
+  // 旧行保留采集时刻，重试从失败时刻独立计时。
   void failureKeepsThePreviousRowsUntilTheNextTtl() {
     board(boardRow(EtaApi.BoardPhase.EN_ROUTE, T0.plusSeconds(120), Optional.of("t1")));
     departures();
@@ -197,10 +240,47 @@ class PidsSnapshotProviderTest {
     provider.snapshot(CCC);
 
     assertEquals(before, failed.rows());
-    assertEquals(T0.plus(TTL), failed.takenAt());
+    assertEquals(T0, failed.takenAt());
     assertTrue(
         logs.stream().anyMatch(line -> line.startsWith("PIDS_SNAPSHOT_FAILED station=SURN:CCC")));
     verify(eta, times(2)).getBoard(any(), any(), any(), any());
+  }
+
+  @Test
+  void failedRefreshCannotWithdrawAnApproachBeforeTheBoardCatchesUp() {
+    departures();
+    var row = boardRow(EtaApi.BoardPhase.EN_ROUTE, T0.plusSeconds(120), Optional.of("t1"));
+    when(eta.getBoard(any(), any(), any(), any()))
+        .thenReturn(new EtaApi.BoardResult(List.of(row)))
+        .thenThrow(new IllegalStateException("boom"))
+        .thenReturn(new EtaApi.BoardResult(List.of(row)));
+    var updates =
+        new PidsLiveUpdates(
+            now::get,
+            PidsPlatformChanges.none(),
+            ignored -> false,
+            train -> Optional.of(T0.plusMillis(200)),
+            (station, event) -> Optional.empty());
+    var before = provider.snapshot(CCC);
+    now.set(T0.plusMillis(100));
+    updates.onStationApproach("t1", "SURN:L1:R1", 1, "SURN:S:CCC:1", true);
+    updates.flush();
+    assertEquals(PidsRow.Status.ARRIVING, updates.project(before).rows().getFirst().status());
+    now.set(T0.plus(TTL));
+    var failed = provider.snapshot(CCC);
+    assertEquals(PidsRow.Status.ARRIVING, updates.project(failed).rows().getFirst().status());
+    now.set(T0.plus(TTL).plus(TTL));
+    var fresh = provider.snapshot(CCC);
+    assertEquals(PidsRow.Status.EN_ROUTE, updates.project(fresh).rows().getFirst().status());
+  }
+
+  @Test
+  void aFailedFirstQueryCannotConfirmAnySample() {
+    departures();
+    when(eta.getBoard(any(), any(), any(), any())).thenThrow(new IllegalStateException("boom"));
+    var failed = provider.snapshot(CCC);
+    assertTrue(failed.rows().isEmpty());
+    assertEquals(Instant.MIN, failed.takenAt());
   }
 
   @Test

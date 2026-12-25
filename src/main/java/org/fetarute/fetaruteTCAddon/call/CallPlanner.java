@@ -369,6 +369,7 @@ final class CallPlanner {
     List<RouteDefinitionCache.RouteEntry> out = new ArrayList<>();
     for (RouteDefinitionCache.RouteEntry entry : entries) {
       if (entry == null
+          || entry.record().route().bookSource().isPresent()
           || callRouteId.equals(entry.routeId())
           || !call.record().line().id().equals(entry.record().line().id())
           || entry.definition().lifecycleMode() != RouteLifecycleMode.REUSE_AT_TERM

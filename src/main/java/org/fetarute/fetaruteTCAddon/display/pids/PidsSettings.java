@@ -28,6 +28,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsNotice;
  * @param render 渲染与翻页节奏
  * @param pages 组合翻页（一块屏幕轮流显示几个布局）各页的停留时间
  * @param campaigns 限时活动页
+ * @param specialServices 按大写完整交路代码及可选车次号索引的显示规则
  * @param limits 数量上限
  * @param font 字体
  * @param layout 默认布局预设
@@ -40,6 +41,7 @@ public record PidsSettings(
     RenderSettings render,
     PageSettings pages,
     CampaignSettings campaigns,
+    Map<ServiceKey, PidsSpecialService> specialServices,
     LimitSettings limits,
     FontSettings font,
     LayoutSettings layout,
@@ -47,7 +49,7 @@ public record PidsSettings(
     BroadcastSettings broadcast) {
 
   /** 内置模板的配置版本；模板升级时同步修改。 */
-  public static final int EXPECTED_CONFIG_VERSION = 5;
+  public static final int EXPECTED_CONFIG_VERSION = 7;
 
   /** 一个游戏日的刻数。 */
   private static final int TICKS_PER_DAY = 24000;
@@ -57,6 +59,7 @@ public record PidsSettings(
     Objects.requireNonNull(render, "render");
     Objects.requireNonNull(pages, "pages");
     Objects.requireNonNull(campaigns, "campaigns");
+    specialServices = Map.copyOf(specialServices);
     Objects.requireNonNull(limits, "limits");
     Objects.requireNonNull(font, "font");
     Objects.requireNonNull(layout, "layout");
@@ -72,6 +75,7 @@ public record PidsSettings(
         RenderSettings.DEFAULT,
         PageSettings.DEFAULT,
         CampaignSettings.DEFAULT,
+        Map.of(),
         LimitSettings.DEFAULT,
         FontSettings.DEFAULT,
         LayoutSettings.DEFAULT,
@@ -154,11 +158,33 @@ public record PidsSettings(
         render,
         pages,
         campaigns,
+        reader.specialServices(),
         limits,
         font,
         layout,
         appearance,
         broadcast);
+  }
+
+  /** 匹配范围。车次号只在指定交路内有效，不指定车次号时覆盖该交路。 */
+  public record ServiceKey(String route, Optional<String> trip) {
+    public ServiceKey {
+      route = route.strip().toUpperCase(Locale.ROOT);
+      trip = trip.map(value -> value.strip().toUpperCase(Locale.ROOT));
+    }
+  }
+
+  /** 只匹配完整交路，跨线运行时仍按原交路识别。 */
+  public Optional<PidsSpecialService> specialService(String routeId) {
+    return specialServices.isEmpty()
+        ? Optional.empty()
+        : Optional.ofNullable(specialServices.get(new ServiceKey(routeId, Optional.empty())));
+  }
+
+  /** 精确车次优先，缺少覆盖时再使用整条交路的规则。 */
+  public Optional<PidsSpecialService> specialService(String routeId, String tripCode) {
+    return Optional.ofNullable(specialServices.get(new ServiceKey(routeId, Optional.of(tripCode))))
+        .or(() -> specialService(routeId));
   }
 
   private static FontSettings parseFont(FileConfiguration config, Reader reader) {
@@ -530,6 +556,56 @@ public record PidsSettings(
     private Reader(FileConfiguration config, Logger logger) {
       this.config = config;
       this.logger = logger;
+    }
+
+    /** 使用列表保留交路代码里的点号，避免 Bukkit 将其当作配置路径。重复项保留第一条有效规则。 */
+    private Map<ServiceKey, PidsSpecialService> specialServices() {
+      Map<ServiceKey, PidsSpecialService> result = new LinkedHashMap<>();
+      List<?> rules = config.getList("special-services");
+      if (rules == null) {
+        if (config.contains("special-services")) {
+          logger.warning("pids.yml special-services 应为列表，已忽略");
+        }
+        return Map.of();
+      }
+      for (Object entry : rules) {
+        if (!(entry instanceof Map<?, ?> rule)
+            || !(rule.get("route") instanceof String raw)
+            || !raw.strip().matches("[^:\\s]+:[^:\\s]+:[^:\\s]+")
+            || !(rule.get("kind") instanceof String kind)) {
+          logger.warning("pids.yml special-services 需要完整交路 route 与车次类型 kind，已忽略无效项");
+          continue;
+        }
+        String route = raw.strip().toUpperCase(Locale.ROOT);
+        PidsSpecialService service;
+        if ("MAINTENANCE".equalsIgnoreCase(kind.strip())) {
+          service = PidsSpecialService.Maintenance.INSTANCE;
+        } else if ("LIMITED_EXPRESS".equalsIgnoreCase(kind.strip())
+            && rule.get("name") instanceof String name
+            && !name.isBlank()) {
+          service =
+              new PidsSpecialService.LimitedExpress(
+                  name,
+                  Optional.ofNullable(rule.get("name-secondary"))
+                      .filter(String.class::isInstance)
+                      .map(String.class::cast));
+        } else {
+          logger.warning("pids.yml special-services 类型无效或缺少特急爱称，已忽略 " + route);
+          continue;
+        }
+        Optional<String> trip = Optional.empty();
+        if (rule.containsKey("trip")) {
+          if (!(rule.get("trip") instanceof String code) || code.isBlank()) {
+            logger.warning("pids.yml special-services 的 trip 需要非空字符串，已忽略 " + route);
+            continue;
+          }
+          trip = Optional.of(code);
+        }
+        if (result.putIfAbsent(new ServiceKey(route, trip), service) != null) {
+          logger.warning("pids.yml special-services 重复交路及车次，保留首条规则 " + route);
+        }
+      }
+      return result;
     }
 
     private boolean bool(String path, boolean fallback) {

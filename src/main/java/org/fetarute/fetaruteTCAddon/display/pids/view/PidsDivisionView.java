@@ -17,7 +17,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
  * <p>同一几何也用于刚在本站拆开以后的车厢页（两段之间留空，不再载客的一段灰色虚线）与联挂页（还没到的几节虚线），见 {@link Style}。
  *
  * @param theme 配色
- * @param badge 线路色牌（车厢实心段也用它的颜色）
+ * @param badge 线路色牌（样式未指定分行车色时的默认值）
  * @param title 标题：在哪一站分开（“本次列车在 XX 分行”，本站分行时“本次列车在本站分行”）；拆开以后、联挂页另有写法
  * @param arrival 多久到达（与主页首行相同）
  * @param segments 各段车厢，车头在前
@@ -57,14 +57,22 @@ public record PidsDivisionView(
    * @param cars 节数
    * @param destination 这一段的说明（“前 4 节开往 XX / Front 4 cars to XX”）
    * @param style 画法
+   * @param terminus 可单独显示的终点站名。窄屏放不下整句时优先保留去向，避免截掉句末站名。
    * @param gapBefore 与前一段之间留空（已经拆开的两段）
    */
-  public record Segment(int cars, Names destination, Style style, boolean gapBefore) {
+  public record Segment(
+      int cars, Names destination, Style style, boolean gapBefore, Optional<Names> terminus) {
+
+    /** 联挂、终止载客等状态仍显示完整说明。 */
+    public Segment(int cars, Names destination, Style style, boolean gapBefore) {
+      this(cars, destination, style, gapBefore, Optional.empty());
+    }
 
     public Segment {
       cars = Math.max(1, cars);
       Objects.requireNonNull(destination, "destination");
       Objects.requireNonNull(style, "style");
+      Objects.requireNonNull(terminus, "terminus");
     }
 
     /**

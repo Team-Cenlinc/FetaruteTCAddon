@@ -1,0 +1,63 @@
+/* 颜色以地图调色板为基准。未写的颜色继承内置日间或夜间值。 */
+.dark {
+  background: #191919;
+  panel: #282828;
+  text: #ffffff;
+  muted: #b4b4b4;
+  outline: #696969;
+  inverse-background: #ffffff;
+  inverse-text: #191919;
+  inverse-muted: #3d4040;
+  amber: #faee4d;
+  red: #ff0000;
+  info: #365172;
+  green: #7fcc19;
+}
+
+.light {
+  background: #ffffff;
+  panel: #dcdcdc;
+  text: #191919;
+  muted: #646464;
+  outline: #b4b4b4;
+  inverse-background: #191919;
+  inverse-text: #ffffff;
+  inverse-muted: #c7c7c7;
+  amber: #985924;
+  red: #bd3031;
+  info: #365172;
+  green: #007c00;
+}
+
+/* 各页面共用的时钟和到发行组件。 */
+clock { size: 20px; }
+.badge-lead { width: 42px; height: 28px; code-width: 24px; code: 12px; type: 10px; type-gap: 1px; }
+.destination-lead { size: 20px; secondary: 10px; gap: 2px; inset: 6px; wrap: true; fallback: 12px; }
+.unit-lead { size: 12px; secondary: 10px; gap: 1px; stacked: true; }
+.status-lead { size: 12px; secondary: 10px; gap: 1px; stacked: true; }
+.highlight-lead { size: 24px; secondary: 10px; gap: 2px; stacked: true; }
+.arrival-lead { inset: 6px; number: 36px; number-gap: 3px; }
+.row-lead { height: 52px; panel: true; }
+.badge-next { width: 42px; height: 26px; code-width: 24px; code: 12px; type: 10px; type-gap: 1px; }
+.destination-next { size: 12px; secondary: 10px; gap: 2px; inset: 6px; }
+.status-next { size: 12px; secondary: 10px; gap: 2px; stacked: true; }
+.highlight-next { size: 12px; secondary: 10px; gap: 2px; stacked: true; }
+.arrival-next { inset: 6px; number: 20px; number-box: 24px; number-align: right; number-gap: 2px; }
+.row-next { height: 30px; divider: 2px; }
+.destination-wide { size: 24px; secondary: 10px; gap: 2px; inset: 6px; wrap: true; fallback: 12px; }
+.badge-stops { width: 40px; height: 24px; code-width: 24px; code: 12px; type: 10px; type-gap: 1px; }
+.unit-next { size: 12px; secondary: 10px; gap: 1px; }
+.destination-compact { height: 34px; size: 20px; secondary: 10px; gap: 2px; }
+.badge-hall { width: 74px; height: 30px; code-width: 48px; code: 20px; type: 12px; type-gap: 2px; inset: 8px; }
+.destination-hall { size: 24px; secondary: 12px; gap: 8px; inset: 8px; inline: true; }
+.status-hall { size: 12px; secondary: 0px; stacked: false; offset: 58px; }
+.highlight-hall { size: 24px; secondary: 12px; gap: 6px; spread: false; }
+.arrival-hall { inset: 8px; inset-right: 4px; number: 36px; number-align: left; number-gap: 2px; dash: false; }
+.row-hall { height: 42px; gap: 2px; panel: true; }
+.badge-roomy { width: 74px; height: 44px; code: 24px; }
+.status-roomy { width: 156px; height: 48px; inset: 8px; size: 24px; secondary: 12px; gap: 2px; }
+.badge-compact { width: 74px; height: 34px; code: 20px; }
+.status-compact { width: 156px; height: 42px; inset: 8px; size: 20px; secondary: 12px; gap: 2px; }
+
+/* 空位与解挂页采用同一车厢几何，车头朝向随站台变化。 */
+.consist { y: 44px; inset: 8px; height: 24px; gap: 4px; }

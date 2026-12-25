@@ -1282,6 +1282,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
             chimeSettings,
             doorSession,
             timedOut,
+            !noDoors && !timedOut,
             firstStop,
             stop);
       }
@@ -1347,6 +1348,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
       AutoStationDoorController.DoorChimeSettings chimeSettings,
       AutoStationDoorController.DoorSession session,
       boolean timedOut,
+      boolean settledAtPlatform,
       boolean firstStop,
       DriverStationStop driverStop) {
     MinecartGroup group = info == null ? null : info.getGroup();
@@ -1399,21 +1401,27 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
               + locationText(info));
     }
     // 只捕获本次实际停稳的旧版本，越站、对位超时和取消停站均不能留下可恢复的放行记录。
+    boolean stationary = !timedOut && !group.isMoving();
+    var handle = new TrainCartsRuntimeHandle(group);
     Optional<Runnable> departureProof =
-        timedOut || group.isMoving()
+        !stationary
             ? Optional.empty()
             : plugin
                 .getRuntimeDispatchService()
                 .flatMap(
                     dispatch ->
-                        dispatch
-                            .stationStops()
-                            .prepareDepartureProof(
-                                new TrainCartsRuntimeHandle(group), definition.nodeId()));
+                        dispatch.stationStops().prepareDepartureProof(handle, definition.nodeId()));
     // 停车后推进 routeIndex；中间站下一跳 destination 由离站授权 tick 提交
     plugin
         .getRuntimeDispatchService()
-        .ifPresent(dispatch -> dispatch.handleStationArrival(group, definition));
+        .ifPresent(
+            dispatch ->
+                dispatch.handleStationArrival(
+                    handle,
+                    definition,
+                    settledAtPlatform && stationary
+                        ? Optional.of(stopSessionId)
+                        : Optional.empty()));
     var stoppedIndex = readIntTagValue(properties, RouteProgressRegistry.TAG_ROUTE_INDEX);
     // 晚点的车压缩停站：必须在到站进度提交之后（按本站序号查计划发车）、排关门时刻之前定下来。
     int effectiveDwellSeconds =

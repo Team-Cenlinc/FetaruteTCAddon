@@ -118,8 +118,11 @@ class RuntimeDispatchStationCurveTest {
             new TrainConfigResolver(),
             debugMessages::add);
 
+    var observer = mock(StationStopObserver.class);
+    service.stationStops().setObserver(observer);
     FakeTrain train = new FakeTrain(worldId, tags.properties(), true, 0.5);
     service.handleSignalTick(train, true);
+    verify(observer).onStationApproach("train-1", route.id().value(), 1, station.value(), true);
     return new RouteStopTick(registry, train, tags, destination, debugMessages, station.value());
   }
 

@@ -56,6 +56,12 @@ public final class StationStopCoordinator {
   private final Function<TrainProperties, Optional<UUID>> routeUuids;
 
   private volatile StationStopObserver observer;
+
+  /** 跨越进站边界时通知，扣停解除后重申一次。到站和卸载时清除，折返后可再次触发。 */
+  private final ConcurrentMap<String, Approach> approaches = new ConcurrentHashMap<>();
+
+  private record Approach(String route, int index, NodeId node) {}
+
   private volatile ScheduledDeparturePlan plan;
 
   /** 预先指定的站台（叫来的车）；时刻表没有排定站台时才看它。 */
@@ -940,6 +946,53 @@ public final class StationStopCoordinator {
     return engage ? 1.0 + current.overspeedPercent() / 100.0 : 1.0;
   }
 
+  /** 只消费运行时已经算好的停车点和距离。范围外无事件时不创建通知对象，不查询图或列车。 */
+  void observeApproach(String train, String route, int index, NodeId node, boolean near) {
+    StationStopObserver current = observer;
+    if (current == null || train == null || train.isBlank()) {
+      return;
+    }
+    Approach old = approaches.get(train);
+    if (old == null
+        ? !near
+        : near && old.index() == index && old.route().equals(route) && old.node().equals(node)) {
+      return;
+    }
+    try {
+      if (old != null) {
+        approaches.remove(train);
+        current.onStationApproach(train, old.route(), old.index(), old.node().value(), false);
+      }
+      if (near) {
+        approaches.put(train, new Approach(route, index, node));
+        current.onStationApproach(train, route, index, node.value(), true);
+      }
+    } catch (RuntimeException ex) {
+      debugLogger.accept("STATION_STOP_OBSERVER_FAILED train=" + train + " error=" + ex);
+    }
+  }
+
+  /** 只在实际扣停与放行之间切换时通知，停因细节变化不刷新站牌。 */
+  void observeHold(String train, RuntimeStopState previous, RuntimeStopState next) {
+    StationStopObserver current = observer;
+    boolean held = next != null && !next.routineStop();
+    if (current == null || held == (previous != null && !previous.routineStop())) {
+      return;
+    }
+    try {
+      current.onTrainHoldChanged(train, held);
+      // 长时间扣停后站牌临时记录可能已过期。沿用仍有效的进站目标，无需重算路径。
+      if (!held) {
+        Approach near = approaches.get(train);
+        if (near != null) {
+          current.onStationApproach(train, near.route(), near.index(), near.node().value(), true);
+        }
+      }
+    } catch (RuntimeException ex) {
+      debugLogger.accept("STATION_STOP_OBSERVER_FAILED train=" + train + " error=" + ex);
+    }
+  }
+
   /** 播报一次已确认的停靠事件；观察者异常不得影响调度。 */
   public void notifyStop(
       boolean arrival,
@@ -952,6 +1005,9 @@ public final class StationStopCoordinator {
     StationStopObserver current = this.observer;
     if (current == null || route == null || nodeId == null || now == null) {
       return;
+    }
+    if (arrival && trainName != null) {
+      approaches.remove(trainName);
     }
     StationStopEvent stopEvent = event(trainName, route, routeUuid, currentIndex, nodeId, now);
     try {
@@ -1039,6 +1095,7 @@ public final class StationStopCoordinator {
   public void notifyReleased(String trainName, String reason) {
     String key = holdKey(trainName);
     if (key != null) {
+      approaches.remove(trainName);
       scheduledHolds.remove(key);
       overspeedEngaged.remove(key);
     }

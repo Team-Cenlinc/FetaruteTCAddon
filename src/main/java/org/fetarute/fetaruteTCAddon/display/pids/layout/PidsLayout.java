@@ -2,25 +2,63 @@ package org.fetarute.fetaruteTCAddon.display.pids.layout;
 
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
  * 站台屏布局：画布尺寸与一组内置组件的摆放。
  *
- * <p>坐标与尺寸均为地图像素，原点在左上角；一块地图 {@value #TILE}×{@value
- * #TILE}。组件种类是固定的（站台号、时钟、线路色带、站名、换乘条、到发表、停站表、线路运行状况、站场图与图例、信号员控制台的列车表与操作按钮），
- * 布局只决定它们的位置、尺寸、字号与行数；新的视觉形式需要新增组件类型。
+ * <p>坐标与尺寸按画布格数计算，连续屏每格一像素，灯阵每格一颗灯，原点在左上角；一块地图 {@value #TILE}×{@value
+ * #TILE}。组件种类是固定的（站台号、时钟、线路色带、站名、换乘条、到发表、停站表、线路运行状况、站场图与图例、信号员控制台的列车表与操作按钮）， XML
+ * 样式还可将基础组件编译为带数据绑定的像素绘制指令。
  *
  * @param id 布局 ID（文件名去掉扩展名）
  * @param name 显示名
  * @param tileRows 地图行数
  * @param tileCols 地图列数
  * @param boldFrom 主文字从这个字号起仿粗体（向右错 1 像素再画一次）；0 表示不加粗。像素字体只有一种字重，大字靠它拉开层级； 12 的中文笔画太密，加粗会糊
+ * @param dotPitch 相邻画布格在地图上的像素距离，参与帧缓存键
+ * @param slides 轮播副页，参与帧缓存键，镜像布局继承同一套副页
  * @param widgets 组件，按绘制先后排列
  */
 public record PidsLayout(
-    String id, String name, int tileRows, int tileCols, int boldFrom, List<Widget> widgets) {
+    String id,
+    String name,
+    int tileRows,
+    int tileCols,
+    int boldFrom,
+    List<Widget> widgets,
+    Map<PidsSlide.Kind, PidsSlide> slides,
+    int dotPitch) {
+
+  /** 未声明整屏灯距的布局保持原有地图像素坐标。 */
+  public PidsLayout(
+      String id,
+      String name,
+      int tileRows,
+      int tileCols,
+      int boldFrom,
+      List<Widget> widgets,
+      Map<PidsSlide.Kind, PidsSlide> slides) {
+    this(id, name, tileRows, tileCols, boldFrom, widgets, slides, 1);
+  }
+
+  /** 主页实际可排版的列数，输出图片宽度仍由地图数量决定。 */
+  public int canvasWidth() {
+    return width() / dotPitch;
+  }
+
+  /** 主页实际可排版的行数。 */
+  public int canvasHeight() {
+    return height() / dotPitch;
+  }
+
+  /** YAML 和未提供副页的旧样式沿用原版组件顺序。 */
+  public PidsLayout(
+      String id, String name, int tileRows, int tileCols, int boldFrom, List<Widget> widgets) {
+    this(id, name, tileRows, tileCols, boldFrom, widgets, PidsSlide.defaults());
+  }
 
   /** 一块地图的边长（像素）。 */
   public static final int TILE = 128;
@@ -31,7 +69,11 @@ public record PidsLayout(
   public PidsLayout {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(name, "name");
+    if (dotPitch != 1 && dotPitch != 2) {
+      throw new IllegalArgumentException("整屏 dot-pitch 仅接受 1 或 2");
+    }
     widgets = List.copyOf(widgets);
+    slides = Map.copyOf(slides);
   }
 
   /** 画布宽度（像素）。 */
@@ -50,7 +92,7 @@ public record PidsLayout(
    * @throws IllegalArgumentException 布局里有不支持对调的组件
    */
   public PidsLayout mirrored(String mirroredId, String mirroredName) {
-    int canvas = width();
+    int canvas = canvasWidth();
     List<Widget> out = new java.util.ArrayList<>(widgets.size());
     for (Widget widget : widgets) {
       if (widget instanceof Platform p) {
@@ -79,7 +121,8 @@ public record PidsLayout(
             id + " 有不支持左右对调的组件: " + widget.getClass().getSimpleName());
       }
     }
-    return new PidsLayout(mirroredId, mirroredName, tileRows, tileCols, boldFrom, out);
+    return new PidsLayout(
+        mirroredId, mirroredName, tileRows, tileCols, boldFrom, out, slides, dotPitch);
   }
 
   private static Align opposite(Align align) {
@@ -94,9 +137,32 @@ public record PidsLayout(
         .findFirst();
   }
 
+  /** XML 与原生列都能声明站台号。待定班次的提示由站台列或状态栏中的一处承担。 */
+  public boolean hasPlatformColumn() {
+    return departures().flatMap(table -> table.columns().platform()).isPresent()
+        || binds("train.platform");
+  }
+
+  /** 只有引用经由字段的模板才需要查找首班的经由站。 */
+  public boolean binds(String field) {
+    return widgets.stream()
+        .filter(PidsElement.class::isInstance)
+        .map(PidsElement.class::cast)
+        .flatMap(e -> e.text().stream())
+        .flatMap(t -> t.parts().stream())
+        .anyMatch(part -> part.field() && field.equals(part.value()));
+  }
+
   /** 到发表最多显示的行数。 */
   public int rowCapacity() {
-    return departures().map(Departures::rowCapacity).orElse(0);
+    int bound =
+        widgets.stream()
+            .filter(PidsElement.class::isInstance)
+            .map(PidsElement.class::cast)
+            .mapToInt(element -> element.index() + 1)
+            .max()
+            .orElse(0);
+    return Math.max(bound, departures().map(Departures::rowCapacity).orElse(0));
   }
 
   /** 停站表组件；不是停站屏时为空。 */
@@ -141,9 +207,50 @@ public record PidsLayout(
     return trainList().isPresent() || signalButtons().isPresent();
   }
 
+  /** XML 自定义到发表分页。每轮按过滤后的实际行数计算页数。 */
+  public record Pagination(int rows, int seconds) implements Widget {}
+
+  /** 不显示站台号的单站台屏，仍受站台选择和轮播约束。 */
+  public record SinglePlatform() implements Widget {}
+
+  /** 通勤屏的原生组合组件。横屏到发行仍由 XML 排版，副页共享紧凑表头。 */
+  public enum Commuter implements Widget {
+    COMPACT,
+    NUMBERED,
+    ISLAND,
+    ISLAND_ETA,
+    PORTRAIT
+  }
+
+  /** 由样式包声明，改包名或布局名不影响画法。 */
+  public boolean has(Commuter kind) {
+    return widgets.contains(kind);
+  }
+
+  /** 双站台的两种时间口径共享股道排序、选台限制和分侧警示。 */
+  public boolean island() {
+    return has(Commuter.ISLAND) || has(Commuter.ISLAND_ETA);
+  }
+
+  /** 横向单站台屏使用带本班、后续班次的副页。 */
+  public boolean compact() {
+    return has(Commuter.COMPACT) || has(Commuter.NUMBERED);
+  }
+
+  public Optional<Pagination> pagination() {
+    return widgets.stream()
+        .filter(Pagination.class::isInstance)
+        .map(Pagination.class::cast)
+        .findFirst();
+  }
+
   /** 组件。 */
   public sealed interface Widget
-      permits Platform,
+      permits PidsElement,
+          Pagination,
+          SinglePlatform,
+          Commuter,
+          Platform,
           Clock,
           LineBand,
           StationTitle,
@@ -501,6 +608,7 @@ public record PidsLayout(
    * @param stop 站名中英文（上下叠放）
    * @param footerHeight 页码一行的高
    * @param footerSize 页码字号
+   * @param showVia 是否标出经由站，同时控制终点下方的经由提示和站名旁的经由标记
    */
   public record StopList(
       int x,
@@ -521,7 +629,8 @@ public record PidsLayout(
       int rowHeight,
       TextStyle stop,
       int footerHeight,
-      int footerSize)
+      int footerSize,
+      boolean showVia)
       implements Widget {
 
     /** 终点一块的顶边。 */
@@ -601,6 +710,7 @@ public record PidsLayout(
    * @param detailX 说明列的左缘
    * @param roomy 大行
    * @param compact 小行
+   * @param ruled 用细线分行、双语表头上下排列，异常状态保留文字色而不整块反白
    */
   public record LineStatus(
       int x,
@@ -618,7 +728,8 @@ public record PidsLayout(
       int statusX,
       int detailX,
       StatusRow roomy,
-      StatusRow compact)
+      StatusRow compact,
+      boolean ruled)
       implements Widget {
 
     public LineStatus {

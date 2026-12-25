@@ -83,6 +83,7 @@ public final class PidsFixtures {
         base.render(),
         base.pages(),
         new PidsSettings.CampaignSettings(base.campaigns().hallSeconds(), periods),
+        base.specialServices(),
         base.limits(),
         base.font(),
         base.layout(),

@@ -1,0 +1,14 @@
+<slide>
+  <train-header />
+  <car-list class="train-cars" fill="outline" items="{train.cars}">
+    <car color="{car.level.color}">
+      <text size="10" fit="uniform">{car.vacant}</text>
+    </car>
+  </car-list>
+  <text x="0" y="40" width="85" size="10" color="green" align="center">{many.primary}</text>
+  <text x="0" y="52" width="85" size="10" color="green" align="center">{many.secondary}</text>
+  <text x="85" y="40" width="86" size="10" color="amber" align="center">{some.primary}</text>
+  <text x="85" y="52" width="86" size="10" color="amber" align="center">{some.secondary}</text>
+  <text x="171" y="40" width="85" size="10" color="red" align="center">{few.primary}</text>
+  <text x="171" y="52" width="85" size="10" color="red" align="center">{few.secondary}</text>
+</slide>

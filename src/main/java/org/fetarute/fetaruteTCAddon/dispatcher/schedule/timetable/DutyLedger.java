@@ -1,5 +1,8 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -30,6 +33,9 @@ final class DutyLedger {
   /** 列车 → 它属于哪个交路（哪份表、哪个 duty、哪一天）。出库票实体化时或首次绑定车次时建立。 */
   private final ConcurrentMap<String, TimetableService.DutyKey> bindings =
       new ConcurrentHashMap<>();
+
+  /** 本轮恢复确认错过出库的交路。按服务日隔离，原车或替补绑定时即移除，站牌预测不需要逐车查归属。 */
+  private final Set<TimetableService.DutyKey> missedStarts = ConcurrentHashMap.newKeySet();
 
   /** 空缺的交路：原来的车已经解下，还有班次等替补车来接。替补车绑上即移除。 */
   private final ConcurrentMap<TimetableService.DutyKey, Vacancy> vacancies =
@@ -100,7 +106,11 @@ final class DutyLedger {
   }
 
   boolean isEmpty() {
-    return progress.isEmpty() && bindings.isEmpty() && vacancies.isEmpty() && retired.isEmpty();
+    return progress.isEmpty()
+        && bindings.isEmpty()
+        && missedStarts.isEmpty()
+        && vacancies.isEmpty()
+        && retired.isEmpty();
   }
 
   /**
@@ -174,6 +184,7 @@ final class DutyLedger {
               + duty.describe()
               + " reason="
               + reason);
+      missedStarts.remove(duty);
       Vacancy filled = vacancies.remove(duty);
       if (filled != null) {
         debugLogger.accept(
@@ -238,6 +249,24 @@ final class DutyLedger {
     }
     retired.put(key, duty);
     changeListener.accept(key);
+    return registerVacancy(duty, current, trainName, reason, now);
+  }
+
+  /** 清理失车前沿用换车的剩余班次判定。已消失的车辆无需退役，也不能再向同名属性写标签。 */
+  Optional<Vacancy> registerLostDuty(String key, String reason, java.time.Instant now) {
+    TimetableService.DutyKey duty = bindings.remove(key);
+    if (duty == null) {
+      return Optional.empty();
+    }
+    return registerVacancy(duty, progress.remove(key), displayName(key), reason, now);
+  }
+
+  private Optional<Vacancy> registerVacancy(
+      TimetableService.DutyKey duty,
+      TimetableService.DutyProgress current,
+      String trainName,
+      String reason,
+      java.time.Instant now) {
     if (current == null || current.exhausted() || !current.dutyId().equals(duty.dutyId())) {
       debugLogger.accept(
           "TIMETABLE_DUTY_VACATED train="
@@ -283,9 +312,40 @@ final class DutyLedger {
     return java.util.Map.copyOf(bindings);
   }
 
+  /** 没有交路持有人时，无需在信号巡检中整理在线名单。 */
+  boolean hasBindings() {
+    return !bindings.isEmpty();
+  }
+
+  /** 热路径只读现有键集，不复制绑定表。 */
+  boolean hasMissingOwner(Set<String> keep) {
+    return hasBindings() && !keep.containsAll(bindings.keySet());
+  }
+
+  /** 开服或换表核对时只记本轮错过首班的交路，不能把上一张表的判断带过来。 */
+  void resetMissedStarts() {
+    missedStarts.clear();
+  }
+
+  /** 仅由恢复流程在排除已绑定和正常待发车辆后调用。 */
+  void markMissedStart(TimetableService.DutyKey duty) {
+    missedStarts.add(duty);
+  }
+
+  /** 已登记空缺期间仍由替补流程决定哪些班次可接，不能提前隐去接班目标。 */
+  boolean missingColdStartStock(TimetableService.DutyKey duty) {
+    return missedStarts.contains(duty) && !isVacant(duty);
+  }
+
   /** 这个交路此刻空缺。 */
   boolean isVacant(TimetableService.DutyKey duty) {
     return vacancies.containsKey(duty);
+  }
+
+  /** 重试时只承认仍在等待这班替补的空缺，原车复归或已改派后，旧票失效。 */
+  boolean awaitsReplacement(TimetableService.TicketIntent intent) {
+    Vacancy vacancy = vacancies.get(intent.key());
+    return vacancy != null && vacancy.replacementIndex() == intent.tripIndex();
   }
 
   /** 当前全部空缺的快照。 */
@@ -294,10 +354,11 @@ final class DutyLedger {
   }
 
   /** 中途接管时登记尚无车辆的交路；已有空缺的在途替补状态必须保留。 */
-  void registerUnbound(TimetableService.DutyKey key, VehicleDuty duty, java.time.Instant now) {
+  void registerUnbound(
+      TimetableService.DutyKey key, VehicleDuty duty, int fromIndex, java.time.Instant now) {
     if (holderOf(key).isEmpty()) {
       vacancies.putIfAbsent(
-          key, new Vacancy(key, duty.dutyCode(), 0, now, "startup-unbound", "", -1));
+          key, new Vacancy(key, duty.dutyCode(), fromIndex, now, "startup-unbound", "", -1));
     }
   }
 
@@ -441,6 +502,31 @@ final class DutyLedger {
     displayNames.remove(key);
   }
 
+  /** 每个已无持有人的交路只交接一次。折返改名前后可能各留一份绑定，先排除仍有车的交路， 再取已接班次最多的记录，避免把已经跑过的班次交给替补。只在定期核对时线性遍历账本。 */
+  Set<String> lostOwners(Set<String> keep, Set<TimetableService.DutyKey> saved) {
+    if (!hasMissingOwner(keep)) {
+      return Set.of();
+    }
+    Set<TimetableService.DutyKey> held = new HashSet<>(saved);
+    Map<TimetableService.DutyKey, String> missing = new HashMap<>();
+    bindings.forEach(
+        (key, duty) -> {
+          if (keep.contains(key)) {
+            held.add(duty);
+          } else {
+            missing.merge(duty, key, this::furtherOwner);
+          }
+        });
+    held.forEach(missing::remove);
+    return Set.copyOf(missing.values());
+  }
+
+  private String furtherOwner(String first, String second) {
+    int a = progressOf(first).map(TimetableService.DutyProgress::assignedTrips).orElse(-1);
+    int b = progressOf(second).map(TimetableService.DutyProgress::assignedTrips).orElse(-1);
+    return a > b || (a == b && first.compareTo(second) < 0) ? first : second;
+  }
+
   void retain(Set<String> keep) {
     progress.keySet().retainAll(keep);
     bindings.keySet().retainAll(keep);
@@ -469,6 +555,7 @@ final class DutyLedger {
     progress.clear();
     bindings.clear();
     vacancies.clear();
+    missedStarts.clear();
     retired.clear();
     changed.forEach(changeListener);
     displayNames.clear();

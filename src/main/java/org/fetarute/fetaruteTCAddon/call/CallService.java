@@ -57,6 +57,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.ReclaimManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TerminalKeyResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.OnDemandTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.RouteSpawnServices;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SimpleTicketAssigner;
@@ -97,6 +98,9 @@ public final class CallService {
 
   /** 加开的车（管理员表外加开的一班）：站台屏写“加开”，不算进线路的叫车车数，玩家叫车也不当它是叫来的车。 */
   public static final String TAG_CALL_EXTRA = "FTA_CALL_EXTRA";
+
+  /** 本班的加开用途，下一班交接时清除，重启后随列车恢复。 */
+  public static final String TAG_EXTRA_TYPE = "FTA_CALL_EXTRA_TYPE";
 
   /** 车库在表定出库前后多久之内不给叫车出车（那条股道或车库池留给表定列车）。 */
   static final Duration DEPOT_YIELD_AHEAD = Duration.ofMinutes(3);
@@ -307,7 +311,8 @@ public final class CallService {
       Optional<PlatformPin> pin,
       boolean returning,
       boolean turnback,
-      boolean extra) {}
+      boolean extra,
+      Optional<ExtraOptions.Type> extraType) {}
 
   /** 此后一段时间里按表从车库出车的出库点（CRET 写法），按计算时刻缓存。 */
   private record DepotDepartures(Instant computedAt, List<DepotDeparture> depots) {}
@@ -338,6 +343,13 @@ public final class CallService {
   /** 已发过到站事件的叫车：每张叫车单只发一次；叫来的车不在了就忘掉。 */
   private final Set<UUID> arrivalsAnnounced = ConcurrentHashMap.newKeySet();
 
+  /** 运行中的加开用途。回库和下一班不沿用上一班的用途。 */
+  public Optional<ExtraOptions.Type> extraType(String name) {
+    return Optional.ofNullable(calledTrains.get(name))
+        .filter(train -> train.extra() && !train.returning())
+        .flatMap(CalledTrain::extraType);
+  }
+
   /** 正在跑的加开的车（列车名）：随叫来的车一起更新，站台屏每次刷新只读它。 */
   private volatile Set<String> extraNames = Set.of();
 
@@ -363,6 +375,11 @@ public final class CallService {
   private final AtomicLong linesGeneration = new AtomicLong();
 
   private boolean storedCallsLoaded;
+
+  /** 两次完整扫描都找不到票和车才回收，避免派车交接或重启登记期间短暂缺失。 */
+  private Set<UUID> unusedBooks = Set.of();
+
+  private Instant nextBookSweep = Instant.EPOCH;
 
   /** 下一次找回还没派出的叫车的时刻；为空表示不必找回（已找回，或还没启动）。 */
   private Instant restoreDueAt;
@@ -972,6 +989,60 @@ public final class CallService {
    * @param issuer 加开的人（派出、没开成时告诉他）；控制台为 {@link #CONSOLE}
    */
   public ExtraResult addExtra(UUID routeId, String depotNode, Instant departAt, UUID issuer) {
+    return addExtra(routeId, depotNode, departAt, issuer, ExtraOptions.DEFAULT);
+  }
+
+  /** 按指定用途出票。车型仅随本班保存，预约恢复时仍按当时的交路方案同步动力。 */
+  public ExtraResult addExtra(
+      UUID routeId, String depotNode, Instant departAt, UUID issuer, ExtraOptions options) {
+    return enqueueExtra(UUID.randomUUID(), routeId, depotNode, departAt, issuer, options);
+  }
+
+  /** 书本交路与本班共用一个新编号。出票失败时立即撤下本班快照，普通交路不参与清理。 */
+  public ExtraResult addBookExtra(
+      UUID source,
+      String depotNode,
+      Instant departAt,
+      UUID issuer,
+      ExtraOptions options,
+      List<RouteStop> stops) {
+    var cache = plugin.getRouteDefinitionCache();
+    var base = cache.flatMap(index -> index.findRecord(source));
+    var provider = plugin.getStorageManager().provider();
+    ExtraResult failed = new ExtraResult(ExtraOutcome.FAILED, Optional.empty(), Optional.empty());
+    if (base.isEmpty() || provider.isEmpty() || !ExtraRouteBook.complete(stops)) {
+      return failed;
+    }
+    var depot = SpawnDirectiveParser.findDirectiveTarget(stops.get(0), "CRET");
+    if (depot.filter(value -> sameYard(value, depotNode)).isEmpty()) {
+      return new ExtraResult(ExtraOutcome.WRONG_DEPOT, Optional.empty(), depot);
+    }
+    try {
+      var installed =
+          ExtraRouteBook.install(
+              provider.get(), cache.orElseThrow(), base.get(), List.copyOf(stops), Instant.now());
+      if (installed.isEmpty()) {
+        return failed;
+      }
+      UUID id = installed.get().route().id();
+      var result = enqueueExtra(id, id, depotNode, departAt, issuer, options);
+      if (result.outcome() != ExtraOutcome.ISSUED) {
+        ExtraRouteBook.remove(provider.get(), cache.orElseThrow(), installed.get());
+      }
+      return result;
+    } catch (StorageException ex) {
+      plugin.getLogger().warning("临时交路存储失败 " + ex.getMessage());
+      return failed;
+    }
+  }
+
+  private ExtraResult enqueueExtra(
+      UUID id,
+      UUID routeId,
+      String depotNode,
+      Instant departAt,
+      UUID issuer,
+      ExtraOptions options) {
     Instant now = Instant.now();
     ConfigManager manager = plugin.getConfigManager();
     if (manager != null
@@ -990,11 +1061,10 @@ public final class CallService {
     if (depotNode == null || !sameYard(depot.get(), depotNode)) {
       return new ExtraResult(ExtraOutcome.WRONG_DEPOT, Optional.empty(), depot);
     }
-    UUID id = UUID.randomUUID();
     Instant planned = departAt == null || departAt.isBefore(now) ? now : departAt;
     if (!issueExtra(
         id,
-        new ExtraTrips.Key(routeId, depotNode.trim()),
+        new ExtraTrips.Key(routeId, depotNode.trim(), options),
         planned,
         issuer == null ? CONSOLE : issuer,
         now)) {
@@ -1026,13 +1096,15 @@ public final class CallService {
     }
     Optional<RouteDefinitionCache.RouteRecord> record = cache.get().findRecord(key.routeId());
     Optional<SpawnService> service = serviceFor(spawnManager.get(), cache.get(), key.routeId());
-    if (record.isEmpty() || service.isEmpty()) {
+    if (record.isEmpty()
+        || service.isEmpty()
+        || record.get().route().bookSource().isPresent() != id.equals(key.routeId())) {
       return false;
     }
     PidsStationKey station =
         firstStationOf(key.routeId())
             .orElse(new PidsStationKey(record.get().operator().code(), "EXTRA"));
-    String trip = OnDemandTrip.formatExtra(new CallTag(id, station).format());
+    String trip = OnDemandTrip.formatExtra(new CallTag(id, station).format(), key.options());
     Instant due = planned.isAfter(now) ? planned : now;
     SpawnTicket ticket =
         new SpawnTicket(
@@ -1048,7 +1120,7 @@ public final class CallService {
             Optional.of(trip),
             TripSource.ON_DEMAND,
             0,
-            Optional.empty());
+            key.options().consist());
     PendingCall call =
         new PendingCall(
             id,
@@ -1062,9 +1134,19 @@ public final class CallService {
             Optional.empty(),
             Optional.empty(),
             true);
-    pending.put(id, call);
+    // 书本快照已经提交。待派记录也落库后才交给派车器，重启不依赖管理员仍持有这本书。
+    if (id.equals(key.routeId()) && !pending.containsKey(id)) {
+      var storage = plugin.getStorageManager().provider();
+      if (storage.isEmpty()) {
+        return false;
+      }
+      storage.get().pendingCalls().save(call.record());
+    }
     spawnManager.get().requeue(ticket);
-    remember(call);
+    pending.put(id, call);
+    if (!id.equals(key.routeId())) {
+      remember(call);
+    }
     hints.clear();
     plugin.getPidsService().ifPresent(PidsService::invalidateSnapshots);
     return true;
@@ -1080,7 +1162,7 @@ public final class CallService {
     if (depot.isEmpty() || !sameYard(depot.get(), key.get().depotNode())) {
       return false;
     }
-    pending.remove(call.id());
+    // 已有预约在重新入队前一直受保护，恢复时无需再写同一份预约。
     return issueExtra(call.id(), key.get(), call.createdAt(), call.playerId(), now);
   }
 
@@ -1158,8 +1240,18 @@ public final class CallService {
   public String routeCodeOf(UUID routeId) {
     return plugin
         .getRouteDefinitionCache()
-        .flatMap(cache -> cache.findRecord(routeId))
-        .map(record -> record.route().code())
+        .flatMap(
+            cache ->
+                cache
+                    .findRecord(routeId)
+                    .map(
+                        record ->
+                            record
+                                .route()
+                                .bookSource()
+                                .flatMap(cache::findRecord)
+                                .map(base -> base.route().code() + " [Book]")
+                                .orElse(record.route().code())))
         .orElse("-");
   }
 
@@ -1614,7 +1706,7 @@ public final class CallService {
   void restorePending(Instant now) {
     refreshCalledTrains();
     loadStoredCalls();
-    if (pending.isEmpty()) {
+    if (!storedCallsLoaded || pending.isEmpty()) {
       return;
     }
     Set<UUID> dispatched = dispatchedCallIds();
@@ -1797,42 +1889,44 @@ public final class CallService {
     PendingCall call = pending.remove(tag.get().callId());
     Optional<PlatformPin> pin = call == null ? Optional.empty() : call.pin();
     // 车次标识自带加开标记：待派表里那一单不在了也认得出是加开
+    var extraType = OnDemandTrip.extraOptions(ticket.serviceTripId()).type();
     boolean extra = OnDemandTrip.isExtra(ticket.serviceTripId()) || (call != null && call.extra());
     if (extra && ticket.service() != null) {
       depotOf(ticket.service().routeId())
           .ifPresent(depot -> lastExtraByDepot.put(depot, Instant.now()));
     }
-    try {
-      if (TrainPropertiesStore.exists(trainName)) {
-        TrainProperties properties = TrainPropertiesStore.get(trainName);
-        TrainTagHelper.writeTag(
-            properties, SimpleTicketAssigner.TAG_CALLED_TRAIN, tag.get().format());
-        if (ticket.service() != null) {
+    Consumer<TrainProperties> writer =
+        properties -> {
           TrainTagHelper.writeTag(
-              properties, TAG_CALL_ROUTE, ticket.service().routeId().toString());
-        }
-        // 接着跑下一趟叫车时上一趟的站台不再算数：没有指定站台就摘掉旧的。
-        if (pin.isPresent()) {
-          TrainTagHelper.writeTag(properties, TAG_CALL_PLATFORM, pin.get().format());
-        } else {
-          TrainTagHelper.removeTagKey(properties, TAG_CALL_PLATFORM);
-        }
-        // 折返车被这一单接走了：不再是留着的车
-        TrainTagHelper.removeTagKey(properties, SimpleTicketAssigner.TAG_CALL_TURNBACK);
-        // 加开的车跑完后又被叫车接走时就是叫来的车了：只有这一单是加开才写加开标记。
-        if (extra) {
-          TrainTagHelper.writeTag(properties, TAG_CALL_EXTRA, tag.get().callId().toString());
-        } else {
-          TrainTagHelper.removeTagKey(properties, TAG_CALL_EXTRA);
-        }
-      }
-    } catch (RuntimeException | LinkageError ex) {
-      debug("叫车标签写入失败 train=" + trainName + " error=" + ex);
-    }
+              properties, SimpleTicketAssigner.TAG_CALLED_TRAIN, tag.get().format());
+          if (ticket.service() != null) {
+            TrainTagHelper.writeTag(
+                properties, TAG_CALL_ROUTE, ticket.service().routeId().toString());
+          }
+          // 接着跑下一趟叫车时上一趟的站台不再算数：没有指定站台就摘掉旧的。
+          if (pin.isPresent()) {
+            TrainTagHelper.writeTag(properties, TAG_CALL_PLATFORM, pin.get().format());
+          } else {
+            TrainTagHelper.removeTagKey(properties, TAG_CALL_PLATFORM);
+          }
+          // 折返车被这一单接走了：不再是留着的车
+          TrainTagHelper.removeTagKey(properties, SimpleTicketAssigner.TAG_CALL_TURNBACK);
+          // 加开的车跑完后又被叫车接走时就是叫来的车了：只有这一单是加开才写加开标记。
+          extraType.ifPresentOrElse(
+              type -> TrainTagHelper.writeTag(properties, TAG_EXTRA_TYPE, type.name()),
+              () -> TrainTagHelper.removeTagKey(properties, TAG_EXTRA_TYPE));
+          if (extra) {
+            TrainTagHelper.writeTag(properties, TAG_CALL_EXTRA, tag.get().callId().toString());
+          } else {
+            TrainTagHelper.removeTagKey(properties, TAG_CALL_EXTRA);
+          }
+        };
+    writeOrDefer(trainName, tag.get().callId(), writer);
     Map<String, CalledTrain> updated = new HashMap<>(calledTrains);
     updated.put(
         trainName,
-        new CalledTrain(trainName, tag.get(), lineIdOf(ticket), pin, false, false, extra));
+        new CalledTrain(
+            trainName, tag.get(), lineIdOf(ticket), pin, false, false, extra, extraType));
     setCalledTrains(updated);
     forget(tag.get().callId());
     hints.clear();
@@ -1909,18 +2003,31 @@ public final class CallService {
           route.ifPresent(id -> TrainTagHelper.writeTag(properties, TAG_CALL_ROUTE, id.toString()));
           TrainTagHelper.removeTagKey(properties, TAG_CALL_PLATFORM);
         };
-    if (!writeTags(trainName, writer)) {
-      // 写不上（车还没进属性表）：每秒补写。不补的话它是一辆没有叫车标签的车，按表运行的交路上会被时刻表匹配成表里的车次。
-      deferredTags.put(trainName, new DeferredTags(Instant.now(), tag.callId(), writer));
-    }
+    writeOrDefer(trainName, tag.callId(), writer);
     Map<String, CalledTrain> updated = new HashMap<>(calledTrains);
     updated.put(
         trainName,
-        new CalledTrain(trainName, tag, lineIdOf(ticket), Optional.empty(), false, true, false));
+        new CalledTrain(
+            trainName,
+            tag,
+            lineIdOf(ticket),
+            Optional.empty(),
+            false,
+            true,
+            false,
+            Optional.empty()));
     setCalledTrains(updated);
     hints.clear();
     plugin.getPidsService().ifPresent(PidsService::invalidateSnapshots);
     debug("叫车折返车派出 call=" + tag.callId() + " train=" + trainName);
+  }
+
+  /** 同名列车交接时先撤下旧写入，避免迟到的重试把本班改回上一班。 */
+  private void writeOrDefer(String trainName, UUID id, Consumer<TrainProperties> writer) {
+    deferredTags.remove(trainName);
+    if (!writeTags(trainName, writer)) {
+      deferredTags.put(trainName, new DeferredTags(Instant.now(), id, writer));
+    }
   }
 
   /** 写列车标签；车不在属性表里或写入出错时为 false。 */
@@ -1965,11 +2072,19 @@ public final class CallService {
       if (restoreDueAt != null) {
         // 找回之前不撤票：重启后票还没回到发车侧，撤了就找不回了。线路开关还没读到时也等：读不到就当方向没了，叫车会被作废。
         if (!now.isBefore(restoreDueAt) && linesReady()) {
-          restoreDueAt = null;
+          // 读库或重新出票抛异常时，下次扫描仍进入恢复流程，不能把尚未恢复的预约当成丢票。
+          restoreDueAt = now.plus(RESTORE_DELAY);
           restorePending(now);
+          if (storedCallsLoaded) {
+            restoreDueAt = null;
+          }
         }
       } else {
         sweepPending(now);
+      }
+      if (restoreDueAt == null && storedCallsLoaded && !now.isBefore(nextBookSweep)) {
+        nextBookSweep = now.plusSeconds(30);
+        sweepBooks();
       }
       returnFinishedTrains(now);
       refreshCloseBehind();
@@ -1977,6 +2092,46 @@ public final class CallService {
     } catch (RuntimeException ex) {
       debug("叫车扫描异常 error=" + ex);
     }
+  }
+
+  /** 只在待派单已恢复后运行。按实际交路标签复核所有存车（含离线车），不依赖叫车标签一定写入成功。 */
+  void sweepBooks() {
+    var cache = plugin.getRouteDefinitionCache();
+    var assigner = plugin.getSpawnTicketAssigner();
+    if (cache.isEmpty() || assigner.isEmpty()) {
+      return;
+    }
+    Map<UUID, RouteDefinitionCache.RouteRecord> candidates = new HashMap<>();
+    for (var entry : cache.get().entries()) {
+      if (entry.record().route().bookSource().isPresent()
+          && !pending.containsKey(entry.routeId())
+          && !assigner.get().isTicketLive(entry.routeId())) {
+        candidates.put(entry.routeId(), entry.record());
+      }
+    }
+    if (!candidates.isEmpty()) {
+      try {
+        for (var properties : TrainPropertiesStore.getAll()) {
+          TrainTagHelper.readTagValue(properties, "FTA_ROUTE_ID")
+              .flatMap(CallService::parseUuid)
+              .ifPresent(candidates::remove);
+        }
+      } catch (RuntimeException | LinkageError unavailable) {
+        unusedBooks = Set.of();
+        return;
+      }
+      calledTrains.values().forEach(train -> candidates.remove(train.tag().callId()));
+    }
+    for (UUID id : unusedBooks) {
+      var record = candidates.get(id);
+      if (record != null) {
+        plugin
+            .getStorageManager()
+            .provider()
+            .ifPresent(provider -> ExtraRouteBook.remove(provider, cache.get(), record));
+      }
+    }
+    unusedBooks = Set.copyOf(candidates.keySet());
   }
 
   /** 个人冷却已过、对话框间隔已过的玩家不再记着。 */
@@ -2032,8 +2187,16 @@ public final class CallService {
               returning,
               TrainTagHelper.readTagValue(properties, SimpleTicketAssigner.TAG_CALL_TURNBACK)
                   .isPresent(),
-              TrainTagHelper.readTagValue(properties, TAG_CALL_EXTRA).isPresent()));
+              TrainTagHelper.readTagValue(properties, TAG_CALL_EXTRA).isPresent(),
+              TrainTagHelper.readTagValue(properties, TAG_EXTRA_TYPE)
+                  .flatMap(ExtraOptions.Type::parse)));
     }
+    // 属性表尚未就绪或只写了一部分时，保留派车回调中已知的本班用途。
+    deferredTags.forEach(
+        (name, write) ->
+            Optional.ofNullable(calledTrains.get(name))
+                .filter(train -> train.tag().callId().equals(write.callId()))
+                .ifPresent(train -> found.put(name, train)));
     setCalledTrains(found);
     Set<UUID> running = new HashSet<>();
     for (CalledTrain train : found.values()) {
@@ -2764,7 +2927,7 @@ public final class CallService {
   /** 同方向下一班可以乘坐的车（不算叫来的车）几分钟后到；看不到时为空。 */
   private OptionalInt nextTrainMinutes(
       CallCatalog.CallDirection direction, List<PidsRow> rows, Instant now) {
-    // 加开的车算作下一班（它会照常停这一站）
+    // 只有普通旅客可乘的加开才算下一班。
     Set<String> called = new HashSet<>();
     for (CalledTrain train : calledTrains.values()) {
       if (!train.extra()) {
@@ -2786,10 +2949,7 @@ public final class CallService {
 
   /** 这一行是同方向（同线路、同终点、停这些站台）可以乘坐的车。 */
   static boolean serves(CallCatalog.CallDirection direction, PidsRow row) {
-    if (row.status() == PidsRow.Status.CANCELLED
-        || row.passing()
-        || row.terminating()
-        || row.outOfService()) {
+    if (!row.rideable()) {
       return false;
     }
     if (!row.lineName().equalsIgnoreCase(direction.lineCode())) {

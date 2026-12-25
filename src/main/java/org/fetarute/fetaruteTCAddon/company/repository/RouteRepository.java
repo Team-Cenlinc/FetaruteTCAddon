@@ -14,6 +14,11 @@ public interface RouteRepository {
 
   List<Route> listByLine(UUID lineId);
 
+  /** 一次性交路只在运行时预热，不加入线路的常规交路目录。 */
+  default List<Route> listBookRoutes() {
+    return List.of();
+  }
+
   Route save(Route route);
 
   void delete(UUID id);

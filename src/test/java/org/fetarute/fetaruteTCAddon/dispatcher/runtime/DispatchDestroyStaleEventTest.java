@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
@@ -16,6 +18,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
@@ -64,6 +67,8 @@ class DispatchDestroyStaleEventTest {
 
   private static final NodeId B = NodeId.of("B");
 
+  private Instant now = Instant.now();
+
   private RuntimeDispatchService service(
       UUID worldId, RouteDefinition route, SimpleOccupancyManager occupancy, List<String> debug) {
     ConfigManager configManager = mock(ConfigManager.class);
@@ -88,7 +93,8 @@ class DispatchDestroyStaleEventTest {
         configManager,
         null,
         new TrainConfigResolver(),
-        debug::add);
+        debug::add,
+        () -> now);
   }
 
   /** 与生产同构的最小启动现场：单边 + 完整联锁目录（缺目录会让启动水合直接失败）。 */
@@ -179,6 +185,83 @@ class DispatchDestroyStaleEventTest {
         debug.stream()
             .anyMatch(line -> line.contains("SMART_DISPATCH_DESTROY_STALE_EVENT_IGNORED")),
         "滞后事件没有被识别为\"自己刚销毁的列车\"：\n  " + String.join("\n  ", debug));
+  }
+
+  /** HHU 回库时先移除成员再移除整组。两步之间不得提前释放，也不能让回库再次触发全网重建。 */
+  @Test
+  void scheduledRemovalReleasesOnlyOnGroupGoneWithoutFreezingOtherTrains() throws Exception {
+    UUID world = UUID.randomUUID();
+    var route = new RouteDefinition(RouteId.of("r"), List.of(A, B), Optional.empty());
+    var debug = new ArrayList<String>();
+    var occupancy =
+        new SimpleOccupancyManager(
+            (routeId, resource) -> Duration.ZERO, SignalAspectPolicy.defaultPolicy());
+    var service = service(world, route, occupancy, debug);
+    var doomed = train(world, "doomed");
+    assertTrue(service.rebuildOccupancySnapshot(List.of(doomed)));
+    var listener =
+        new RuntimeDispatchListener(service, Runnable::run, debug::add, new AtomicLong()::get);
+    var observer = mock(StationStopObserver.class);
+    service.stationStops().setObserver(observer);
+    dispatchDestroy(service, doomed, "doomed");
+    debug.clear();
+    assertTrue(service.isDispatchMemberRemoval(doomed, doomed));
+    assertFalse(service.isDispatchMemberRemoval(train(world, "doomed"), doomed));
+    assertFalse(occupancy.snapshotClaims().isEmpty());
+    listener.handleGroupRemoval(doomed, () -> service.handleTrainRemoved(doomed));
+    assertFalse(closedGlobalGate(debug), debug::toString);
+    assertTrue(occupancy.snapshotClaims().isEmpty());
+    assertFalse(service.isDispatchMemberRemoval(doomed, doomed));
+    verify(observer).onTrainReleased("doomed", "DSTY");
+    verifyNoMoreInteractions(observer);
+  }
+
+  /** 真实残编和超时移除都不能消费原车的延迟释放权。 */
+  @Test
+  void splitOrExpiredRemovalRequiresReconstruction() throws Exception {
+    for (boolean split : List.of(true, false)) {
+      UUID world = UUID.randomUUID();
+      var route = new RouteDefinition(RouteId.of("r"), List.of(A, B), Optional.empty());
+      var debug = new ArrayList<String>();
+      var occupancy =
+          new SimpleOccupancyManager(
+              (routeId, resource) -> Duration.ZERO, SignalAspectPolicy.defaultPolicy());
+      var service = service(world, route, occupancy, debug);
+      var doomed = train(world, "doomed");
+      assertTrue(service.rebuildOccupancySnapshot(List.of(doomed)));
+      dispatchDestroy(service, doomed, "doomed");
+      debug.clear();
+      if (split) {
+        assertFalse(service.isDispatchMemberRemoval(doomed, train(world, "detached")));
+      } else {
+        now = now.plusSeconds(31);
+      }
+      assertFalse(service.isDispatchMemberRemoval(doomed, doomed));
+      service.handleTrainRemoved(doomed);
+      assertTrue(closedGlobalGate(debug));
+      assertFalse(occupancy.snapshotClaims().isEmpty());
+    }
+  }
+
+  /** 另一物理编组保留同一车名时，旧编组的移除回调不得释放新主人的资源。 */
+  @Test
+  void retiredGroupCannotReleaseReplacementClaims() throws Exception {
+    UUID world = UUID.randomUUID();
+    var route = new RouteDefinition(RouteId.of("r"), List.of(A, B), Optional.empty());
+    var debug = new ArrayList<String>();
+    var occupancy =
+        new SimpleOccupancyManager(
+            (routeId, resource) -> Duration.ZERO, SignalAspectPolicy.defaultPolicy());
+    var service = service(world, route, occupancy, debug);
+    var doomed = train(world, "same");
+    assertTrue(service.rebuildOccupancySnapshot(List.of(doomed)));
+    dispatchDestroy(service, doomed, "same");
+    var replacement = train(world, "same");
+    assertTrue(service.rebuildOccupancySnapshot(List.of(replacement)));
+    debug.clear();
+    service.handleTrainRemoved(doomed);
+    assertFalse(occupancy.snapshotClaims().isEmpty());
+    assertTrue(closedGlobalGate(debug));
   }
 
   @Test

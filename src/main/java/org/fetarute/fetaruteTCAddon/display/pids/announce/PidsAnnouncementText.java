@@ -108,6 +108,11 @@ final class PidsAnnouncementText {
 
   private static String key(PidsAnnouncement announcement) {
     PidsRow row = announcement.row();
+    if (row.restricted()) {
+      return "pids.announce."
+          + row.purposeKey().orElseThrow()
+          + (row.passing() ? "-passing" : "-arriving");
+    }
     return switch (announcement.kind()) {
       case ARRIVING -> {
         if (row.outOfService()) {

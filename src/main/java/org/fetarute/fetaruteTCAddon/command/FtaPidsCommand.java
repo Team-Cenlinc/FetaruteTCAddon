@@ -42,7 +42,7 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
  * <ul>
  *   <li>{@code give <布局>} 领取安装纸，{@code stick} 领取配置棍（需管理权限或公司成员身份）
  *   <li>{@code list [页]}（需 {@value PidsAccess#MANAGE_PERMISSION}）、{@code info <屏幕>}、{@code menu
- *       <屏幕>}
+ *       <屏幕> [样式] [页]}
  *   <li>{@code set <屏幕> station|platform|line|layout|page|appearance|mode
  *       ...}：配置棍菜单点击执行的就是这些命令，执行后重新发送菜单；{@code layout} 换主布局，{@code page} 增删组合翻页的布局（见 {@link
  *       PidsScreenPages}）
@@ -158,12 +158,23 @@ public final class FtaPidsCommand {
         root(manager)
             .literal("menu")
             .required("screen", StringParser.stringParser(), screens)
+            .optional("style", StringParser.stringParser(), screenLayoutSuggestions(true))
+            .optional(
+                "page",
+                IntegerParser.integerParser(1),
+                CommandSuggestionProviders.placeholder("<page>"))
             .handler(
                 ctx ->
                     withScreen(
                         ctx,
                         (service, screen) ->
-                            new PidsStickMenu(locale()).open(ctx.sender(), service, screen))));
+                            new PidsStickMenu(locale())
+                                .open(
+                                    ctx.sender(),
+                                    service,
+                                    screen,
+                                    ctx.optional("style"),
+                                    ctx.<Integer>optional("page").orElse(1)))));
     if (scope == Scope.PIDS) {
       manager.command(
           root(manager)
@@ -188,7 +199,7 @@ public final class FtaPidsCommand {
       registerSet(manager, screens, "rotate", rotateSuggestions(), this::toggleRotate);
       registerSet(manager, screens, "page", pageSuggestions(), this::togglePage);
     }
-    registerSet(manager, screens, "layout", screenLayoutSuggestions(), this::changeLayout);
+    registerSet(manager, screens, "layout", screenLayoutSuggestions(false), this::changeLayout);
     registerSet(manager, screens, "zone", zoneSuggestions(), this::changeZone);
     registerSet(
         manager,
@@ -589,6 +600,15 @@ public final class FtaPidsCommand {
                   Map.of("layout", value, "size", screen.tileRows() + "×" + screen.tileCols())));
       return Optional.empty();
     }
+    var limit = PidsPlatformSelection.limit(layout.get());
+    if (limit.isPresent() && screen.platforms().size() > limit.getAsInt()) {
+      sender.sendMessage(
+          locale()
+              .component(
+                  "command.pids.set.too-many-platforms",
+                  Map.of("max", Integer.toString(limit.getAsInt()))));
+      return Optional.empty();
+    }
     return Optional.of(
         screen.withLayouts(
             PidsScreenPages.withPrimary(screen, layout.get(), service.layouts()), service.now()));
@@ -854,23 +874,28 @@ public final class FtaPidsCommand {
         });
   }
 
-  /** 换主布局：与屏幕同尺寸的布局；还没输入屏幕时列全部。 */
-  private SuggestionProvider<CommandSender> screenLayoutSuggestions() {
+  /** 菜单浏览按样式 ID 去重，换主布局时列布局 ID。两者都按屏幕尺寸和命令范围筛选。 */
+  private SuggestionProvider<CommandSender> screenLayoutSuggestions(boolean byStyle) {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
           String prefix = prefix(input);
           List<String> suggestions = new ArrayList<>();
           if (prefix.isEmpty()) {
-            suggestions.add("<layout>");
+            suggestions.add(byStyle ? "<style>" : "<layout>");
           }
           Optional<ScreenRef> ref = screenOf(ctx);
           plugin.getPidsService().stream()
-              .flatMap(service -> service.layouts().all().stream())
-              .filter(this::mine)
-              .filter(
-                  layout ->
-                      ref.map(found -> PidsScreenPages.fits(found.screen(), layout)).orElse(true))
-              .map(PidsLayout::id)
+              .map(PidsService::layouts)
+              .flatMap(
+                  registry ->
+                      registry.all().stream()
+                          .filter(this::mine)
+                          .filter(
+                              layout ->
+                                  ref.map(found -> PidsScreenPages.fits(found.screen(), layout))
+                                      .orElse(true))
+                          .map(layout -> byStyle ? registry.style(layout).id() : layout.id()))
+              .distinct()
               .filter(id -> id.startsWith(prefix))
               .limit(SUGGESTION_LIMIT)
               .forEach(suggestions::add);

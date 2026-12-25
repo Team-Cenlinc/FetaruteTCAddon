@@ -1,0 +1,21 @@
+<screen name="通勤铁路 线路运行状况 3×5" rows="3" cols="5">
+  <clock x="626" y="10" size="24" align="right" />
+  <line-status x="14" y="4" width="612" height="380" inset="0" rows-y="78" ruled="true">
+    <title size="0" secondary="0" />
+    <operator y="0" size="24" secondary="10" gap="2" />
+    <header y="49" size="12" secondary="10" gap="2" />
+    <columns name="64" status="264" detail="416" />
+    <roomy class="service-row">
+      <badge class="service-code" />
+      <name class="service-name" />
+      <status class="service-state" />
+      <detail class="service-detail" />
+    </roomy>
+    <compact class="service-row">
+      <badge class="service-code" />
+      <name class="service-name" />
+      <status class="service-state" />
+      <detail class="service-detail" />
+    </compact>
+  </line-status>
+</screen>

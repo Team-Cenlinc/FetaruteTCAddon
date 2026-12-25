@@ -20,6 +20,24 @@ public record Route(
     Map<String, Object> metadata,
     Instant createdAt,
     Instant updatedAt) {
+  /** 一次性交路的编号与加开单共用 UUID，只有编号和来源标记同时匹配才允许自动回收。 */
+  public static String bookCode(UUID id) {
+    return "XB" + id.toString().replace("-", "").toUpperCase(java.util.Locale.ROOT);
+  }
+
+  /** 临时交路仅继承这条原交路的选车与动力参照，实际停站由独立快照提供。 */
+  public Optional<UUID> bookSource() {
+    if (!(metadata.get("extra_book_source") instanceof String source)
+        || !code.equals(bookCode(id))) {
+      return Optional.empty();
+    }
+    try {
+      return Optional.of(UUID.fromString(source)).filter(base -> !base.equals(id));
+    } catch (IllegalArgumentException invalid) {
+      return Optional.empty();
+    }
+  }
+
   public Route {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(code, "code");

@@ -32,14 +32,17 @@ import org.bukkit.event.Listener;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
+import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.api.FetaruteApi;
 import org.fetarute.fetaruteTCAddon.api.event.TimetableTripAssignedEvent;
 import org.fetarute.fetaruteTCAddon.api.event.TimetableTripCancelledEvent;
 import org.fetarute.fetaruteTCAddon.api.event.TrainPlatformAssignedEvent;
 import org.fetarute.fetaruteTCAddon.api.graph.GraphApi;
 import org.fetarute.fetaruteTCAddon.company.api.ControlZoneDirectory;
+import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.TrainRuntimeSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.GraphWorker;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopObserverHub;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyManager;
 import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsAnnouncer;
 import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
@@ -133,6 +136,9 @@ public final class PidsService {
   private final PidsBulletinBoard bulletins = new PidsBulletinBoard();
   private final ApiPidsDirectory directory;
   private final PidsSnapshotProvider snapshots;
+  private final PidsLiveUpdates traffic;
+  private final Optional<StationStopObserverHub> stopHub;
+  private BukkitTask trafficTask;
 
   /** 控制区目录：站场图屏绑控制区时查成员与名称；不在本插件里运行（测试）时为空目录。 */
   private final ControlZoneDirectory controlZones;
@@ -191,7 +197,7 @@ public final class PidsService {
         new ApiPidsDirectory(
             api.operators(), api.lines(), api.stations(), api.routes(), api.graph(), logger::warn);
     this.controlZones =
-        plugin instanceof org.fetarute.fetaruteTCAddon.FetaruteTCAddon addon
+        plugin instanceof FetaruteTCAddon addon
             ? addon.getControlZoneDirectory()
             : new ControlZoneDirectory();
     this.snapshots =
@@ -203,18 +209,24 @@ public final class PidsService {
             clock,
             logger::debug,
             platformChanges);
-    if (plugin instanceof org.fetarute.fetaruteTCAddon.FetaruteTCAddon addon) {
+    if (plugin instanceof FetaruteTCAddon addon) {
       // 调度服务与交路缓存可能晚于站台屏就绪，每次现取
+      java.util.function.Function<String, Optional<UUID>> routeUuid =
+          routeId ->
+              addon
+                  .getRouteDefinitionCache()
+                  .flatMap(
+                      routes ->
+                          routes.findUuid(
+                              org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId.of(routeId)));
+      this.snapshots.setTripServices(
+          new PidsTripServices(
+              addon::getTimetableService,
+              routeUuid,
+              name -> addon.getCallService().flatMap(calls -> calls.extraType(name))));
       this.snapshots.setSkippedRows(
           PidsSnapshotProvider.SkippedRows.byRouteUuid(
-              routeId ->
-                  addon
-                      .getRouteDefinitionCache()
-                      .flatMap(
-                          routes ->
-                              routes.findUuid(
-                                  org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId.of(
-                                      routeId))),
+              routeUuid,
               (train, uuid, stopSequence) ->
                   addon
                       .getRuntimeDispatchService()
@@ -226,6 +238,15 @@ public final class PidsService {
                                   .skipped(train, uuid, stopSequence))
                       .orElse(false)));
     }
+    stopHub =
+        plugin instanceof FetaruteTCAddon addon ? addon.getStationStopHub() : Optional.empty();
+    traffic =
+        new PidsLiveUpdates(
+            clock,
+            platformChanges,
+            this::approachBlocked,
+            this::sampledAt,
+            snapshots::confirmedArrival);
     this.lineStatuses =
         new PidsLineStatusProvider(api.trains(), api.timetables(), directory, logger::debug);
     this.composer =
@@ -233,7 +254,7 @@ public final class PidsService {
             registry,
             () -> loaded,
             layouts,
-            snapshots::snapshot,
+            this::snapshot,
             new PidsViewBuilder(directory, new PidsVocabulary(locale::text)),
             directory,
             new PidsRenderer(
@@ -245,7 +266,7 @@ public final class PidsService {
             ZoneId.systemDefault(),
             lineStatuses,
             bulletins);
-    if (plugin instanceof org.fetarute.fetaruteTCAddon.FetaruteTCAddon addon) {
+    if (plugin instanceof FetaruteTCAddon addon) {
       // 叫车：线路开放叫车、此刻能叫时空行写提示（要写空行时才判定）；叫来的车状态写“叫车”
       composer.setCalls(
           screen ->
@@ -300,13 +321,7 @@ public final class PidsService {
     this.access = new PidsAccess(storage, () -> api.operators().listAllOperators(), logger::warn);
     this.announcer =
         PidsAnnouncer.create(
-            plugin,
-            registry::all,
-            snapshots::snapshot,
-            directory,
-            locale::text,
-            () -> settings,
-            clock);
+            plugin, registry::all, this::snapshot, directory, locale::text, () -> settings, clock);
   }
 
   /**
@@ -338,8 +353,14 @@ public final class PidsService {
         Bukkit.getScheduler()
             .runTaskTimerAsynchronously(
                 plugin, this::refreshDirectory, 0L, DIRECTORY_REFRESH_TICKS);
+    announcer.setApproachBlocked(this::approachBlocked);
     announcer.start();
     Bukkit.getPluginManager().registerEvents(cancellationListener, plugin);
+    stopHub.ifPresent(
+        hub -> {
+          trafficTask = Bukkit.getScheduler().runTaskTimer(plugin, traffic::flush, 1L, 1L);
+          hub.register("pids", traffic);
+        });
   }
 
   /**
@@ -383,6 +404,11 @@ public final class PidsService {
   }
 
   public void stop() {
+    stopHub.ifPresent(hub -> hub.unregister("pids"));
+    if (trafficTask != null) {
+      trafficTask.cancel();
+      trafficTask = null;
+    }
     if (directoryTask != null) {
       directoryTask.cancel();
       directoryTask = null;
@@ -468,7 +494,52 @@ public final class PidsService {
    * @param station 车站
    */
   public PidsSnapshot snapshot(PidsStationKey station) {
-    return snapshots.snapshot(station);
+    return traffic.project(snapshots.snapshot(station));
+  }
+
+  /** 当前站的到发版本。只在合并事件后推进，供地图会话提前检查内容。 */
+  public long trafficRevision(PidsStationKey station) {
+    return traffic.revision(station);
+  }
+
+  /** 只读现成采样的时刻，不强制触发采样。 */
+  private Optional<Instant> sampledAt(String train) {
+    return sample(train).map(TrainRuntimeSnapshot::updatedAt);
+  }
+
+  private Optional<TrainRuntimeSnapshot> sample(String train) {
+    if (!(plugin instanceof FetaruteTCAddon addon) || addon.getEtaService() == null) {
+      return Optional.empty();
+    }
+    return addon.getEtaService().getRuntimeSnapshot(train);
+  }
+
+  /** 对照当前实际扣停和前站停靠，避免短站距时在前站尚未放行就高亮下一站。 */
+  private boolean approachBlocked(PidsRow row) {
+    if (!(plugin instanceof FetaruteTCAddon addon) || row.trainName().isEmpty()) {
+      return false;
+    }
+    String train = row.trainName().get();
+    return addon
+            .getRuntimeDispatchService()
+            .flatMap(runtime -> runtime.getActiveStopState(train))
+            .filter(state -> !state.routineStop())
+            .isPresent()
+        || addon
+            .getStationPresence()
+            .flatMap(presence -> presence.lastStop(train))
+            .filter(stop -> stop.arrival() && stop.routeKey().equalsIgnoreCase(row.routeId()))
+            // 漏收发车时，交路进度已经越过上一站的采样也能解除抑制。
+            .filter(
+                stop ->
+                    sample(train)
+                        .filter(current -> current.updatedAt().isAfter(stop.at()))
+                        .map(
+                            current ->
+                                current.routeIndex() == stop.stopIndex()
+                                    && current.routeId().value().equalsIgnoreCase(stop.routeKey()))
+                        .orElse(true))
+            .isPresent();
   }
 
   /** 丢掉到发快照缓存：叫车之后站台屏尽快显示叫来的车。 */
@@ -1101,7 +1172,6 @@ public final class PidsService {
                 previous,
                 event.getPlatform(),
                 clock.instant());
-            snapshots.invalidateSnapshots();
           });
     }
   }

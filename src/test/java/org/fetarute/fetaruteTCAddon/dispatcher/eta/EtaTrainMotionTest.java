@@ -37,6 +37,10 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyDecision;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.OnDemandTrip;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnService;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.junit.jupiter.api.Test;
 
@@ -47,6 +51,28 @@ class EtaTrainMotionTest {
       ConfigManager.parse(new YamlConfiguration(), Logger.getLogger("eta-motion-test"));
 
   private final UUID routeUuid = UUID.randomUUID();
+
+  /** 同一交路上的两班工程车可能只有一班同步动力，冻结站牌输入时不能共用预测。 */
+  @Test
+  void separateMotionKeysForSameConsistWithDifferentSyncOptions() {
+    SpawnService service = mock(SpawnService.class);
+    when(service.routeId()).thenReturn(routeUuid);
+    SpawnTicket ticket = mock(SpawnTicket.class);
+    when(ticket.service()).thenReturn(service);
+    Optional<String> consist = Optional.of("MW100");
+    when(ticket.consist()).thenReturn(consist);
+    var type = Optional.of(ExtraOptions.Type.MAINTENANCE);
+    var own = new ExtraOptions(type, consist, false);
+    var sync = new ExtraOptions(type, consist, true);
+    when(ticket.serviceTripId()).thenReturn(Optional.of(OnDemandTrip.formatExtra("a", own)));
+    var first = EtaSources.TicketMotion.of(ticket);
+    when(ticket.serviceTripId()).thenReturn(Optional.of(OnDemandTrip.formatExtra("b", sync)));
+    var second = EtaSources.TicketMotion.of(ticket);
+    assertEquals(Optional.of(own), first.extra());
+    assertEquals(Optional.of(sync), second.extra());
+    assertEquals(2, Set.of(first, second).size());
+  }
+
   private final UUID worldId = UUID.randomUUID();
   private final NodeId start = NodeId.of("SURN:S:AAA:1");
   private final NodeId next = NodeId.of("SURN:S:BBB:1");

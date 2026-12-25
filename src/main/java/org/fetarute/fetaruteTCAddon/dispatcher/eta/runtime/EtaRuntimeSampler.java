@@ -246,13 +246,24 @@ public final class EtaRuntimeSampler {
     if (properties == null) {
       return TrainRuntimeSnapshot.Motion.NONE;
     }
+    var extra = TrainConfigResolver.extraMotion(properties);
     return new TrainRuntimeSnapshot.Motion(
         TrainTagHelper.readTagValue(properties, TrainConfigResolver.TAG_TRAIN_TYPE)
             .flatMap(TrainType::parse),
         toOptional(
-            TrainTagHelper.readDoubleTag(properties, TrainConfigResolver.TAG_TRAIN_ACCEL_BPS2)),
+            extra
+                .map(value -> value.accelBps2())
+                .or(
+                    () ->
+                        TrainTagHelper.readDoubleTag(
+                            properties, TrainConfigResolver.TAG_TRAIN_ACCEL_BPS2))),
         toOptional(
-            TrainTagHelper.readDoubleTag(properties, TrainConfigResolver.TAG_TRAIN_DECEL_BPS2)),
+            extra
+                .map(value -> value.decelBps2())
+                .or(
+                    () ->
+                        TrainTagHelper.readDoubleTag(
+                            properties, TrainConfigResolver.TAG_TRAIN_DECEL_BPS2))),
         toOptional(
             TrainTagHelper.readDoubleTag(properties, TrainConfigResolver.TAG_TRAIN_MAX_BPS)));
   }

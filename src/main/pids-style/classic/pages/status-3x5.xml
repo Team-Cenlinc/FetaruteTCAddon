@@ -1,0 +1,21 @@
+<screen name="线路运行状况 3×5" rows="3" cols="5">
+  <clock x="628" y="39" align="right" />
+  <line-status x="4" y="24" width="632" height="360" inset="8" rows-y="94">
+    <title size="36" secondary="20" gap="12" />
+    <operator y="46" size="12" secondary="10" gap="6" />
+    <header y="76" size="12" secondary="10" gap="4" />
+    <columns name="92" status="288" detail="452" />
+    <roomy height="84" gap="2">
+      <badge class="badge-roomy" />
+      <name size="36" secondary="12" gap="4" fallback="24" />
+      <status class="status-roomy" />
+      <detail size="12" secondary="10" gap="2" />
+    </roomy>
+    <compact height="50" gap="2">
+      <badge class="badge-compact" />
+      <name size="24" secondary="12" gap="2" fallback="20" />
+      <status class="status-compact" />
+      <detail size="12" secondary="10" gap="2" />
+    </compact>
+  </line-status>
+</screen>

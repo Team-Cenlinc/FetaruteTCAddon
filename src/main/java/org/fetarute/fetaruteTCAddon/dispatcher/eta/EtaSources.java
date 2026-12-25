@@ -24,6 +24,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DutyContinuitySupport;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.OnDemandTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
 
 /**
@@ -163,18 +165,29 @@ record EtaSources(
     boolean at(String trainName, String routeKey, int routeIndex);
   }
 
+  /** 后台站牌以此键读取主线程算好的车型，同一交路同车型的同步班次和普通班次不能共用结果。 */
+  record TicketMotion(UUID routeUuid, Optional<String> consist, Optional<ExtraOptions> extra) {
+    static TicketMotion of(SpawnTicket ticket) {
+      var trip = ticket.serviceTripId();
+      return new TicketMotion(
+          ticket.service().routeId(),
+          ticket.consist() == null ? Optional.empty() : ticket.consist(),
+          OnDemandTrip.isExtra(trip)
+              ? Optional.of(OnDemandTrip.extraOptions(trip))
+              : Optional.empty());
+    }
+  }
+
   /** 未发车票据的车型（加减速与最高速度）。 */
   @FunctionalInterface
   interface TicketTrainConfigs {
 
     /**
-     * @param routeUuid 交路
-     * @param consist 票上指定的车型
+     * @param motion 交路、指定车型和本班加开选项
      * @param config 当前配置
      * @param now 当前时刻
      */
-    TrainConfig resolve(
-        UUID routeUuid, Optional<String> consist, ConfigManager.ConfigView config, Instant now);
+    TrainConfig resolve(TicketMotion motion, ConfigManager.ConfigView config, Instant now);
   }
 
   /** 待发票据与预测票据。 */

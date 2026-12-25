@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
 
 /**
  * 站台屏的一行。
@@ -32,6 +33,8 @@ import java.util.OptionalLong;
  * @param lastTrain 当天从本站开往这个终点的最后一班（按已发布时刻表）
  * @param division 列车在本站或前方某站分行（运行中的列车按现场编组，还没出车的一班按表）；不分行时为空
  * @param joining 列车在前方的联挂站挂上主干、乘客留在车上继续前往主目的地；不联挂、本站就是联挂站时为空
+ * @param plannedDeparture 本站表定发车时刻，不由预计到站或延误反推
+ * @param specialService 本班在快照时匹配的特殊显示规则，未配置时保持原显示
  * @param skipped 本站本应停车，信号员令这趟车越过（{@code passing} 同时为真）
  */
 public record PidsRow(
@@ -55,9 +58,63 @@ public record PidsRow(
     boolean lastTrain,
     Optional<Division> division,
     Optional<Joining> joining,
-    boolean skipped) {
+    boolean skipped,
+    Optional<PidsSpecialService> specialService,
+    Optional<Instant> plannedDeparture) {
+
+  /** 兼容没有表定发车信息的站牌来源。 */
+  public PidsRow(
+      Status status,
+      String lineName,
+      String routeId,
+      String destination,
+      Optional<String> destinationId,
+      String platform,
+      Instant expectedAt,
+      OptionalLong delaySeconds,
+      int stopSequence,
+      boolean passing,
+      boolean terminating,
+      boolean outOfService,
+      Optional<String> trainName,
+      boolean platformPending,
+      List<String> platformCandidates,
+      List<Car> cars,
+      Optional<String> previousPlatform,
+      boolean lastTrain,
+      Optional<Division> division,
+      Optional<Joining> joining,
+      boolean skipped,
+      Optional<PidsSpecialService> specialService) {
+    this(
+        status,
+        lineName,
+        routeId,
+        destination,
+        destinationId,
+        platform,
+        expectedAt,
+        delaySeconds,
+        stopSequence,
+        passing,
+        terminating,
+        outOfService,
+        trainName,
+        platformPending,
+        platformCandidates,
+        cars,
+        previousPlatform,
+        lastTrain,
+        division,
+        joining,
+        skipped,
+        specialService,
+        Optional.empty());
+  }
 
   public PidsRow {
+    Objects.requireNonNull(plannedDeparture, "plannedDeparture");
+    Objects.requireNonNull(specialService, "specialService");
     Objects.requireNonNull(status, "status");
     Objects.requireNonNull(lineName, "lineName");
     Objects.requireNonNull(routeId, "routeId");
@@ -72,6 +129,87 @@ public record PidsRow(
     previousPlatform = previousPlatform == null ? Optional.empty() : previousPlatform;
     division = division == null ? Optional.empty() : division;
     joining = joining == null ? Optional.empty() : joining;
+  }
+
+  /** 只替换现场已经确认的阶段与股道，保留该班车的车种、语言、编组与表定发车信息。 */
+  PidsRow withTraffic(Status phase, Optional<String> track, Optional<String> previous, Instant at) {
+    String actual = track.orElse(platform);
+    if (status == phase
+        && actual.equals(platform)
+        && previousPlatform.equals(previous)
+        && (track.isEmpty() || !platformPending)) {
+      return this;
+    }
+    return new PidsRow(
+        phase,
+        lineName,
+        routeId,
+        destination,
+        destinationId,
+        actual,
+        phase == Status.BOARDING ? at : expectedAt,
+        delaySeconds,
+        stopSequence,
+        passing,
+        terminating,
+        outOfService,
+        trainName,
+        track.isEmpty() && platformPending,
+        track.isPresent() ? List.of() : platformCandidates,
+        cars,
+        previous,
+        lastTrain,
+        division,
+        joining,
+        skipped,
+        specialService,
+        plannedDeparture);
+  }
+
+  /** 站牌推荐与叫车判定共用的普通乘客可乘条件，包含尚未发车的班次。 */
+  public boolean rideable() {
+    return status != Status.CANCELLED && !restricted() && !passing && !terminating && !outOfService;
+  }
+
+  /** 工程车即使停车作业也不向乘客提供乘车服务。 */
+  public boolean maintenance() {
+    return specialService.filter(PidsSpecialService.Maintenance.class::isInstance).isPresent();
+  }
+
+  /** 有专用色牌的班次对应的语言键。 */
+  public Optional<String> purposeKey() {
+    if (maintenance()) {
+      return Optional.of("maintenance");
+    }
+    return specialService
+        .filter(PidsSpecialService.Extra.class::isInstance)
+        .map(PidsSpecialService.Extra.class::cast)
+        .map(extra -> extra.type().name().toLowerCase(java.util.Locale.ROOT).replace('_', '-'));
+  }
+
+  /** 工程、试运转和包车不参加面向普通乘客的乘车推荐。 */
+  public boolean restricted() {
+    return maintenance()
+        || specialService
+            .filter(
+                value ->
+                    value instanceof PidsSpecialService.Extra extra
+                        && extra.type() != ExtraOptions.Type.SPECIAL)
+            .isPresent();
+  }
+
+  /** 仅载客阶段显示爱称，避免回库行被误认作运营特急。 */
+  public Optional<String> expressName() {
+    return express().map(PidsSpecialService.LimitedExpress::name);
+  }
+
+  /** 运行阶段可显示的双语爱称，回库时不继承上一趟的品牌。 */
+  public Optional<PidsSpecialService.LimitedExpress> express() {
+    return outOfService
+        ? Optional.empty()
+        : specialService
+            .filter(PidsSpecialService.LimitedExpress.class::isInstance)
+            .map(PidsSpecialService.LimitedExpress.class::cast);
   }
 
   /** 不是越站的行。 */
@@ -117,7 +255,8 @@ public record PidsRow(
         lastTrain,
         division,
         joining,
-        false);
+        false,
+        Optional.empty());
   }
 
   /** 不联挂的行。 */

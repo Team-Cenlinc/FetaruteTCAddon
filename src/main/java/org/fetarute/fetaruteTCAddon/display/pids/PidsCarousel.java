@@ -39,7 +39,10 @@ public final class PidsCarousel {
   /** 屏幕久未刷新（没人看）时，停站屏一次最多补翻几页；再落后就从此刻起算。 */
   private static final int MAX_CATCH_UP = 32;
 
-  private final Map<UUID, Instant> pinnedUntil = new ConcurrentHashMap<>();
+  /** 整屏提示不指定股道。双站台按实际站台节点计时，左右换位也不会串台。 */
+  private record Pin(UUID screenId, Optional<PidsPlatformNode> platform) {}
+
+  private final Map<Pin, Instant> pinnedUntil = new ConcurrentHashMap<>();
   private final Map<UUID, SideSlot> sideSlots = new ConcurrentHashMap<>();
   private final Map<UUID, StopListState> stopLists = new ConcurrentHashMap<>();
 
@@ -199,9 +202,19 @@ public final class PidsCarousel {
       Signals signals,
       Instant now,
       PidsSettings.RenderSettings render) {
-    if (pinned(screenId, signals.passingSoon(), now, render)) {
+    if (pinned(screenId, Optional.empty(), signals.passingSoon(), now, render)) {
       return Optional.of(new Slide.Notice(PidsNotice.PASSING));
     }
+    return rotation(screenId, station, signals, now, render);
+  }
+
+  /** 公共副页轮播。双站台已在各栏处理通过警示，不读取旧布局留下的整屏锁定。 */
+  Optional<Slide> rotation(
+      UUID screenId,
+      PidsStationKey station,
+      Signals signals,
+      Instant now,
+      PidsSettings.RenderSettings render) {
     if (render.slideNoticeSeconds() <= 0) {
       return Optional.empty();
     }
@@ -341,7 +354,7 @@ public final class PidsCarousel {
       StopListPages pages,
       Instant now,
       PidsSettings.RenderSettings render) {
-    if (pinned(screenId, signals.passingSoon(), now, render)) {
+    if (pinned(screenId, Optional.empty(), signals.passingSoon(), now, render)) {
       return new Slide.Notice(PidsNotice.PASSING);
     }
     return stopLists
@@ -423,23 +436,27 @@ public final class PidsCarousel {
   }
 
   /** 此刻是否锁定在安全提示页：通过列车即将通过本屏的站台时锁定，从最后一次看到它起保持 {@code notice-pin-seconds}。 */
-  private boolean pinned(
-      UUID screenId, boolean passingSoon, Instant now, PidsSettings.RenderSettings render) {
-    Objects.requireNonNull(screenId, "screenId");
+  boolean pinned(
+      UUID screenId,
+      Optional<PidsPlatformNode> platform,
+      boolean passingSoon,
+      Instant now,
+      PidsSettings.RenderSettings render) {
+    var key = new Pin(Objects.requireNonNull(screenId, "screenId"), platform);
     if (passingSoon) {
       pinnedUntil.merge(
-          screenId,
+          key,
           now.plusSeconds(render.noticePinSeconds()),
           (old, next) -> next.isAfter(old) ? next : old);
     }
-    Instant pin = pinnedUntil.get(screenId);
+    Instant pin = pinnedUntil.get(key);
     if (pin == null) {
       return false;
     }
     if (now.isBefore(pin)) {
       return true;
     }
-    pinnedUntil.remove(screenId, pin);
+    pinnedUntil.remove(key, pin);
     return false;
   }
 
@@ -454,17 +471,29 @@ public final class PidsCarousel {
    */
   public static boolean remarks(
       PidsStationKey station, Instant now, PidsSettings.RenderSettings render, boolean rotating) {
-    long remark = render.remarkSeconds();
-    if (remark <= 0) {
-      return false;
-    }
+    return render.remarkSeconds() > 0
+        && textSecond(station, now, render, rotating) >= render.englishSeconds();
+  }
+
+  /** 通勤屏单行车种在非备注时段先写主语言，再写副语言。备注时段由各班的经由优先占用。 沿用现有的站内时钟，关掉备注后仍能换语言，不需要独立定时器。 */
+  static boolean translatedService(
+      PidsStationKey station, Instant now, PidsSettings.RenderSettings render, boolean rotating) {
     long english = render.englishSeconds();
-    long cycle = english + remark;
-    long elapsed =
-        rotating && render.slideNoticeSeconds() > 0
-            ? Math.floorMod(position(station, now, render), period(render))
-            : Math.floorMod(now.getEpochSecond() + offset(station, cycle), cycle);
-    return elapsed % cycle >= english;
+    if (english < 2) {
+      return Math.floorMod(now.getEpochSecond(), 2) == 1;
+    }
+    long second = textSecond(station, now, render, rotating);
+    return second * 2 >= english && second < english;
+  }
+
+  /** 同站的车种和经由从同一段主页起算，换回主页时回到第一格。 */
+  private static long textSecond(
+      PidsStationKey station, Instant now, PidsSettings.RenderSettings render, boolean rotating) {
+    long cycle = (long) render.englishSeconds() + render.remarkSeconds();
+    if (rotating && render.slideNoticeSeconds() > 0) {
+      return Math.floorMod(position(station, now, render), period(render)) % cycle;
+    }
+    return Math.floorMod(now.getEpochSecond() + offset(station, cycle), cycle);
   }
 
   /** 同站站台屏此刻有没有公告：公告从主页借时间，大屏插播要避开。 */

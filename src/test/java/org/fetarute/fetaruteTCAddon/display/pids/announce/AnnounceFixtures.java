@@ -85,7 +85,8 @@ final class AnnounceFixtures {
         row.lastTrain(),
         row.division(),
         row.joining(),
-        true);
+        true,
+        row.specialService());
   }
 
   static PidsRow running(PidsRow.Status status, String train, int seconds) {

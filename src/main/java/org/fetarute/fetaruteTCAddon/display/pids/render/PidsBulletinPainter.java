@@ -12,6 +12,7 @@ import static org.fetarute.fetaruteTCAddon.display.pids.render.PidsBulletinTypes
 
 import java.util.Objects;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsSlide;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsBulletinView;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
 
@@ -50,17 +51,113 @@ final class PidsBulletinPainter {
         p.width(label.primary(), LABEL), p.regularWidth(label.secondary(), LABEL_SECONDARY));
   }
 
-  void draw(PidsLayout layout, PidsBulletinView view) {
-    if (PidsBulletinTypesetter.landscape(layout)) {
+  /** 正文块沿用发布时的分页结果，竖屏标题也在这些块内。 */
+  void drawBody(PidsLayout layout, PidsBulletinView view) {
+    int pitch = layout.slides().get(PidsSlide.Kind.BULLETIN).dotPitch();
+    drawBlocks(
+        view.page(),
+        PidsBulletinTypesetter.landscape(layout) ? LANDSCAPE_BODY_TOP / pitch : PORTRAIT_TOP,
+        INSET / pitch);
+  }
+
+  void drawHeader(PidsLayout layout, PidsBulletinView view) {
+    if (p.matrix) {
+      int right = layout.width() / 2 - 4;
+      int label = labelWidth(p, view.label());
+      p.centeredBlock(
+          view.label(), right - label, 11, label, LABEL, labelColor(view), theme.muted(), 2);
+      p.centeredBlock(view.title(), 4, 11, right - label - 8, 12, theme.text(), theme.muted(), 0);
+      return;
+    }
+    boolean round = layout.slides().get(PidsSlide.Kind.BULLETIN).round();
+    if (round || layout.compact()) {
+      drawPlatformHeader(layout, view, round);
+    } else if (PidsBulletinTypesetter.landscape(layout)) {
       drawLandscape(layout, view);
     } else {
       drawPortrait(layout, view);
     }
   }
 
+  /** 地铁与通勤公告沿用正文分页的标题预留高度，避免翻页后正文挤入页眉。 */
+  private void drawPlatformHeader(PidsLayout layout, PidsBulletinView view, boolean round) {
+    boolean wide = PidsBulletinTypesetter.landscape(layout);
+    int right = layout.width() - INSET;
+    int top = wide ? LANDSCAPE_TOP : PORTRAIT_CHIP_TOP;
+    int end = wide ? LANDSCAPE_BODY_TOP : PORTRAIT_TOP;
+    if (round) {
+      p.fill(0, 0, layout.width(), end - 4, theme.panel());
+    }
+    int center = (end - 4) / 2;
+    boolean paired = wide && view.pageLabel().isEmpty();
+    drawChip(view, INSET, wide ? center - CHIP / 2 : top, round);
+    int room = right - LANDSCAPE_TITLE_X;
+    int label = wide ? labelWidth(p, view.label()) : room;
+    if (paired) {
+      p.centeredBlock(
+          view.label(), right - label, center, label, LABEL, labelColor(view), theme.muted(), 2);
+      p.centeredBlock(
+          view.title(),
+          LANDSCAPE_TITLE_X,
+          center,
+          room - label - INSET,
+          LANDSCAPE_TITLE,
+          theme.text(),
+          theme.muted(),
+          0);
+      return;
+    }
+    p.fit(view.label().primary(), right - label, top, label, LABEL, labelColor(view), 2);
+    p.fit(
+        view.label().secondary(),
+        right - label,
+        top + 14,
+        label,
+        LABEL_SECONDARY,
+        theme.muted(),
+        2);
+    if (wide) {
+      p.fit(
+          view.title().primary(),
+          LANDSCAPE_TITLE_X,
+          top,
+          room - label - INSET,
+          LANDSCAPE_TITLE,
+          theme.text(),
+          0);
+      int pageWidth =
+          view.pageLabel().isEmpty() ? 0 : p.width(view.pageLabel(), LABEL_SECONDARY) + INSET;
+      p.fit(
+          view.title().secondary(),
+          LANDSCAPE_TITLE_X,
+          LANDSCAPE_SECONDARY_TOP,
+          room - pageWidth,
+          LABEL_SECONDARY,
+          theme.muted(),
+          0);
+      p.fit(
+          view.pageLabel(),
+          right - pageWidth,
+          LANDSCAPE_SECONDARY_TOP,
+          pageWidth,
+          LABEL_SECONDARY,
+          theme.muted(),
+          2);
+    } else {
+      p.fit(
+          view.pageLabel(),
+          INSET,
+          PidsBulletinTypesetter.contentBottom(layout) - PORTRAIT_PAGE_LIFT,
+          right - INSET,
+          LABEL,
+          theme.muted(),
+          2);
+    }
+  }
+
   private void drawLandscape(PidsLayout layout, PidsBulletinView view) {
     int right = layout.width() - INSET;
-    drawChip(view, INSET, LANDSCAPE_TOP);
+    drawChip(view, INSET, LANDSCAPE_TOP, false);
     Names label = view.label();
     p.textRight(label.primary(), LABEL, right, LANDSCAPE_TOP + 1, labelColor(view));
     p.regularRight(label.secondary(), LABEL_SECONDARY, right, LANDSCAPE_TOP + 15, theme.muted());
@@ -85,11 +182,10 @@ final class PidsBulletinPainter {
         LANDSCAPE_SECONDARY_TOP,
         theme.muted(),
         false);
-    drawBlocks(view.page(), LANDSCAPE_BODY_TOP);
   }
 
   private void drawPortrait(PidsLayout layout, PidsBulletinView view) {
-    drawChip(view, INSET, PORTRAIT_CHIP_TOP);
+    drawChip(view, INSET, PORTRAIT_CHIP_TOP, false);
     int labelX = INSET + CHIP + INSET;
     p.text(view.label().primary(), LABEL, labelX, PORTRAIT_CHIP_TOP + 1, labelColor(view));
     p.regular(
@@ -99,7 +195,7 @@ final class PidsBulletinPainter {
         PORTRAIT_CHIP_TOP + 15,
         theme.muted(),
         false);
-    drawBlocks(view.page(), PORTRAIT_TOP);
+
     String page = view.pageLabel();
     if (!page.isEmpty()) {
       p.regularRight(
@@ -115,16 +211,16 @@ final class PidsBulletinPainter {
     return view.important() ? theme.amber() : theme.muted();
   }
 
-  private void drawBlocks(PidsBulletinTypesetter.Page page, int top) {
+  private void drawBlocks(PidsBulletinTypesetter.Page page, int top, int inset) {
     int y = top;
     for (PidsBulletinTypesetter.Block block : page.blocks()) {
       y += block.gapBefore();
       int lineTop = y;
       for (String line : block.lines()) {
         if (block.primary()) {
-          p.text(line, block.size(), INSET, lineTop, theme.text());
+          p.text(line, block.size(), inset, lineTop, theme.text());
         } else {
-          p.regular(line, block.size(), INSET, lineTop, theme.muted(), false);
+          p.regular(line, block.size(), inset, lineTop, theme.muted(), false);
         }
         lineTop += block.pitch();
       }
@@ -133,9 +229,13 @@ final class PidsBulletinPainter {
   }
 
   /** 图标块：一般公告钢蓝底喇叭，重要公告警示色底感叹号；图标颜色按底色取深浅。 */
-  private void drawChip(PidsBulletinView view, int x, int y) {
+  private void drawChip(PidsBulletinView view, int x, int y, boolean round) {
     int block = view.important() ? theme.amber() : theme.info();
-    p.fill(x, y, CHIP, CHIP, block);
+    if (round) {
+      p.disc(x, y, CHIP, block);
+    } else {
+      p.fill(x, y, CHIP, CHIP, block);
+    }
     int rgb = PidsTheme.textOn(block);
     int ix = x + ICON_INSET;
     int iy = y + ICON_INSET;

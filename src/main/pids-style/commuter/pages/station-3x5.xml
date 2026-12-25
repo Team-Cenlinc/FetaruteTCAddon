@@ -1,0 +1,38 @@
+<screen name="通勤铁路 车站 3×5" rows="3" cols="5">
+  <text x="14" y="4" width="192" size="24" min-size="12">{station.primary}</text>
+  <text x="14" y="30" width="192" size="10" overflow="words" color="muted">{station.secondary}</text>
+  <text x="514" y="10" width="112" size="24" align="right">{clock}</text>
+  <line x="14" y="46" width="612" color="outline" />
+  <line x="14" y="81" width="612" color="outline" />
+  <text x="14" y="53" width="81" size="12" align="left" color="muted">{header.departure.primary}</text>
+  <text x="14" y="67" width="81" size="10" align="left" color="muted">{header.departure.secondary}</text>
+  <text x="97" y="53" width="54" size="12" align="center" color="muted">{header.line.primary}</text>
+  <text x="97" y="67" width="54" size="10" align="center" color="muted">{header.line.secondary}</text>
+  <text x="169" y="53" width="80" size="12" align="left" color="muted">{header.service.primary}</text>
+  <text x="169" y="67" width="80" size="10" align="left" color="muted">{header.service.secondary}</text>
+  <text x="255" y="53" width="156" size="12" align="left" color="muted">{header.destination.primary}</text>
+  <text x="255" y="67" width="156" size="10" align="left" color="muted">{header.destination.secondary}</text>
+  <text x="416" y="53" width="107" size="12" align="right" color="muted">{header.status.primary}</text>
+  <text x="416" y="67" width="107" size="10" align="right" color="muted">{header.status.secondary}</text>
+  <text x="544" y="53" width="82" size="12" align="center" color="muted">{header.platform.primary}</text>
+  <text x="544" y="67" width="82" size="10" align="center" color="muted">{header.platform.secondary}</text>
+  <text x="14" y="195" width="612" align="center" size="24" when="empty">{empty.primary}</text>
+  <text x="14" y="224" width="612" align="center" when="empty">{empty.secondary}</text>
+  <repeat items="{departures}" y="82" height="50" limit="6">
+    <text x="14" y="12" width="80" size="24" min-size="12">{train.departure-or-eta}</text>
+    <rect x="100" y="10" width="48" height="28" color="{train.badge.color}" />
+    <text x="100" y="14" width="48" class="next" align="center" color="{train.badge.ink}">{train.line.code}</text>
+    <text x="169" y="8" width="80" class="next">{train.type.primary}</text>
+    <text x="169" y="30" width="80" class="secondary">{train.type.secondary-or-via}</text>
+    <text x="255" y="8" width="156" class="next" when="no-brand">{train.destination.primary}</text>
+    <text x="255" y="30" width="156" class="secondary" when="no-brand">{train.destination.secondary}</text>
+    <text x="255" y="8" width="86" class="next" when="brand">{train.destination.primary}</text>
+    <text x="255" y="30" width="86" class="secondary" when="brand">{train.destination.secondary}</text>
+    <text x="348" y="12" width="63" class="detail">{train.brand.primary}</text>
+    <text x="348" y="30" width="63" class="secondary">{train.brand.secondary}</text>
+    <text x="416" y="8" width="107" class="right next" color="{train.status.color}">{train.status.primary}</text>
+    <text x="416" y="30" width="107" class="right secondary">{train.status.secondary}</text>
+    <text x="544" y="10" width="82" class="lead" align="center">{train.platform}</text>
+    <line x="14" y="49" width="612" color="outline" />
+  </repeat>
+</screen>

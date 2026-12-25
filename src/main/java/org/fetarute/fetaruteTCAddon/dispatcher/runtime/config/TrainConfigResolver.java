@@ -28,6 +28,36 @@ public final class TrainConfigResolver {
   public static final String TAG_TRAIN_TYPE = "FTA_TRAIN_TYPE";
   public static final String TAG_TRAIN_ACCEL_BPS2 = "FTA_TRAIN_ACCEL_BPS2";
   public static final String TAG_TRAIN_DECEL_BPS2 = "FTA_TRAIN_DECEL_BPS2";
+
+  /** 加开专用的临时动力，保留原编组和用户的永久数值，换班时一并撤销。 */
+  public static final String TAG_EXTRA_ACCEL = "FTA_EXTRA_ACCEL_BPS2";
+
+  public static final String TAG_EXTRA_DECEL = "FTA_EXTRA_DECEL_BPS2";
+
+  /** 控车和 ETA 只采纳完整、有效的一对同步值。 */
+  public static Optional<ConfigManager.TrainTypeSettings> extraMotion(TrainProperties properties) {
+    return extraMotion(properties, TrainTagHelper::readTagValue);
+  }
+
+  /** 加开同步优先于出车模板和永久标签，实车、ETA 与 CBTC 快照共同校验这对临时值。 */
+  private static <T> Optional<ConfigManager.TrainTypeSettings> extraMotion(
+      T source, BiFunction<T, String, Optional<String>> read) {
+    return read.apply(source, TAG_EXTRA_ACCEL)
+        .flatMap(TrainTagHelper::parseDoubleTag)
+        .filter(value -> Double.isFinite(value) && value > 0)
+        .flatMap(
+            accel ->
+                read.apply(source, TAG_EXTRA_DECEL)
+                    .flatMap(TrainTagHelper::parseDoubleTag)
+                    .filter(value -> Double.isFinite(value) && value > 0)
+                    .map(decel -> new ConfigManager.TrainTypeSettings(accel, decel)));
+  }
+
+  /** 交接下一班或由管理员接管动力时，解除当前加开的同步。 */
+  public static void clearExtraMotion(TrainProperties properties) {
+    TrainTagHelper.removeTagKeys(properties, TAG_EXTRA_ACCEL, TAG_EXTRA_DECEL);
+  }
+
   public static final String TAG_TRAIN_CONFIG_AT = "FTA_TRAIN_CONFIG_AT";
 
   /**
@@ -89,6 +119,10 @@ public final class TrainConfigResolver {
             .filter(value -> value > 0.0)
             .map(OptionalDouble::of)
             .orElse(OptionalDouble.empty());
+    var extra = extraMotion(source, read);
+    if (extra.isPresent()) {
+      return new TrainConfig(type, extra.get().accelBps2(), extra.get().decelBps2(), maxSpeed);
+    }
     if (spawnStamped(read.apply(source, TAG_TRAIN_CONFIG_SOURCE))) {
       return new TrainConfig(type, defaults.accelBps2(), defaults.decelBps2(), maxSpeed);
     }
@@ -154,5 +188,6 @@ public final class TrainConfigResolver {
     TrainTagHelper.writeTag(
         properties, TAG_TRAIN_CONFIG_AT, String.valueOf(Instant.now().toEpochMilli()));
     TrainTagHelper.removeTagKey(properties, TAG_TRAIN_CONFIG_SOURCE);
+    clearExtraMotion(properties);
   }
 }

@@ -44,10 +44,14 @@ public final class ArrivingClassifier {
     if (remainingEdgeCount <= 0) {
       return new Arriving(true, EtaConfidence.HIGH);
     }
-    double headRemaining = remainingBlocks - Math.max(0.0, headLeadBlocks);
-    if (remainingEdgeCount <= 2 && headRemaining <= ARRIVING_MAX_BLOCKS) {
+    if (inRange(remainingEdgeCount, remainingBlocks - Math.max(0.0, headLeadBlocks))) {
       return new Arriving(true, EtaConfidence.HIGH);
     }
     return new Arriving(false, EtaConfidence.MED);
+  }
+
+  /** 站牌和运行时进站通知共用的空间判据。距离量到停车点，边数量到该站咽喉或停车点。 */
+  public static boolean inRange(int remainingEdges, double headRemainingBlocks) {
+    return remainingEdges >= 0 && remainingEdges <= 2 && headRemainingBlocks <= ARRIVING_MAX_BLOCKS;
   }
 }

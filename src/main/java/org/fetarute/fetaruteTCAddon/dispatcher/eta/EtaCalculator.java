@@ -48,6 +48,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteMetadata;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DutyContinuitySupport;
@@ -295,7 +296,13 @@ final class EtaCalculator {
             progress.remainingBlocks(),
             snap.headLeadBlocks().orElse(0.0),
             hold.blocked());
-    if (!isApproachTarget(routed.node()) && arriving.arriving()) {
+    // 短站距可能同时覆盖两站。停站计时结束后还要等发车放行，越站令则已计入实际停靠计划。
+    if (arriving.arriving()
+        && (!isApproachTarget(routed.node())
+            || currentDwellSec > 0
+            || atStation(trainName, snap)
+            || plan.nextStoppingIndex(snap.routeIndex()).orElse(targetSel.index())
+                < targetSel.index())) {
       arriving = new ArrivingClassifier.Arriving(false, EtaConfidence.LOW);
     }
 
@@ -879,7 +886,7 @@ final class EtaCalculator {
     for (BoardRowEntry entry : rows) {
       out.add(entry.row());
     }
-    return new BoardResult(out);
+    return new BoardResult(out, Optional.of(now));
   }
 
   /** 按间隔发车的回库交路，站牌上每条只列最早的一班：间隔票据不对应具体车次，同一交路排出的几张只是同一个节拍的预测。 表定票据各对应一个车次（带客回库班也是），逐条列出。 */
@@ -1397,6 +1404,65 @@ final class EtaCalculator {
         .orElse(plan);
   }
 
+  /** 站牌还没采到这辆车时，从已确认的停靠事件补一行。只读取这一趟的交路与停靠计划， 不遍历车队、不搜索路径、不伪造用于控车或里程计算的列车采样。 */
+  Optional<BoardResult.BoardRow> confirmedArrival(StationStopEvent event) {
+    var found =
+        event
+            .routeUuid()
+            .flatMap(sources.routes()::findById)
+            .filter(route -> route.id().value().equalsIgnoreCase(event.routeKey()));
+    if (found.isEmpty() || event.nodeId().isBlank()) {
+      return Optional.empty();
+    }
+    RouteDefinition route = found.get();
+    UUID id = event.routeUuid().orElseThrow();
+    int index = event.stopIndex();
+    String train = event.trainName();
+    RouteStopPlan plan = stopPlan(train, id, route);
+    if (index < 0
+        || index >= plan.size()
+        || !plan.stopsAt(index)
+        || sources.divisionRemainders().remainsAt(train, event.routeKey(), index)) {
+      return Optional.empty();
+    }
+    NodeId node = NodeId.of(event.nodeId());
+    BoardStop stop =
+        new BoardStop(
+            route,
+            id,
+            plan.withPlaced(index, node),
+            new TargetSelection(node, index),
+            lineAtStation(route, index),
+            Optional.empty());
+    EtaResult result =
+        new EtaResult(
+            false,
+            "Boarding",
+            event.at().toEpochMilli(),
+            0,
+            0,
+            plan.plannedDwellSec(index),
+            0,
+            List.of(),
+            EtaConfidence.HIGH);
+    return Optional.of(
+        boardRow(
+            stop,
+            result,
+            BoardPhase.AT_STATION,
+            Optional.of(train),
+            OptionalLong.empty(),
+            loadOf(train),
+            new HashMap<>(),
+            new TerminalResolveContext(new HashMap<>())));
+  }
+
+  /** 直通运转按该次停靠实际所属的线路显示。 */
+  private String lineAtStation(RouteDefinition route, int index) {
+    return lineAtStop(route, route.metadata().flatMap(RouteLineChanges.LineRef::of), index)
+        .orElseGet(() -> resolveLineName(route));
+  }
+
   /** 运行中列车在本站的停靠；按到本站时所属线路过滤，不匹配时为空。尚未选台时标上这一趟的计划站台。 */
   private Optional<BoardStop> runningBoardStop(
       String trainName,
@@ -1405,10 +1471,7 @@ final class EtaCalculator {
       RouteStopPlan plan,
       TargetSelection target,
       String lineId) {
-    // 直通运转：列车到本站时属于哪条线，就按哪条线显示与过滤。
-    String lineName =
-        lineAtStop(route, route.metadata().flatMap(RouteLineChanges.LineRef::of), target.index())
-            .orElseGet(() -> resolveLineName(route));
+    String lineName = lineAtStation(route, target.index());
     return lineMatches(route, lineName, lineId)
         ? Optional.of(
             new BoardStop(
@@ -1789,8 +1852,7 @@ final class EtaCalculator {
       }
       // 按车库推断的车种估算，边限速与运行中列车读同一个有效限速入口。
       TravelTimeModel routeTravelTimeModel =
-          resolveTravelTimeModelForRoute(
-              ticket.service().routeId(), ticket.consist(), worldOpt.get(), now);
+          resolveTravelTimeModelForRoute(EtaSources.TicketMotion.of(ticket), worldOpt.get(), now);
       // 从起点静止出发；途中停车点与运行中列车同样拆段、同样累加停站——票据漏了停站，站牌上离起点越远的班次越早。
       Optional<RoutedTarget> routedOpt =
           routeToTarget(
@@ -2521,14 +2583,20 @@ final class EtaCalculator {
    */
   TravelTimeModel resolveTravelTimeModelForRoute(
       UUID routeUuid, Optional<String> consist, UUID worldId, Instant now) {
+    return resolveTravelTimeModelForRoute(
+        new EtaSources.TicketMotion(
+            routeUuid, consist == null ? Optional.empty() : consist, Optional.empty()),
+        worldId,
+        now);
+  }
+
+  private TravelTimeModel resolveTravelTimeModelForRoute(
+      EtaSources.TicketMotion motion, UUID worldId, Instant now) {
     RunCurveModel.Settings settings = runSettings();
     ConfigManager.ConfigView config = sources.config();
     OptionalDouble maxSpeed = OptionalDouble.empty();
-    if (routeUuid != null && config != null) {
-      TrainConfig trainConfig =
-          sources
-              .ticketTrainConfigs()
-              .resolve(routeUuid, consist == null ? Optional.empty() : consist, config, now);
+    if (motion.routeUuid() != null && config != null) {
+      TrainConfig trainConfig = sources.ticketTrainConfigs().resolve(motion, config, now);
       settings = settings.withTrain(trainConfig.accelBps2(), trainConfig.decelBps2());
       maxSpeed = trainConfig.maxSpeedBps();
     }

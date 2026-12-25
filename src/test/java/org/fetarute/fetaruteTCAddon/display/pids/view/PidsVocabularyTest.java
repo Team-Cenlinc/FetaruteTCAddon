@@ -16,6 +16,47 @@ import org.junit.jupiter.api.Test;
 /** 站台屏文案：用到的每个键在默认语言文件里都有；分钟数、班次数与站名等占位符被替换。 */
 class PidsVocabularyTest {
 
+  /** 两种本地化顺序下，副页不应泄漏键名，单节与多节分别取词。 */
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(strings = {"zh_CN", "en_US"})
+  void slideVocabularyUsesBothLanguages(String locale) {
+    var language =
+        org.fetarute.fetaruteTCAddon.display.pids.fixtures.SignalboxFixtures.language(locale);
+    var v =
+        new PidsVocabulary(
+            key -> {
+              String value = language.apply(key);
+              assertTrue(!value.isBlank() && !value.equals(key), () -> locale + " 缺少 " + key);
+              return value;
+            });
+    v.labels();
+    v.vacancyLabels();
+    v.bulletinLabel(true);
+    v.bulletinLabel(false);
+    for (var notice : PidsNotice.values()) {
+      v.noticeTitle(notice);
+      v.noticeBody(notice);
+    }
+    boolean english = locale.equals("en_US");
+    Names station = english ? new Names("Bay", "海湾") : new Names("海湾", "Bay");
+    v.divisionTitle(Optional.empty());
+    v.divisionTitle(Optional.of(station));
+    for (int cars : List.of(1, 4)) {
+      var destination = v.divisionSegment(true, cars, Optional.of(station), Optional.empty());
+      assertEquals(
+          "Front " + cars + (cars == 1 ? " car" : " cars") + " to Bay",
+          english ? destination.primary() : destination.secondary());
+      assertEquals(
+          "前 " + cars + " 节开往海湾", english ? destination.secondary() : destination.primary());
+      v.divisionSegment(false, cars, Optional.empty(), Optional.of(station));
+      v.divisionSegment(false, cars, Optional.empty(), Optional.empty());
+      v.dividedTitle(true, cars, station);
+      for (var part : PidsVocabulary.JoinPart.values()) {
+        v.joinSegment(part, cars, Optional.of(station));
+      }
+    }
+  }
+
   @Test
   void everyKeyExistsInTheDefaultLanguageFile() throws Exception {
     YamlConfiguration lang = new YamlConfiguration();

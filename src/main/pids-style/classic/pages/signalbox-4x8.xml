@@ -1,0 +1,14 @@
+<screen name="信号员控制台 4×8" rows="4" cols="8">
+  <station-title x="8" y="4" width="400" sizes="24,20" secondary="12" gap="8" />
+  <clock x="1012" y="8" align="right" />
+  <yard x="4" y="34" width="1016" height="300" inset="6" label="10" />
+  <train-list x="4" y="338" width="640">
+    <header height="14" size="10" />
+    <rows count="6" height="24" size="12" />
+    <columns destination="96" status="256" delay="560" />
+  </train-list>
+  <signal-buttons x="652" y="338" width="368" height="172">
+    <gap x="8" y="4" />
+    <label size="20" secondary="10" gap="2" />
+  </signal-buttons>
+</screen>

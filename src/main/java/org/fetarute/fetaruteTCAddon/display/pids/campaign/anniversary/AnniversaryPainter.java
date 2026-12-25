@@ -260,7 +260,7 @@ final class AnniversaryPainter {
   }
 
   /** 标志：左上角在 ({@code x}, {@code y})，边长 {@code size}。底形绕中心缩 1 像素，免得曲线顶点在边缘单独凸出一个像素。 */
-  private void drawLogo(int x, int y, int size) {
+  int drawLogo(int x, int y, int size) {
     AffineTransform place = AffineTransform.getTranslateInstance(x, y);
     place.scale((double) size / LOGO_ART, (double) size / LOGO_ART);
     double trim = 1 - 1.0 / size;
@@ -275,6 +275,7 @@ final class AnniversaryPainter {
       p.shape(place.createTransformedShape(pen.createStrokedShape(stroke)), ink.strokes());
     }
     p.shape(place.createTransformedShape(pen.createStrokedShape(ACCENT)), ink.accent());
+    return ink.accent();
   }
 
   private static Shape plate() {

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
@@ -13,17 +14,20 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import java.util.logging.Logger;
 import org.fetarute.fetaruteTCAddon.api.graph.GraphApi;
 import org.fetarute.fetaruteTCAddon.api.route.RouteApi;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSnapshot;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsTheme;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Arrival;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.ArrivalMode;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Tone;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** 快照到显示内容：按站台过滤、解析名称与颜色、每行的状态词与色调。 */
 class PidsViewBuilderTest {
@@ -37,6 +41,43 @@ class PidsViewBuilderTest {
 
   private final PidsViewBuilder builder =
       new PidsViewBuilder(new MapDirectory(), new PidsVocabulary(PidsViewBuilderTest::text));
+
+  /** 3 号站牌在 4 号东边。改变看屏方向应交换左右两列，改站台的车只在新站台出现。 */
+  @Test
+  void islandUsesPhysicalOrderAndFiltersEachTrack() {
+    for (int right : List.of(1, -1)) {
+      var request =
+          new PidsViewBuilder.Request(
+              new PidsSnapshot(STATION, NOW, List.of(changed(PidsRow.Status.EN_ROUTE, "3", "4"))),
+              NOW,
+              ZoneId.of("Asia/Shanghai"),
+              PidsTheme.DARK,
+              Set.of("3", "4"),
+              List.of("3", "4"),
+              2,
+              false,
+              Optional.of(new PidsViewBuilder.Placement(WORLD, right, 0)),
+              right == 1);
+      var sides = builder.sides(request);
+      assertTrue(sides.stream().allMatch(side -> side.remarks() == request.remarks()));
+      int east = right == 1 ? 1 : 0;
+      assertEquals(List.of("3"), sides.get(east).platformLabels());
+      assertEquals(1, builder.build(sides.get(east)).rows().size());
+      assertTrue(builder.build(sides.get(1 - east)).rows().isEmpty());
+    }
+  }
+
+  /** 无表定时刻的终到车和普通车在发车栏语义不同，到站栏均保留真实倒计时。 */
+  @Test
+  void terminatingHasNoDepartureEvenWhenArrivalIsKnown() {
+    var minutes = new Names("分", "min");
+    var end = build(loaded(PidsRow.Status.EN_ROUTE, true, List.of())).getFirst();
+    var through = build(loaded(PidsRow.Status.EN_ROUTE, false, List.of())).getFirst();
+    assertTrue(end.terminating());
+    assertEquals("—", end.departureOrEta(minutes));
+    assertEquals("1 分", end.etaShort(minutes));
+    assertEquals("1 分", through.departureOrEta(minutes));
+  }
 
   @Test
   void runningRowsShowMinutesAndDelayTiers() {
@@ -100,6 +141,50 @@ class PidsViewBuilderTest {
     assertEquals(PidsTheme.DARK.outline(), row.badge().color());
     assertTrue(row.badge().type().isEmpty());
     assertEquals(new Names("ABC", ""), row.destination().names());
+  }
+
+  /** 停靠底色由样式选择。切换昼夜不改线路色，经典屏和通过班次保留主题提示。 */
+  @Test
+  void boardingUsesTheCurrentLineOnlyWhenEnabled(@TempDir Path dir) {
+    var registry =
+        new PidsLayoutRegistry(
+            dir.resolve("layouts"),
+            getClass().getClassLoader()::getResourceAsStream,
+            Logger.getAnonymousLogger());
+    registry.reload();
+    var snapshot =
+        new PidsSnapshot(
+            STATION,
+            NOW,
+            List.of(
+                row(PidsRow.Status.BOARDING, 0, OptionalLong.empty()),
+                passing(PidsRow.Status.ARRIVING)));
+    for (boolean dark : List.of(false, true)) {
+      for (String id : List.of("metro--platform-1x3", "platform-1x3", "commuter--platform-1x3")) {
+        var theme = registry.theme(registry.find(id).orElseThrow(), dark);
+        var rows =
+            builder
+                .build(
+                    new PidsViewBuilder.Request(
+                        snapshot,
+                        NOW,
+                        ZoneId.of("Asia/Shanghai"),
+                        theme,
+                        Set.of(),
+                        List.of("1"),
+                        3,
+                        false))
+                .rows();
+        var boarding = rows.getFirst().arrival();
+        assertEquals("停靠中", boarding.status().orElseThrow().text().primary());
+        if (id.startsWith("metro--")) {
+          assertEquals(WS, boarding.highlightColor().orElseThrow());
+        } else {
+          assertTrue(boarding.highlightColor().isEmpty());
+        }
+        assertTrue(rows.getLast().arrival().highlightColor().isEmpty());
+      }
+    }
   }
 
   @Test
@@ -485,7 +570,11 @@ class PidsViewBuilderTest {
     assertEquals(
         List.of(
             new PidsDivisionView.Segment(
-                4, new Names("前 4 节开往南渡", "Front 4 cars to Nam Toa"), false),
+                4,
+                new Names("前 4 节开往南渡", "Front 4 cars to Nam Toa"),
+                PidsDivisionView.Style.SOLID,
+                false,
+                Optional.of(new Names("南渡", "Nam Toa"))),
             new PidsDivisionView.Segment(
                 2,
                 new Names("后 2 节至新笛矢·壑湖止", "Rear 2 cars terminate at Neo Fueya - Hor Huu"),
@@ -542,7 +631,8 @@ class PidsViewBuilderTest {
                 4,
                 new Names("开往南渡，即将发车", "To Nam Toa · departing soon"),
                 PidsDivisionView.Style.SOLID,
-                true)),
+                true,
+                Optional.of(new Names("南渡", "Nam Toa")))),
         view.segments());
     assertEquals(
         Optional.of(PidsVacancyView.Front.LEFT), view.front(), "这一班顺着交路往右开，解下的车尾一段是倒着开走的：原来的车头在左");
@@ -1149,6 +1239,7 @@ class PidsViewBuilderTest {
           Map.entry("pids.board.join.own-arriving", "本列车 <cars> 节，进站后挂上"),
           Map.entry("pids.board.join.own-arriving-secondary", "This train · <cars> cars arriving"),
           Map.entry("pids.board.join.standing", "已在站台的 <cars> 节"),
+          Map.entry("pids.board.join.standing-one", "已在站台的 <cars> 节"),
           Map.entry("pids.board.join.standing-one-secondary", "<cars> car already here"),
           Map.entry("pids.board.join.joining", "即将挂上 <cars> 节"),
           Map.entry("pids.board.join.joining-secondary", "<cars> more cars joining"));
@@ -1199,6 +1290,8 @@ class PidsViewBuilderTest {
         return Optional.empty();
       }
       return switch (nodeId) {
+        case "SURC:S:NTA:3" -> Optional.of(new GraphApi.Position(15, 64, 0));
+        case "SURC:S:NTA:4" -> Optional.of(new GraphApi.Position(-15, 64, 0));
         case "SURC:S:NTA:1" -> Optional.of(new GraphApi.Position(0, 64, 0));
         case "SURC:S:BBB:1" -> Optional.of(new GraphApi.Position(100, 64, 0));
         default -> Optional.empty();

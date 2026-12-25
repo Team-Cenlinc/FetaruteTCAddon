@@ -14,6 +14,11 @@ import java.util.function.Supplier;
 import org.fetarute.fetaruteTCAddon.company.model.Operator;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ConsistArbiter.SpawnChoice;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DepotSpawnPattern;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 
 /**
@@ -186,6 +191,81 @@ public final class ConsistPlanService {
   public ConsistProfiles.Resolution profile(String pattern, ConsistOverrides overrides) {
     return ConsistProfiles.resolve(
         pattern, inspect(pattern, new HashMap<>()), overrides, trainSettings.get());
+  }
+
+  /** 一次性停靠表不另起车型轮转；原交路已删除时仍可使用快照保存的编组配置。 */
+  UUID extraReference(UUID routeId) {
+    return routes
+        .apply(routeId)
+        .flatMap(record -> record.route().bookSource())
+        .filter(id -> routes.apply(id).isPresent())
+        .orElse(routeId);
+  }
+
+  /** 管理员指定加开车型：优先保留本公司档案的覆盖项，未入方案的编组直接检查 TrainCarts 存车。只在主线程调用。 */
+  public SpawnChoice extraChoice(UUID routeId, String pattern) {
+    var known = ConsistKey.of(pattern).flatMap(key -> member(routeId, key));
+    if (known.isPresent()) {
+      return SpawnChoice.chosen(
+          known.get().profile().orElseThrow().pattern(), known.get().spawnTags());
+    }
+    return unboundProfile(pattern)
+        .map(
+            found ->
+                SpawnChoice.chosen(
+                    found.pattern(),
+                    Map.of(TrainConfigResolver.TAG_TRAIN_TYPE, found.type().name())))
+        .orElseGet(() -> SpawnChoice.blocked("invalid-extra-consist"));
+  }
+
+  private Optional<ConsistProfile> unboundProfile(String pattern) {
+    return ConsistKey.tidy(pattern)
+        .flatMap(value -> profile(value, ConsistOverrides.NONE).profile());
+  }
+
+  /** 主线程预估加开票，直接读取方案外存车。仅同步加减速度，保留实际车型和限速。 */
+  public TrainConfig extraTrainConfig(
+      UUID routeId, ExtraOptions options, Supplier<TrainConfig> fallback) {
+    UUID reference = extraReference(routeId);
+    Optional<ConsistProfile> actual =
+        options.consist().isPresent()
+            ? ConsistKey.of(options.consist().get())
+                .flatMap(key -> member(routeId, key))
+                .flatMap(ResolvedConsistPlan.Member::profile)
+                .or(() -> options.consist().flatMap(this::unboundProfile))
+            : predictedProfile(reference);
+    TrainConfig config = actual.map(ConsistProfile::trainConfig).orElseGet(fallback);
+    if (!options.syncConfig()) {
+      return config;
+    }
+    var motion = referenceMotion(reference);
+    return new TrainConfig(
+        config.type(), motion.accelBps2(), motion.decelBps2(), config.maxSpeedBps());
+  }
+
+  /** 出库和站牌预测共用同一参照，不消耗交路的车型份额。 */
+  private ConfigManager.TrainTypeSettings referenceMotion(UUID routeId) {
+    var reference =
+        predictedProfile(routeId)
+            .or(
+                () ->
+                    routes
+                        .apply(routeId)
+                        .flatMap(record -> DepotSpawnPattern.fromRoute(record.route()))
+                        .flatMap(pattern -> profile(pattern, ConsistOverrides.NONE).profile()));
+    var settings = trainSettings.get();
+    return reference
+        .map(value -> new ConfigManager.TrainTypeSettings(value.accelBps2(), value.decelBps2()))
+        .orElseGet(() -> settings.forType(settings.defaultTrainType()));
+  }
+
+  /** 动力同步只覆盖本班，不修改方案中的原值。 */
+  SpawnChoice syncMotion(UUID routeId, SpawnChoice choice) {
+    var motion = referenceMotion(routeId);
+    Map<String, String> tags = new HashMap<>(choice.tags());
+    tags.put(TrainConfigResolver.TAG_EXTRA_ACCEL, Double.toString(motion.accelBps2()));
+    tags.put(TrainConfigResolver.TAG_EXTRA_DECEL, Double.toString(motion.decelBps2()));
+    return new SpawnChoice(choice.kind(), choice.pattern(), tags, choice.reason());
   }
 
   /**

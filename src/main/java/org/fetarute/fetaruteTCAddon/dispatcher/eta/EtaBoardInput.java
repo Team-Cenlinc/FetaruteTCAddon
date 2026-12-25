@@ -170,7 +170,7 @@ final class EtaBoardInput {
     private final Map<SpawnTicket, Optional<String>> awaited = new IdentityHashMap<>();
     private final Map<SpawnTicket, Map<Integer, String>> ticketPlanned = new IdentityHashMap<>();
     private final Map<SpawnTicket, Map<Integer, NodeId>> ticketPinned = new IdentityHashMap<>();
-    private final Map<ConsistKey, TrainConfig> trainConfigs = new HashMap<>();
+    private final Map<EtaSources.TicketMotion, TrainConfig> trainConfigs = new HashMap<>();
     private final Map<UUID, Optional<StationDirectory.StationEntry>> stations = new HashMap<>();
     private final Map<RouteLineChanges.LineRef, RouteLineChanges.LineRef> lines = new HashMap<>();
     private final Set<LineSource> lineSources = new LinkedHashSet<>();
@@ -355,10 +355,9 @@ final class EtaBoardInput {
       }
       ConfigManager.ConfigView config = live.config();
       if (config != null) {
-        Optional<String> consist = ticket.consist() == null ? Optional.empty() : ticket.consist();
         trainConfigs.computeIfAbsent(
-            new ConsistKey(routeUuid, consist),
-            key -> live.ticketTrainConfigs().resolve(routeUuid, consist, config, now));
+            EtaSources.TicketMotion.of(ticket),
+            key -> live.ticketTrainConfigs().resolve(key, config, now));
       }
       Optional<RouteDefinition> routeOpt = route(routeUuid);
       if (routeOpt.isEmpty()) {
@@ -524,7 +523,7 @@ final class EtaBoardInput {
     private final Map<SpawnTicket, Optional<String>> awaited;
     private final Map<SpawnTicket, Map<Integer, String>> ticketPlanned;
     private final Map<SpawnTicket, Map<Integer, NodeId>> ticketPinned;
-    private final Map<ConsistKey, TrainConfig> trainConfigs;
+    private final Map<EtaSources.TicketMotion, TrainConfig> trainConfigs;
     private final Map<UUID, Optional<StationDirectory.StationEntry>> stations;
     private final Map<RouteLineChanges.LineRef, RouteLineChanges.LineRef> lines;
 
@@ -725,12 +724,12 @@ final class EtaBoardInput {
     }
 
     TrainConfig trainConfig(
-        UUID routeUuid, Optional<String> consist, ConfigManager.ConfigView config, Instant now) {
-      TrainConfig known = trainConfigs.get(new ConsistKey(routeUuid, consist));
+        EtaSources.TicketMotion motionKey, ConfigManager.ConfigView config, Instant now) {
+      TrainConfig known = trainConfigs.get(motionKey);
       if (known != null) {
         return known;
       }
-      miss("consist route=" + routeUuid);
+      miss("consist route=" + motionKey.routeUuid());
       ConfigManager.TrainConfigSettings settings = config.trainConfigSettings();
       ConfigManager.TrainTypeSettings motion = settings.forType(settings.defaultTrainType());
       return new TrainConfig(settings.defaultTrainType(), motion.accelBps2(), motion.decelBps2());
@@ -827,9 +826,6 @@ final class EtaBoardInput {
 
   /** 列车拷贝时的一个是非（是否停在本站、是否分行后留下的一段），及当时的交路与下标。 */
   private record Presence(String routeKey, int routeIndex, boolean atStation) {}
-
-  /** 未发车票据的车型键。 */
-  private record ConsistKey(UUID routeUuid, Optional<String> consist) {}
 
   /** 要拷线路规范写法的交路与它的线路。 */
   private record LineSource(RouteId routeId, RouteLineChanges.LineRef line) {}

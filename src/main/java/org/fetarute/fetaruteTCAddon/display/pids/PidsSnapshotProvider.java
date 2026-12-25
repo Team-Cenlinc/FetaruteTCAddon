@@ -19,9 +19,11 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.fetarute.fetaruteTCAddon.api.eta.EtaApi;
+import org.fetarute.fetaruteTCAddon.api.internal.EtaApiImpl;
 import org.fetarute.fetaruteTCAddon.api.route.RouteApi;
 import org.fetarute.fetaruteTCAddon.api.timetable.TimetableApi;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
 
 /**
@@ -29,7 +31,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
  *
  * <h2>数据来源</h2>
  *
- * <p>只读公开 API，站台屏与外部插件看到的是同一份数据：
+ * <p>到发数据来自公开 API；特殊车次另读已发布的时刻表与列车绑定，不改变调度状态：
  *
  * <ul>
  *   <li>到发：{@link EtaApi#getBoard}，含运行中列车、已出票未发车与未出票预测
@@ -39,8 +41,8 @@ import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
  *
  * <h2>缓存与失败</h2>
  *
- * <p>有效期取 {@code render.snapshot-ttl-seconds}，查询窗口取 {@code render.horizon-minutes}；同一车站的并发请求只算一次。
- * 查询失败时沿用上一份快照的行并留下调试日志，时间戳记为本次，等下一个有效期再重试，避免每块屏每次刷新都重试。
+ * <p>有效期从站牌采集时刻起算，上限取 {@code render.snapshot-ttl-seconds}，有临近列车时缩短至最多两秒。 查询窗口取 {@code
+ * render.horizon-minutes}，同一车站的并发请求只算一次。查询失败时保留上一份快照的采集时间，从本次失败起等待一个有效期再重试，避免每块屏每次刷新都重试。
  *
  * <p>运行中列车的行按最近的站台变更（{@link PidsPlatformChanges}）标出变更前的站台；变更时整份缓存作废。 通过行按信号员的越站令（{@link
  * SkippedRows}）标出本应停车。
@@ -75,14 +77,34 @@ public final class PidsSnapshotProvider {
   /** 登记保留多久：车次剩下的站都过了显示窗口即可丢，取得宽些。 */
   static final Duration CANCELLED_HOLD_RETAIN = Duration.ofHours(3);
 
+  /** 接近车站时缩短快照有效期，覆盖进站、通过、停靠和发车。时间只决定查询频率，状态仍按站牌。 */
+  private static final int APPROACH_WINDOW_SECONDS = 30;
+
+  private static final int ACTIVE_TTL_SECONDS = 2;
+
   private final EtaApi eta;
   private final TimetableApi timetables;
   private final RouteApi routes;
   private final Supplier<PidsSettings> settings;
+  private PidsTripServices tripServices = PidsTripServices.unbound();
+
+  /** 启动时接入班次索引；与站牌快照共用同一份配置。 */
+  void setTripServices(PidsTripServices tripServices) {
+    this.tripServices = Objects.requireNonNull(tripServices);
+  }
+
   private final InstantSource clock;
   private final Consumer<String> debugLogger;
   private final PidsPlatformChanges platformChanges;
-  private final ConcurrentMap<PidsStationKey, PidsSnapshot> cache = new ConcurrentHashMap<>();
+
+  /** 到期时间只在装载时算一次。同站的屏幕与广播命中缓存时直接共用快照。 */
+  private record CachedSnapshot(PidsSnapshot snapshot, Instant expiresAt) {
+    boolean reusable(Instant now) {
+      return now.isBefore(expiresAt);
+    }
+  }
+
+  private final ConcurrentMap<PidsStationKey, CachedSnapshot> cache = new ConcurrentHashMap<>();
   private final ConcurrentMap<PidsStationKey, TimetableRows> planned = new ConcurrentHashMap<>();
   private volatile SkippedRows skippedRows = SkippedRows.NONE;
   private final ConcurrentMap<HeldTrip, Held> held = new ConcurrentHashMap<>();
@@ -169,18 +191,40 @@ public final class PidsSnapshotProvider {
   public PidsSnapshot snapshot(PidsStationKey station) {
     Objects.requireNonNull(station, "station");
     Instant now = clock.instant();
-    PidsSettings.RenderSettings render = settings.get().render();
-    Duration ttl = Duration.ofSeconds(render.snapshotTtlSeconds());
-    Duration horizon = Duration.ofMinutes(render.horizonMinutes());
-    return cache.compute(
-        station,
-        (key, cached) ->
-            cached != null && now.isBefore(cached.takenAt().plus(ttl))
-                ? cached
-                : load(key, now, horizon, cached));
+    CachedSnapshot current = cache.get(station);
+    if (current != null && current.reusable(now)) {
+      return current.snapshot();
+    }
+    return cache
+        .compute(
+            station,
+            (key, cached) ->
+                cached != null && cached.reusable(now)
+                    ? cached
+                    : load(key, now, cached == null ? null : cached.snapshot()))
+        .snapshot();
   }
 
-  /** 丢弃各车站缓存的快照：站台变更时调用，屏幕与广播下一次取数就能看到。 */
+  /** 到站早于首份采样时补一行，只复用已有的计划缓存，不触发全站到发查询。 */
+  Optional<PidsRow> confirmedArrival(PidsStationKey station, StationStopEvent event) {
+    if (!(eta instanceof EtaApiImpl internal)) {
+      return Optional.empty();
+    }
+    try {
+      var last =
+          Optional.ofNullable(planned.get(station))
+              .map(TimetableRows::lastTrains)
+              .orElse(PidsLastTrains.NONE);
+      return internal
+          .confirmedArrival(event)
+          .map(row -> fromBoard(row, station, event.at(), last, settings.get()));
+    } catch (RuntimeException ex) {
+      debugLogger.accept("PIDS_ARRIVAL_FAILED station=" + station + " error=" + ex);
+      return Optional.empty();
+    }
+  }
+
+  /** 丢弃各车站缓存的快照，供叫车等全局变化使用。 */
   public void invalidateSnapshots() {
     cache.clear();
   }
@@ -221,14 +265,22 @@ public final class PidsSnapshotProvider {
     planned.clear();
   }
 
-  private PidsSnapshot load(
-      PidsStationKey station, Instant now, Duration horizon, PidsSnapshot previous) {
+  private CachedSnapshot load(PidsStationKey station, Instant now, PidsSnapshot previous) {
+    PidsSettings current = settings.get();
+    PidsSettings.RenderSettings render = current.render();
+    int ttl = render.snapshotTtlSeconds();
+    Duration horizon = Duration.ofMinutes(render.horizonMinutes());
     try {
       TimetableRows timetable = timetableRowsCached(station, now);
       List<PidsRow> rows = new ArrayList<>();
-      for (EtaApi.BoardRow row :
-          eta.getBoard(station.operatorCode(), station.stationCode(), null, horizon).rows()) {
-        rows.add(fromBoard(row, station, now, timetable.lastTrains()));
+      var board = eta.getBoard(station.operatorCode(), station.stationCode(), null, horizon);
+      Instant near = now.plusSeconds(APPROACH_WINDOW_SECONDS);
+      for (EtaApi.BoardRow row : board.rows()) {
+        PidsRow projected = fromBoard(row, station, now, timetable.lastTrains(), current);
+        rows.add(projected);
+        if (ttl > ACTIVE_TTL_SECONDS && nearPlatform(projected, near)) {
+          ttl = ACTIVE_TTL_SECONDS;
+        }
       }
       Instant until = now.plus(horizon);
       timetable.cancelled().stream()
@@ -239,7 +291,12 @@ public final class PidsSnapshotProvider {
           .map(CancelledRow::row)
           .forEach(rows::add);
       rows.sort(Comparator.comparing(PidsRow::expectedAt));
-      return new PidsSnapshot(station, now, rows);
+      Instant captured = board.capturedAt().filter(at -> !at.isAfter(now)).orElse(now);
+      // 后台刷新可能先返回旧站牌。从采集时刻起算，到期后同站至多每秒追读一次。
+      Instant due = captured.plusSeconds(ttl);
+      Instant retry = now.plusSeconds(1);
+      return new CachedSnapshot(
+          new PidsSnapshot(station, captured, rows), due.isAfter(retry) ? due : retry);
     } catch (RuntimeException ex) {
       debugLogger.accept("PIDS_SNAPSHOT_FAILED station=" + station + " error=" + ex);
       TimetableRows timetable = planned.get(station);
@@ -252,7 +309,10 @@ public final class PidsSnapshotProvider {
                           row.status() != PidsRow.Status.CANCELLED
                               || cancelledStillShown(row, timetable, now))
                   .toList();
-      return new PidsSnapshot(station, now, kept);
+      // 失败没有带来新的站牌输入，不能据此撤下两次采样之间收到的现场事件。
+      Instant captured = previous == null ? Instant.MIN : previous.takenAt();
+      return new CachedSnapshot(
+          new PidsSnapshot(station, captured, kept), now.plusSeconds(render.snapshotTtlSeconds()));
     }
   }
 
@@ -268,8 +328,21 @@ public final class PidsSnapshotProvider {
     return row.expectedAt().isAfter(now);
   }
 
+  /** 只有运行中的车参与判断，预报、票据和取消行都按常规周期刷新。 */
+  private static boolean nearPlatform(PidsRow row, Instant until) {
+    return switch (row.status()) {
+      case ARRIVING, BOARDING -> true;
+      case EN_ROUTE -> !row.expectedAt().isAfter(until);
+      default -> false;
+    };
+  }
+
   private PidsRow fromBoard(
-      EtaApi.BoardRow row, PidsStationKey station, Instant now, PidsLastTrains lastTrains) {
+      EtaApi.BoardRow row,
+      PidsStationKey station,
+      Instant now,
+      PidsLastTrains lastTrains,
+      PidsSettings current) {
     Instant expectedAt = row.eta().orElse(now);
     return new PidsRow(
         status(row.phase()),
@@ -306,7 +379,9 @@ public final class PidsSnapshotProvider {
         row.passing()
             && row.trainName()
                 .filter(train -> skippedRows.skipped(train, row.routeId(), row.stopSequence()))
-                .isPresent());
+                .isPresent(),
+        tripServices.resolve(current, row),
+        tripServices.departure(current, row));
   }
 
   private static PidsRow.Division division(EtaApi.Division division) {
@@ -388,6 +463,24 @@ public final class PidsSnapshotProvider {
     Map<UUID, Optional<RouteApi.RouteDetail>> details = new HashMap<>();
     Function<UUID, Optional<RouteApi.RouteDetail>> route =
         id -> details.computeIfAbsent(id, routes::getRoute);
+    PidsSettings current = settings.get();
+    if (!current.specialServices().isEmpty()) {
+      // 工程车不占末班名额，也不播报其取消；交路详情与末班、取消行共用一次查询。
+      departures =
+          departures.stream()
+              .filter(
+                  departure ->
+                      current
+                          .specialService(
+                              route
+                                  .apply(departure.routeId())
+                                  .map(detail -> detail.info().code())
+                                  .orElse(departure.routeCode()),
+                              departure.tripCode())
+                          .filter(PidsSpecialService.Maintenance.class::isInstance)
+                          .isEmpty())
+              .toList();
+    }
     List<CancelledRow> cancelled =
         departures.stream()
             .filter(TimetableApi.Departure::cancelled)
@@ -422,16 +515,17 @@ public final class PidsSnapshotProvider {
         .isPresent();
   }
 
-  private static PidsRow cancelledRow(
+  private PidsRow cancelledRow(
       TimetableApi.Departure departure, Optional<RouteApi.RouteDetail> route) {
     Optional<RouteTerminals.StationRef> terminal =
         route.flatMap(
             detail ->
                 RouteTerminals.stationIdentityOfNode(detail.terminal().endOfOperationNodeId()));
+    String routeCode = route.map(detail -> detail.info().code()).orElse(departure.routeCode());
     return new PidsRow(
         PidsRow.Status.CANCELLED,
         route.map(detail -> lineAt(detail, departure.stopSequence())).orElse("-"),
-        route.map(detail -> detail.info().code()).orElse(departure.routeCode()),
+        routeCode,
         terminal.map(RouteTerminals.StationRef::stationCode).orElse("-"),
         terminal.map(ref -> ref.operatorCode() + ":" + ref.stationCode()),
         dynamicStop(route, departure.stopSequence())
@@ -443,7 +537,18 @@ public final class PidsSnapshotProvider {
         false,
         departure.terminating(),
         false,
-        Optional.empty());
+        Optional.empty(),
+        false,
+        List.of(),
+        List.of(),
+        Optional.empty(),
+        false,
+        Optional.empty(),
+        Optional.empty(),
+        false,
+        tripServices.scheduled(
+            settings.get(), routeCode, departure.timetableId(), departure.tripCode()),
+        Optional.of(departure.plannedDeparture()));
   }
 
   /** 动态站台停靠：时刻表里的节点只是占位股道，取消的班次从没选过台，不能写成站台号；编表排了计划站台时写计划站台。 */

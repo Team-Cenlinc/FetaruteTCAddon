@@ -1,0 +1,14 @@
+/* 熄灯为黑底。每档亮度共用红、绿、琥珀三种灯色。 */
+.light {
+  background: #191919; panel: #191919;
+  text: #ffa000; muted: #ffa000; outline: #ffa000; amber: #ffa000;
+  green: #54e035; info: #54e035; red: #ff4242;
+}
+.dark {
+  background: #191919; panel: #191919;
+  text: #cc9030; muted: #cc9030; outline: #cc9030; amber: #cc9030;
+  green: #40bb2a; info: #40bb2a; red: #ff4242;
+}
+
+/* 尺寸按灯数填写，空位和分行共用车身与对齐方式。 */
+.train-cars { y: 22; inset: 4; height: 14; gap: 2; center-ink: true; }

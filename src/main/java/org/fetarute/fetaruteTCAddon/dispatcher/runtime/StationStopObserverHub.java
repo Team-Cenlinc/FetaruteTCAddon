@@ -41,46 +41,42 @@ public final class StationStopObserverHub implements StationStopObserver {
 
   @Override
   public void onStationArrival(StationStopEvent event) {
-    observers.forEach(
-        (key, observer) -> {
-          try {
-            observer.onStationArrival(event);
-          } catch (RuntimeException ex) {
-            debugLogger.accept("STATION_STOP_OBSERVER_FAILED observer=" + key + " error=" + ex);
-          }
-        });
+    publish(observer -> observer.onStationArrival(event));
   }
 
   @Override
   public void onStationDeparture(StationStopEvent event) {
-    observers.forEach(
-        (key, observer) -> {
-          try {
-            observer.onStationDeparture(event);
-          } catch (RuntimeException ex) {
-            debugLogger.accept("STATION_STOP_OBSERVER_FAILED observer=" + key + " error=" + ex);
-          }
-        });
+    publish(observer -> observer.onStationDeparture(event));
   }
 
   @Override
   public void onTrainReleased(String trainName, String reason) {
-    observers.forEach(
-        (key, observer) -> {
-          try {
-            observer.onTrainReleased(trainName, reason);
-          } catch (RuntimeException ex) {
-            debugLogger.accept("STATION_STOP_OBSERVER_FAILED observer=" + key + " error=" + ex);
-          }
-        });
+    publish(observer -> observer.onTrainReleased(trainName, reason));
   }
 
   @Override
   public void onPlatformResolved(PlatformResolution resolution) {
+    publish(observer -> observer.onPlatformResolved(resolution));
+  }
+
+  @Override
+  public void onStationApproach(
+      String trainName, String routeKey, int stopIndex, String nodeId, boolean entering) {
+    publish(
+        observer -> observer.onStationApproach(trainName, routeKey, stopIndex, nodeId, entering));
+  }
+
+  @Override
+  public void onTrainHoldChanged(String trainName, boolean held) {
+    publish(observer -> observer.onTrainHoldChanged(trainName, held));
+  }
+
+  /** 单个观察者异常不阻断其余观察者和调度。 */
+  private void publish(Consumer<StationStopObserver> action) {
     observers.forEach(
         (key, observer) -> {
           try {
-            observer.onPlatformResolved(resolution);
+            action.accept(observer);
           } catch (RuntimeException ex) {
             debugLogger.accept("STATION_STOP_OBSERVER_FAILED observer=" + key + " error=" + ex);
           }

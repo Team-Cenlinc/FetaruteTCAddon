@@ -1,0 +1,32 @@
+<screen name="站台屏 1×3" rows="1" cols="3" mirror="true">
+  <platform x="8" y="5" box="24" number="20" label-gap="3">
+    <label size="12" secondary="10" gap="1" />
+  </platform>
+  <clock x="8" y="92" />
+  <line-band x="0" y="120" width="384" height="8" />
+  <departures x="66" y="4" width="310">
+    <columns>
+      <badge x="0" width="62" />
+      <destination x="62" width="128" />
+      <arrival x="190" width="120" />
+    </columns>
+    <row class="row-lead">
+      <badge class="badge-lead" />
+      <destination class="destination-lead" />
+      <arrival class="arrival-lead">
+        <unit class="unit-lead" />
+        <status class="status-lead" />
+        <highlight class="highlight-lead" />
+      </arrival>
+    </row>
+    <row class="row-next" count="2">
+      <badge class="badge-next" />
+      <destination class="destination-next" />
+      <arrival class="arrival-next">
+        <unit size="12" />
+        <status class="status-next" />
+        <highlight class="highlight-next" />
+      </arrival>
+    </row>
+  </departures>
+</screen>

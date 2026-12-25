@@ -38,6 +38,7 @@ import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaService;
+import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.ArrivingClassifier;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.RunCurveModel;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.RunTimeModel;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCeiling;
@@ -523,8 +524,8 @@ public final class RuntimeDispatchService {
       startupPhysicalFootprintGuards = new java.util.concurrent.ConcurrentHashMap<>();
 
   /** 只在物理快照提交后登记。仅随已核对的 owner 生效，不阻塞其他列车开启 READY。 */
-  private final Set<String> startupStationHolds =
-      java.util.concurrent.ConcurrentHashMap.newKeySet();
+  private final Map<String, StartupStationGuard.Hold> startupStationHolds =
+      new java.util.concurrent.ConcurrentHashMap<>();
 
   /** 当前恢复 epoch 中已完成真实物理 footprint 水合的逻辑 owner 与物理编组实例。 */
   private final java.util.concurrent.ConcurrentMap<String, Object> hydratedPhysicalOwnerIdentities =
@@ -545,21 +546,22 @@ public final class RuntimeDispatchService {
   private final java.util.concurrent.ConcurrentMap<String, String>
       liveRailFootprintDiagnosticStates = new java.util.concurrent.ConcurrentHashMap<>();
 
-  /**
-   * 已由调度主动销毁、但实体尚未真正消失的物理编组；使用对象身份语义，值为下达销毁的时刻。
-   *
-   * <p>{@code handleDestroy} 会立即清掉进度、缓存与 route tag，但 {@code train.destroy()} 的物理销毁延迟 1 tick
-   * （见该方法注释：同步释放占用会让 SpawnMonitor 在物理销毁前 acquire 并 spawn 新车导致撞车）。这个窗口里实体仍然存活， 仍可能触发 {@code
-   * MEMBER_ENTER}。此时它看起来就是一列"没有任何 route 证据的陌生列车"，会被迟加载隔离判成现场异常， 进而关闭<b>全局</b>授权门：
-   * 销毁之后同一秒到来的滞后到站事件会重新触发全局重建，此后每辆车每个 tick 都 fail-closed。
-   *
-   * <p>因此本集合只用来识别"这是调度自己刚销毁的那辆车的滞后事件"，据此丢弃该事件；它<b>不</b>放宽对真正陌生实体的隔离。
-   */
   /** 生产端去重：每列车最近一次输出过的 unlock priority 意图签名（预约 + 生效优先级）。 */
   private final java.util.concurrent.ConcurrentMap<String, String> lastSmartUnlockPriorityIntent =
       new java.util.concurrent.ConcurrentHashMap<>();
 
-  private final Map<Object, Instant> dispatchDestroyedPhysicalIdentities =
+  /** 销毁指令和实体移除隔着至少一个回调。只为已核实的物理主人保留最终释放权，不按车名豁免。 */
+  private record DispatchDestruction(
+      Instant issuedAt, String trainName, boolean ownsClaims, long epoch) {
+    /** 过期或重建跨代时，原车已经不能替当前现场作证。 */
+    boolean verified(Instant now, long currentEpoch) {
+      return ownsClaims
+          && epoch == currentEpoch
+          && !issuedAt.isBefore(now.minus(DISPATCH_DESTROY_STALE_EVENT_GRACE));
+    }
+  }
+
+  private final Map<Object, DispatchDestruction> dispatchDestroyedPhysicalIdentities =
       java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
 
   /** 已发生待分类物理变化或已确认异常、等待 TrainCarts 精确移除的物理编组；使用对象身份语义。 */
@@ -5945,11 +5947,50 @@ public final class RuntimeDispatchService {
    * <p>事件入口只负责适配 TrainCarts group；到站推进和启动恢复门控在同一调度入口内完成，避免测试替身与生产路径产生不同的安全语义。
    */
   void handleStationArrival(RuntimeTrainHandle train, SignNodeDefinition definition) {
+    handleStationArrival(train, definition, Optional.empty());
+  }
+
+  /**
+   * 提交停站事实。只有 AutoStation 真正停稳且持有本会话发车锁时才传入会话号。
+   *
+   * <p>跨越现场重建的对位须核对原编组、站台和进度版本。恢复只允许提交到站，发车仍须经过原有联锁和门控。
+   */
+  public void handleStationArrival(
+      RuntimeTrainHandle train, SignNodeDefinition definition, Optional<String> settledSession) {
     if (train == null || definition == null) {
       return;
     }
     TrainProperties properties = train.properties();
-    if (startupOccupancyRecoveryBlocks(train, "station-arrival")) {
+    String heldKey =
+        startupStationHolds.isEmpty()
+            ? ""
+            : normalizeTrainKey(resolveTrackedTrainName(properties).orElse(""));
+    var hold = startupStationHolds.get(heldKey);
+    // 门控会硬停移动中的车。先取运动状态，避免把这一拍的硬停当成停妥；同名异车也必须走原有隔离。
+    boolean wasMoving = hold != null && train.isValid() && train.isMoving();
+    boolean blocked = startupOccupancyRecoveryBlocks(train, "station-arrival");
+    if (hold != null) {
+      var gate = departureGates.get(heldKey);
+      Object identity = train.physicalRuntimeIdentity();
+      Object owner =
+          hydratedPhysicalOwnerIdentities.getOrDefault(heldKey, freezeOwnerIdentities.get(heldKey));
+      if (gate == null
+          || !"autostation_dwell".equals(gate.reason())
+          || !settledSession.equals(Optional.of(gate.sessionId()))
+          || !train.isValid()
+          || wasMoving
+          || identity == null
+          || owner != identity
+          || abnormalPhysicalQuarantines.contains(identity)
+          || dispatchDestroyedPhysicalIdentities.containsKey(identity)
+          || !hold.accepts(
+              train, definition.nodeId(), progressRegistry.get(heldKey).orElse(null))) {
+        return;
+      }
+    }
+    if (blocked
+        && (hold == null
+            || startupOccupancyReconstructionState != StartupOccupancyReconstructionState.READY)) {
       commitArrivalDuringStartupFreeze(train, definition, "station-arrival");
       return;
     }
@@ -5981,6 +6022,9 @@ public final class RuntimeDispatchService {
     int currentIndex =
         RouteIndexResolver.resolveCurrentIndexWithDynamic(
             route, routeDefinitions, tagIndex, definition.nodeId());
+    if (hold != null && currentIndex != tagIndex.orElse(-1) + 1) {
+      return;
+    }
     if (currentIndex < 0) {
       if (matchesDstyTarget(route, definition.nodeId())) {
         handleDestroy(train, properties, trainName, "DSTY");
@@ -6025,6 +6069,10 @@ public final class RuntimeDispatchService {
     // 推进 routeIndex
     recordArrivalProgress(
         trainName, routeUuidOpt.orElse(null), route, currentIndex, currentNode, properties, now);
+    if (hold != null && startupStationHolds.remove(heldKey, hold)) {
+      debugLogger.accept(
+          "SMART_STARTUP_ALIGNMENT_RESUMED train=" + trainName + " node=" + currentNode);
+    }
     RouteProgressRegistry.finishStationAlignment(properties);
     // 进度已提交，到达是既成事实，此时才通知观察者；提前通知会把“看见牌子”录成“到站”。
     stationStopCoordinator.notifyStop(
@@ -6409,6 +6457,11 @@ public final class RuntimeDispatchService {
         trainName, route, readRouteUuid(properties), tagIndex, index, debugLogger)) {
       return;
     }
+    // 普通经过事件不得替代受保护的停站会话。
+    if (isStartupStationHeld(trainName)
+        && (!"station-arrival".equals(source) || index != tagIndex.orElse(-1) + 1)) {
+      return;
+    }
     recordEffectiveNode(trainName, route, index, definition.nodeId());
     recordArrivalProgress(
         trainName,
@@ -6418,6 +6471,10 @@ public final class RuntimeDispatchService {
         definition.nodeId(),
         properties,
         clockNow());
+    if ("station-arrival".equals(source)) {
+      RouteProgressRegistry.finishStationAlignment(properties);
+      startupStationHolds.remove(trainKey);
+    }
     debugLogger.accept(
         "SMART_STARTUP_FREEZE_ARRIVAL_COMMITTED train="
             + trainName
@@ -7461,6 +7518,23 @@ public final class RuntimeDispatchService {
       removedLayovers++;
     }
 
+    // 清车事件可能先移走进度和占用，之后的信号回调又写入旧车缓存。只扫派生状态，不按缓存名释放物理资源。
+    if (startupOccupancyReconstructionState == StartupOccupancyReconstructionState.READY) {
+      activeKeys.addAll(expectedMaterializedSpawns.keySet());
+      activeKeys.addAll(startupStationHolds.keySet());
+      activeKeys.addAll(startupPhysicalFootprintGuards.keySet());
+      blockerSnapshots.keySet().retainAll(activeKeys);
+      movementAuthorizationTokens.keySet().retainAll(activeKeys);
+      movementInhibitors.keySet().retainAll(activeKeys);
+      activeStopStates.keySet().retainAll(activeKeys);
+      lastBlockingSnapshotAt.keySet().retainAll(activeKeys);
+      canonicalForwardMovementPlans.keySet().retainAll(activeKeys);
+      dirtyEventSignals.keySet().retainAll(activeKeys);
+      publishedPhysicalSignals.keySet().retainAll(activeKeys);
+      brakingRecoveries.keySet().retainAll(activeKeys);
+      departureGateBlockers.keySet().retainAll(activeKeys);
+    }
+
     if (removedProgress > 0) {
       orphanProgressRemoved.add(removedProgress);
     }
@@ -7929,9 +8003,12 @@ public final class RuntimeDispatchService {
   public boolean hasMaterializedSpawnRollbackTag(TrainProperties properties) {
     return TrainTagHelper.readTagValue(
             properties, TrainSpawnTagInitializer.TAG_MATERIALIZED_ROLLBACK_PENDING)
-        .map(String::trim)
-        .map(value -> value.equalsIgnoreCase("true"))
-        .orElse(false);
+        .filter(
+            value ->
+                value.equalsIgnoreCase("true")
+                    || (TrainSpawnTagInitializer.RETIRED_TIMETABLE_TRAIN.equals(value)
+                        && TrainCartsTimetableDutyStore.isPreviousTimetableTrain(properties)))
+        .isPresent();
   }
 
   /**
@@ -8018,6 +8095,14 @@ public final class RuntimeDispatchService {
     String trainKey = normalizeTrainKey(trainName);
     if (trainKey.isBlank() || !hasMaterializedSpawnRollbackTag(train.properties())) {
       return false;
+    }
+    // 整服重启前已结束的表定车没有待提交票据。仅收容该物理编组，不能触发失车补派或继承旧授权。
+    if (TrainTagHelper.readTagValue(
+            train.properties(), TrainSpawnTagInitializer.TAG_MATERIALIZED_ROLLBACK_PENDING)
+        .filter(TrainSpawnTagInitializer.RETIRED_TIMETABLE_TRAIN::equals)
+        .isPresent()) {
+      containResumedMaterializedSpawnRollback(train, trainName);
+      return true;
     }
     Object newIdentity = train.physicalRuntimeIdentity();
     MaterializedSpawnRollbackQuarantine current =
@@ -8439,7 +8524,7 @@ public final class RuntimeDispatchService {
       debugLogger.accept(
           "SMART_STARTUP_OCCUPANCY_RECONSTRUCTION state=HYDRATING trains=" + validTrains.size());
       List<FieldOccupancySnapshot> fieldSnapshots = new ArrayList<>();
-      Set<String> stagedStationHolds = new LinkedHashSet<>();
+      Map<String, StartupStationGuard.Hold> stagedStationHolds = new LinkedHashMap<>();
       List<StartupProgress> stagedProgress = new ArrayList<>();
       Map<String, Set<OccupancyResource>> stagedPhysicalGuards = new LinkedHashMap<>();
       Map<String, Object> stagedPhysicalIdentities = new LinkedHashMap<>();
@@ -8456,8 +8541,8 @@ public final class RuntimeDispatchService {
                   OccupancyRequest request = snapshot.request();
                   fieldSnapshots.add(snapshot);
                   String trainKey = normalizeTrainKey(request.trainName());
-                  if (evidence.stationHold()) {
-                    stagedStationHolds.add(trainKey);
+                  if (evidence.stationHold().isPresent()) {
+                    stagedStationHolds.put(trainKey, evidence.stationHold().orElseThrow());
                   }
                   stagedPhysicalGuards.put(trainKey, evidence.guardedResources());
                   stagedPhysicalIdentities.put(trainKey, train.physicalRuntimeIdentity());
@@ -8493,7 +8578,7 @@ public final class RuntimeDispatchService {
         return false;
       }
       startupStationHolds.clear();
-      startupStationHolds.addAll(stagedStationHolds);
+      startupStationHolds.putAll(stagedStationHolds);
       for (var passage : stagedProgress) {
         passage.restore(progressRegistry, clockNow(), debugLogger);
         if (passage instanceof DynamicTerminalCheckpoint terminal) {
@@ -8707,10 +8792,12 @@ public final class RuntimeDispatchService {
             && !isDeclaredDynamicStop(route, currentIndex + 1);
     // 对位中停服时，TC 可能仍跟踪站牌，重启后不会再次产生 GROUP_ENTER。
     // 标记只能扣车，优先于旧经过记录。正常新出库不消费任何恢复证据。
-    boolean stationHold =
+    var alignment =
         allowPassage
-            && (isStartupStationHeld(trainName)
-                || RouteProgressRegistry.interruptedAlignment(properties, progress));
+            ? RouteProgressRegistry.alignmentMarker(properties, progress)
+            : Optional.<String>empty();
+    boolean stationHold =
+        allowPassage && (isStartupStationHeld(trainName) || alignment.isPresent());
     if (fixedLeg
         && !stationHold
         && progressRegistry.arrivalNodeAt(trainName, currentIndex).isEmpty()) {
@@ -8773,7 +8860,20 @@ public final class RuntimeDispatchService {
         }
       }
     }
+    Optional<StartupStationGuard.Hold> hold = Optional.empty();
     if (stationHold) {
+      String key = normalizeTrainKey(trainName);
+      hold =
+          Optional.of(
+              fixedLeg && previous.isPresent()
+                  ? StartupStationGuard.Hold.forRebuild(
+                      startupStationHolds.get(key),
+                      alignment,
+                      progress,
+                      bodyCoverage,
+                      freezeOwnerIdentities.get(key),
+                      train)
+                  : StartupStationGuard.Hold.LOCKED);
       recoveredProgress = Optional.empty();
       debugLogger.accept(
           "SMART_STARTUP_STATION_HOLD train="
@@ -8782,6 +8882,8 @@ public final class RuntimeDispatchService {
               + currentIndex
               + " next="
               + progress.nextTarget()
+              + " awaitingSettle="
+              + hold.orElseThrow().alignment().isPresent()
               + " body="
               + bodyCoverage.edges());
     }
@@ -8822,8 +8924,7 @@ public final class RuntimeDispatchService {
         stationHold ? "verify-station-and-reset-route" : "startup-field-snapshot-complete");
     FieldOccupancySnapshot fieldSnapshot =
         mergeStartupPhysicalEvidence(plan.get().request(), liveFootprint.resources(), bodyGuard);
-    return StartupOccupancyEvidence.complete(
-        fieldSnapshot, bodyGuard, recoveredProgress, stationHold);
+    return StartupOccupancyEvidence.complete(fieldSnapshot, bodyGuard, recoveredProgress, hold);
   }
 
   /** 单列车启动现场证据；未受管列车不进入快照，但不阻断整体提交。 */
@@ -8832,7 +8933,7 @@ public final class RuntimeDispatchService {
       Optional<FieldOccupancySnapshot> snapshot,
       Set<OccupancyResource> guardedResources,
       Optional<StartupProgress> recoveredProgress,
-      boolean stationHold) {
+      Optional<StartupStationGuard.Hold> stationHold) {
 
     private StartupOccupancyEvidence {
       snapshot = snapshot == null ? Optional.empty() : snapshot;
@@ -8843,7 +8944,7 @@ public final class RuntimeDispatchService {
         FieldOccupancySnapshot snapshot,
         Set<OccupancyResource> bodyGuard,
         Optional<StartupProgress> recoveredProgress,
-        boolean stationHold) {
+        Optional<StartupStationGuard.Hold> stationHold) {
       Set<OccupancyResource> guarded = new LinkedHashSet<>(snapshot.physicalResources());
       guarded.addAll(bodyGuard);
       return new StartupOccupancyEvidence(
@@ -8852,12 +8953,12 @@ public final class RuntimeDispatchService {
 
     private static StartupOccupancyEvidence unmanaged() {
       return new StartupOccupancyEvidence(
-          true, Optional.empty(), Set.of(), Optional.empty(), false);
+          true, Optional.empty(), Set.of(), Optional.empty(), Optional.empty());
     }
 
     private static StartupOccupancyEvidence incomplete() {
       return new StartupOccupancyEvidence(
-          false, Optional.empty(), Set.of(), Optional.empty(), false);
+          false, Optional.empty(), Set.of(), Optional.empty(), Optional.empty());
     }
   }
 
@@ -8925,17 +9026,8 @@ public final class RuntimeDispatchService {
         "startup-field-snapshot-complete");
   }
 
-  /**
-   * 在启动现场占用提交完成前冻结任意可能改变调度状态的 FTA 事件入口。
-   *
-   * <p>运行时 listener 必须先注册，才能捕获恢复窗口内新加载或经过牌子的列车；因此安全边界不能依赖“尚未注册事件”，而应由调度服务的统一门控保证。非 FTA 列车不受该门影响。
-   *
-   * @param train 当前列车句柄
-   * @param source 被门控的事件来源，用于 STOP 审计
-   * @return {@code true} 表示事件已被硬 STOP 吸收，调用方不得继续改写进度、destination 或授权
-   */
   /** 记录一次调度销毁的物理身份，供随后可能到达的滞后事件识别。 */
-  private void rememberDispatchDestroyedIdentity(RuntimeTrainHandle train) {
+  private void rememberDispatchDestroyedIdentity(RuntimeTrainHandle train, String trainName) {
     if (train == null) {
       return;
     }
@@ -8943,24 +9035,33 @@ public final class RuntimeDispatchService {
     if (identity == null) {
       return;
     }
-    pruneDispatchDestroyedIdentities();
-    dispatchDestroyedPhysicalIdentities.put(identity, clockNow());
-  }
-
-  /** 实体真正消失后不再需要豁免。 */
-  private void forgetDispatchDestroyedIdentity(Object identity) {
-    if (identity != null) {
-      dispatchDestroyedPhysicalIdentities.remove(identity);
-    }
-  }
-
-  private void pruneDispatchDestroyedIdentities() {
-    Instant deadline = clockNow().minus(DISPATCH_DESTROY_STALE_EVENT_GRACE);
+    Instant now = clockNow();
+    Instant deadline = now.minus(DISPATCH_DESTROY_STALE_EVENT_GRACE);
     synchronized (dispatchDestroyedPhysicalIdentities) {
       dispatchDestroyedPhysicalIdentities
           .values()
-          .removeIf(at -> at == null || at.isBefore(deadline));
+          .removeIf(pending -> pending.issuedAt().isBefore(deadline));
     }
+    String key = normalizeTrainKey(trainName);
+    boolean ownsClaims =
+        hydratedPhysicalOwnerIdentities.get(key) == identity
+            && !abnormalPhysicalQuarantines.contains(identity);
+    dispatchDestroyedPhysicalIdentities.put(
+        identity,
+        new DispatchDestruction(now, trainName, ownsClaims, startupOccupancyRecoveryEpoch.get()));
+  }
+
+  /** 正常销毁的成员回调不算意外拆编。出现不同的残编时撤销豁免，继续走隔离流程。 */
+  boolean isDispatchMemberRemoval(Object source, Object detached) {
+    if (source == null || dispatchDestroyedPhysicalIdentities.isEmpty()) {
+      return false;
+    }
+    if (detached != null && source != detached) {
+      dispatchDestroyedPhysicalIdentities.remove(source);
+      return false;
+    }
+    DispatchDestruction pending = dispatchDestroyedPhysicalIdentities.get(source);
+    return pending != null && pending.verified(clockNow(), startupOccupancyRecoveryEpoch.get());
   }
 
   /**
@@ -8977,9 +9078,13 @@ public final class RuntimeDispatchService {
     if (identity == null) {
       return false;
     }
-    pruneDispatchDestroyedIdentities();
-    Instant destroyedAt = dispatchDestroyedPhysicalIdentities.get(identity);
-    if (destroyedAt == null) {
+    DispatchDestruction pending = dispatchDestroyedPhysicalIdentities.get(identity);
+    if (pending == null) {
+      return false;
+    }
+    Instant destroyedAt = pending.issuedAt();
+    if (destroyedAt.isBefore(clockNow().minus(DISPATCH_DESTROY_STALE_EVENT_GRACE))) {
+      dispatchDestroyedPhysicalIdentities.remove(identity, pending);
       return false;
     }
     debugLogger.accept(
@@ -8992,6 +9097,15 @@ public final class RuntimeDispatchService {
     return true;
   }
 
+  /**
+   * 在启动现场占用提交完成前冻结任意可能改变调度状态的 FTA 事件入口。
+   *
+   * <p>运行时 listener 必须先注册，才能捕获恢复窗口内新加载或经过牌子的列车；因此安全边界不能依赖“尚未注册事件”，而应由调度服务的统一门控保证。非 FTA 列车不受该门影响。
+   *
+   * @param train 当前列车句柄
+   * @param source 被门控的事件来源，用于 STOP 审计
+   * @return {@code true} 表示事件已被硬 STOP 吸收，调用方不得继续改写进度、destination 或授权
+   */
   private boolean startupOccupancyRecoveryBlocks(RuntimeTrainHandle train, String source) {
     StartupOccupancyReconstructionState state = startupOccupancyReconstructionState;
     if (train != null
@@ -9098,8 +9212,8 @@ public final class RuntimeDispatchService {
           String hydratedKey = normalizeTrainKey(fieldRequest.trainName());
           startupPhysicalFootprintGuards.put(hydratedKey, evidence.guardedResources());
           hydratedPhysicalOwnerIdentities.put(hydratedKey, runtimeIdentity);
-          if (evidence.stationHold()) {
-            startupStationHolds.add(hydratedKey);
+          if (evidence.stationHold().isPresent()) {
+            startupStationHolds.put(hydratedKey, StartupStationGuard.Hold.LOCKED);
           }
           debugLogger.accept(
               "SMART_LATE_LOAD_PHYSICAL_HYDRATION result=committed train="
@@ -9108,7 +9222,7 @@ public final class RuntimeDispatchService {
                   + hydration.claimCount()
                   + " source="
                   + normalizedSource);
-          return evidence.stationHold();
+          return evidence.stationHold().isPresent();
         }
         debugLogger.accept(
             "SMART_LATE_LOAD_PHYSICAL_HYDRATION result="
@@ -9364,9 +9478,9 @@ public final class RuntimeDispatchService {
       return;
     }
     Object removedIdentity = removedTrain.physicalRuntimeIdentity();
-    forgetDispatchDestroyedIdentity(removedIdentity);
+    DispatchDestruction pending = dispatchDestroyedPhysicalIdentities.remove(removedIdentity);
     unloadedMaterializedSpawnRollbackIdentities.remove(removedIdentity);
-    abnormalPhysicalQuarantines.remove(removedIdentity);
+    boolean quarantined = abnormalPhysicalQuarantines.remove(removedIdentity);
     MaterializedSpawnRollbackQuarantine materializedRollback =
         materializedSpawnRollbackQuarantines.remove(removedIdentity);
     String expectedTrainKey = "";
@@ -9404,6 +9518,22 @@ public final class RuntimeDispatchService {
         handleTrainRemoved(materializedRollback.trainName());
       }
       return;
+    }
+    // handleDestroy 已通知排班并清理进度；这里只补交延迟的资源释放。若车名已被接管、
+    // 现场正在重建或移除超出可信窗口，仍由下方原有身份核验处理，不凭旧记录释放。
+    if (pending != null
+        && !quarantined
+        && startupOccupancyReconstructionState == StartupOccupancyReconstructionState.READY
+        && pending.verified(clockNow(), startupOccupancyRecoveryEpoch.get())) {
+      String key = normalizeTrainKey(pending.trainName());
+      Object owner = hydratedPhysicalOwnerIdentities.get(key);
+      if (key.equals(expectedTrainKey)
+          && expectedRemoval == null
+          && (owner == removedIdentity || (owner == null && progressRegistry.get(key).isEmpty()))) {
+        occupancyManager.releaseByTrain(pending.trainName());
+        refreshScheduledSurvivorAfterRemoval(pending.trainName(), pending.trainName());
+        return;
+      }
     }
     TrainProperties properties = removedProperties;
     if (properties == null || !hasFtaRuntimeTag(properties)) {
@@ -9566,6 +9696,7 @@ public final class RuntimeDispatchService {
     movementAuthorizationTokens.remove(key);
     movementInhibitors.remove(key);
     activeStopStates.remove(key);
+    lastBlockingSnapshotAt.remove(key);
     dirtyEventSignals.remove(key);
     publishedPhysicalSignals.remove(key);
     applyingEventSignals.remove(key);
@@ -20162,7 +20293,7 @@ public final class RuntimeDispatchService {
   /** 车头到达计划停车股道，但原生实体牌已无法核验。沿用站序错位隔离，禁止下一轮信号或健康检查重新牵引。 */
   public void holdMissingStation(RuntimeTrainHandle train) {
     String name = train.properties().getTrainName();
-    startupStationHolds.add(normalizeTrainKey(name));
+    startupStationHolds.put(normalizeTrainKey(name), StartupStationGuard.Hold.LOCKED);
     applySafetyStateUnavailableStop(
         train,
         train.properties(),
@@ -20178,7 +20309,7 @@ public final class RuntimeDispatchService {
   /** 站序错位的车等待核实，不能由健康监控自动推车、解锁或当作长期停滞清除。 */
   public boolean isStartupStationHeld(String trainName) {
     return !startupStationHolds.isEmpty()
-        && startupStationHolds.contains(normalizeTrainKey(trainName));
+        && startupStationHolds.containsKey(normalizeTrainKey(trainName));
   }
 
   public boolean isMovementInhibited(String trainName) {
@@ -20224,6 +20355,7 @@ public final class RuntimeDispatchService {
       activeStopStates.put(key, previous);
       return;
     }
+    stationStopCoordinator.observeHold(state.trainName(), previous, state);
     // previousAspect：停因记下的**这一刻**该车正在显示的物理灯位，也就是"变红之前是什么"。
     //
     // 为什么在这里而不是在灯位计算那边：硬停根本不走
@@ -20266,6 +20398,7 @@ public final class RuntimeDispatchService {
     if (cleared == null) {
       return;
     }
+    stationStopCoordinator.observeHold(cleared.trainName(), cleared, null);
     debugLogger.accept(
         "SMART_STOP_LIFECYCLE event=clear train="
             + cleared.trainName()
@@ -21117,7 +21250,7 @@ public final class RuntimeDispatchService {
     }
     layoverRegistry.unregister(trainName);
     if (train != null) {
-      rememberDispatchDestroyedIdentity(train);
+      rememberDispatchDestroyedIdentity(train, trainName);
       if ("DSTY".equals(reason)) {
         train.retire();
       } else {
@@ -22332,8 +22465,8 @@ public final class RuntimeDispatchService {
             });
       }
       startupPhysicalFootprintGuards.remove(previousKey);
-      if (startupStationHolds.remove(previousKey)) {
-        startupStationHolds.add(currentKey);
+      if (startupStationHolds.remove(previousKey) != null) {
+        startupStationHolds.put(currentKey, StartupStationGuard.Hold.LOCKED);
       }
       Object previousIdentity = hydratedPhysicalOwnerIdentities.get(previousKey);
       if (previousIdentity != null) {
@@ -29188,6 +29321,12 @@ public final class RuntimeDispatchService {
     }
     // 停车点本身：只用于判断是否已在进站范围内与诊断，速度由天花板给出。
     double stopAhead = positions[last] - head;
+    stationStopCoordinator.observeApproach(
+        trainName,
+        route.id().value(),
+        indexedStop.index(),
+        target.stopNode(),
+        "station".equals(target.kind()) && ArrivingClassifier.inRange(firstTrigger, stopAhead));
     zones.add(new StopApproach.Zone(stopAhead, stopAhead));
     boolean engaged = false;
     for (StopApproach.Zone zone : zones) {

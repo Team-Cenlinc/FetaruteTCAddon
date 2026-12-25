@@ -2,11 +2,14 @@ package org.fetarute.fetaruteTCAddon.call;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -27,12 +30,14 @@ import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.call.repository.PendingCallRepository;
 import org.fetarute.fetaruteTCAddon.company.model.Line;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.ExtraOptions;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.OnDemandTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SimpleTicketAssigner;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.TicketAssigner;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
+import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -179,6 +184,68 @@ class CallExtraTest {
     verify(stored).delete(id);
   }
 
+  /** 预约、重启、派车三步共用一份选项，车名出现后仍能按用途查到工程车。 */
+  @Test
+  void restoredExtraRetainsMotionAndPurpose() {
+    var options =
+        new ExtraOptions(Optional.of(ExtraOptions.Type.MAINTENANCE), Optional.of("MW100"), true);
+    var at = Instant.now().plusSeconds(120);
+    var first = new CallService(plugin);
+    first.addExtra(routeId, "SURC:D:DEP:1", at, CallService.CONSOLE, options);
+    ArgumentCaptor<PendingCallRecord> saved = ArgumentCaptor.forClass(PendingCallRecord.class);
+    verify(stored).save(saved.capture());
+    rows.clear();
+    rows.add(saved.getValue());
+    var restored = new CallService(plugin);
+    restored.restorePending(Instant.now());
+    ArgumentCaptor<SpawnTicket> ticket = ArgumentCaptor.forClass(SpawnTicket.class);
+    verify(spawnManager, org.mockito.Mockito.times(2)).requeue(ticket.capture());
+    var issued = ticket.getValue();
+    assertEquals(options.consist(), issued.consist());
+    assertEquals(options, OnDemandTrip.extraOptions(issued.serviceTripId()));
+    var properties = mock(TrainProperties.class);
+    try (MockedStatic<TrainPropertiesStore> store = mockStatic(TrainPropertiesStore.class)) {
+      store.when(() -> TrainPropertiesStore.exists("MW-1")).thenReturn(true);
+      store.when(() -> TrainPropertiesStore.get("MW-1")).thenReturn(properties);
+      restored.onDispatched(issued, "MW-1");
+    }
+    verify(properties).addTags(CallService.TAG_EXTRA_TYPE + "=MAINTENANCE");
+    assertEquals(options.type(), restored.extraType("MW-1"));
+  }
+
+  /** 车尚未登记时先按派车回调显示，下一次扫描补写永久标签。 */
+  @Test
+  void extraPurposeSurvivesDelayedProperties() {
+    var service = new CallService(plugin);
+    var options =
+        new ExtraOptions(Optional.of(ExtraOptions.Type.MAINTENANCE), Optional.empty(), false);
+    UUID id =
+        service
+            .addExtra(routeId, "SURC:D:DEP:1", null, CallService.CONSOLE, options)
+            .id()
+            .orElseThrow();
+    var capture = ArgumentCaptor.forClass(SpawnTicket.class);
+    verify(spawnManager).requeue(capture.capture());
+    var train = extraTrain("MW", id);
+    try (var store = mockStatic(TrainPropertiesStore.class)) {
+      store.when(() -> TrainPropertiesStore.exists("MW")).thenReturn(false, false, true);
+      store.when(() -> TrainPropertiesStore.get("MW")).thenReturn(train);
+      service.onDispatched(capture.getValue(), "MW");
+      service.sweep(Instant.now());
+      assertEquals(options.type(), service.extraType("MW"));
+      when(train.getTags())
+          .thenReturn(
+              List.of(
+                  SimpleTicketAssigner.TAG_CALLED_TRAIN + "=" + new CallTag(id, PPK).format(),
+                  CallService.TAG_CALL_EXTRA + "=" + id,
+                  CallService.TAG_EXTRA_TYPE + "=MAINTENANCE"));
+      store.when(TrainPropertiesStore::getAll).thenReturn(List.of(train));
+      service.sweep(Instant.now());
+      verify(train).addTags(CallService.TAG_EXTRA_TYPE + "=MAINTENANCE");
+      assertEquals(options.type(), service.extraType("MW"));
+    }
+  }
+
   /** 重启后票不在发车侧：按原编号、原计划时刻重新出票。 */
   @Test
   void aStoredExtraIsReissuedForItsPlannedTime() {
@@ -196,10 +263,14 @@ class CallExtraTest {
     rows.add(record);
     CallService service = new CallService(plugin);
 
+    // 恢复途中入队失败，下一轮仍能用原编号找回，不能提前撤销或重复写库。
+    doThrow(new StorageException("入队失败")).doNothing().when(spawnManager).requeue(any());
+    assertThrows(StorageException.class, () -> service.restorePending(Instant.now()));
+    assertEquals(1, service.pendingExtras().size());
     service.restorePending(Instant.now());
 
     ArgumentCaptor<SpawnTicket> ticket = ArgumentCaptor.forClass(SpawnTicket.class);
-    verify(spawnManager).requeue(ticket.capture());
+    verify(spawnManager, times(2)).requeue(ticket.capture());
     assertEquals(record.id(), ticket.getValue().id());
     assertEquals(at, ticket.getValue().notBefore());
     verify(stored, never()).delete(any());
