@@ -63,6 +63,7 @@ public final class TimetableSpawnManager
   private final java.util.concurrent.ConcurrentMap<UUID, OwnedTicket> ownedTickets =
       new java.util.concurrent.ConcurrentHashMap<>();
 
+  private volatile ServiceIndex serviceIndex = ServiceIndex.EMPTY;
   private final AtomicLong sequence = new AtomicLong();
   private final Set<UUID> missingServiceWarned = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
@@ -147,15 +148,45 @@ public final class TimetableSpawnManager
     out.addAll(withoutRunningDuties(drainRetries(now)));
     out.addAll(withoutRunningDuties(buildTimetableTickets(from, now)));
     if (timetableService.needsUnboundRecovery()) {
-      Set<UUID> demandCreates =
-          delegate.snapshotPlan().services().stream()
-              .filter(service -> service.baseHeadway().isEmpty())
-              .map(SpawnService::routeId)
-              .collect(java.util.stream.Collectors.toSet());
-      timetableService.recoverUnboundDuties(demandCreates, now);
+      ServiceIndex services = currentServices();
+      timetableService.recoverUnboundDuties(
+          services.demandCreates(), services.byRoute().keySet(), now);
     }
-    out.addAll(withoutRunningDuties(buildReplacementTickets(now)));
+    out.addAll(withoutRunningDuties(buildReplacementTickets(now, reserveReplacementSlot(out))));
     return List.copyOf(out);
+  }
+
+  /** 在车库仲裁和股道选择之前让正常出库先行，避免替补占用它们的租约和实体化名额。 只查本轮票据。替补重试与新票共用一个名额，推迟时保留原票和原截止时间。 */
+  private boolean reserveReplacementSlot(List<SpawnTicket> due) {
+    if (due.isEmpty()) {
+      return true;
+    }
+    boolean available = true;
+    boolean hasRetry = false;
+    for (SpawnTicket ticket : due) {
+      OwnedTicket owned = ownedTickets.get(ticket.id());
+      if (owned != null && owned.replacement()) {
+        hasRetry = true;
+      } else if (owned == null
+          || owned.intent().map(timetableService::materializesVehicle).orElse(true)) {
+        available = false;
+      }
+    }
+    if (hasRetry) {
+      // 不同轮退避的替补可能同时到期；按原队列次序放行，其他票原样回队。
+      for (var iterator = due.iterator(); iterator.hasNext(); ) {
+        SpawnTicket ticket = iterator.next();
+        OwnedTicket owned = ownedTickets.get(ticket.id());
+        if (owned != null && owned.replacement()) {
+          if (!available) {
+            iterator.remove();
+            retryQueue.add(ticket);
+          }
+          available = false;
+        }
+      }
+    }
+    return available;
   }
 
   /**
@@ -164,8 +195,10 @@ public final class TimetableSpawnManager
    * <p>替补票就是一张出库票：走 CREATE 线路从车库实体化一辆车送到它要接的那一班的起点，派发时绑到交路上（{@link #onDispatched}），
    * 之后那一班及后续班次的续班票只接它。发不出（这条出库线路不是可发车服务）就把空缺退回待派；作废时同样退回（{@link #complete}）。
    */
-  private List<SpawnTicket> buildReplacementTickets(Instant now) {
-    List<TimetableService.Replacement> due = timetableService.replacementsDue(now);
+  private List<SpawnTicket> buildReplacementTickets(Instant now, boolean allowIssue) {
+    List<TimetableService.Replacement> due =
+        timetableService.replacementsDue(
+            now, route -> allowIssue && currentServices().byRoute().containsKey(route));
     if (due.isEmpty()) {
       return List.of();
     }
@@ -949,6 +982,7 @@ public final class TimetableSpawnManager
     retryQueue.clear();
     ownedTickets.clear();
     missingServiceWarned.clear();
+    serviceIndex = ServiceIndex.EMPTY;
     forecastIntents = IntentBook.fresh();
     lastPoll = now;
     if (delegate instanceof SpawnResetSupport resetSupport) {
@@ -1311,9 +1345,13 @@ public final class TimetableSpawnManager
     List<SpawnTicket> deferred = new ArrayList<>();
     SpawnTicket ticket;
     while ((ticket = retryQueue.poll()) != null) {
+      OwnedTicket owned = ownedTickets.get(ticket.id());
       Optional<Instant> expiry = expiryOf(ticket);
-      if (expiry.isPresent() && !now.isBefore(expiry.get())) {
-        // 重试队列里的票同样受到期约束：过了容差还没派出去的出库/运营票，再发就是一辆没有班次可跑的车。
+      // 替补的最晚出库时刻仍可派原票，与首次选班一致。此刻若还在退避，不能弃票重开来绕过退避。
+      if (expiry.isPresent()
+          && (owned != null && owned.replacement()
+              ? now.isAfter(expiry.get())
+              : !now.isBefore(expiry.get()))) {
         complete(ticket);
         continue;
       }
@@ -1321,10 +1359,11 @@ public final class TimetableSpawnManager
         deferred.add(ticket);
         continue;
       }
-      OwnedTicket owned = ownedTickets.get(ticket.id());
       if (owned != null && owned.replacement()) {
         var intent = owned.intent().orElseThrow();
-        if (!timetableService.canRetryReplacement(intent, ticket.service().routeId())) {
+        UUID route = ticket.service().routeId();
+        if (!ticket.service().equals(currentServices().byRoute().get(route))
+            || !timetableService.canRetryReplacement(intent, route)) {
           // 撤掉旧出库申请，不经 complete 连带取消已由原车接回的展示班次。
           ownedTickets.remove(ticket.id());
           timetableService.replacementAbandoned(intent);
@@ -1537,17 +1576,43 @@ public final class TimetableSpawnManager
         depotNodeId);
   }
 
-  private Optional<SpawnService> findService(UUID routeId) {
-    SpawnPlan plan = delegate.snapshotPlan();
-    if (plan == null || routeId == null) {
-      return Optional.empty();
-    }
-    for (SpawnService service : plan.services()) {
-      if (service != null && routeId.equals(service.routeId())) {
-        return Optional.of(service);
+  /** 计划是不可变快照。只随快照更换索引，保留原先按顺序首个服务命中的语义。 */
+  private record ServiceIndex(
+      SpawnPlan plan, Map<UUID, SpawnService> byRoute, Set<UUID> demandCreates) {
+    private static final ServiceIndex EMPTY =
+        new ServiceIndex(SpawnPlan.empty(), Map.of(), Set.of());
+
+    static ServiceIndex of(SpawnPlan plan) {
+      Map<UUID, SpawnService> byRoute = new HashMap<>();
+      Set<UUID> demandCreates = new HashSet<>();
+      for (SpawnService service : plan.services()) {
+        byRoute.putIfAbsent(service.routeId(), service);
+        if (service.baseHeadway().isEmpty()) {
+          demandCreates.add(service.routeId());
+        }
       }
+      return new ServiceIndex(plan, Map.copyOf(byRoute), Set.copyOf(demandCreates));
     }
-    return Optional.empty();
+  }
+
+  /** 恢复、仲裁和重试共用同一份索引。即使刷新时间戳相同，换过的计划也必须重新取服务。 */
+  private ServiceIndex currentServices() {
+    SpawnPlan plan = delegate.snapshotPlan();
+    if (plan == null) {
+      return ServiceIndex.EMPTY;
+    }
+    ServiceIndex current = serviceIndex;
+    if (current.plan() != plan) {
+      current = ServiceIndex.of(plan);
+      serviceIndex = current;
+    }
+    return current;
+  }
+
+  private Optional<SpawnService> findService(UUID routeId) {
+    return routeId == null
+        ? Optional.empty()
+        : Optional.ofNullable(currentServices().byRoute().get(routeId));
   }
 
   /** 运营票的交路意图：它属于哪个 duty、是第几班。没有 duty 的票（不应出现）没有意图，按普通票处理。 */

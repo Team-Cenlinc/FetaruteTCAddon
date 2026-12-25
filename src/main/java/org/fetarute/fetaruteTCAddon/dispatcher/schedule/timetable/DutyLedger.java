@@ -331,10 +331,11 @@ final class DutyLedger {
   }
 
   /** 中途接管时登记尚无车辆的交路；已有空缺的在途替补状态必须保留。 */
-  void registerUnbound(TimetableService.DutyKey key, VehicleDuty duty, java.time.Instant now) {
+  void registerUnbound(
+      TimetableService.DutyKey key, VehicleDuty duty, int fromIndex, java.time.Instant now) {
     if (holderOf(key).isEmpty()) {
       vacancies.putIfAbsent(
-          key, new Vacancy(key, duty.dutyCode(), 0, now, "startup-unbound", "", -1));
+          key, new Vacancy(key, duty.dutyCode(), fromIndex, now, "startup-unbound", "", -1));
     }
   }
 
