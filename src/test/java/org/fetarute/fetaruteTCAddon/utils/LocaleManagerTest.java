@@ -55,6 +55,33 @@ public final class LocaleManagerTest {
     assertEquals("生效", locale.text("command.graph.edge.list.status.active"));
   }
 
+  /** 所有手册分页后正文必须完整，列检每个步骤应能单页读完。 */
+  @ParameterizedTest
+  @ValueSource(strings = {"zh_CN", "en_US"})
+  void handbookLayout(String localeTag) throws Exception {
+    var handbook = bundled("lang/" + localeTag + ".yml").getConfigurationSection("drive.handbook");
+    assertNotNull(handbook);
+    var plain = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+    var mini = net.kyori.adventure.text.minimessage.MiniMessage.miniMessage();
+    int steps = 0;
+    for (String key : handbook.getKeys(true)) {
+      if (!key.contains(".page-")) {
+        continue;
+      }
+      var source = mini.deserialize(Objects.requireNonNull(handbook.getString(key), key));
+      var pages = BookLayout.readingPages(source);
+      assertEquals(
+          plain.serialize(source),
+          String.join("", pages.stream().map(plain::serialize).toList()),
+          key);
+      if (key.startsWith("inspector.")) {
+        assertEquals(1, pages.size(), key);
+        steps++;
+      }
+    }
+    assertEquals(5, steps);
+  }
+
   /** 旧文案清单里的每个键都还在内置语言文件里，且旧值与现在的文案不同（否则换了也白换）。 */
   @ParameterizedTest
   @ValueSource(strings = {"zh_CN", "en_US"})

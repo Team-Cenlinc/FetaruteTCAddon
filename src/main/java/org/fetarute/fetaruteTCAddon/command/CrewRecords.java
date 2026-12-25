@@ -16,12 +16,22 @@ final class CrewRecords {
       CommandSender sender,
       java.util.function.Function<StorageProvider, T> query,
       java.util.function.Consumer<T> reply) {
+    runAsync(plugin, sender, query, reply, "drive.command.records.unavailable");
+  }
+
+  /** 岗位管理操作与查询共用就绪检查，错误也只在主线程回复。 */
+  static <T> void runAsync(
+      FetaruteTCAddon plugin,
+      CommandSender sender,
+      java.util.function.Function<StorageProvider, T> query,
+      java.util.function.Consumer<T> reply,
+      String failureKey) {
     Optional<StorageProvider> provider =
         plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()
             ? Optional.empty()
             : plugin.getStorageManager().provider();
     if (provider.isEmpty()) {
-      sender.sendMessage(plugin.getLocaleManager().component("drive.command.records.unavailable"));
+      sender.sendMessage(plugin.getLocaleManager().component(failureKey));
       return;
     }
     Bukkit.getScheduler()
@@ -32,16 +42,13 @@ final class CrewRecords {
               try {
                 result = query.apply(provider.get());
               } catch (RuntimeException ex) {
-                plugin.getLogger().warning("读取驾驶记录失败: " + ex);
+                plugin.getLogger().warning("岗位存储操作失败: " + ex);
                 if (plugin.isEnabled()) {
                   Bukkit.getScheduler()
                       .runTask(
                           plugin,
                           () ->
-                              sender.sendMessage(
-                                  plugin
-                                      .getLocaleManager()
-                                      .component("drive.command.records.unavailable")));
+                              sender.sendMessage(plugin.getLocaleManager().component(failureKey)));
                 }
                 return;
               }

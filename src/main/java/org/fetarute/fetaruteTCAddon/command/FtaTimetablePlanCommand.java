@@ -40,6 +40,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.plan.Timetable
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.plan.TimetablePlanRepository;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.plan.TimetablePlans;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.incendo.cloud.CommandManager;
 import org.incendo.cloud.component.CommandComponent;
@@ -658,7 +659,9 @@ public final class FtaTimetablePlanCommand {
           List.of(
               locale.component("command.timetable.plan.editor.book.lore-1"),
               locale.component("command.timetable.plan.editor.book.lore-2")));
-      meta.pages(pages);
+      if (!BookLayout.write(meta, pages, sender, locale)) {
+        return;
+      }
       book.setItemMeta(meta);
     }
     if (!sender.getInventory().addItem(book).isEmpty()) {

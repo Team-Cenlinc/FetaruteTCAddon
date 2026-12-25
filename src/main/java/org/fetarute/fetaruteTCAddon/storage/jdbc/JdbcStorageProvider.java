@@ -30,6 +30,7 @@ import org.fetarute.fetaruteTCAddon.display.template.repository.HudLineBindingRe
 import org.fetarute.fetaruteTCAddon.display.template.repository.HudTemplateRepository;
 import org.fetarute.fetaruteTCAddon.drive.driver.record.DriveTaskRecordRepository;
 import org.fetarute.fetaruteTCAddon.drive.license.LicenseRepository;
+import org.fetarute.fetaruteTCAddon.inspector.InspectorDepotRepository;
 import org.fetarute.fetaruteTCAddon.passport.PassportRepository;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
@@ -43,6 +44,7 @@ import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcControlZoneRepos
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcDriveTaskRecordRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcHudLineBindingRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcHudTemplateRepository;
+import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcInspectorDepotRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcLicenseRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcLineRepository;
 import org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcOperatorRepository;
@@ -97,6 +99,7 @@ public final class JdbcStorageProvider implements StorageProvider {
   private final RailGraphSnapshotRepository railGraphSnapshotRepository;
   private final RailInterlockingSnapshotRepository railInterlockingSnapshotRepository;
   private final PassportRepository passports;
+  private final InspectorDepotRepository inspectorDepotRepository;
   private final DriveTaskRecordRepository driveTaskRecordRepository;
   private final LicenseRepository licenseRepository;
   private final PortalLinkRepository portalLinkRepository;
@@ -158,6 +161,8 @@ public final class JdbcStorageProvider implements StorageProvider {
     this.passports = new JdbcPassportRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.driveTaskRecordRepository =
         new JdbcDriveTaskRecordRepository(dataSource, dialect, tablePrefix, logger::debug);
+    this.inspectorDepotRepository =
+        new JdbcInspectorDepotRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.licenseRepository =
         new JdbcLicenseRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.portalLinkRepository =
@@ -357,5 +362,10 @@ public final class JdbcStorageProvider implements StorageProvider {
         throw new StorageException("关闭数据源失败", ex);
       }
     }
+  }
+
+  @Override
+  public InspectorDepotRepository inspectorDepots() {
+    return inspectorDepotRepository;
   }
 }

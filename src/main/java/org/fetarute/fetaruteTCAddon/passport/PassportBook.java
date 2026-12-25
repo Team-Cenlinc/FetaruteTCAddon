@@ -99,7 +99,6 @@ record PassportBook(
     rows.add(value("watch", c.departureWatches()));
     rows.add(value("inspector", c.inspectedTrains()));
     rows.add(value("quiz", c.inspectorQuizRight()));
-    rows.add(Component.empty());
     rows.add(text("awards").clickEvent(ClickEvent.runCommand("/fta passport career")));
     return page(rows);
   }

@@ -82,6 +82,9 @@ final class InspectorDisplay {
     GO_PROTECT,
     /** 防护设着，敲作业单上的点。 */
     INSPECTING,
+    /** 首列教学已经敲出故障，先指导处置，再提示撤防。 */
+    LEARN_LOCAL,
+    LEARN_REPAIR,
     /** 都敲完了，该回车头撤防护。 */
     GO_WITHDRAW;
 
@@ -105,10 +108,11 @@ final class InspectorDisplay {
   /**
    * 正按住的动作的进度。
    *
-   * @param key 语言键末段（{@code knock}、{@code treat}、{@code treat-local}）
+   * @param key 操作提示的语言键末段
+   * @param remaining 到下一次操作的剩余秒数，向上取整
    * @param progress 进度（0–1）
    */
-  record Holding(String key, float progress) {}
+  record Holding(String key, long remaining, float progress) {}
 
   /**
    * 侧边栏与 Boss 栏的内容。
@@ -148,18 +152,25 @@ final class InspectorDisplay {
   static Bar bar(Snapshot snapshot, int leadSeconds) {
     if (snapshot.holding().isPresent()) {
       Holding holding = snapshot.holding().get();
-      return new Bar(BAR + holding.key(), Map.of(), holding.progress(), false);
+      return new Bar(
+          BAR + holding.key(),
+          Map.of("remaining", String.valueOf(holding.remaining())),
+          holding.progress(),
+          false);
     }
     boolean noTrainYet =
         snapshot.current().isEmpty() || snapshot.current().get().state() == State.WAITING_TRAIN;
     if (snapshot.reviewSeconds() > 0 && noTrainYet) {
       return new Bar(
-          BAR + "review", Map.of("seconds", String.valueOf(snapshot.reviewSeconds())), 1.0f, false);
+          BAR + (snapshot.restSeconds() > 0 ? "review-next" : "review"),
+          Map.of("seconds", String.valueOf(snapshot.reviewSeconds())),
+          1.0f,
+          false);
     }
     if (snapshot.current().isEmpty()) {
       return snapshot.restSeconds() > 0
           ? new Bar(
-              BAR + "rest",
+              BAR + "rest-next",
               Map.of("seconds", String.valueOf(snapshot.restSeconds())),
               fraction(snapshot.restSeconds(), snapshot.restTotalSeconds()),
               false)

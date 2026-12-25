@@ -36,6 +36,7 @@ import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.permissions.PermissionAttachment;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
@@ -52,6 +53,7 @@ import org.fetarute.fetaruteTCAddon.drive.inventory.CrewHotbar;
 import org.fetarute.fetaruteTCAddon.drive.inventory.CrewMenuHolder;
 import org.fetarute.fetaruteTCAddon.drive.inventory.SiteBoard;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
+import org.fetarute.fetaruteTCAddon.interlink.ServerIdentity;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
 /**
@@ -77,6 +79,7 @@ public final class InspectorModule implements Listener {
   private final FetaruteTCAddon plugin;
   private final InspectorService service;
   private final InspectorConfig config;
+  private final Map<UUID, PermissionAttachment> chestGuards = new HashMap<>();
   private final InspectorHotbar hotbar;
   private final DriveSidebar sidebar;
   private final Map<UUID, BossBar> bars = new HashMap<>();
@@ -177,6 +180,12 @@ public final class InspectorModule implements Listener {
     service.setDutyListener(
         new InspectorService.DutyListener() {
           @Override
+          public boolean secure(UUID player) {
+            Player online = Bukkit.getPlayer(player);
+            return online != null && blockTrainChest(online);
+          }
+
+          @Override
           public void started(UUID player) {
             Player online = Bukkit.getPlayer(player);
             if (online != null) {
@@ -186,6 +195,10 @@ public final class InspectorModule implements Listener {
 
           @Override
           public void ended(UUID player) {
+            PermissionAttachment guard = chestGuards.remove(player);
+            if (guard != null) {
+              guard.remove();
+            }
             Player online = Bukkit.getPlayer(player);
             if (online != null) {
               hotbar.remove(online);
@@ -203,6 +216,22 @@ public final class InspectorModule implements Listener {
         });
   }
 
+  /** TC 可能在本插件的交互事件之前从附件命中转发收车，还会在方块交互中读真实主手。 当班期间仅屏蔽收放车权限，使用 TC 自己的判定复核，不能屏蔽时拒绝上岗。不移动或改写玩家物品。 */
+  private boolean blockTrainChest(Player player) {
+    PermissionAttachment guard = player.addAttachment(plugin, "train.command.chest.use", false);
+    try {
+      if (com.bergerkiller.bukkit.tc.Permission.COMMAND_STORAGE_CHEST_USE.has(player)) {
+        return false;
+      }
+      chestGuards.put(player.getUniqueId(), guard);
+      return true;
+    } finally {
+      if (!chestGuards.containsKey(player.getUniqueId())) {
+        guard.remove();
+      }
+    }
+  }
+
   /** 列检员的快捷栏：主类要把它接到驾驶模块的数据包监听上。 */
   @SuppressFBWarnings(value = "EI_EXPOSE_REP", justification = "数据包监听要问同一个快捷栏。")
   public CrewHotbar hotbar() {
@@ -215,8 +244,34 @@ public final class InspectorModule implements Listener {
     return service;
   }
 
+  /** 只有首次启动会导入旧名单。异步返回前保持空名单，存储不可用时不会退回旧配置。 */
+  private void loadDepots() {
+    var storage = plugin.getStorageManager();
+    if (storage == null || !storage.isReady() || storage.provider().isEmpty()) {
+      plugin.getLogger().warning("存储未就绪，列检车库未加载");
+      return;
+    }
+    var repository = storage.provider().orElseThrow().inspectorDepots();
+    String server = ServerIdentity.id().orElse("");
+    List<String> legacy = List.copyOf(plugin.getConfig().getStringList("inspector.depots"));
+    Bukkit.getScheduler()
+        .runTaskAsynchronously(
+            plugin,
+            () -> {
+              try {
+                var snapshot = repository.load(server, legacy);
+                if (plugin.isEnabled()) {
+                  Bukkit.getScheduler().runTask(plugin, () -> service.applyRoster(snapshot));
+                }
+              } catch (RuntimeException ex) {
+                plugin.getLogger().severe("列检车库加载失败，暂不可上岗: " + ex);
+              }
+            });
+  }
+
   /** 开始巡检、监听事件。 */
   public void start() {
+    loadDepots();
     plugin.getServer().getPluginManager().registerEvents(this, plugin);
     plugin.getServer().getPluginManager().registerEvents(board, plugin);
     task =

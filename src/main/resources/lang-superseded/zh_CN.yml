@@ -527,6 +527,12 @@ drive:
     storage-unavailable: ["<prefix> <red>驾驶证存储暂不可用，请稍后再试</red>"]
     top: ["<prefix> <gold>你已取得全部等级的驾驶证</gold>"]
   handbook:
+    inspector:
+      page-1: ["用 /fta inspector tasks 看出库计划。到对应车库点选任务，或用 /fta inspector on 上岗。离岗过久会自动下岗。"]
+      page-2: ["到车头标线按第 3 格设防护。选第 1 格对准每个亮点，按住右键直到变白。白色只表示敲过。"]
+      page-3: ["长而明亮的余音为正常，不用处理。金属碎响为松动，闷响为损伤。按 F 可试听。听音题在聊天栏点选答案。"]
+      page-4: ["用第 2 格处理。松动时按到就地处理再松手，损伤时继续按到扣修。正常点不要处理。"]
+      page-5: ["敲完全部点，回车头按第 3 格及时撤防护。漏敲或系统代撤不计件。用 /fta inspector off 下岗，stats 查记录。"]
     driver:
       page-4: ["<dark_blue><bold>三、领任务与接班</bold></dark_blue>\n<black>在车站输入 /fta drive tasks 打开任务板：左键人工驾驶，右键 ATO。列车到站后坐进车头驾驶室，确认座位后输入 /fta drive on 接班。</black>"]
       page-9: ["<dark_blue><bold>八、终点与换端</bold></dark_blue>\n<black>到终点站开门后结算本趟成绩，可以结束驾驶，也可以接着驾驶本车的下一趟。\n需要换端时，车门可以开着，走到另一端驾驶室坐下；驾驶座未标记的列车须确认座位。</black>"]
@@ -687,3 +693,12 @@ signaller:
     incoming-obstruction-bar: ["<gold>列车 <white><train></white> 呼叫：线路异常</gold>"]
     incoming-general: ["<prefix> <gold>列车 <white><train></white> 呼叫信号楼</gold> <gray>请在控制台点击呼叫牌回复</gray>"]
     incoming-general-bar: ["<gold>列车 <white><train></white> 呼叫信号楼</gold>"]
+
+inspector:
+  bar:
+    go-protect: ["<aqua><white><train></white> · <white><track></white> 道：到车头设防护 · <white><seconds></white> 秒后出库</aqua>"]
+    go-withdraw: ["<green><white><train></white> 已敲完：回车头撤防护 · <white><seconds></white> 秒后出库</green>"]
+  button:
+    hint:
+      treat: ["<gray>按住 3 秒就地处理，继续按住到 15 秒扣修</gray>"]
+      protect: ["<gray>在车头右键：设防护或撤防护并结算</gray>"]

@@ -9,6 +9,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.fetarute.fetaruteTCAddon.utils.PackModel;
 
@@ -51,7 +52,8 @@ final class PassportItem {
     meta.displayName(locale.component("passport.summary"));
     meta.lore(List.of(locale.component("passport.book.lore")));
     meta.setGeneration(BookMeta.Generation.TATTERED);
-    meta.addPages(locale.component("passport.book.notice"));
+    BookLayout.readingPages(locale.component("passport.book.notice"))
+        .forEach(pageContent -> meta.addPages(pageContent));
     meta.getPersistentDataContainer().set(marker, PersistentDataType.BYTE, (byte) 1);
     PackModel.mark(meta, "passport");
     if (!item.setItemMeta(meta)) {

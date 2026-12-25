@@ -12,7 +12,6 @@ import org.bukkit.configuration.ConfigurationSection;
  * 列检员的配置（{@code config.yml} 的 {@code inspector} 段）。
  *
  * @param enabled 是否启用
- * @param depots 可作业的车库或股道（节点写法）
  * @param depotRangeBlocks 离所辖车库任一股道的牌子多少格以内算在车库
  * @param graceSeconds 离开车库后多少秒内未返回即下岗
  * @param earlySpawnSeconds 提前出库最多提前多少秒
@@ -37,7 +36,6 @@ import org.bukkit.configuration.ConfigurationSection;
  */
 record InspectorConfig(
     boolean enabled,
-    List<String> depots,
     double depotRangeBlocks,
     int graceSeconds,
     int earlySpawnSeconds,
@@ -103,7 +101,6 @@ record InspectorConfig(
           List.of("block.anvil.land 0.15 1.2", "block.heavy_core.place 1.0 0.6"));
 
   InspectorConfig {
-    depots = depots == null ? List.of() : List.copyOf(depots);
     knockSounds = knockSounds == null ? defaultSounds() : Map.copyOf(knockSounds);
   }
 
@@ -129,7 +126,6 @@ record InspectorConfig(
     if (section == null) {
       return new InspectorConfig(
           true,
-          List.of(),
           64.0,
           30,
           240,
@@ -156,7 +152,6 @@ record InspectorConfig(
     int local = clamp(section.getInt("treat.local-seconds", 3), 1, 60);
     return new InspectorConfig(
         section.getBoolean("enabled", true),
-        depots(section),
         clamp(section.getDouble("depot-range-blocks", 64.0), 8.0, 512.0),
         clamp(section.getInt("grace-seconds", 30), 0, 600),
         clamp(section.getInt("early-spawn-seconds", 240), 30, 900),
@@ -178,16 +173,6 @@ record InspectorConfig(
         section.getBoolean("knock-particles", true),
         clamp(section.getInt("review-seconds", 10), 0, 60),
         sounds(section.getConfigurationSection("knock-sounds"), warn));
-  }
-
-  private static List<String> depots(ConfigurationSection section) {
-    List<String> depots = new ArrayList<>();
-    for (String depot : section.getStringList("depots")) {
-      if (depot != null && !depot.isBlank()) {
-        depots.add(depot.trim());
-      }
-    }
-    return depots;
   }
 
   private static Map<KnockSound, List<SoundLayer>> sounds(
@@ -216,20 +201,6 @@ record InspectorConfig(
       }
     }
     return sounds;
-  }
-
-  /** 这条股道（节点写法）是否可作业：配置写车库代码表示这个车库的所有股道，写到股道号表示只有那一条。 */
-  boolean accepts(String node) {
-    if (node == null) {
-      return false;
-    }
-    for (String depot : depots) {
-      if (node.equalsIgnoreCase(depot)
-          || node.toLowerCase(Locale.ROOT).startsWith(depot.toLowerCase(Locale.ROOT) + ":")) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /** 按这么多秒的可检时间，这一列抽几个点；不够最少点数时为 0。 */

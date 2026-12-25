@@ -18,6 +18,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
 /**
@@ -147,12 +148,27 @@ public final class LicenseCardItem {
     meta.title(locale.component("drive.license.card.title"));
     meta.author(locale.component("drive.license.card.author"));
     meta.setGeneration(BookMeta.Generation.ORIGINAL);
+    // 长玩家名或自定义岗位名可能折行，续页时将岗位与取得日期放在一起。
     List<Component> lines = new ArrayList<>();
+    List<Integer> starts = new ArrayList<>();
     for (Line line : firstPage(playerName, number(playerId), sections)) {
+      if (line.key().startsWith("drive.license.card.post.")) {
+        starts.add(lines.size());
+      }
       lines.add(locale.component(line.key(), line.values()));
     }
-    meta.addPages(Component.join(JoinConfiguration.newlines(), lines));
-    meta.addPages(locale.component("drive.license.card.notice"));
+    var face = BookLayout.readingPages(Component.join(JoinConfiguration.newlines(), lines));
+    if (face.size() > 1 && starts.size() >= 2) {
+      int split = starts.get(starts.size() / 2);
+      for (var part : List.of(lines.subList(0, split), lines.subList(split, lines.size()))) {
+        BookLayout.readingPages(Component.join(JoinConfiguration.newlines(), part))
+            .forEach(pageContent -> meta.addPages(pageContent));
+      }
+    } else {
+      face.forEach(pageContent -> meta.addPages(pageContent));
+    }
+    BookLayout.readingPages(locale.component("drive.license.card.notice"))
+        .forEach(pageContent -> meta.addPages(pageContent));
     meta.getPersistentDataContainer()
         .set(holderKey, PersistentDataType.STRING, playerId.toString());
     meta.getPersistentDataContainer().set(versionKey, PersistentDataType.INTEGER, CURRENT_VERSION);

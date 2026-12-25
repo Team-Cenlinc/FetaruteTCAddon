@@ -235,7 +235,7 @@ command:
     entry-stationmaster: "<gray>/fta stationmaster</gray> <white>-</white> <dark_aqua>站长（发车信号、扣车、催关）</dark_aqua>"
     hover-stationmaster: "<gray>点击填入：</gray> <white>/fta stationmaster </white>\n<dark_aqua>在车站上岗，管所辖股道的发车信号、站台扣车与催关</dark_aqua>"
     entry-inspector: "<gray>/fta inspector</gray> <white>-</white> <dark_aqua>列检员（车库出库检查）</dark_aqua>"
-    hover-inspector: "<gray>点击填入：</gray> <white>/fta inspector </white><aqua>tasks · on · next · off · stats</aqua>\n<dark_aqua>在车库上岗，出库前沿车检查、就地处理或扣修</dark_aqua>"
+    hover-inspector: "<gray>点击填入：</gray> <white>/fta inspector </white><aqua>tasks · on · next · off · stats · depots</aqua>\n<dark_aqua>在车库上岗，出库前沿车检查、就地处理或扣修</dark_aqua>"
     entry-graph: "<gray>/fta graph</gray> <white>-</white> <dark_aqua>调度图诊断（重建/查看区间距离）</dark_aqua>"
     hover-graph: "<gray>点击填入：</gray> <white>/fta graph </white>\n<dark_aqua>调度图诊断（重建/查看区间距离）</dark_aqua>"
     entry-occupancy: "<gray>/fta occupancy</gray> <white>-</white> <dark_aqua>调度占用诊断与清理</dark_aqua>"
@@ -2281,7 +2281,18 @@ stationmaster:
       call: "<gray>点击：就身旁的列车呼叫信号楼</gray>"
       info: "<gray>发车 <white><signals></white> · 代发 <white><auto></white> · 监视不合格 <white><missed></white></gray>"
       "off": "<gray>点两次：下岗</gray>"
+book:
+  overflow: "<prefix> <yellow>书页放不下，请缩短超长行或减少页数（最多 100 页）。原书未改动。</yellow>"
+
 inspector:
+  lesson:
+    start: "<prefix> <aqua>列检练习</aqua> 等车时按 F 试听三种声音。第一列会教你敲检和处置，之后再做听音题。"
+    protect: "<prefix> <aqua>设防护</aqua> 走到车头发光标线，选第 3 格，点一下右键。"
+    knock: "<prefix> <aqua>敲检</aqua> 从首车左侧靠车头的亮点开始。第 1 格对准亮点，按住右键 <knock> 秒，等点变白再松手。"
+    normal: "<prefix> <green>正常 · 清脆长音</green> 无需处置。用第 1 格继续敲下一个亮点。"
+    loose: "<prefix> <yellow>松动 · 金属碎响</yellow> 第 2 格对准原点，按住右键 <local> 秒，看到提示就松手，就地处理。"
+    damaged: "<prefix> <red>损伤 · 低沉短音</red> 第 2 格对准原点，持续按住右键 <repair> 秒，直到扣修完成。"
+    progress: "<prefix> <aqua>列检练习</aqua> 已完成 <signals>/<trains> 列。"
   board:
     title: "列检任务"
     station: "<aqua><depot></aqua>"
@@ -2314,9 +2325,18 @@ inspector:
     depots:
       header: "<prefix> <dark_aqua>可作业的车库</dark_aqua>"
       line: "<gray>-</gray> <aqua><depot></aqua> <gray><white><tracks></white> 道 · 在岗 <white><inspectors></white> 人</gray>"
-      empty: "<prefix> <gray>未配置可作业的车库（config.yml 的 inspector.depots），或调度图上没有这些股道</gray>"
+      no-tracks: "<prefix> <gray>当前调度图没有已登记的列检股道</gray>"
+      manage: "<prefix> <aqua>列检登记</aqua> <nodes>\n<gray>/fta inspector depot add|remove <代码> · set <旧代码> <新代码></gray>"
+      unavailable: "<prefix> <yellow>列检车库存储未就绪或操作失败，请稍后重试</yellow>"
+      missing: "<prefix> <yellow>找不到这条登记。整库与单股道请按原登记代码修改。</yellow>"
+      unknown: "<prefix> <yellow>调度图上没有这个车库或股道，请用 Tab 选择。</yellow>"
+      overlap: "<prefix> <yellow>该范围已登记或与现有范围重叠。用 set 替换原登记。</yellow>"
+      saved: "<prefix> <green>列检登记已保存</green> <before> → <after>。在办列车继续作业，下次派车使用新名单。"
+      conflict: "<prefix> <yellow>名单已由其他操作更新。本次未保存，请重新查看后再试。</yellow>"
   duty:
+    removed: "<prefix> <yellow><depot> 已无列检股道，本班结束。</yellow>"
     start:
+      chest-unsafe: "<prefix> <red>无法临时禁用 TrainCarts 收车箱，为保护列车已拒绝上岗。</red>"
       disabled: "<prefix> <red>列检功能未启用</red>"
       no-permission: "<prefix> <red>不具备列检员权限</red>"
       already-on-duty: "<prefix> <yellow>已在当列检员；/fta inspector off 下岗</yellow>"
@@ -2345,6 +2365,7 @@ inspector:
     incapacitated: "死亡或改变游戏模式"
     shutdown: "插件重载"
   job:
+    exempt: "<prefix> <gray><train> 距发车时间太短，免检且不扣分。请等下一列。</gray>"
     incomplete: "<prefix> 还有未敲的检查点，本列不计件"
     assigned: "<prefix> <aqua>列车 <white><train></white> 已到 <white><track></white> 道：请到车头设防护</aqua>"
     assigned-bar: "<aqua><white><train></white> 已到 <white><track></white> 道，到车头设防护</aqua>"
@@ -2358,6 +2379,8 @@ inspector:
     timed-out-bar: "<red><white><train></white> 防护超时，系统代撤</red>"
     settled: "<prefix> <gray>列车 <white><train></white> 结算：处置正确 <white><handled></white> 处，漏检 <white><missed-points></white> 点，漏判 <white><missed-faults></white> 处，误判 <white><false-calls></white> 处</gray>"
   cue:
+    short-knock: "<yellow>松手太早。第 1 格按住右键 <knock> 秒，等点变白再松手。</yellow>"
+    short-treat: "<yellow>处置未完成。第 2 格按住右键 <local> 秒后松手就地处理，按满 <repair> 秒扣修。</yellow>"
     no-train: "<gray>手上没有列车</gray>"
     has-train: "<gray>手上还有列车</gray>"
     next: "<gray>已结束休息，排下一列</gray>"
@@ -2374,14 +2397,19 @@ inspector:
   bar:
     idle: "<gray>等候下一列</gray>"
     review: "<gray>复盘 <white><seconds></white> 秒：</gray><green>绿 判对</green> <red>红 漏判</red> <yellow>黄 误判</yellow> <gray>灰 没敲 · 检车锤点一下可再听</gray>"
-    rest: "<gray>休息 <white><seconds></white> 秒后排下一列</gray>"
     waiting-train: "<gray>列车 <white><train></white> 正在出库 · <white><track></white> 道</gray>"
-    go-protect: "<aqua><white><train></white> · <white><track></white> 道：到车头设防护 · <white><seconds></white> 秒后出库</aqua>"
+    go-protect: "<aqua><white><train></white> · <white><track></white> 道 · 车头第 3 格右键设防护 · <white><seconds></white> 秒后出库</aqua>"
     inspecting: "<white><train></white> <gray>已敲</gray> <white><knocked></white>/<white><total></white> <gray>· <white><seconds></white> 秒后出库</gray>"
-    go-withdraw: "<green><white><train></white> 已敲完：回车头撤防护 · <white><seconds></white> 秒后出库</green>"
-    knock: "<aqua>敲击中……</aqua>"
-    treat: "<aqua>处理中……继续按住</aqua>"
-    treat-local: "<green>松手：就地处理</green> <gray>· 继续按住：扣修</gray>"
+    go-withdraw: "<green><white><train></white> 已敲完，回车头第 3 格右键撤防护 · <white><seconds></white> 秒后出库</green>"
+    hold-knock: "<aqua>敲检 · 按住右键，还需 <remaining> 秒</aqua>"
+    hold-local: "<aqua>按住右键 · 再过 <remaining> 秒可松手就地处理</aqua>"
+    choose-repair: "<green>现在松手就地处理</green> · 继续按 <remaining> 秒扣修"
+    release-local: "<green>松动 · 现在松开右键，就地处理</green>"
+    hold-repair: "<yellow>损伤 · 不要松手，再按 <remaining> 秒完成扣修</yellow>"
+    learn-local: "<yellow>松动 · 选第 2 格，对原点按住右键，提示后松手</yellow>"
+    learn-repair: "<yellow>损伤 · 选第 2 格，对原点按住右键直到扣修完成</yellow>"
+    review-next: "<gray>复盘 <seconds> 秒 · 绿对 红漏 黄误 灰未敲 · 第 3 格右键跳过休息</gray>"
+    rest-next: "<gray>休息 <seconds> 秒 · 第 3 格右键提前结束</gray>"
   sidebar:
     title: "<dark_aqua>列检</dark_aqua> <white><train></white>"
     label:
@@ -2400,6 +2428,8 @@ inspector:
       waiting-train: "<gray>等列车出库</gray>"
       go-protect: "<aqua>设防护</aqua>"
       inspecting: "<white>敲击检查</white>"
+      learn-local: "<yellow>就地处理</yellow>"
+      learn-repair: "<yellow>扣修</yellow>"
       go-withdraw: "<green>撤防护</green>"
       rest: "<gray>休息 <seconds> 秒</gray>"
       no-train: "<gray>等候下一列</gray>"
@@ -2410,8 +2440,8 @@ inspector:
     protect-on: "<aqua>防护：已设</aqua>"
     hint:
       hammer: "<gray>对准发光的点，右键按住敲击</gray>"
-      treat: "<gray>按住 3 秒就地处理，继续按住到 15 秒扣修</gray>"
-      protect: "<gray>在车头右键：设防护或撤防护并结算</gray>"
+      treat: "<gray>按住右键，按提示松手就地处理或继续按至扣修</gray>"
+      protect: "<gray>车头右键设撤防护，休息时右键排下一列</gray>"
   menu:
     title: "列检员"
     call: "<white>呼叫信号员</white>"
@@ -4860,11 +4890,11 @@ drive:
       title: "FTCA 列检手册"
       author: "FTCA"
       given: "<prefix> 已领取列检手册"
-      page-1: "用 /fta inspector tasks 看出库计划。到对应车库点选任务，或用 /fta inspector on 上岗。离岗过久会自动下岗。"
-      page-2: "到车头标线按第 3 格设防护。选第 1 格对准每个亮点，按住右键直到变白。白色只表示敲过。"
-      page-3: "长而明亮的余音为正常，不用处理。金属碎响为松动，闷响为损伤。按 F 可试听。听音题在聊天栏点选答案。"
-      page-4: "用第 2 格处理。松动时按到就地处理再松手，损伤时继续按到扣修。正常点不要处理。"
-      page-5: "敲完全部点，回车头按第 3 格及时撤防护。漏敲或系统代撤不计件。用 /fta inspector off 下岗，stats 查记录。"
+      page-1: "<bold>1  到车库上岗</bold>\n\n/fta inspector tasks\n查看出库计划。\n\n到车库点选任务，或用\n/fta inspector on\n上岗。请留在车库内。"
+      page-2: "<bold>2  防护与敲检</bold>\n\n先到车头发光标线，\n选第 3 格，点右键。\n\n换第 1 格，对准亮点\n按住右键约 3 秒。\n变白再松手。\n白色只表示敲过。"
+      page-3: "<bold>3  听声音</bold>\n\n清脆长音 · 正常\n继续敲下一个点。\n\n金属碎响 · 松动\n低沉短音 · 损伤\n留在原点处置。\n\n按 F 试听三种声音。\n听音题在聊天栏作答。"
+      page-4: "<bold>4  处置异常</bold>\n\n选第 2 格，对准原点\n按住右键。\n\n松动 · 约 3 秒\n看到就地处理就松手。\n\n损伤 · 约 15 秒\n持续按到扣修完成。\n以屏幕倒计时为准。"
+      page-5: "<bold>5  撤防与休息</bold>\n\n敲完所有点，回车头\n用第 3 格右键撤防。\n漏敲或代撤不计件。\n\n休息时第 3 格右键\n可提前接下一列。\n\n/fta inspector off\n下岗，stats 查记录。"
 
     station-master:
       title: "FTCA 站长手册"

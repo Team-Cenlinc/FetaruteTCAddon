@@ -9,7 +9,7 @@ import java.util.random.RandomGenerator;
 /**
  * 一列车的作业单：抽出来的检查点，每点的毛病、敲过没有、怎么处置的。毛病只生成在单上的点。本类不依赖服务器对象。
  *
- * <p>判断由人来下：敲完不告诉好坏，撤防护时才按 {@link #tally} 结算。
+ * <p>除练习首列外，敲完不告诉好坏，撤防护时才按 {@link #tally} 结算。
  */
 final class WorkOrder {
 
@@ -128,6 +128,26 @@ final class WorkOrder {
       int index = i;
       entries.add(
           new Entry(chosen.get(i), pick.filter(found -> found.index() == index).map(Pick::fault)));
+    }
+    return new WorkOrder(entries);
+  }
+
+  /** 练习首列沿首车左侧从前往后示范三种声音。点数上限和下限仍受本次作业窗口约束。 */
+  static WorkOrder lesson(List<InspectionPoint> pool, int available, int minimum) {
+    int count = Math.min(pool.size(), Math.min(available, Math.max(3, minimum)));
+    List<Entry> entries = new ArrayList<>(count);
+    boolean loose = false;
+    boolean damaged = false;
+    for (InspectionPoint point : pool.subList(0, count)) {
+      Optional<Fault> fault = Optional.empty();
+      if (!loose && point.kind() == InspectionPoint.Kind.UNDERFRAME) {
+        fault = Optional.of(Fault.LOOSE_EQUIPMENT);
+        loose = true;
+      } else if (!damaged && !entries.isEmpty() && point.kind() == InspectionPoint.Kind.BOGIE) {
+        fault = Optional.of(Fault.WHEEL_FLAT);
+        damaged = true;
+      }
+      entries.add(new Entry(point, fault));
     }
     return new WorkOrder(entries);
   }

@@ -106,6 +106,14 @@ public final class StorageSchema {
             dialect.jsonType(),
             table("player_identities")));
     ddl.add(driveTaskRecords(dialect));
+    ddl.add(
+        formatDdl(
+            "CREATE TABLE IF NOT EXISTS %s (server_id %s PRIMARY KEY, revision BIGINT NOT NULL);",
+            table("inspector_depot_versions"), dialect.stringType()));
+    ddl.add(
+        formatDdl(
+            "CREATE TABLE IF NOT EXISTS %s (server_id %s NOT NULL, selector %s NOT NULL, PRIMARY KEY (server_id, selector));",
+            table("inspector_depots"), dialect.stringType(), dialect.stringType()));
     // 原记录过期时一起移除去重标记，累计值与已解锁成就仍留在护照中。
     ddl.add(
         formatDdl(

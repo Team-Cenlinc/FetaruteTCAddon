@@ -349,6 +349,17 @@ public final class DriveListener implements Listener {
     if (event.getInventory().getHolder() instanceof CrewMenuHolder menu
         && event.getPlayer() instanceof Player player) {
       menu.onMenuClosed(player);
+      // 关窗时客户端保留容器最后九格。等服务端切回玩家窗口后，再按当时的岗位补发一次。
+      if (manager.isWalkingCrew(player.getUniqueId())) {
+        Bukkit.getScheduler()
+            .runTask(
+                plugin,
+                () -> {
+                  if (player.isOnline() && manager.isWalkingCrew(player.getUniqueId())) {
+                    player.updateInventory();
+                  }
+                });
+      }
     }
   }
 

@@ -20,6 +20,7 @@ import org.fetarute.fetaruteTCAddon.drive.crew.CallerRole;
 import org.fetarute.fetaruteTCAddon.drive.crew.CrewDuty;
 import org.fetarute.fetaruteTCAddon.drive.crew.InspectorScore;
 import org.fetarute.fetaruteTCAddon.drive.crew.InspectorShift;
+import org.fetarute.fetaruteTCAddon.drive.crew.SiteExaminer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -64,7 +65,6 @@ class InspectorServiceTest {
     InspectorConfig base = InspectorConfig.defaults();
     return new InspectorConfig(
         true,
-        List.of("SURC:D:LWN"),
         base.depotRangeBlocks(),
         base.graceSeconds(),
         base.earlySpawnSeconds(),
@@ -180,6 +180,7 @@ class InspectorServiceTest {
   private InspectorService newService() {
     InspectorService created =
         new InspectorService(world, () -> config, () -> now, messenger, new SplittableRandom(7));
+    created.applyRoster(new InspectorDepotRepository.Snapshot(1, java.util.Set.of("SURC:D:LWN")));
     created.setClientClock(player -> client);
     return created;
   }
@@ -403,7 +404,11 @@ class InspectorServiceTest {
     protect();
     hold(InspectorService.Tool.HAMMER, 0, 2.8);
     service.sample(); // 最后一个按住包在 2.8 秒，这一拍虽已到 3 秒，松手仍待判定
+    var holding = service.snapshot(id).orElseThrow().holding().orElseThrow();
+    assertTrue(holding.progress() < 1.0f);
+    assertEquals(1L, holding.remaining());
     release();
+    assertTrue(messages.contains("inspector.cue.short-knock"));
     assertEquals(0, service.snapshot(id).orElseThrow().current().orElseThrow().knocked());
   }
 
@@ -513,7 +518,8 @@ class InspectorServiceTest {
     int before = requests;
     service.tick();
     assertEquals(before, requests, "休息时不排下一列");
-    service.next(id);
+    service.pressProtection(id);
+    assertTrue(service.reviewMarks(id).isEmpty());
     service.tick();
     assertEquals(before + 1, requests, "可以自己结束休息");
   }
@@ -537,7 +543,9 @@ class InspectorServiceTest {
     assertEquals(1, missed, "一处毛病没处置就是漏判，标红");
     assertTrue(service.snapshot(id).orElseThrow().reviewSeconds() > 0);
     assertTrue(
-        InspectorDisplay.bar(service.snapshot(id).orElseThrow(), 240).key().endsWith(".review"));
+        InspectorDisplay.bar(service.snapshot(id).orElseThrow(), 240)
+            .key()
+            .endsWith(".review-next"));
 
     now = now.plusSeconds(10);
     service.tick();
@@ -608,7 +616,6 @@ class InspectorServiceTest {
     config =
         new InspectorConfig(
             base.enabled(),
-            base.depots(),
             base.depotRangeBlocks(),
             base.graceSeconds(),
             base.earlySpawnSeconds(),
@@ -742,6 +749,7 @@ class InspectorServiceTest {
     held = TRAIN;
     service.tick();
     assertTrue(service.snapshot(id).orElseThrow().current().isEmpty(), "不足 3 个点免检");
+    assertTrue(messages.contains("inspector.job.exempt"));
     service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
     assertEquals(0, settled.get(0).trainsHandled());
   }
@@ -845,5 +853,83 @@ class InspectorServiceTest {
     feet = spot(500.0, 500.0);
     service.use(id, InspectorService.Tool.HAMMER, OptionalInt.empty(), client);
     assertTrue(messages.contains("inspector.cue.aim"));
+  }
+
+  @Test
+  void lessonUsesRealToolsThenReturnsToBlindOrders() {
+    service.setExaminer(
+        new SiteExaminer() {
+          @Override
+          public boolean practicing(UUID player) {
+            return true;
+          }
+
+          @Override
+          public boolean examining(UUID player) {
+            return true;
+          }
+        });
+    protect();
+    assertEquals(3, service.marks(id).orElseThrow().points().size());
+    for (int i = 0; i < 3; i++) {
+      hold(InspectorService.Tool.HAMMER, i, 3.2);
+      release();
+      assertTrue(
+          messages.contains("inspector.lesson." + List.of("normal", "loose", "damaged").get(i)));
+      if (i > 0) {
+        hold(InspectorService.Tool.TREAT, i, 3.2);
+        assertEquals(
+            i == 1 ? "release-local" : "hold-repair",
+            service.snapshot(id).orElseThrow().holding().orElseThrow().key());
+        if (i == 2) {
+          hold(InspectorService.Tool.TREAT, i, 12);
+        }
+        release();
+      }
+    }
+    feet = spot(5, 0);
+    service.pressProtection(id);
+    assertTrue(
+        service.reviewMarks(id).orElseThrow().stream()
+            .allMatch(x -> x.state() == InspectorDisplay.PointState.RIGHT));
+    service.pressProtection(id);
+    service.tick();
+    service.tick();
+    service.pressProtection(id);
+    assertEquals(8, service.marks(id).orElseThrow().points().size());
+  }
+
+  @Test
+  void removedDepotFinishesProtectedJobWithoutReassigning() {
+    protect();
+    service.applyRoster(new InspectorDepotRepository.Snapshot(3, java.util.Set.of()));
+    service.applyRoster(new InspectorDepotRepository.Snapshot(2, java.util.Set.of(LWN2)));
+    service.tick();
+    assertTrue(service.protecting(TRAIN));
+    assertFalse(service.available());
+    service.pressProtection(id);
+    service.tick();
+    assertFalse(service.onDuty(id));
+    assertEquals(1, requests);
+  }
+
+  @Test
+  void cannotStartWithoutChestProtection() {
+    service.setDutyListener(
+        new InspectorService.DutyListener() {
+          public boolean secure(UUID player) {
+            return false;
+          }
+
+          public void started(UUID player) {
+            throw new AssertionError();
+          }
+
+          public void ended(UUID player) {
+            throw new AssertionError();
+          }
+        });
+    assertEquals(InspectorService.DutyStart.CHEST_UNSAFE, service.startDuty(id, "P", true));
+    assertFalse(service.onDuty(id));
   }
 }

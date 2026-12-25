@@ -14,17 +14,17 @@ class InspectorConfigTest {
 
   @Test
   void depotSelectorMatchesDepotOrSingleTrack() {
-    YamlConfiguration yaml = new YamlConfiguration();
-    yaml.set("depots", List.of("SURC:D:LWN", "SURC:D:OFL:1"));
-    InspectorConfig config = InspectorConfig.from(yaml, message -> {});
-
+    var config =
+        new InspectorDepotRepository.Snapshot(1, java.util.Set.of("SURC:D:LWN", "SURC:D:OFL:1"));
     assertTrue(config.accepts("SURC:D:LWN:2"));
     assertTrue(config.accepts("surc:d:lwn:6"));
     assertTrue(config.accepts("SURC:D:OFL:1"));
     assertFalse(config.accepts("SURC:D:OFL:2"));
     assertFalse(config.accepts("SURC:D:LWNX:1"));
     assertFalse(config.accepts("SURC:D:HHU:3"));
-    assertFalse(InspectorConfig.defaults().accepts("SURC:D:LWN:2"), "默认不开任何车库");
+    assertFalse(
+        new InspectorDepotRepository.Snapshot(0, java.util.Set.of()).accepts("SURC:D:LWN:2"),
+        "默认不开任何车库");
   }
 
   @Test

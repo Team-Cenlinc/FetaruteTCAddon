@@ -1843,11 +1843,11 @@ drive:
       title: "FTCA Inspection"
       author: "FTCA"
       given: "<prefix> Inspector handbook issued."
-      page-1: "Check /fta inspector tasks. At the depot, click its entry or use /fta inspector on. Stay nearby."
-      page-2: "At the head marker use slot 3 for protection. Hold slot 1 on each point until white. White means tested."
-      page-3: "Clear ring means normal. Rattle means loose. Dull thud means damage. Preview with F. Click quiz answers in chat."
-      page-4: "Use slot 2. Release at local treatment for loose parts. Hold until repair for damage. Leave normal points alone."
-      page-5: "Test every point, then release protection at the head with slot 3 in time. Partial work earns nothing. Use /fta inspector off or stats."
+      page-1: "<bold>1  Start a shift</bold>\n\n/fta inspector tasks\nView departures.\n\nAt the depot, click a task or use\n/fta inspector on\nStay nearby."
+      page-2: "<bold>2  Protect and test</bold>\n\nAt the head marker, right-click with slot 3.\n\nAim slot 1 at a point. Hold right-click for about 3 s until white. White means tested."
+      page-3: "<bold>3  Listen</bold>\n\nClear ring\nNormal. Move on.\n\nRattle means loose.\nA dull thud means damage. Treat both.\n\nPress F to listen. Answer in chat."
+      page-4: "<bold>4  Treat faults</bold>\n\nAim slot 2 at the same point. Hold right-click.\n\nLoose part\nRelease at the local fix prompt (~3 s).\n\nDamage\nHold until repair (~15 s)."
+      page-5: "<bold>5  Finish</bold>\n\nTest all points. Back at the head, right-click slot 3 to release in time for credit.\n\nUse slot 3 again to skip rest.\n\n/fta inspector off\nUse stats for logs."
 
     station-master:
       title: "FTCA Station Master Handbook"
@@ -2389,7 +2389,18 @@ stationmaster:
       call: "<gray>Click: call the signal box about the train beside you</gray>"
       info: "<gray>Signals <white><signals></white> · auto <white><auto></white> · watch failed <white><missed></white></gray>"
       "off": "<gray>Click twice: go off duty</gray>"
+book:
+  overflow: "<prefix> <yellow>Book too long. Shorten long lines or reduce the page count (max 100). Original unchanged.</yellow>"
+
 inspector:
+  lesson:
+    start: "<prefix> Press F to preview the sounds. Follow the first train tutorial before the quiz."
+    protect: "<prefix> Go to the glowing head marker and right-click once with slot 3."
+    knock: "<prefix> Start at the front left. Aim slot 1 at a glowing point and hold right-click for <knock> s until white."
+    normal: "<prefix> <green>Clear ring · normal.</green> Move to the next point with slot 1."
+    loose: "<prefix> <yellow>Rattle · loose.</yellow> Aim slot 2 at the same point. Hold right-click for <local> s and release at the prompt."
+    damaged: "<prefix> <red>Dull thud · damage.</red> Hold right-click with slot 2 on that point for <repair> s until repair completes."
+    progress: "<prefix> Inspection practice · <signals>/<trains> trains complete."
   board:
     title: "Inspection duties"
     station: "<aqua><depot></aqua>"
@@ -2422,9 +2433,18 @@ inspector:
     depots:
       header: "<prefix> <dark_aqua>Depots open for inspection</dark_aqua>"
       line: "<gray>-</gray> <aqua><depot></aqua> <gray>Tracks <white><tracks></white> · <white><inspectors></white> on duty</gray>"
-      empty: "<prefix> <gray>No depot configured (inspector.depots in config.yml), or those tracks are not on the graph</gray>"
+      no-tracks: "<prefix> No registered inspection tracks on the graph."
+      manage: "<prefix> Registered depots <nodes> · /fta inspector depot add|remove|set"
+      unavailable: "<prefix> Depot storage unavailable. Try again later."
+      missing: "<prefix> No such registration. Use its exact depot or track code."
+      unknown: "<prefix> Unknown depot or track on the graph. Use Tab to select one."
+      overlap: "<prefix> Already covered. Use set to replace a registration."
+      saved: "<prefix> Saved <before> → <after>. Current inspections continue until complete."
+      conflict: "<prefix> Another edit took precedence. Check the list and retry."
   duty:
+    removed: "<prefix> No inspection tracks left at <depot>. Shift ended."
     start:
+      chest-unsafe: "<prefix> Cannot disable TrainCarts storage chests. Shift refused to protect trains."
       disabled: "<prefix> <red>Car inspector is disabled</red>"
       no-permission: "<prefix> <red>You do not have the car inspector permission</red>"
       already-on-duty: "<prefix> <yellow>Already on duty; /fta inspector off to go off duty</yellow>"
@@ -2453,6 +2473,7 @@ inspector:
     incapacitated: "Died or changed game mode"
     shutdown: "Plugin reload"
   job:
+    exempt: "<prefix> <train> departs too soon. Inspection waived without penalty."
     incomplete: "<prefix> Points skipped. No credit for this train."
     assigned: "<prefix> <aqua>Train <white><train></white> is on track <white><track></white>: set protection at its front</aqua>"
     assigned-bar: "<aqua><white><train></white> on track <white><track></white>: set protection at its front</aqua>"
@@ -2466,6 +2487,8 @@ inspector:
     timed-out-bar: "<red><white><train></white> protection timed out</red>"
     settled: "<prefix> <gray>Train <white><train></white>: <white><handled></white> handled correctly, <white><missed-points></white> points skipped, <white><missed-faults></white> faults missed, <white><false-calls></white> false calls</gray>"
   cue:
+    short-knock: "<yellow>Hold right-click in slot 1 for <knock> s until white.</yellow>"
+    short-treat: "<yellow>Hold right-click in slot 2. Release after <local> s for local work or hold for <repair> s to repair.</yellow>"
     no-train: "<gray>No train assigned</gray>"
     has-train: "<gray>You still have a train</gray>"
     next: "<gray>Rest ended; getting the next train</gray>"
@@ -2482,14 +2505,19 @@ inspector:
   bar:
     idle: "<gray>Waiting for the next train</gray>"
     review: "<gray>Review <white><seconds></white> s:</gray> <green>green right</green> <red>red missed</red> <yellow>yellow false call</yellow> <gray>grey skipped · tap with the hammer to hear it again</gray>"
-    rest: "<gray>Next train after <white><seconds></white> s of rest</gray>"
     waiting-train: "<gray>Train <white><train></white> is coming out · Track <white><track></white></gray>"
-    go-protect: "<aqua><white><train></white> · Track <white><track></white>: set protection at the front · Departs in <white><seconds></white> s</aqua>"
+    go-protect: "<aqua><white><train></white> · Track <white><track></white>: right-click slot 3 at the front · Departs in <white><seconds></white> s</aqua>"
     inspecting: "<white><train></white> <gray>Knocked</gray> <white><knocked></white>/<white><total></white> <gray>· Departs in <white><seconds></white> s</gray>"
-    go-withdraw: "<green><white><train></white> done: remove protection at the front · Departs in <white><seconds></white> s</green>"
-    knock: "<aqua>Knocking...</aqua>"
-    treat: "<aqua>Treating... keep holding</aqua>"
-    treat-local: "<green>Release: fix on the spot</green> <gray>· Keep holding: repair</gray>"
+    go-withdraw: "<green><white><train></white> done: right-click slot 3 at the front · Departs in <white><seconds></white> s</green>"
+    hold-knock: "<aqua>Hold right-click · <remaining> s to test</aqua>"
+    hold-local: "Keep holding · local fix in <remaining> s"
+    choose-repair: "Release for local fix or hold <remaining> s to repair"
+    release-local: "<green>Loose · release now for local fix</green>"
+    hold-repair: "<yellow>Damage · hold for <remaining> s to repair</yellow>"
+    learn-local: "Loose · hold right-click with slot 2 until prompted to release"
+    learn-repair: "Damage · hold right-click with slot 2 until repaired"
+    review-next: "Review <seconds> s · green correct, red missed, yellow wrong, gray untested · right-click slot 3 to skip rest"
+    rest-next: "Rest <seconds> s · right-click slot 3 to skip"
   sidebar:
     title: "<dark_aqua>Inspection</dark_aqua> <white><train></white>"
     label:
@@ -2508,6 +2536,8 @@ inspector:
       waiting-train: "<gray>Train coming</gray>"
       go-protect: "<aqua>Protect</aqua>"
       inspecting: "<white>Knocking</white>"
+      learn-local: "Local fix"
+      learn-repair: "Repair"
       go-withdraw: "<green>Withdraw</green>"
       rest: "<gray>Rest <seconds> s</gray>"
       no-train: "<gray>Waiting</gray>"
@@ -2518,8 +2548,8 @@ inspector:
     protect-on: "<aqua>Protection: on</aqua>"
     hint:
       hammer: "<gray>Aim at a glowing point and hold right-click</gray>"
-      treat: "<gray>Hold 3 s to fix on the spot; keep holding to 15 s to repair</gray>"
-      protect: "<gray>Right-click at the front: set, or remove and settle</gray>"
+      treat: "<gray>Hold right-click. Release at the prompt for a local fix or hold to repair.</gray>"
+      protect: "<gray>Right-click at the front to set or remove protection. During rest, click to skip.</gray>"
   menu:
     title: "Car inspector"
     call: "<white>Call signaller</white>"

@@ -82,6 +82,12 @@ drive:
       none: ["<prefix> <yellow>You have no licence yet; run /fta license to see the exams</yellow>"]
     top: ["<prefix> <gold>You hold every licence level</gold>"]
   handbook:
+    inspector:
+      page-1: ["Check /fta inspector tasks. At the depot, click its entry or use /fta inspector on. Stay nearby."]
+      page-2: ["At the head marker use slot 3 for protection. Hold slot 1 on each point until white. White means tested."]
+      page-3: ["Clear ring means normal. Rattle means loose. Dull thud means damage. Preview with F. Click quiz answers in chat."]
+      page-4: ["Use slot 2. Release at local treatment for loose parts. Hold until repair for damage. Leave normal points alone."]
+      page-5: ["Test every point, then release protection at the head with slot 3 in time. Partial work earns nothing. Use /fta inspector off or stats."]
     driver:
       page-8: ["<dark_blue><bold>7. Departing on time</bold></dark_blue>\n<black>Depart once the doors are closed and the signal allows; early starts are blocked.\nThe sidebar shows scheduled times and the delay; recover lateness within the limit.\nStop and trip scores are shown at the end.</black>"]
       page-4: ["<dark_blue><bold>3. Tasks and taking over</bold></dark_blue>\n<black>At a station run /fta drive tasks: left-click for manual, right-click for ATO. When the train arrives, sit in the leading cab, confirm your seat and run /fta drive on.</black>"]
@@ -311,3 +317,12 @@ signaller:
     incoming-obstruction-bar: ["<gold>Train <white><train></white> calling: something on the line</gold>"]
     incoming-general: ["<prefix> <gold>Train <white><train></white> is calling the signal box</gold> <gray>click the call badge on the console to reply</gray>"]
     incoming-general-bar: ["<gold>Train <white><train></white> calling the signal box</gold>"]
+
+inspector:
+  bar:
+    go-protect: ["<aqua><white><train></white> · Track <white><track></white>: set protection at the front · Departs in <white><seconds></white> s</aqua>"]
+    go-withdraw: ["<green><white><train></white> done: remove protection at the front · Departs in <white><seconds></white> s</green>"]
+  button:
+    hint:
+      treat: ["<gray>Hold 3 s to fix on the spot; keep holding to 15 s to repair</gray>"]
+      protect: ["<gray>Right-click at the front: set, or remove and settle</gray>"]

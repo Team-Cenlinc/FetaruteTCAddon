@@ -94,9 +94,11 @@ final class SiteExams implements SiteExaminer {
     Run run = new Run(license.id(), practice);
     int trains = license.examStops();
     run.drillAfter =
-        inspector || trains <= 1
-            ? 0
-            : 1 + ThreadLocalRandom.current().nextInt(Math.max(1, trains - 1));
+        inspector && practice
+            ? 1
+            : inspector || trains <= 1
+                ? 0
+                : 1 + ThreadLocalRandom.current().nextInt(Math.max(1, trains - 1));
     runs.put(id, run);
     Map<String, String> values = new LinkedHashMap<>(licenses.passValues(license, ""));
     values.put("trains", String.valueOf(trains));
@@ -149,8 +151,13 @@ final class SiteExams implements SiteExaminer {
       endShiftLater(id, run);
       return;
     }
-    // 列检听音不依赖真车，在首班提前出库前出题，避免繁忙车库一直没有空档。
-    if (inspector && plugin.getInspectorService().map(service -> service.drill(id)).orElse(false)) {
+    // 练习由首列教学接管开场，完成后再出题，避免同时显示考试提示。
+    if (inspector && run.practice) {
+      return;
+    }
+    if (inspector
+        && run.drill == Drill.DUE
+        && plugin.getInspectorService().map(service -> service.drill(id)).orElse(false)) {
       run.drill = Drill.OUT;
     }
     licenses
@@ -203,7 +210,11 @@ final class SiteExams implements SiteExaminer {
           case SIM_WRONG, SIM_MISSED -> "drive.license.exam." + role + ".deduct-sim";
           default -> null;
         };
-    if (key != null) {
+    if (inspector && run.practice) {
+      if (event == Event.COMPLETED) {
+        licenses.tell(player, "inspector.lesson.progress", progress(license.get(), run));
+      }
+    } else if (key != null) {
       licenses.tell(player, key, progress(license.get(), run));
     }
     if (run.practice) {
