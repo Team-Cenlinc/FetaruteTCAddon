@@ -5,7 +5,7 @@ PIDS 站台屏样式
 
 首次初始化时，如果目录里还没有样式包，插件会自动安装 Retro。
 安装路径为 plugins/FetaruteTCAddon/pids/style/retro.zip。
-用配置棍打开单站台屏的「布局」即可选择同尺寸的「复古点阵 LED」。
+用配置棍打开单站台屏的菜单，先点「样式」中的 Retro，再点「布局」中的复古点阵 LED。
 也可以用以下命令领取安装纸。
 
   /fta pids give retro--platform-1x3

@@ -2674,13 +2674,6 @@ public final class PidsRenderer {
           g.drawOval(x, y, diameter - 1, diameter - 1);
         } else {
           disc(x, y, diameter, color);
-          // 无抗锯齿的 Java2D 填圆不着色上切线，奇数直径还会留空最左列。
-          // 以实际色块居中。空心描边覆盖四边，不能套用实心圆的边界。
-          int skipLeft = diameter % 2;
-          x += skipLeft;
-          w -= skipLeft;
-          y++;
-          h--;
         }
       } else if (hollow) {
         outline(x, y, w, h, color);
@@ -2688,7 +2681,8 @@ public final class PidsRenderer {
         fill(x, y, w, h, color);
       }
       int inset = hollow ? 4 : 2;
-      int size = Math.min(48, (round ? diameter : h) - inset);
+      // 圆标按直径统一字号上限，再为放不下的代码缩字。40 像素圆使用 20 号，60 像素圆使用 30 号。
+      int size = Math.min(48, round ? Math.max(10, (diameter - 2) * 3 / 5) : h - inset);
       int room = 0;
       for (; size >= 10; size--) {
         if (!PidsFonts.supports(size)) {
@@ -2714,10 +2708,17 @@ public final class PidsRenderer {
       aligned(ellipsize(code, actual, room), actual, x, y, w, h, color, 1);
     }
 
-    /** 用与线路标相同的整数像素网格绘制提示图标底盘。 */
+    /**
+     * 以像素中心到圆心的距离决定每行宽度。坐标放大两倍以表示偶数直径的半像素圆心，保证上下、左右完全镜像。 Java2D 无抗锯齿填圆会漏掉上切线，不能让不同直径的圆标共用同一套对齐坐标。
+     */
     void disc(int x, int y, int diameter, int rgb) {
       g.setColor(new Color(rgb));
-      g.fillOval(x, y, diameter, diameter);
+      for (int row = 0; row < diameter; row++) {
+        int dy = 2 * row + 1 - diameter;
+        int span = (int) Math.sqrt(diameter * diameter - dy * dy);
+        int inset = (diameter - span) / 2;
+        g.fillRect(x + inset, y + row, diameter - 2 * inset, 1);
+      }
     }
 
     void fill(int x, int y, int width, int height, int rgb) {

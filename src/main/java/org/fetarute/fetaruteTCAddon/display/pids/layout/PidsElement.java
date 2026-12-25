@@ -15,7 +15,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Row;
  *
  * @param index 到发行下标，-1 表示屏幕级内容，不依赖列车
  * @param text 经过宽度裁切的文字
- * @param arrivalFill 所属到发行在载客进站时使用线路底色和对比文字
+ * @param arrivalFill 所属到发行在载客进站和样式指定的停靠状态下使用线路底色和对比文字
  * @param content 普通图文或由当前班次提供数据的专用组件
  */
 public record PidsElement(
@@ -45,7 +45,9 @@ public record PidsElement(
     COUNTDOWN,
     NO_COUNTDOWN,
     SCHEDULED,
-    UNSCHEDULED
+    UNSCHEDULED,
+    MIXED_LINES,
+    SINGLE_LINE
   }
 
   public enum Align {
@@ -120,6 +122,7 @@ public record PidsElement(
     BRAND_SECONDARY("train.brand.secondary"),
     PLATFORM("train.platform"),
     DEPARTURE("train.departure"),
+    DEPARTURE_OR_ETA("train.departure-or-eta"),
     ETA_SHORT("train.eta.short"),
     MINUTES("train.eta.minutes"),
     STATUS("train.status.primary"),
@@ -188,11 +191,8 @@ public record PidsElement(
             .orElse("");
         case PLATFORM -> train.orElseThrow().platform().number();
         case DEPARTURE -> train.orElseThrow().departure().orElse("");
-        case ETA_SHORT -> train
-            .map(Row::arrival)
-            .filter(a -> a.mode() == PidsView.ArrivalMode.COUNTDOWN)
-            .map(a -> a.minutes() + " " + view.labels().minutes().primary())
-            .orElse("--");
+        case DEPARTURE_OR_ETA -> train.orElseThrow().departureOrEta(view.labels().minutes());
+        case ETA_SHORT -> train.map(row -> row.etaShort(view.labels().minutes())).orElse("--");
         case MINUTES -> train
             .map(Row::arrival)
             .filter(a -> a.mode() == PidsView.ArrivalMode.COUNTDOWN)
@@ -259,6 +259,8 @@ public record PidsElement(
     return switch (condition) {
       case ALWAYS -> true;
       case EMPTY -> view.rows().isEmpty();
+      case MIXED_LINES -> view.mixedLines();
+      case SINGLE_LINE -> !view.mixedLines();
       case BRAND -> row.orElseThrow().destination().brand().isPresent();
       case NO_BRAND -> row.orElseThrow().destination().brand().isEmpty();
       case CANCELLED -> row.orElseThrow().destination().struck();

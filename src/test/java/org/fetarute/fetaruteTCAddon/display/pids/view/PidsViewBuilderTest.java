@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.List;
@@ -13,17 +14,20 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import java.util.logging.Logger;
 import org.fetarute.fetaruteTCAddon.api.graph.GraphApi;
 import org.fetarute.fetaruteTCAddon.api.route.RouteApi;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSnapshot;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.render.PidsTheme;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Arrival;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.ArrivalMode;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Names;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView.Tone;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** 快照到显示内容：按站台过滤、解析名称与颜色、每行的状态词与色调。 */
 class PidsViewBuilderTest {
@@ -61,6 +65,18 @@ class PidsViewBuilderTest {
       assertEquals(1, builder.build(sides.get(east)).rows().size());
       assertTrue(builder.build(sides.get(1 - east)).rows().isEmpty());
     }
+  }
+
+  /** 无表定时刻的终到车和普通车在发车栏语义不同，到站栏均保留真实倒计时。 */
+  @Test
+  void terminatingHasNoDepartureEvenWhenArrivalIsKnown() {
+    var minutes = new Names("分", "min");
+    var end = build(loaded(PidsRow.Status.EN_ROUTE, true, List.of())).getFirst();
+    var through = build(loaded(PidsRow.Status.EN_ROUTE, false, List.of())).getFirst();
+    assertTrue(end.terminating());
+    assertEquals("—", end.departureOrEta(minutes));
+    assertEquals("1 分", end.etaShort(minutes));
+    assertEquals("1 分", through.departureOrEta(minutes));
   }
 
   @Test
@@ -125,6 +141,50 @@ class PidsViewBuilderTest {
     assertEquals(PidsTheme.DARK.outline(), row.badge().color());
     assertTrue(row.badge().type().isEmpty());
     assertEquals(new Names("ABC", ""), row.destination().names());
+  }
+
+  /** 停靠底色由样式选择。切换昼夜不改线路色，经典屏和通过班次保留主题提示。 */
+  @Test
+  void boardingUsesTheCurrentLineOnlyWhenEnabled(@TempDir Path dir) {
+    var registry =
+        new PidsLayoutRegistry(
+            dir.resolve("layouts"),
+            getClass().getClassLoader()::getResourceAsStream,
+            Logger.getAnonymousLogger());
+    registry.reload();
+    var snapshot =
+        new PidsSnapshot(
+            STATION,
+            NOW,
+            List.of(
+                row(PidsRow.Status.BOARDING, 0, OptionalLong.empty()),
+                passing(PidsRow.Status.ARRIVING)));
+    for (boolean dark : List.of(false, true)) {
+      for (String id : List.of("metro--platform-1x3", "platform-1x3", "commuter--platform-1x3")) {
+        var theme = registry.theme(registry.find(id).orElseThrow(), dark);
+        var rows =
+            builder
+                .build(
+                    new PidsViewBuilder.Request(
+                        snapshot,
+                        NOW,
+                        ZoneId.of("Asia/Shanghai"),
+                        theme,
+                        Set.of(),
+                        List.of("1"),
+                        3,
+                        false))
+                .rows();
+        var boarding = rows.getFirst().arrival();
+        assertEquals("停靠中", boarding.status().orElseThrow().text().primary());
+        if (id.startsWith("metro--")) {
+          assertEquals(WS, boarding.highlightColor().orElseThrow());
+        } else {
+          assertTrue(boarding.highlightColor().isEmpty());
+        }
+        assertTrue(rows.getLast().arrival().highlightColor().isEmpty());
+      }
+    }
   }
 
   @Test

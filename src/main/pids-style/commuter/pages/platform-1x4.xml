@@ -16,18 +16,20 @@
     <text x="10" y="64" width="202" size="10" when="brand" color="{train.badge.ink}" overflow="words">{train.destination.secondary}</text>
     <text x="10" y="76" width="202" size="10" when="brand" color="{train.badge.ink}" overflow="words">{train.brand.primary}  {train.brand.secondary}</text>
     <line x="10" y="88" width="267" color="{train.badge.ink}" />
-    <text x="10" y="93" width="88" class="lead" when="scheduled" color="{train.badge.ink}">{train.departure}</text>
-    <text x="10" y="93" width="88" class="lead" when="unscheduled" color="{train.badge.ink}">{train.eta.short}</text>
+    <text x="10" y="93" width="88" class="lead" color="{train.badge.ink}">{train.departure-or-eta}</text>
     <text x="102" y="95" width="175" class="right detail" color="{train.badge.ink}">{train.status.primary}</text>
     <text x="102" y="109" width="175" size="10" class="right" color="{train.badge.ink}">{train.status.secondary}</text>
     <text x="217" y="42" width="60" class="right detail" color="{train.badge.ink}">{train.via.primary}</text>
     <text x="217" y="56" width="60" size="10" class="right" color="{train.badge.ink}">{train.via.secondary}</text>
   </repeat>
   <repeat items="{departures}" offset="1" limit="2" height="64" x="300" width="200">
-    <text y="7" width="60" class="next" when="scheduled">{train.departure}</text>
-    <text y="7" width="60" class="next" when="unscheduled">{train.eta.short}</text>
-    <text x="64" y="5" width="136" class="detail right" color="{train.status.color}">{train.status.primary}</text>
-    <text x="64" y="19" width="136" class="secondary right">{train.status.secondary}</text>
+    <text y="7" width="60" class="next" when="single-line">{train.departure-or-eta}</text>
+    <text when="single-line" x="64" y="5" width="136" class="detail right" color="{train.status.color}">{train.status.primary}</text>
+    <text when="single-line" x="64" y="19" width="136" class="secondary right">{train.status.secondary}</text>
+    <line-badge y="7" width="26" height="20" when="mixed-lines" />
+    <text x="30" y="7" width="52" class="next" when="mixed-lines">{train.departure-or-eta}</text>
+    <text when="mixed-lines" x="85" y="5" width="115" class="detail right" color="{train.status.color}">{train.status.primary}</text>
+    <text when="mixed-lines" x="85" y="19" width="115" class="secondary right">{train.status.secondary}</text>
     <text y="28" width="84" class="next">{train.destination.primary}</text>
     <text y="49" width="84" class="secondary" overflow="words">{train.destination.secondary}</text>
     <text x="138" y="35" width="62" class="detail right">{train.type.primary}</text>

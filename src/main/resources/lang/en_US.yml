@@ -2521,6 +2521,20 @@ command:
       myworlds-unavailable: "<prefix> <red>MyWorlds portals are unavailable; existing links were left unchanged</red>"
       save-failed: "<prefix> <red>Saving portal links failed; nothing was changed. Check the console log</red>"
 pids:
+  menu:
+    style: "<gray>Style</gray>"
+    variant-left: "No. left"
+    variant-right: "No. right"
+    variant-multi: "Multiple"
+    variant-plain: "No number"
+    variant-island: "Island"
+    variant-station: "Trains"
+    variant-status: "Status"
+    variant-yard: "Yard"
+    variant-stops: "Stops"
+    layout: "<gray>Layout</gray>"
+    pages: "<gray>Rotation</gray>"
+    pages-hint: "<dark_gray>Click to add or remove a rotating page</dark_gray>"
   announce:
     test-run-passing: "<gold>⚠</gold> <platform><white>Test Run passing. Stand back.</white>"
     test-run-arriving: "<gold>⚠</gold> <platform><white>Test Run arriving. Do not board.</white>"

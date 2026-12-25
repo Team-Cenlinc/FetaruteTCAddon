@@ -393,7 +393,8 @@ public final class PidsViewBuilder {
                 lead.platform(),
                 lead.arrival(),
                 lead.departure(),
-                via));
+                via,
+                lead.terminating()));
       }
     }
     return new PidsView(
@@ -1319,7 +1320,9 @@ public final class PidsViewBuilder {
         destination(row, cancelled, request),
         new PlatformCell(row.platform(), cancelled || row.platformPending(), changed),
         changed ? platformChanged(row, request, arrival) : arrival,
-        row.plannedDeparture().map(at -> clock(at, request.zone())));
+        row.plannedDeparture().map(at -> clock(at, request.zone())),
+        Optional.empty(),
+        row.terminating());
   }
 
   /** 站台变更的行。换到本站台（或统屏、多站台屏上看得到新站台）的写“站台变更”，进站、停靠中照旧反白；原定停本站台、现在改去别处的写“改至 N 站台”， 不写“进站”——车不来这里。 */
@@ -1419,10 +1422,12 @@ public final class PidsViewBuilder {
     }
     switch (row.status()) {
       case BOARDING -> {
-        return highlight(
-            row.restricted()
-                ? vocabulary.restrictedTrain(row.purposeKey().orElseThrow())
-                : vocabulary.boarding());
+        if (row.restricted()) {
+          return highlight(vocabulary.restrictedTrain(row.purposeKey().orElseThrow()));
+        }
+        return request.theme().boardingLineFill() && !row.passing()
+            ? Arrival.lineHighlight(vocabulary.boarding(), badge.lineColor())
+            : highlight(vocabulary.boarding());
       }
       case ARRIVING -> {
         if (row.passing()) {
@@ -1430,7 +1435,7 @@ public final class PidsViewBuilder {
         }
         return row.restricted()
             ? highlight(vocabulary.arriving())
-            : Arrival.arriving(vocabulary.arriving(), badge.lineColor());
+            : Arrival.lineHighlight(vocabulary.arriving(), badge.lineColor());
       }
       default -> {
         int minutes = minutesUntil(row.expectedAt(), now);

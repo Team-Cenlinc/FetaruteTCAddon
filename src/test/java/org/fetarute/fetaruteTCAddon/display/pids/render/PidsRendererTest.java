@@ -318,6 +318,143 @@ class PidsRendererTest {
     }
   }
 
+  /** 同一组 MT、DS 到发数据还原连续换线。校验的是地图像素，避免测试只检查布局框。 */
+  @Test
+  void sharedPlatformPreviews(@TempDir Path dir) throws Exception {
+    var registry =
+        new PidsLayoutRegistry(
+            dir.resolve("layouts"),
+            getClass().getClassLoader()::getResourceAsStream,
+            Logger.getAnonymousLogger());
+    registry.reload();
+    var output = Files.createDirectories(Path.of("build/reports/pids/shared"));
+    var palette = PidsMapPalette.minecraft();
+    var v = new PidsVocabulary(SignalboxFixtures.language("zh_CN"));
+    var mt = new Badge("MT", Optional.of("各停"), 0xD920D9, false, 0xD920D9, "Local");
+    var ds = new Badge("DS", Optional.of("各停"), 0xE87915, false, 0xE87915, "Local");
+    var port = new Destination(new Names("大港城", "The Port City"), Tone.NORMAL, false);
+    var bay = new Destination(new Names("五缘湾", "Wuu Yuen Bay"), Tone.NORMAL, false);
+    var platform = new PlatformCell("2", false);
+    var planned =
+        new Arrival(
+            ArrivalMode.COUNTDOWN, 6, Tone.MUTED, Optional.of(Label.of(v.planned(), Tone.MUTED)));
+    var late =
+        new Arrival(
+            ArrivalMode.COUNTDOWN, 9, Tone.NORMAL, Optional.of(Label.of(v.late(3), Tone.AMBER)));
+    var first = new PidsView.Row(mt, port, platform, planned, Optional.of("09:55"));
+    var second = new PidsView.Row(ds, bay, platform, planned, Optional.of("09:58"));
+    var third = new PidsView.Row(mt, port, platform, late, Optional.of("10:01"));
+    for (boolean dark : List.of(false, true)) {
+      String suffix = dark ? "-dark.png" : "-light.png";
+      for (String id :
+          List.of("platform-1x3", "platform-1x3-a", "platform-1x3-a-right", "platform-1x4")) {
+        var page = registry.find("commuter--" + id).orElseThrow();
+        var theme = registry.theme(page, dark);
+        int start =
+            switch (id) {
+              case "platform-1x3-a-right" -> 12;
+              case "platform-1x4" -> 300;
+              default -> 222;
+            };
+        var mixed = renderer.render(page, platformView(theme, List.of(first, second, third)));
+        var same = renderer.render(page, platformView(theme, List.of(first, first, third)));
+        var lastOnly = renderer.render(page, platformView(theme, List.of(first, first, second)));
+        for (int y : List.of(7, 71)) {
+          int color = y == 7 ? ds.color() : mt.color();
+          assertEquals(color, rgb(mixed, start, y));
+          assertBadgeCentered(mixed.getSubimage(start, y, 26, 20), PidsTheme.textOn(color));
+          assertEquals(theme.background(), rgb(same, start, y));
+          assertEquals(y == 7 ? mt.color() : ds.color(), rgb(lastOnly, start, y));
+          assertTrue(countColor(mixed, start + 30, y, 52, 20, theme.text()) > 0);
+        }
+        assertArrayEquals(
+            pixels(same.getSubimage(start, 93, 150, 35)),
+            pixels(mixed.getSubimage(start, 93, 150, 35)));
+        writePreview(mixed, palette, output.resolve(page.id() + suffix));
+        writePreview(same, palette, output.resolve(page.id() + "-same" + suffix));
+      }
+      var real = withArrival(second, Arrival.liveCountdown(3));
+      var next =
+          withArrival(first, new Arrival(ArrivalMode.COUNTDOWN, 6, Tone.MUTED, Optional.empty()));
+      var later =
+          withArrival(third, new Arrival(ArrivalMode.COUNTDOWN, 9, Tone.MUTED, Optional.empty()));
+      for (String id : List.of("metro--platform-1x3", "metro--platform-1x4")) {
+        var page = registry.find(id).orElseThrow();
+        var theme = registry.theme(page, dark);
+        var regular = renderer.render(page, platformView(theme, List.of(real, next, later)));
+        assertTrue(countColor(regular, 250, 0, page.width() - 250, 76, theme.info()) > 0);
+        assertEquals(0, countColor(regular, 250, 76, page.width() - 250, 52, theme.info()));
+        assertRoundBadge(regular, 8, 8, 60, ds.color());
+        assertRoundBadge(regular, 26, 77, 24, mt.color());
+        assertRoundBadge(regular, 26, 103, 24, mt.color());
+        var stop = withArrival(first, Arrival.lineHighlight(v.boarding(), mt.lineColor()));
+        var boarding =
+            renderer.render(
+                page,
+                platformView(theme, List.of(stop, withArrival(second, next.arrival()), later)));
+        assertEquals(mt.lineColor(), rgb(boarding, 0, 0));
+        assertEquals(mt.lineColor(), rgb(boarding, page.width() - 1, 75));
+        assertEquals(0, countColor(boarding, 0, 0, page.width(), 76, theme.info()));
+        assertEquals(page.width() - 13, inkRight(boarding, 12, 52, PidsTheme.textOn(mt.color())));
+        writePreview(regular, palette, output.resolve(page.id() + suffix));
+        writePreview(boarding, palette, output.resolve(page.id() + "-boarding" + suffix));
+      }
+      var station = registry.find("metro--station-3x5").orElseThrow();
+      var ws = withArrival(countdown(), Arrival.liveCountdown(2));
+      var end =
+          new PidsView.Row(
+              mt,
+              new Destination(v.terminating(), Tone.NORMAL, false),
+              platform,
+              Arrival.liveCountdown(5),
+              Optional.empty(),
+              Optional.empty(),
+              true);
+      var names = Optional.of(new Names("新宙矢 · 壑湖", "Neo Fueya - Hor Huu"));
+      var board =
+          renderer.render(
+              station,
+              new PidsView(
+                  registry.theme(station, dark),
+                  "09:52",
+                  List.of(),
+                  names,
+                  List.of(),
+                  List.of(),
+                  List.of(ws, real, end, next, withArrival(second, next.arrival()), later),
+                  v.labels()));
+      var heights = new java.util.HashSet<Integer>();
+      int y = 87;
+      for (int color : List.of(WS, ds.color(), mt.color())) {
+        heights.add(assertRoundBadge(board, 19, y, 40, color).height);
+        y += 50;
+      }
+      assertEquals(1, heights.size(), "同一列 WS、DS、MT 的字母笔画等高");
+      writePreview(board, palette, output.resolve(station.id() + suffix));
+      var commuter = registry.find("commuter--station-3x5").orElseThrow();
+      var theme = registry.theme(commuter, dark);
+      var trip =
+          new PidsView.Row(
+              mt, end.destination(), platform, late, Optional.empty(), Optional.empty(), true);
+      var departures =
+          renderer.render(
+              commuter,
+              new PidsView(
+                  theme,
+                  "09:52",
+                  List.of(),
+                  names,
+                  List.of(),
+                  List.of(),
+                  List.of(first, second, end, trip, third),
+                  v.labels()));
+      var dash = departures.getSubimage(14, 182, 80, 50);
+      assertTrue(colorBounds(dash, theme.text()).height < 6, "终到行只画横线");
+      assertArrayEquals(pixels(dash), pixels(departures.getSubimage(14, 232, 80, 50)));
+      writePreview(departures, palette, output.resolve(commuter.id() + suffix));
+    }
+  }
+
   /** 用实际 ZIP 和调色板检验地铁屏。表定时间不能替换倒计时，进站后分钟和单位必须同时消失。 */
   @Test
   void metroPreview(@TempDir Path dir) throws Exception {
@@ -350,7 +487,7 @@ class PidsRendererTest {
             new Destination(new Names("北松林", "North Pine"), Tone.NORMAL, false),
             new PlatformCell("4", false),
             Arrival.liveCountdown(8));
-    var arriving = withArrival(lead, Arrival.arriving(v.arriving(), WS));
+    var arriving = withArrival(lead, Arrival.lineHighlight(v.arriving(), WS));
     var pages = registry.all().stream().filter(p -> p.id().startsWith("metro--")).toList();
     assertEquals(7, pages.size());
     for (var page : pages) {
@@ -551,23 +688,19 @@ class PidsRendererTest {
           assertRealtimeCorner(timetable, mixed, start, theme);
           writePreview(timetable, palette, output.resolve(page.id() + "-planned" + suffix));
           writePreview(mixed, palette, output.resolve(page.id() + "-mixed" + suffix));
-          // 深色线路在日间也要使用浅字，停靠仍保留主题提示色。
+          // 深色线路在日间也要使用浅字，停靠行使用自己的线路色。
           int navy = 0x183060;
-          var darkLine = withArrival(lead, Arrival.arriving(v.arriving(), navy));
+          var darkLine = withArrival(lead, Arrival.lineHighlight(v.arriving(), navy));
           var boarding =
-              withArrival(
-                  next,
-                  new Arrival(
-                      ArrivalMode.HIGHLIGHT,
-                      0,
-                      Tone.NORMAL,
-                      Optional.of(Label.of(v.boarding(), Tone.NORMAL))));
+              withArrival(next, Arrival.lineHighlight(v.boarding(), next.badge().lineColor()));
           var contrast = renderer.render(page, platformView(theme, List.of(darkLine, boarding)));
           assertEquals(navy, rgb(contrast, page.width() - 120, 10));
           assertEquals(navy, rgb(contrast, 0, 0));
           assertTrue(countColor(contrast, 78, 5, 180, 36, PidsTheme.PAPER) > 0);
           assertTrue(countColor(contrast, page.width() - 120, 10, 112, 56, PidsTheme.PAPER) > 0);
-          assertEquals(theme.info(), rgb(contrast, page.width() - 120, 77));
+          assertEquals(WS, rgb(contrast, page.width() - 120, 77));
+          assertEquals(WS, rgb(contrast, 0, 77));
+          assertEquals(WS, rgb(contrast, page.width() - 1, 101));
           writePreview(active, palette, output.resolve(page.id() + "-arriving" + suffix));
           if (page.tileCols() == 3) {
             var slides = slideFrames(page, theme, v);
@@ -616,7 +749,7 @@ class PidsRendererTest {
           writePreview(active, palette, output.resolve(page.id() + "-arriving" + suffix));
         } else {
           assertEquals(6, page.rowCapacity());
-          assertTrue(page.pagination().isPresent());
+          assertTrue(page.pagination().isEmpty(), "Metro 车站屏常驻最近六班");
           frame = renderer.render(page, board);
           var active =
               renderer.render(
@@ -1972,12 +2105,34 @@ class PidsRendererTest {
   }
 
   /** 按实心圆实际着色的边界截取号牌，不能用 XML 的外接框替代。 */
-  private static void assertRoundBadge(BufferedImage frame, int x, int y, int size, int color) {
+  private static Rectangle assertRoundBadge(
+      BufferedImage frame, int x, int y, int size, int color) {
     BufferedImage square = frame.getSubimage(x, y, size, size);
     var disc = colorBounds(square, color);
-    assertTrue(disc.width >= size - 1 && disc.height >= size - 1, disc.toString());
-    assertBadgeCentered(
-        square.getSubimage(disc.x, disc.y, disc.width, disc.height), PidsTheme.textOn(color));
+    assertEquals(new java.awt.Rectangle(0, 0, size, size), disc);
+    // 圆内字色可能与圆外底色相同。逐行跳过线路色左右两端以外的背景，避免把四角也算作笔画。
+    var letters = new Rectangle(0, 0, -1, -1);
+    for (int j = 0; j < size; j++) {
+      int left = 0;
+      int right = size - 1;
+      while (left < size && rgb(square, left, j) != color) {
+        left++;
+      }
+      while (right > left && rgb(square, right, j) != color) {
+        right--;
+      }
+      for (int i = left + 1; i < right; i++) {
+        if (rgb(square, i, j) == PidsTheme.textOn(color)) {
+          letters.add(i, j);
+        }
+      }
+    }
+    assertTrue(letters.width >= 0, "圆标内没有线路号");
+    letters.width++;
+    letters.height++;
+    assertEquals(disc.getCenterX(), letters.getCenterX(), 0.5, letters.toString());
+    assertEquals(disc.getCenterY(), letters.getCenterY(), 0.5, letters.toString());
+    return letters;
   }
 
   /** 可见笔画与色块的中心差最多半个像素。 */

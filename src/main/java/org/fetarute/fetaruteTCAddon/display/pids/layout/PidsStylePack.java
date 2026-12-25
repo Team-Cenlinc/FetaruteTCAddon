@@ -21,7 +21,8 @@ import org.w3c.dom.Node;
 import org.xml.sax.SAXException;
 
 /** 一个完整编译的样式包。只读取内存中的声明式文件，既不解压到磁盘，也不解析外部实体。 */
-record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, PidsTheme light) {
+record PidsStylePack(
+    String id, String name, Map<String, PidsLayout> pages, PidsTheme dark, PidsTheme light) {
   private static final int MAX_BYTES = 1024 * 1024;
 
   PidsStylePack {
@@ -91,6 +92,8 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
         throw new IOException(path + " " + ex.getMessage(), ex);
       }
     }
+    String title = meta.getAttribute("name").strip();
+    String name = title.isEmpty() ? id : title;
     Map<String, PidsLayout> pages = new LinkedHashMap<>();
     for (var file : files.entrySet()) {
       String path = file.getKey();
@@ -99,12 +102,9 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
       try {
         Element root = xml(file.getValue());
         if (!id.equals("classic")) {
-          String title = meta.getAttribute("name").strip();
           root.setAttribute(
               "name",
-              (title.isEmpty() ? id : title)
-                  + " · "
-                  + (root.hasAttribute("name") ? root.getAttribute("name") : local));
+              name + " · " + (root.hasAttribute("name") ? root.getAttribute("name") : local));
         }
         PidsLayout base = page(key, root, sheet, pitch);
         var selected = new java.util.EnumMap<>(base.slides());
@@ -150,8 +150,18 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
           case "signal" -> PidsTheme.Timing.SIGNAL;
           default -> throw new IOException("timing 仅支持 full、countdown 或 signal");
         };
+    boolean boardingLineFill =
+        switch (meta.getAttribute("boarding-fill")) {
+          case "", "theme" -> false;
+          case "line" -> true;
+          default -> throw new IOException("boarding-fill 仅支持 theme 或 line");
+        };
     return new PidsStylePack(
-        id, pages, sheet.theme(true, round, timing), sheet.theme(false, round, timing));
+        id,
+        name,
+        pages,
+        sheet.theme(true, round, timing, boardingLineFill),
+        sheet.theme(false, round, timing, boardingLineFill));
   }
 
   private static void add(Map<String, PidsLayout> pages, PidsLayout layout) {

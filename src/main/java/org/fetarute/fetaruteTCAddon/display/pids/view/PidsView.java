@@ -145,6 +145,18 @@ public record PidsView(
    */
   public record LineChip(String code, int color, Names name) {}
 
+  /** 仅比较本页实际显示的线路。车种、取消空心框和工程车警示底色不改变线路身份。 */
+  public boolean mixedLines() {
+    for (int i = 1; i < rows.size(); i++) {
+      Badge first = rows.getFirst().badge();
+      Badge next = rows.get(i).badge();
+      if (!first.code().equalsIgnoreCase(next.code()) || first.lineColor() != next.lineColor()) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * 线路色牌。
    *
@@ -279,7 +291,7 @@ public record PidsView(
    * @param minutes 分钟数；仅 {@link ArrivalMode#COUNTDOWN} 有意义
    * @param minutesTone 分钟数的色调（计划班次为次要色）
    * @param status 状态或提示
-   * @param highlightColor 进站提示的线路底色，未指定时沿用主题提示色
+   * @param highlightColor 到发提示的线路底色，未指定时沿用主题提示色
    * @param live 倒计时来自在途列车，允许显示实时信号角标
    */
   public record Arrival(
@@ -299,8 +311,8 @@ public record PidsView(
           ArrivalMode.COUNTDOWN, minutes, Tone.NORMAL, Optional.empty(), OptionalInt.empty(), true);
     }
 
-    /** 仅载客进站使用本班线路色，避免通过和停靠共用高亮形态时混淆。 */
-    public static Arrival arriving(Names text, int lineColor) {
+    /** 载客进站或样式指定的停靠状态使用本班线路色，保留各自的双语文案。 */
+    public static Arrival lineHighlight(Names text, int lineColor) {
       return new Arrival(
           ArrivalMode.HIGHLIGHT,
           0,
@@ -310,7 +322,7 @@ public record PidsView(
           false);
     }
 
-    /** 进站行的文字和圆标共用同一对比色，昼夜切换时保持不变。 */
+    /** 线路色行的文字和圆标共用同一对比色，昼夜切换时保持不变。 */
     public int inkOnHighlight(int fallback) {
       return highlightColor.isPresent() ? PidsTheme.textOn(highlightColor.getAsInt()) : fallback;
     }
@@ -350,6 +362,8 @@ public record PidsView(
    * @param platform 站台
    * @param arrival 到站与状态
    * @param departure 本站表定发车时刻，按屏幕时区格式化
+   * @param via 主班次的经由站
+   * @param terminating 本站终到。和没有表定时刻的加开车分开处理，避免把到达倒计时写进发车栏
    */
   public record Row(
       Badge badge,
@@ -357,7 +371,31 @@ public record PidsView(
       PlatformCell platform,
       Arrival arrival,
       Optional<String> departure,
-      Optional<Names> via) {
+      Optional<Names> via,
+      boolean terminating) {
+    /** 带经由的普通发车行。 */
+    public Row(
+        Badge badge,
+        Destination destination,
+        PlatformCell platform,
+        Arrival arrival,
+        Optional<String> departure,
+        Optional<Names> via) {
+      this(badge, destination, platform, arrival, departure, via, false);
+    }
+
+    /** 发车栏只对缺少时刻的非终到班次回退到预计分钟数。 */
+    public String departureOrEta(Names minutes) {
+      return terminating ? "—" : departure.orElseGet(() -> etaShort(minutes));
+    }
+
+    /** 到站短文案保留终到班次的预计到达时间，供到站栏独立使用。 */
+    public String etaShort(Names minutes) {
+      return arrival.mode() == ArrivalMode.COUNTDOWN
+          ? arrival.minutes() + " " + minutes.primary()
+          : "--";
+    }
+
     /** 普通到发行无需查询经由站。 */
     public Row(
         Badge badge,

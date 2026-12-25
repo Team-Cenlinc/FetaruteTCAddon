@@ -217,6 +217,27 @@ class PidsComposerTest {
     assertEquals(PidsTheme.DARK, theme(screen), "世界未加载时取深色");
   }
 
+  /** 车站到发屏不随站点时钟切到远期班次。模拟八页车次，跨过原来的十二秒翻页边界。 */
+  @Test
+  void builtInStationBoardsKeepNearestDepartures() {
+    rows = java.util.stream.IntStream.rangeClosed(1, 48).mapToObj(i -> row("WS", 60 * i)).toList();
+    for (var id : List.of("station-3x5", "commuter--station-3x5", "metro--station-3x5")) {
+      var screen = registerPaged(PidsScreen.Mode.LIVE, id);
+      var layout = layouts.find(id).orElseThrow();
+      assertTrue(layout.pagination().isEmpty(), id);
+      for (int second : List.of(0, 12, 24, 36, 48)) {
+        now = NOW.plusSeconds(second);
+        var content = composer.content(Optional.of(screen.id()), 640, 384).orElseThrow();
+        var view = assertInstanceOf(PidsComposer.LiveKey.class, content.key()).view();
+        assertEquals(1, view.pageCount(), id);
+        assertEquals(layout.rowCapacity(), view.rows().size(), id);
+        for (int i = 0; i < view.rows().size(); i++) {
+          assertEquals(i + 1, view.rows().get(i).arrival().minutes(), id);
+        }
+      }
+    }
+  }
+
   /** Metro 正晚点不挤占分钟栏，进站状态仍由实际站牌投影提供。 */
   @Test
   void metroCountdownKeepsArrivals() {
@@ -264,7 +285,8 @@ class PidsComposerTest {
             .getFirst()
             .arrival();
     assertEquals("停靠中", boarding.status().orElseThrow().text().primary());
-    assertTrue(boarding.highlightColor().isEmpty());
+    assertEquals(0x70deee, boarding.highlightColor().orElseThrow());
+    assertEquals(0x70deee, stopped.image().get().getRGB(0, 0) & 0xffffff);
     rows = List.of(arriving("3"));
     var next = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
     assertEquals(active.key(), next.key(), "前车离站后下一班恢复进站提示");

@@ -19,8 +19,7 @@
   <text x="14" y="195" width="612" align="center" size="24" when="empty">{empty.primary}</text>
   <text x="14" y="224" width="612" align="center" when="empty">{empty.secondary}</text>
   <repeat items="{departures}" y="82" height="50" limit="6">
-    <text x="14" y="12" width="80" size="24" min-size="12" when="scheduled">{train.departure}</text>
-    <text x="14" y="12" width="80" size="24" min-size="12" when="unscheduled">{train.eta.short}</text>
+    <text x="14" y="12" width="80" size="24" min-size="12">{train.departure-or-eta}</text>
     <rect x="100" y="10" width="48" height="28" color="{train.badge.color}" />
     <text x="100" y="14" width="48" class="next" align="center" color="{train.badge.ink}">{train.line.code}</text>
     <text x="169" y="8" width="80" class="next">{train.type.primary}</text>

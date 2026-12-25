@@ -2,7 +2,11 @@ package org.fetarute.fetaruteTCAddon.display.pids;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -10,17 +14,24 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Logger;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.ComponentIteratorType;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsScreenPages.Outcome;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsScreenPages.Turn;
+import org.fetarute.fetaruteTCAddon.display.pids.fixtures.SignalboxFixtures;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsFacing;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
+import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -52,6 +63,91 @@ class PidsScreenPagesTest {
         new PidsLayoutRegistry(
             dir, getClass().getClassLoader()::getResourceAsStream, Logger.getLogger("test"));
     layouts.reload();
+  }
+
+  /** 检查实际聊天组件上的命令，浏览样式和翻页都不能触发 set。 */
+  @Test
+  void menuGroupsInstalledStylesAndLimitsEachRow() throws IOException {
+    Path folder = Files.createDirectories(dir.resolve("style"));
+    try (var retro = getClass().getClassLoader().getResourceAsStream("pids/style/retro.zip")) {
+      Files.copy(retro, folder.resolve("retro.zip"));
+    }
+    layouts.reload();
+    var menu = menu();
+    var screen = screen(1, 3, "commuter--platform-1x3-a-right");
+    String browse = "/fta pids menu " + screen.id() + " ";
+    String set = "/fta pids set " + screen.id() + " layout ";
+    var rows = menu.layoutRows(layouts, screen, false, "/fta pids", Optional.empty(), 1);
+    assertEquals(2, rows.size());
+    assertEquals(
+        List.of(browse + "classic", browse + "commuter", browse + "metro", browse + "retro"),
+        clicks(rows.get(0)));
+    assertEquals(4, clicks(rows.get(1)).size());
+    assertTrue(clicks(rows.get(1)).contains(set + screen.layoutId()));
+    String variants = PlainTextComponentSerializer.plainText().serialize(rows.get(1));
+    assertTrue(variants.contains("[站台号右]"));
+    assertFalse(variants.contains("Commuter"));
+    var metro = menu.layoutRows(layouts, screen, false, "/fta pids", Optional.of("metro"), 1);
+    assertEquals(2, clicks(metro.get(1)).size());
+    assertTrue(clicks(metro.get(1)).stream().allMatch(c -> c.startsWith(set + "metro--")));
+    assertEquals(
+        rows, menu.layoutRows(layouts, screen, false, "/fta pids", Optional.of("gone"), 3));
+    for (int i = 1; i <= 5; i++) {
+      try (var source =
+          getClass().getClassLoader().getResourceAsStream("pids/layouts/platform-1x3.yml")) {
+        Files.copy(source, dir.resolve("demo-" + i + ".yml"));
+      }
+    }
+    layouts.reload();
+    var first = menu.layoutRows(layouts, screen, false, "/fta pids", Optional.empty(), 1);
+    assertTrue(clicks(first.get(0)).contains(browse + "_yaml"));
+    var custom = menu.layoutRows(layouts, screen, false, "/fta pids", Optional.of("_yaml"), 1);
+    assertTrue(clicks(custom.get(1)).contains(browse + "_yaml 2"));
+    var last = menu.layoutRows(layouts, screen, false, "/fta pids", Optional.of("_yaml"), 99);
+    assertEquals(2, clicks(last.get(1)).size());
+    assertTrue(clicks(last.get(1)).contains(browse + "_yaml 1"));
+  }
+
+  /** 切换样式时组合翻页候选与布局保持在同一组，且不会混入信号楼工作台。 */
+  @Test
+  void menuPreservesRotationAndConsoleScope() {
+    var menu = menu();
+    var board = screen(3, 5, "station-3x5", "metro--status-3x5");
+    var rows = menu.layoutRows(layouts, board, false, "/fta pids", Optional.of("metro"), 1);
+    assertEquals(3, rows.size());
+    assertTrue(
+        clicks(rows.get(2)).contains("/fta pids set " + board.id() + " page metro--status-3x5"));
+    assertTrue(
+        PlainTextComponentSerializer.plainText().serialize(rows.get(2)).contains("[1·线路状况]"));
+    var box = screen(3, 5, "signalbox-3x5");
+    var console = menu.layoutRows(layouts, box, true, "/fta signal console", Optional.empty(), 1);
+    assertEquals(1, console.size());
+    assertEquals(
+        List.of("/fta signal console set " + box.id() + " layout signalbox-3x5"),
+        clicks(console.getFirst()));
+  }
+
+  /** 读取实际语言包的短标签，省去聊天前缀与装饰。 */
+  private static PidsStickMenu menu() {
+    var locale = mock(LocaleManager.class);
+    var language = SignalboxFixtures.language("zh_CN");
+    when(locale.text(anyString())).thenAnswer(i -> language.apply(i.getArgument(0, String.class)));
+    when(locale.component(anyString()))
+        .thenAnswer(i -> Component.text(language.apply(i.getArgument(0, String.class))));
+    return new PidsStickMenu(locale);
+  }
+
+  /** 按聊天框显示顺序收集按钮命令。 */
+  private static List<String> clicks(Component row) {
+    var commands = new ArrayList<String>();
+    for (var child : row.iterable(ComponentIteratorType.DEPTH_FIRST)) {
+      var event = child.clickEvent();
+      if (event != null) {
+        assertEquals(ClickEvent.Action.RUN_COMMAND, event.action());
+        commands.add(assertInstanceOf(ClickEvent.Payload.Text.class, event.payload()).value());
+      }
+    }
+    return commands;
   }
 
   @Test

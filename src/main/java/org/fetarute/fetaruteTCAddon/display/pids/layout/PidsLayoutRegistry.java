@@ -186,7 +186,7 @@ public final class PidsLayoutRegistry {
     Map<String, PidsLayout> merged = new LinkedHashMap<>(loadedBuiltIn);
     var packs = externalPacks();
     for (PidsStylePack pack : packs) {
-      for (var page : pack.pages().entrySet()) {
+      for (var page : new java.util.TreeMap<>(pack.pages()).entrySet()) {
         merged.put(page.getKey(), page.getValue());
         styles.put(page.getKey(), pack);
       }
@@ -214,6 +214,21 @@ public final class PidsLayoutRegistry {
             + " 个，YAML 布局 "
             + custom
             + " 个");
+  }
+
+  /** 样式的稳定选择键和显示名分开保存，避免包名含分隔符或同名时选错组。 */
+  public record Style(String id, String name) {}
+
+  /** 根据实际加载来源分组，旧 YAML 覆盖同名内置布局后也应归入 YAML 组。 */
+  public Style style(PidsLayout layout) {
+    Catalog current = catalog;
+    PidsStylePack pack = current.styles().get(layout.id());
+    if (pack != null) {
+      return new Style(pack.id(), pack.name());
+    }
+    return layout == current.builtIn().get(layout.id())
+        ? new Style("classic", "Classic")
+        : new Style("_yaml", "YAML");
   }
 
   /** 自定义页面独立选择配色，旧 YAML 页面沿用原日夜主题。 */

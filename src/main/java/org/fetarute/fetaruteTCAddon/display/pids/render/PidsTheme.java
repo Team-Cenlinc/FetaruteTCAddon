@@ -21,6 +21,7 @@ package org.fetarute.fetaruteTCAddon.display.pids.render;
  * @param green 空位页“座位充足”的车厢
  * @param roundLineBadges 线路标仅显示圆形线路编号，不拼接车种
  * @param timing 倒计时与运营提示的显示方式
+ * @param boardingLineFill 载客停靠时是否沿用进站的线路底色
  */
 public record PidsTheme(
     int background,
@@ -36,7 +37,8 @@ public record PidsTheme(
     int info,
     int green,
     boolean roundLineBadges,
-    Timing timing) {
+    Timing timing,
+    boolean boardingLineFill) {
 
   /** 到站格可保留正晚点、只报分钟，或以信号角标区分实时和计划。 */
   public enum Timing {
@@ -66,7 +68,8 @@ public record PidsTheme(
           0x365172,
           0x7FCC19,
           false,
-          Timing.FULL);
+          Timing.FULL,
+          false);
 
   /** 浅色（白天）。 */
   public static final PidsTheme LIGHT =
@@ -84,7 +87,8 @@ public record PidsTheme(
           0x365172,
           0x007C00,
           false,
-          Timing.FULL);
+          Timing.FULL,
+          false);
 
   /** 线路色牌上的深色字。 */
   public static final int INK = 0x191919;

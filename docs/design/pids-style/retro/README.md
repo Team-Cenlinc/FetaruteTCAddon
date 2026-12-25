@@ -97,7 +97,7 @@ XML 和 CSS 从左上角的第 0 格开始计数。文字先按点阵字模排�
 
 ## 安装
 
-首次启动时，插件会在空的 `plugins/FetaruteTCAddon/pids/style/` 目录直接安装 `retro.zip`。可以立即使用配置棍选择同尺寸的「复古点阵 LED」。已有样式包的目录保留原有选择。
+首次启动时，插件会在空的 `plugins/FetaruteTCAddon/pids/style/` 目录直接安装 `retro.zip`。用配置棍先点 Retro，再选同尺寸的「复古点阵 LED」。已有样式包的目录保留原有选择。
 
 如需手动安装或更新，在仓库根目录执行 `./gradlew retroStyle` 从[示例源码](../../../../example/pids/retro/) 生成 `build/pids/retro.zip`，把 ZIP 原样放入 `pids/style/`，然后执行 `/fta reload`。如需卸载，移走 ZIP 并保留 `README.txt`，重载后生效。
 

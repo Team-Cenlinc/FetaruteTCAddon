@@ -79,7 +79,8 @@ final class PidsStyleSheet {
   }
 
   /** 日夜调色板只在加载时合成，绘制路径无需查 CSS。 */
-  PidsTheme theme(boolean dark, boolean roundLineBadges, PidsTheme.Timing timing) {
+  PidsTheme theme(
+      boolean dark, boolean roundLineBadges, PidsTheme.Timing timing, boolean boardingLineFill) {
     String name = dark ? "dark" : "light";
     PidsTheme base = dark ? PidsTheme.DARK : PidsTheme.LIGHT;
     Map<String, Integer> colors = new HashMap<>();
@@ -126,6 +127,7 @@ final class PidsStyleSheet {
         colors.getOrDefault("info", base.info()),
         colors.getOrDefault("green", base.green()),
         roundLineBadges,
-        timing);
+        timing,
+        boardingLineFill);
   }
 }

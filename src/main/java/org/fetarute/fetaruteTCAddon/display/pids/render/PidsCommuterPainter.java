@@ -284,13 +284,9 @@ public final class PidsCommuterPainter {
       return row.destination().remark().flatMap(PidsView.Remark::firstVia).orElse(current);
     }
 
+    /** 与横屏和车站表格的发车栏使用相同的终到规则。 */
     String time(Row r) {
-      if (r.departure().isPresent()) {
-        return r.departure().get();
-      }
-      return r.arrival().mode() == PidsView.ArrivalMode.COUNTDOWN
-          ? r.arrival().minutes() + " " + labels.minutes().primary()
-          : "--";
+      return r.departureOrEta(labels.minutes());
     }
 
     Names type(Row r) {
