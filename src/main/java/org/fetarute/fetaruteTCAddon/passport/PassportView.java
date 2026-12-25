@@ -74,15 +74,15 @@ record PassportView(String section, int page) {
                   "longest",
                   "" + p.longest(),
                   "operators",
-                  "" + p.operators().size())));
+                  "" + PassportStamp.count(p.operators()))));
       if (p.missingDistances() > 0) {
         player.sendMessage(
             locale.component("passport.missing", Map.of("count", "" + p.missingDistances())));
       }
       link(player, locale, "achievements", count + " / " + book.rules().size());
       link(player, locale, "career", p.career().roles() + " / 4");
-      link(player, locale, "stations", "" + p.stations().size());
-      link(player, locale, "lines", "" + p.lines().size());
+      link(player, locale, "stations", "" + PassportStamp.count(p.stations()));
+      link(player, locale, "lines", "" + PassportStamp.count(p.lines()));
       link(player, locale, "patterns", "" + p.patterns().size());
       link(player, locale, "models", "" + p.models().size());
       link(player, locale, "variants", "" + p.variants().size());
@@ -179,8 +179,8 @@ record PassportView(String section, int page) {
   /** 书册与聊天页共用同一顺序，超出册页容量时可从聊天页继续。 */
   static List<String> entries(String section, Passport p) {
     return switch (section) {
-      case "stations" -> p.stations().stream().sorted().toList();
-      case "lines" -> p.lines().stream().sorted().toList();
+      case "stations" -> p.stations().stream().sorted(PassportStamp.ORDER).toList();
+      case "lines" -> p.lines().stream().sorted(PassportStamp.ORDER).toList();
       case "patterns" -> p.patterns().keySet().stream().sorted().map(Enum::name).toList();
       case "models" -> p.models().keySet().stream().sorted().toList();
       case "variants" -> p.variants().keySet().stream().sorted().toList();
@@ -188,28 +188,29 @@ record PassportView(String section, int page) {
     };
   }
 
-  /** 印章按主数据的现名显示。护照只保存运营商和代码，改名无需重写档案； 英文界面优先使用副名，查不到主数据时保留原键以辨认已撤销的车站或线路。 */
+  /** 印章按主数据的现名显示。英文界面优先使用副名，歧义或撤销的记录只显示原代码。 */
   static String stamp(
       String section, String key, StationDirectory.Snapshot directory, LocaleManager locale) {
-    String[] codes = key.split(":", 2);
+    String raw = PassportStamp.code(key);
+    String[] codes = raw.split(":", 2);
     if (codes.length != 2) {
-      return key;
+      return raw;
     }
     boolean english = "en_US".equalsIgnoreCase(locale.getCurrentLocale());
     if (section.equals("stations")) {
       return directory
-          .findStation(codes[0], codes[1])
+          .uniqueStation(PassportStamp.company(key), codes[0], codes[1])
           .map(StationDirectory.StationEntry::station)
           .map(station -> displayName(station.name(), station.secondaryName(), english))
           .filter(name -> !name.isBlank())
-          .orElse(key);
+          .orElse(raw);
     }
     return directory
-        .findLine(codes[0], codes[1])
+        .uniqueLine(PassportStamp.company(key), codes[0], codes[1])
         .map(StationDirectory.LineAtStation::line)
         .map(line -> displayName(line.name(), line.secondaryName(), english))
         .filter(name -> !name.isBlank())
-        .orElse(key);
+        .orElse(raw);
   }
 
   private static String displayName(String primary, Optional<String> secondary, boolean english) {

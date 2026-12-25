@@ -215,10 +215,18 @@ public final class PassportService implements Listener, StationStopObserver, Aut
             new RouteLineChanges.LineRef(route.get().operator().code(), route.get().line().code()));
     String operator = serviceLine.operatorCode().toUpperCase(Locale.ROOT);
     String line = operator + ":" + serviceLine.lineCode().toUpperCase(Locale.ROOT);
-    String origin = Journey.station(ride.departure()).orElseThrow();
-    String destination = Journey.station(event).orElseThrow();
     var provider = plugin.getStorageManager().provider().orElseThrow();
-    var rules = book.withPlans(plugin.getConsistPlanService());
+    var rules = currentBook();
+    String origin =
+        PassportStamp.boundStation(
+            Journey.station(ride.departure()).orElseThrow(),
+            routeStops.get(ride.departure().stopIndex()).stationId(),
+            rules.directory());
+    String destination =
+        PassportStamp.boundStation(
+            Journey.station(event).orElseThrow(),
+            routeStops.get(event.stopIndex()).stationId(),
+            rules.directory());
     var target = writes;
     writer.execute(
         () -> {
@@ -235,7 +243,7 @@ public final class PassportService implements Listener, StationStopObserver, Aut
                 new Passport.Leg(
                     origin,
                     destination,
-                    operator,
+                    route.get().operator().code(),
                     line,
                     route.get().route().patternType(),
                     route.get().operator().companyId(),
@@ -311,7 +319,7 @@ public final class PassportService implements Listener, StationStopObserver, Aut
 
   private void reconcile(UUID id, String name, Optional<PassportView> view) {
     var provider = plugin.getStorageManager().provider().orElseThrow();
-    var rules = book.withPlans(plugin.getConsistPlanService());
+    var rules = currentBook();
     var target = writes;
     writer.execute(() -> settle(target, provider, rules, id, name, Optional.empty(), view));
   }
@@ -375,11 +383,11 @@ public final class PassportService implements Listener, StationStopObserver, Aut
       player.sendMessage(locale.component("passport.unavailable"));
       return;
     }
-    page.show(
-        player,
-        locale,
-        rules,
-        result.get(),
+    page.show(player, locale, rules, result.get(), rules.plans(), rules.directory());
+  }
+
+  private AchievementBook currentBook() {
+    return book.withCatalog(
         plugin.getConsistPlanService(),
         plugin
             .getStationDirectory()

@@ -27,7 +27,7 @@ final class PassportWrites {
     PassportRepository.Result commit() {
       var identity =
           new PlayerIdentityService(provider.playerIdentities())
-              .getOrCreate(player, Optional.of(name), IdentityAuthType.ONLINE);
+              .ensureIdentity(player, Optional.of(name), IdentityAuthType.ONLINE);
       return provider.passports().settle(identity.id(), leg, book);
     }
   }

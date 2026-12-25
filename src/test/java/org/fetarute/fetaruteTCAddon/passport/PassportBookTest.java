@@ -109,9 +109,9 @@ class PassportBookTest {
     when(station.secondaryName()).thenReturn(Optional.of("Neo Fueya"));
     when(line.name()).thenReturn("大都会线");
     when(line.secondaryName()).thenReturn(Optional.of("Metropolitan"));
-    when(directory.findStation("OP", "HHU"))
+    when(directory.uniqueStation(Optional.empty(), "OP", "HHU"))
         .thenReturn(Optional.of(new StationDirectory.StationEntry(station, operator)));
-    when(directory.findLine("OP", "MT"))
+    when(directory.uniqueLine(Optional.empty(), "OP", "MT"))
         .thenReturn(Optional.of(new StationDirectory.LineAtStation(line, operator)));
     var data =
         new Passport(

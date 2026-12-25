@@ -45,8 +45,16 @@ public final class PlayerIdentityService {
     return getOrCreate(playerUuid, Optional.ofNullable(player.getName()), authType);
   }
 
-  /** 使用主线程捕获的身份快照，允许后台结算在玩家离线后完成。 */
-  public PlayerIdentity getOrCreate(
+  /** 使用主线程捕获的快照建档。后台结算只需关联主键，已有身份的认证来源、名称及外部绑定均以库中记录为准。 */
+  public PlayerIdentity ensureIdentity(
+      UUID playerUuid, Optional<String> nameSnapshot, IdentityAuthType authType) {
+    return repository
+        .findByPlayerUuid(playerUuid)
+        .orElseGet(() -> createIdentity(playerUuid, nameSnapshot, authType));
+  }
+
+  /** 由命令调用方刷新当前姓名和认证类型。 */
+  private PlayerIdentity getOrCreate(
       UUID playerUuid, Optional<String> nameSnapshot, IdentityAuthType authType) {
     Optional<PlayerIdentity> existing = repository.findByPlayerUuid(playerUuid);
     if (existing.isPresent()) {
@@ -70,6 +78,11 @@ public final class PlayerIdentityService {
       return found;
     }
 
+    return createIdentity(playerUuid, nameSnapshot, authType);
+  }
+
+  private PlayerIdentity createIdentity(
+      UUID playerUuid, Optional<String> nameSnapshot, IdentityAuthType authType) {
     Instant now = Instant.now();
     String name = nameSnapshot.orElseGet(playerUuid::toString);
     PlayerIdentity identity =

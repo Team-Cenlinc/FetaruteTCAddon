@@ -221,7 +221,7 @@ class CareerProgressTest {
       var provider = storage.provider();
       identity =
           new PlayerIdentityService(provider.playerIdentities())
-              .getOrCreate(player, Optional.of("Player"), IdentityAuthType.ONLINE)
+              .ensureIdentity(player, Optional.of("Player"), IdentityAuthType.ONLINE)
               .id();
       var records = provider.driveTaskRecords();
       records.save(trip("MANUAL", "COMPLETED", "S"));

@@ -23,6 +23,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** 按发站线路去重，既能收单线首乘章，也能收指定线网的联章。 */
 class LineAchievementTest {
+  private final UUID company = UUID.randomUUID();
+
   private Passport travel(Passport p, String line, AchievementBook rules) {
     String operator = line.split(":")[0];
     var leg =
@@ -32,7 +34,7 @@ class LineAchievementTest {
             operator,
             line,
             RoutePatternType.LOCAL,
-            UUID.randomUUID(),
+            company,
             Optional.empty(),
             "local",
             UUID.randomUUID(),

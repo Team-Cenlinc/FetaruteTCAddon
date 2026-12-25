@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 
 /** 个人旅行护照。仅保存累计量与图鉴，不保留逐次行程或乘车时间线。 车种、车型及涂装按乘次统计，编组未知时仍可记录车种；里程不完整的区间单独计数。 */
@@ -90,7 +91,7 @@ public record Passport(
   public record Leg(
       String origin,
       String destination,
-      String operator,
+      String routeOperator,
       String line,
       RoutePatternType patternType,
       UUID companyId,
@@ -108,7 +109,8 @@ public record Passport(
 
   /** 在同一份进度上判定旅行与职业成就，避免两次写入覆盖彼此。 */
   public Passport update(Optional<Leg> leg, AchievementBook book, CareerProgress progress) {
-    Passport data = leg.map(this::recordLeg).orElse(this);
+    var directory = book.directory();
+    Passport data = leg.map(segment -> recordLeg(segment, directory)).orElse(this);
     Passport current =
         new Passport(
             data.rides,
@@ -117,9 +119,9 @@ public record Passport(
             data.missingDistances,
             data.seconds,
             data.longest,
-            data.stations,
-            data.lines,
-            data.operators,
+            PassportStamp.STATION.migrate(data.stations, directory),
+            PassportStamp.LINE.migrate(data.lines, directory),
+            PassportStamp.OPERATOR.migrate(data.operators, directory),
             data.patterns,
             book.group(data.variants),
             data.variants,
@@ -153,7 +155,7 @@ public record Passport(
         current.cursors);
   }
 
-  private Passport recordLeg(Leg leg) {
+  private Passport recordLeg(Leg leg, StationDirectory.Snapshot directory) {
     RideCursor previous = cursors.get(leg.server());
     boolean first = previous == null || !previous.rideId().equals(leg.rideId());
     if (!first && leg.arrivalIndex() <= previous.arrivalIndex()) {
@@ -174,6 +176,8 @@ public record Passport(
                 paints.merge(visit.variantKey(), visit, Vehicle::combine);
               });
     }
+    String line = PassportStamp.LINE.collect(leg.line(), leg, directory);
+    String operator = line.split(":", 2)[0];
     return new Passport(
         rides + (first ? 1 : 0),
         stops + 1,
@@ -181,9 +185,12 @@ public record Passport(
         missingDistances + (leg.meters().isEmpty() ? 1 : 0),
         seconds + leg.seconds(),
         Math.max(longest, consecutive),
-        plus(stations, leg.origin(), leg.destination()),
-        plus(lines, leg.line()),
-        plus(operators, leg.operator()),
+        plus(
+            stations,
+            PassportStamp.STATION.collect(leg.origin(), leg, directory),
+            PassportStamp.STATION.collect(leg.destination(), leg, directory)),
+        plus(lines, line),
+        plus(operators, operator),
         services,
         Map.of(),
         paints,

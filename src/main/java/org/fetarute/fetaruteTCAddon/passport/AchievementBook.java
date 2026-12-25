@@ -9,21 +9,28 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.bukkit.configuration.ConfigurationSection;
+import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistKey;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistPlanService;
 
 /** 一次重载产生一份不可变的成就规则，后台结算不读取 Bukkit 配置。 */
 public record AchievementBook(
-    List<Rule> rules, Map<String, String> families, Optional<ConsistPlanService> plans) {
+    List<Rule> rules,
+    Map<String, String> families,
+    Optional<ConsistPlanService> plans,
+    StationDirectory.Snapshot directory) {
   static final int VERSION = 4;
+  private static final StationDirectory.Snapshot NO_DIRECTORY = StationDirectory.detachedSnapshot();
 
   public AchievementBook(List<Rule> rules, Map<String, String> families) {
-    this(rules, families, Optional.empty());
+    this(rules, families, Optional.empty(), NO_DIRECTORY);
   }
 
-  AchievementBook withPlans(Optional<ConsistPlanService> service) {
-    return new AchievementBook(rules, families, service);
+  /** 捕获同一轮结算与渲染使用的主数据，避免在数据库事务内重新查询目录。 */
+  AchievementBook withCatalog(
+      Optional<ConsistPlanService> service, StationDirectory.Snapshot snapshot) {
+    return new AchievementBook(rules, families, service, snapshot);
   }
 
   public AchievementBook {
@@ -130,12 +137,16 @@ public record AchievementBook(
         case METERS -> p.meters();
         case SECONDS -> p.seconds();
         case LONGEST -> p.longest();
-        case UNIQUE_STATIONS -> p.stations().size();
+        case UNIQUE_STATIONS -> PassportStamp.count(p.stations());
         case UNIQUE_LINES -> lines.isEmpty()
-            ? p.lines().size()
-            : lines.stream().filter(p.lines()::contains).count();
+            ? PassportStamp.count(p.lines())
+            : p.lines().stream()
+                .map(PassportStamp::code)
+                .filter(lines::contains)
+                .distinct()
+                .count();
         case UNIQUE_PATTERNS -> p.patterns().size();
-        case UNIQUE_OPERATORS -> p.operators().size();
+        case UNIQUE_OPERATORS -> PassportStamp.count(p.operators());
         case UNIQUE_MODELS -> p.models().size();
         case UNIQUE_VARIANTS -> p.variants().size();
         case DRIVER_TRIPS -> p.career().driverTrips();

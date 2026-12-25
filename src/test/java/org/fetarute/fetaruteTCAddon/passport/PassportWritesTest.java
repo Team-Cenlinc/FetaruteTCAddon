@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -23,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.fetarute.fetaruteTCAddon.company.api.PlayerIdentityService;
 import org.fetarute.fetaruteTCAddon.company.model.IdentityAuthType;
+import org.fetarute.fetaruteTCAddon.company.model.PlayerIdentity;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.company.repository.PlayerIdentityRepository;
 import org.fetarute.fetaruteTCAddon.storage.TransitTestStorage;
@@ -72,6 +74,31 @@ class PassportWritesTest {
   }
 
   @Test
+  void openingAndRidingPreserveExistingManagedIdentity(@TempDir Path dir) throws Exception {
+    try (var storage = TransitTestStorage.open(dir)) {
+      var provider = storage.provider();
+      var identities = provider.playerIdentities();
+      var managed =
+          new PlayerIdentity(
+              UUID.randomUUID(),
+              player,
+              "Managed",
+              IdentityAuthType.MANAGED,
+              Optional.of("external"),
+              Map.of("role", "member"),
+              Instant.ofEpochMilli(1000),
+              Instant.ofEpochMilli(2000));
+      identities.save(managed);
+      writes.settle(provider, book, player, "Different", Optional.empty(), earned::addAll);
+      assertEquals(managed, identities.findByPlayerUuid(player).orElseThrow());
+      writes.settle(provider, book, player, "Different", Optional.of(leg(1)), earned::addAll);
+      assertEquals(managed, identities.findByPlayerUuid(player).orElseThrow());
+      assertEquals(
+          1, provider.passports().settle(managed.id(), Optional.empty(), book).passport().rides());
+    }
+  }
+
+  @Test
   void concurrentFirstUseReturnsSamePersistedIdentity(@TempDir Path dir) throws Exception {
     try (var storage = TransitTestStorage.open(dir);
         var pool = Executors.newFixedThreadPool(2)) {
@@ -90,7 +117,7 @@ class PassportWritesTest {
       Callable<UUID> create =
           () ->
               new PlayerIdentityService(concurrent)
-                  .getOrCreate(player, Optional.of("Player"), IdentityAuthType.ONLINE)
+                  .ensureIdentity(player, Optional.of("Player"), IdentityAuthType.ONLINE)
                   .id();
       var first = pool.submit(create);
       var second = pool.submit(create);

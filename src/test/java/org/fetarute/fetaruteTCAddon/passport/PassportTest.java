@@ -17,6 +17,7 @@ import java.util.OptionalLong;
 import java.util.UUID;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.fetarute.fetaruteTCAddon.company.api.PlayerIdentityService;
+import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
 import org.fetarute.fetaruteTCAddon.company.model.IdentityAuthType;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
@@ -134,7 +135,11 @@ class PassportTest {
       assertTrue(plans.passengerName(op.companyId(), "internal").isEmpty());
       assertTrue(plans.passengerName(company, "1sh_a8").isEmpty());
       var grouped =
-          new AchievementBook(java.util.List.of(), Map.of(), Optional.of(plans))
+          new AchievementBook(
+                  java.util.List.of(),
+                  Map.of(),
+                  Optional.of(plans),
+                  StationDirectory.detachedSnapshot())
               .group(
                   Map.of(
                       "1sh_a8", new Passport.Vehicle(1, op.companyId(), "1sh_a8"),
@@ -154,7 +159,7 @@ class PassportTest {
       var provider = storage.provider();
       identity =
           new PlayerIdentityService(provider.playerIdentities())
-              .getOrCreate(UUID.randomUUID(), Optional.of("Rider"), IdentityAuthType.ONLINE)
+              .ensureIdentity(UUID.randomUUID(), Optional.of("Rider"), IdentityAuthType.ONLINE)
               .id();
       var repo = provider.passports();
       var ride = UUID.randomUUID();
@@ -172,7 +177,9 @@ class PassportTest {
       config.set("achievements.fan.condition.target", 1);
       var plans = mock(ConsistPlanService.class);
       when(plans.passengerName(company, "a")).thenReturn(Optional.of("A"));
-      var extra = AchievementBook.parse(config).withPlans(Optional.of(plans));
+      var extra =
+          AchievementBook.parse(config)
+              .withCatalog(Optional.of(plans), StationDirectory.detachedSnapshot());
       var result = repo.settle(identity, Optional.empty(), extra);
       assertEquals("fan", result.earned().getFirst().id());
       assertTrue(repo.settle(identity, Optional.empty(), extra).earned().isEmpty());
@@ -206,7 +213,8 @@ class PassportTest {
             name: 两种车型
             condition: {type: UNIQUE_MODELS, target: 2}
         """);
-    return AchievementBook.parse(yaml).withPlans(Optional.of(plans));
+    return AchievementBook.parse(yaml)
+        .withCatalog(Optional.of(plans), StationDirectory.detachedSnapshot());
   }
 
   @Test
@@ -268,7 +276,9 @@ class PassportTest {
       """);
     var plans = mock(ConsistPlanService.class);
     when(plans.passengerName(company, "a")).thenReturn(Optional.of("A"));
-    var book = AchievementBook.parse(yaml).withPlans(Optional.of(plans));
+    var book =
+        AchievementBook.parse(yaml)
+            .withCatalog(Optional.of(plans), StationDirectory.detachedSnapshot());
     var p =
         Passport.empty()
             .update(Optional.of(leg("a", 1)), book)

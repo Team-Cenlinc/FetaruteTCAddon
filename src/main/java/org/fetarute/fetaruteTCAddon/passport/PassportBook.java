@@ -47,11 +47,16 @@ record PassportBook(
       List<String> keys = PassportView.entries(section, data);
       int size = achievements ? rules.rules().size() : keys.size();
       String count =
-          achievements
-              ? rules.rules().stream().filter(r -> data.unlocked().contains(r.id())).count()
-                  + "/"
-                  + size
-              : Integer.toString(size);
+          switch (section) {
+            case "achievements" -> rules.rules().stream()
+                    .filter(r -> data.unlocked().contains(r.id()))
+                    .count()
+                + "/"
+                + size;
+            case "stations" -> Integer.toString(PassportStamp.count(data.stations()));
+            case "lines" -> Integer.toString(PassportStamp.count(data.lines()));
+            default -> Integer.toString(size);
+          };
       contents.add(index(section, count, pages.size() + 2));
       chapter(pages, section, keys, size);
     }
@@ -71,7 +76,7 @@ record PassportBook(
     rows.add(value("rides", data.rides()));
     rows.add(value("stops", data.stops()));
     rows.add(value("longest", data.longest()));
-    rows.add(value("operators", data.operators().size()));
+    rows.add(value("operators", PassportStamp.count(data.operators())));
     rows.add(Component.empty());
     rows.add(value("minutes", data.seconds() / 60));
     rows.add(value("distance", String.format(Locale.ROOT, "%.3f", data.meters() / 1000.0)));
