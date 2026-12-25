@@ -8003,9 +8003,12 @@ public final class RuntimeDispatchService {
   public boolean hasMaterializedSpawnRollbackTag(TrainProperties properties) {
     return TrainTagHelper.readTagValue(
             properties, TrainSpawnTagInitializer.TAG_MATERIALIZED_ROLLBACK_PENDING)
-        .map(String::trim)
-        .map(value -> value.equalsIgnoreCase("true"))
-        .orElse(false);
+        .filter(
+            value ->
+                value.equalsIgnoreCase("true")
+                    || (TrainSpawnTagInitializer.RETIRED_TIMETABLE_TRAIN.equals(value)
+                        && TrainCartsTimetableDutyStore.isPreviousTimetableTrain(properties)))
+        .isPresent();
   }
 
   /**
@@ -8092,6 +8095,14 @@ public final class RuntimeDispatchService {
     String trainKey = normalizeTrainKey(trainName);
     if (trainKey.isBlank() || !hasMaterializedSpawnRollbackTag(train.properties())) {
       return false;
+    }
+    // 整服重启前已结束的表定车没有待提交票据。仅收容该物理编组，不能触发失车补派或继承旧授权。
+    if (TrainTagHelper.readTagValue(
+            train.properties(), TrainSpawnTagInitializer.TAG_MATERIALIZED_ROLLBACK_PENDING)
+        .filter(TrainSpawnTagInitializer.RETIRED_TIMETABLE_TRAIN::equals)
+        .isPresent()) {
+      containResumedMaterializedSpawnRollback(train, trainName);
+      return true;
     }
     Object newIdentity = train.physicalRuntimeIdentity();
     MaterializedSpawnRollbackQuarantine current =

@@ -11,6 +11,15 @@ import java.util.function.BiConsumer;
  * 车辆归属在启动授权恢复阶段读取，现场占用恢复完成后才能出票；读取失败应阻止补车，而不能把未知车辆当作不存在。
  */
 public interface TimetableDutyStore {
+  /** 只认插件实际写出的完整编码。容错解析能读出的非标准值不足以证明旧车归属。 */
+  static boolean isRecordedDuty(String value) {
+    return DutyRecoveryToken.parse(value)
+        .filter(token -> token.tableVersion() > 0)
+        .map(DutyRecoveryToken::encode)
+        .filter(encoded -> encoded.equals(value))
+        .isPresent();
+  }
+
   /** 仍存在的列车名与恢复标记；无标记的车辆不在结果中。 */
   Map<String, String> read();
 

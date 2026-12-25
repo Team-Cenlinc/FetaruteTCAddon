@@ -129,7 +129,7 @@ class TrainTagHelperTest {
   }
 
   /** 列车级增删作用到每节车厢、读取取并集，与 TrainCarts 一致。 */
-  private static TrainProperties properties(List<Set<String>> carts) {
+  static TrainProperties properties(List<Set<String>> carts) {
     List<CartProperties> cartProperties = new ArrayList<>();
     for (Set<String> tags : carts) {
       CartProperties cart = mock(CartProperties.class);

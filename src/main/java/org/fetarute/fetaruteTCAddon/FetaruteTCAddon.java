@@ -2412,8 +2412,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
           new org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService(
               java.time.Instant::now, loggerManager::debug);
       timetableService.setWarningLogger(getLogger()::warning);
-      timetableService.setDutyStore(
-          new org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsTimetableDutyStore());
+      var dutyStore =
+          new org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsTimetableDutyStore(
+              getLogger()::info);
+      timetableService.setDutyStore(dutyStore);
+      getServer().getPluginManager().registerEvents(dutyStore, this);
     }
     ConfigManager.TimetableSettings settings = configManager.current().timetableSettings();
     timetableService.applySettings(
