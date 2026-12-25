@@ -361,11 +361,9 @@ class PidsRendererTest {
         var lastOnly = renderer.render(page, platformView(theme, List.of(first, first, second)));
         for (int y : List.of(7, 71)) {
           int color = y == 7 ? ds.color() : mt.color();
-          assertEquals(color, rgb(mixed, start, y));
-          assertBadgeCentered(mixed.getSubimage(start, y, 26, 20), PidsTheme.textOn(color));
+          assertCommuterBadgeAndTime(mixed, start, y, color, theme.text());
           assertEquals(theme.background(), rgb(same, start, y));
           assertEquals(y == 7 ? mt.color() : ds.color(), rgb(lastOnly, start, y));
-          assertTrue(countColor(mixed, start + 30, y, 52, 20, theme.text()) > 0);
         }
         assertArrayEquals(
             pixels(same.getSubimage(start, 93, 150, 35)),
@@ -2146,6 +2144,19 @@ class PidsRendererTest {
     assertEquals(disc.getCenterX(), letters.getCenterX(), 0.5, letters.toString());
     assertEquals(disc.getCenterY(), letters.getCenterY(), 0.5, letters.toString());
     return letters;
+  }
+
+  /** 混线后续班次的 MT、DS 笔画宽高均为奇数，四边应成对等距。时刻数字高度为偶数，中心最多相差半格。 */
+  private static void assertCommuterBadgeAndTime(
+      BufferedImage frame, int x, int y, int color, int text) {
+    var badge = colorBounds(frame.getSubimage(x, y, 30, 21), color);
+    assertEquals(new Rectangle(0, 0, 27, 21), badge);
+    var letters =
+        colorBounds(frame.getSubimage(x, y, badge.width, badge.height), PidsTheme.textOn(color));
+    var time = colorBounds(frame.getSubimage(x + 30, y, 52, 20), text);
+    assertEquals(badge.getCenterX(), letters.getCenterX());
+    assertEquals(badge.getCenterY(), letters.getCenterY());
+    assertEquals(letters.getCenterY(), time.getCenterY(), 0.5);
   }
 
   /** 可见笔画与色块的中心差最多半个像素。 */

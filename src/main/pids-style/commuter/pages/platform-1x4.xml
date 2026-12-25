@@ -26,7 +26,7 @@
     <text y="7" width="60" class="next" when="single-line">{train.departure-or-eta}</text>
     <text when="single-line" x="64" y="5" width="136" class="detail right" color="{train.status.color}">{train.status.primary}</text>
     <text when="single-line" x="64" y="19" width="136" class="secondary right">{train.status.secondary}</text>
-    <line-badge y="7" width="26" height="20" when="mixed-lines" />
+    <line-badge y="7" width="27" height="21" when="mixed-lines" />
     <text x="30" y="7" width="52" class="next" when="mixed-lines">{train.departure-or-eta}</text>
     <text when="mixed-lines" x="85" y="5" width="115" class="detail right" color="{train.status.color}">{train.status.primary}</text>
     <text when="mixed-lines" x="85" y="19" width="115" class="secondary right">{train.status.secondary}</text>
