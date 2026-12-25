@@ -2644,6 +2644,32 @@ graph:
   tcc-command-denied-persistence: "<prefix> <red>The rail graph invalidation mark could not be written to storage, so this TCC operation was cancelled. Restore storage and retry, then rebuild the rail graph.</red>"
 
 command:
+  operator:
+    recode:
+      pids: "<prefix> <gray>PIDS will update <white><screens></white> screens and <white><bulletins></white> bulletins, keeping layouts, zones and workstations.</gray>"
+      sample: "<prefix> <gray>Affected nodes (up to 8 of <count>)</gray> <white><detail></white>"
+      invalid: "<prefix> <red>Use 1–64 ASCII letters, digits, underscores or hyphens. AUTO, PORTAL, SWITCHER and DYNAMIC are reserved.</red>"
+      preview: "<prefix> <dark_aqua>Operator code change</dark_aqua> <white><company> / <old> → <code></white> <gray>Would update <nodes> node signs, <stops> stops on <routes> routes, bindings or sidings at <stations> stations and depot pools on <lines> lines.</gray>"
+      confirm: "<prefix> <yellow>Back up the world and database. Click to fill the command and confirm with --confirm within 3 minutes. Rebuild the graph after changing signs.</yellow>"
+      expired: "<prefix> <red>Preview the same change without --confirm first.</red>"
+      admin: "<prefix> <red>Only admins can confirm changes affecting another company.</red>"
+      external: "<prefix> <yellow>Other companies are affected. Check through routes and other references.</yellow>"
+      conflict: "<prefix> <red>Stopped due to <count> conflicting IDs or references. Check <detail></red>"
+      ambiguous: "<prefix> <red>The original operator code is duplicated or reserved. No signs or operating data were changed.</red>"
+      active: "<prefix> <red>Stop affected trains and finish dispatches and scheduled departures first. Pending calls and extras may remain.</red>"
+      achievements: "<prefix> <gray>Back up achievements.yml and update <white><count></white> achievement line filters.</gray>"
+      operations: "<prefix> <gray>Update <white><tables></white> timetables, <white><calls></white> pending calls or extras, <white><history></white> passport or duty records and <white><cautions></white> component limits. Keep publication status, ticket IDs and times.</gray>"
+      crew: "<prefix> <red>Station masters and signallers for this code must end their shifts first.</red>"
+      saving: "<prefix> <red>Calls, passports or duty records are still being saved. Please retry shortly.</red>"
+      busy: "<prefix> <yellow>Another operator code change is in progress. Try again later.</yellow>"
+      loading: "<prefix> <gray>Loading and checking registered signs. Stay online.</gray>"
+      success: "<prefix> <dark_aqua>Changed operator code from <old> to <code> and updated references.</dark_aqua>"
+      rebuild: "<prefix> <yellow>Run /fta graph build in each affected world and check the next destination before resuming operations.</yellow>"
+      failed: "<prefix> <red>Operator code change failed. Check the preview, chunks, sign permissions and log. <detail></red>"
+      restore: "<prefix> <red>Some signs could not be restored. Suspend service and check the log against the world and database.</red>"
+      refresh: "<prefix> <red>Operator code changed but cache refresh failed. Restart and rebuild the graph before resuming.</red>"
+    create:
+      exists: "<prefix> <red>Operator code <white><code></white> is taken. Choose a server-wide unique code (case-insensitive).</red>"
   node:
     no-tcc: "<prefix> <red>TCCoasters is not installed, so this command is unavailable</red>"
     no-selection: "<prefix> <red>Select a node in the TCC editor first</red>"

@@ -1065,6 +1065,13 @@ public final class SimpleTicketAssigner implements TicketAssigner {
   }
 
   @Override
+  public List<SpawnTicket> dispatchingTickets() {
+    var result = new java.util.ArrayList<>(snapshotPendingTickets());
+    pendingMaterializedSpawns.values().forEach(spawn -> result.add(spawn.ticket()));
+    return List.copyOf(result);
+  }
+
+  @Override
   public List<SpawnTicket> snapshotPendingTickets() {
     if (pendingLayoverTickets.isEmpty()) {
       return List.of();

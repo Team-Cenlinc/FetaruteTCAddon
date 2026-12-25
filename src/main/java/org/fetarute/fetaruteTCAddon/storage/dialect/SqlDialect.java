@@ -30,6 +30,11 @@ public interface SqlDialect {
 
   String stringType();
 
+  /** 存储由 Java 规范化的代码，避免数据库排序规则额外合并不同的代码。 */
+  default String codeKeyType() {
+    return stringType();
+  }
+
   String jsonType();
 
   /** 长文本类型（用于模板、文档等大字段）。 */

@@ -351,6 +351,12 @@
     </Match>
 
     <!-- 使用表前缀动态组装 SQL，表名来自白名单，安全性由代码保证 -->
+    <!-- 迁移仅拼接 StorageSchema 校验过的标识符和方言列类型，运营商键及主键均走绑定参数。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.storage.OperatorCodeMigration"/>
+        <Method name="apply"/>
+        <Bug pattern="SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE,SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
+    </Match>
     <Match>
         <Class name="org.fetarute.fetaruteTCAddon.storage.StorageManager"/>
         <Method name="migrateLicenseClassIds"/>
@@ -394,6 +400,12 @@
     </Match>
     <Match>
         <Class name="org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcOperatorRepository"/>
+        <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
+    </Match>
+    <!-- 仅拼接 StorageSchema 校验过的表前缀与两个固定表名，主键及前后 JSON 均绑定参数。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcOperatorHistoryRepository"/>
+        <Method name="~(preview|lambda\$apply\$[0-9]+)"/>
         <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>
     </Match>
     <Match>

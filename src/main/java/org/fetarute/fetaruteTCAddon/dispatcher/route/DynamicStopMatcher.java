@@ -9,6 +9,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -74,7 +75,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 public final class DynamicStopMatcher {
 
   private static final Pattern DYNAMIC_DIRECTIVE_PATTERN =
-      Pattern.compile("(?:^|\\s)DYNAMIC(?:$|[\\s:])", Pattern.CASE_INSENSITIVE);
+      Pattern.compile(
+          "(?:^|\\s|(?<=^(?:CRET|DSTY|STOP):))DYNAMIC(?:$|[\\s:])", Pattern.CASE_INSENSITIVE);
 
   /** 股道节点的统一顺序：按数字股道号，再按节点名（10 道排在 2 道之后）；选台、编表、出车与派票共用。 */
   public static final Comparator<NodeId> TRACK_ORDER =
@@ -222,7 +224,7 @@ public final class DynamicStopMatcher {
     if (target.isEmpty()) {
       return Optional.empty();
     }
-    return parseDynamicSpec(target.get());
+    return parsePayload(target.get());
   }
 
   /**
@@ -236,14 +238,12 @@ public final class DynamicStopMatcher {
       return Optional.empty();
     }
     String trimmed = raw.trim();
-    // 去掉可能的 DYNAMIC: 前缀
-    if (trimmed.regionMatches(true, 0, "DYNAMIC", 0, "DYNAMIC".length())) {
-      String rest = trimmed.substring("DYNAMIC".length()).trim();
-      if (rest.startsWith(":")) {
-        rest = rest.substring(1).trim();
-      }
-      trimmed = rest;
-    }
+    Matcher keyword = DYNAMIC_DIRECTIVE_PATTERN.matcher(trimmed);
+    return parsePayload(keyword.lookingAt() ? trimmed.substring(keyword.end()).trim() : trimmed);
+  }
+
+  /** 已提取的参数不再剥一次关键字，避免吞掉 DYNAMIC1 等运营商代码。 */
+  private static Optional<DynamicSpec> parsePayload(String trimmed) {
     if (trimmed.isBlank()) {
       return Optional.empty();
     }
@@ -473,7 +473,7 @@ public final class DynamicStopMatcher {
       int keyword = matcher.start() + (Character.isWhitespace(raw.charAt(matcher.start())) ? 1 : 0);
       int end = payloadEnd(raw, matcher.end());
       String payload = raw.substring(matcher.end(), end).trim();
-      Optional<DynamicSpec> spec = payload.isEmpty() ? Optional.empty() : parseDynamicSpec(payload);
+      Optional<DynamicSpec> spec = parsePayload(payload);
       if (spec.isPresent()) {
         normalized.append(raw, copied, keyword);
         normalized.append("DYNAMIC:").append(spec.get().payload().toUpperCase(Locale.ROOT));
@@ -566,6 +566,30 @@ public final class DynamicStopMatcher {
       }
     }
     return Optional.empty();
+  }
+
+  /** 与运行时共用指令边界和选择器解析。仅替换有效参数的首段，保留原始空白和同一行的其他动作。 */
+  static String mapOperators(String line, UnaryOperator<String> rename) {
+    Matcher matcher = DYNAMIC_DIRECTIVE_PATTERN.matcher(line);
+    StringBuilder result = new StringBuilder();
+    int copied = 0;
+    int from = 0;
+    while (matcher.find(from)) {
+      int end = payloadEnd(line, matcher.end());
+      String payload = line.substring(matcher.end(), end);
+      var spec = parsePayload(payload.trim());
+      if (spec.isPresent()) {
+        String code = spec.get().operatorCode();
+        String replacement = rename.apply(code);
+        if (!replacement.equals(code)) {
+          int start = matcher.end() + payload.length() - payload.stripLeading().length();
+          result.append(line, copied, start).append(replacement);
+          copied = start + code.length();
+        }
+      }
+      from = Math.max(matcher.end(), end);
+    }
+    return copied == 0 ? line : result.append(line, copied, line.length()).toString();
   }
 
   /**

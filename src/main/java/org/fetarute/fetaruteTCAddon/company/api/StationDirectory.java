@@ -50,7 +50,7 @@ import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
  *   <li>节点属于哪座车站由 {@link RouteTerminals#stationIdentityOf} / {@link
  *       RouteTerminals#stationIdentityOfNode} 定义（站台、咽喉、DYNAMIC
  *       占位），这里不另写解析。节点解析不出车站时，再看有没有车站把它绑定为图节点。
- *   <li>运营商代码不区分大小写；跨公司重名时按公司列表顺序先到先得（与 HUD 公司显示同一规则）。 解析交路停靠点时优先取交路自己的运营商（代码相同的话），跨公司同名运营商也不会串站。
+ *   <li>运营商代码全服唯一，不区分大小写。旧库同码时只按交路自身的运营商或显式绑定解析，裸代码不选任意一家。
  * </ul>
  *
  * <p>停靠线路按列车在该站所属的线路统计（直通运转，见 {@link RouteLineChanges}）：换线之后的各站算新线路， 换线站本身两条线都算（列车以原线路到达、以新线路发车）。
@@ -323,9 +323,9 @@ public final class StationDirectory {
             continue;
           }
           operatorsById.put(operator.id(), operator);
-          String operatorKey = lower(operator.code());
+          String operatorKey = Operator.codeKey(operator.code());
           if (!operatorKey.isEmpty()) {
-            // 保留全部候选及加载顺序，HUD 和公开 API 仍取第一家。
+            // 保留旧库的全部候选，以便按公司或 UUID 恢复归属。
             operatorsByCode
                 .computeIfAbsent(operatorKey, ignored -> new ArrayList<>())
                 .add(operator);
@@ -396,15 +396,16 @@ public final class StationDirectory {
           : Optional.ofNullable(stationsById.get(stationId));
     }
 
-    private Optional<Operator> firstOperator(String code) {
-      return operatorsByCode.getOrDefault(lower(code), List.of()).stream().findFirst();
+    private Optional<Operator> uniqueOperator(String code) {
+      var matches = operatorsByCode.getOrDefault(Operator.codeKey(code), List.of());
+      return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
     }
 
     /** 按完整条件判唯一，不能因同运营商代码下的第一家公司没有目标车站或线路就漏掉后续公司。 */
     private <T> Optional<T> uniqueMatch(
         Optional<UUID> company, String operatorCode, Function<Operator, Optional<T>> lookup) {
       var matches =
-          operatorsByCode.getOrDefault(lower(operatorCode), List.of()).stream()
+          operatorsByCode.getOrDefault(Operator.codeKey(operatorCode), List.of()).stream()
               .filter(operator -> company.isEmpty() || company.get().equals(operator.companyId()))
               .flatMap(operator -> lookup.apply(operator).stream())
               .limit(2)
@@ -412,9 +413,9 @@ public final class StationDirectory {
       return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
     }
 
-    /** 运营商代码所属的公司；跨公司同代码时先到先得，与 {@link #findStation} 同一规则。 */
+    /** 运营商代码所属的公司；旧库同码时返回空，与 {@link #findStation} 同一规则。 */
     Optional<Company> companyOfOperator(String operatorCode) {
-      return firstOperator(operatorCode).map(operator -> companiesById.get(operator.companyId()));
+      return uniqueOperator(operatorCode).map(operator -> companiesById.get(operator.companyId()));
     }
 
     /**
@@ -435,7 +436,7 @@ public final class StationDirectory {
           return Optional.of(entry);
         }
       }
-      return firstOperator(operatorCode)
+      return uniqueOperator(operatorCode)
           .map(operator -> stationsByOperatorAndCode.get(stationKey(operator.id(), stationCode)));
     }
 
@@ -473,7 +474,7 @@ public final class StationDirectory {
           return Optional.of(new LineAtStation(line, operator(line.operatorId(), preferred)));
         }
       }
-      return firstOperator(operatorCode).flatMap(operator -> lineOf(operator, lineCode));
+      return uniqueOperator(operatorCode).flatMap(operator -> lineOf(operator, lineCode));
     }
 
     private Optional<LineAtStation> lineOf(Operator operator, String lineCode) {
@@ -524,9 +525,16 @@ public final class StationDirectory {
       if (nodeId == null || nodeId.isBlank()) {
         return Optional.empty();
       }
+      var identity = RouteTerminals.stationIdentityOfNode(nodeId);
+      if (identity.isPresent()
+          && operatorsByCode
+                  .getOrDefault(Operator.codeKey(identity.get().operatorCode()), List.of())
+                  .size()
+              > 1) {
+        return Optional.empty();
+      }
       Optional<StationEntry> byCode =
-          RouteTerminals.stationIdentityOfNode(nodeId)
-              .flatMap(ref -> findStation(ref.operatorCode(), ref.stationCode(), null));
+          identity.flatMap(ref -> findStation(ref.operatorCode(), ref.stationCode(), null));
       if (byCode.isPresent()) {
         return byCode;
       }
@@ -844,7 +852,7 @@ public final class StationDirectory {
     }
 
     /**
-     * 按运营商代码 + 线路代码找线路（均不区分大小写）；跨公司同名运营商先到先得，与 {@link #findStation} 同一规则。
+     * 按运营商代码 + 线路代码找线路（均不区分大小写）；旧库同码时返回空，与 {@link #findStation} 同一规则。
      *
      * <p>直通运转指令里写的代码大小写可能与主数据不同，显示前用它换成主数据的写法、取线路名与颜色。
      *
@@ -858,7 +866,7 @@ public final class StationDirectory {
 
     /** 只有运营商代码在所有公司中唯一时才返回，供缺少公司信息的历史记录恢复归属。 */
     public Optional<Operator> uniqueOperator(String operatorCode) {
-      return catalog.uniqueMatch(Optional.empty(), operatorCode, Optional::of);
+      return catalog.uniqueOperator(operatorCode);
     }
 
     /** 按公司、运营商和站码严格查找。公司未知时要求全库仅有一个匹配项，已知时绝不回退到其他公司。 */

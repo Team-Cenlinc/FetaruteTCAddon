@@ -9,7 +9,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import org.fetarute.fetaruteTCAddon.company.model.Company;
 import org.fetarute.fetaruteTCAddon.company.model.ControlZone;
 import org.fetarute.fetaruteTCAddon.company.model.ControlZoneMember;
 import org.fetarute.fetaruteTCAddon.company.model.Operator;
@@ -20,7 +19,7 @@ import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
  *
  * <p>启动时与控制区、运营商、公司改库之后整体重读（{@link #reload}）；查询只读不可变快照，可在任意线程调用。
  *
- * <p>站台屏只按运营商代码认运营商：跨公司同代码时先到先得（公司、运营商按库里的先后），与车站目录同一规则，按代码只查得到这个运营商的控制区； 命令按运营商 ID 查，各公司的控制区都查得到。
+ * <p>旧库同码时不按代码选择控制区，命令仍可按运营商 ID 查各自的控制区。
  */
 public final class ControlZoneDirectory {
 
@@ -59,17 +58,11 @@ public final class ControlZoneDirectory {
     Objects.requireNonNull(provider, "provider");
     Map<UUID, Operator> operators = new HashMap<>();
     Map<String, UUID> operatorIds = new HashMap<>();
-    for (Company company : provider.companies().listAll()) {
-      if (company == null) {
-        continue;
-      }
-      for (Operator operator : provider.operators().listByCompany(company.id())) {
-        if (operator != null) {
-          operators.put(operator.id(), operator);
-          operatorIds.putIfAbsent(upper(operator.code()), operator.id());
-        }
-      }
-    }
+    OperatorCodeIndex index = OperatorCodeIndex.load(provider);
+    index.all().forEach(operator -> operators.put(operator.id(), operator));
+    index
+        .unique()
+        .forEach((key, operator) -> operatorIds.put(upper(operator.code()), operator.id()));
     Map<UUID, List<ControlZoneMember>> membersByZone = new HashMap<>();
     for (ControlZoneMember member : provider.controlZones().listAllMembers()) {
       membersByZone.computeIfAbsent(member.zoneId(), ignored -> new ArrayList<>()).add(member);
@@ -102,7 +95,7 @@ public final class ControlZoneDirectory {
   }
 
   /**
-   * 按运营商代码与控制区代码查找（都不分大小写；运营商代码按先到先得认）。
+   * 按运营商代码与控制区代码查找（都不分大小写；旧库同码时返回空）。
    *
    * @param operatorCode 运营商代码
    * @param zoneCode 控制区代码

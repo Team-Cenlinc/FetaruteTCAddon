@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.route;
 
 import java.util.Locale;
 import java.util.Optional;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
@@ -84,6 +85,61 @@ public final class RouteStopDirectives {
       }
     }
     return Optional.empty();
+  }
+
+  /** 逐行迁移动作的结构化引用。出入库节点和同行的动态选台分别处理，不重排指令，也不改行尾或说明文字。 换线只改限定线路的运营商段，其他动作中的普通字符串不作为节点处理。 */
+  public static String mapReferences(
+      String notes, UnaryOperator<String> node, UnaryOperator<String> operator) {
+    StringBuilder out = new StringBuilder(notes.length());
+    int start = 0;
+    for (int i = 0; i <= notes.length(); i++) {
+      if (i < notes.length() && notes.charAt(i) != '\r' && notes.charAt(i) != '\n') {
+        continue;
+      }
+      String line = notes.substring(start, i);
+      String body = line.stripLeading();
+      out.append(line, 0, line.length() - body.length());
+      out.append(DynamicStopMatcher.mapOperators(mapTarget(body, node, operator), operator));
+      if (i < notes.length()) {
+        out.append(notes.charAt(i));
+      }
+      start = i + 1;
+    }
+    return out.toString();
+  }
+
+  private static String mapTarget(
+      String line, UnaryOperator<String> node, UnaryOperator<String> operator) {
+    Matcher action = ACTION_PREFIX_PATTERN.matcher(line);
+    if (!action.find()) {
+      return line;
+    }
+    String keyword = action.group(1).toUpperCase(Locale.ROOT);
+    if (!keyword.equals("CHANGE") && !keyword.equals("CRET") && !keyword.equals("DSTY")) {
+      return line;
+    }
+    String target = line.substring(action.end()).stripLeading();
+    if (target.startsWith(":")) {
+      target = target.substring(1).stripLeading();
+    }
+    int start = line.length() - target.length();
+    String value = firstSegment(target);
+    if (value.isEmpty()
+        || value.length() == target.length()
+        || target.charAt(value.length()) != ':') {
+      return line;
+    }
+    if (keyword.equals("CHANGE")) {
+      return line.substring(0, start) + operator.apply(value) + target.substring(value.length());
+    }
+    if (value.equalsIgnoreCase("DYNAMIC")) {
+      return line;
+    }
+    int end = 0;
+    while (end < target.length() && !Character.isWhitespace(target.charAt(end))) {
+      end++;
+    }
+    return line.substring(0, start) + node.apply(target.substring(0, end)) + target.substring(end);
   }
 
   /**

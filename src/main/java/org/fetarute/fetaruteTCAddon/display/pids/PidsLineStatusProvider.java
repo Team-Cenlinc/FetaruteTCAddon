@@ -112,6 +112,12 @@ public final class PidsLineStatusProvider implements PidsLineStatusSource {
         now);
   }
 
+  /** 运营商改码后，运行车次与取消计数所用的“运营商:线路”键一起失效。 */
+  void invalidateOperatorCodes() {
+    facts = Facts.EMPTY;
+    invalidateCancellations();
+  }
+
   /** 丢弃缓存的取消：车次取消或重新绑定时调用，下一次取状况就能看到。 */
   public void invalidateCancellations() {
     synchronized (cancelledLock) {

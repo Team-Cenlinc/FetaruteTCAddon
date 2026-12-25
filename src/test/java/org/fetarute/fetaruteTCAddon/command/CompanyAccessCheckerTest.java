@@ -96,17 +96,20 @@ class CompanyAccessCheckerTest {
 
     when(members.findMembership(COMPANY_ID, IDENTITY_ID))
         .thenReturn(Optional.of(member(EnumSet.of(MemberRole.STAFF))));
+    assertFalse(CompanyAccessChecker.canRenameOperator(player, provider, COMPANY_ID));
     assertFalse(CompanyAccessChecker.canManageCompany(player, provider, COMPANY_ID));
     assertFalse(
         CompanyAccessChecker.canManageCompanyNoCreateIdentity(player, provider, COMPANY_ID));
 
     when(members.findMembership(COMPANY_ID, IDENTITY_ID))
         .thenReturn(Optional.of(member(EnumSet.of(MemberRole.OWNER))));
+    assertTrue(CompanyAccessChecker.canRenameOperator(player, provider, COMPANY_ID));
     assertTrue(CompanyAccessChecker.canManageCompany(player, provider, COMPANY_ID));
     assertTrue(CompanyAccessChecker.canManageCompanyNoCreateIdentity(player, provider, COMPANY_ID));
 
     when(members.findMembership(COMPANY_ID, IDENTITY_ID))
         .thenReturn(Optional.of(member(EnumSet.of(MemberRole.MANAGER))));
+    assertFalse(CompanyAccessChecker.canRenameOperator(player, provider, COMPANY_ID));
     assertTrue(CompanyAccessChecker.canManageCompany(player, provider, COMPANY_ID));
     assertTrue(CompanyAccessChecker.canManageCompanyNoCreateIdentity(player, provider, COMPANY_ID));
   }

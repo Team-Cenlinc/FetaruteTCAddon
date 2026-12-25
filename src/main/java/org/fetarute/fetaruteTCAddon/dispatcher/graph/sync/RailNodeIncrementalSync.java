@@ -684,6 +684,23 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
   }
 
   /** 同一世界的变更攒到一起，下一 tick 做一次签名比对。 */
+  /** 改码事务已经换过节点主键。整批按先拆后建核对图签名，不重复写库。 */
+  public void afterRename(World world, Map<RailNodeRecord, RailNodeRecord> nodes) {
+    List<GraphStaleListener.NodeChange> changes = new ArrayList<>();
+    nodes.forEach(
+        (old, next) -> {
+          if (old.worldId().equals(world.getUID())) {
+            changes.add(removalOf(old));
+            changes.add(changeOf(next, false));
+          }
+        });
+    if (!changes.isEmpty()) {
+      railGraphService.recordTrackSourceChange(world.getUID());
+      enqueueCheck(world, new Written(true, changes));
+      runCheck(world.getUID());
+    }
+  }
+
   private void enqueueCheck(World world, Written written) {
     UUID worldId = world.getUID();
     PendingCheck pending = pendingChecks.get(worldId);

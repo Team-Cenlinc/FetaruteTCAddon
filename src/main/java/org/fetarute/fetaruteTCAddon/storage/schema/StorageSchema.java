@@ -19,6 +19,10 @@ public final class StorageSchema {
 
   public StorageSchema(String tablePrefix) {
     this.tablePrefix = tablePrefix == null ? "" : tablePrefix;
+    // 表前缀直接组成 SQL 标识符，不能通过 PreparedStatement 绑定。
+    if (!this.tablePrefix.matches("[\\p{L}\\p{N}_$]*")) {
+      throw new IllegalArgumentException("表前缀只能包含字母、数字、下划线和美元符号");
+    }
   }
 
   public String tablePrefix() {
@@ -43,7 +47,6 @@ public final class StorageSchema {
     ddl.add(companyMemberInvites(dialect));
     ddl.add(index("company_member_invites_player", "company_member_invites", "player_identity_id"));
     ddl.add(operators(dialect));
-    ddl.add(uniqueIndex("operators_code", "operators", "company_id, code"));
     ddl.add(lines(dialect));
     ddl.add(uniqueIndex("lines_code", "lines", "operator_id, code"));
     ddl.add(stations(dialect));
@@ -243,6 +246,7 @@ public final class StorageSchema {
                 CREATE TABLE IF NOT EXISTS %s (
                     id %s PRIMARY KEY,
                     code %s NOT NULL,
+                    code_key %s NOT NULL UNIQUE,
                     company_id %s NOT NULL,
                     name %s NOT NULL,
                     secondary_name %s,
@@ -258,6 +262,7 @@ public final class StorageSchema {
         table("operators"),
         dialect.uuidType(),
         dialect.stringType(),
+        dialect.codeKeyType(),
         dialect.uuidType(),
         dialect.stringType(),
         dialect.stringType(),

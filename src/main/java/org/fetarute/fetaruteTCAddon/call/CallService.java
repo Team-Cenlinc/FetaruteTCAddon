@@ -37,6 +37,7 @@ import org.fetarute.fetaruteTCAddon.api.event.TrainCallDispatchedEvent;
 import org.fetarute.fetaruteTCAddon.api.event.TrainCallEndedEvent;
 import org.fetarute.fetaruteTCAddon.api.event.TrainCallPlacedEvent;
 import org.fetarute.fetaruteTCAddon.call.repository.PendingCallRepository;
+import org.fetarute.fetaruteTCAddon.company.api.OperatorDispatchRename;
 import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
 import org.fetarute.fetaruteTCAddon.company.model.Line;
 import org.fetarute.fetaruteTCAddon.company.model.LineStatus;
@@ -421,9 +422,51 @@ public final class CallService {
   /** 交路或线路改了：丢掉缓存的走行时分与线路开关。 */
   public void invalidate() {
     planner.clearTimings();
+    depotDepartures = new DepotDepartures(Instant.EPOCH, List.of());
     linesGeneration.incrementAndGet();
     linesLoadedAt = Instant.EPOCH;
     hints.clear();
+  }
+
+  /** 异步存库队列未排空时拒绝改码，防止延迟写入把旧方向覆盖回来。 */
+  public boolean savingCalls() {
+    return !storageWrites.isDone();
+  }
+
+  /** 保留待派的折返关系与股道选择。原票仍在队列中，不能走重启补票流程。 */
+  public void afterOperatorRename(
+      OperatorDispatchRename rename, Map<PendingCallRecord, PendingCallRecord> changes) {
+    Map<String, Instant> extras = new HashMap<>();
+    lastExtraByDepot.forEach(
+        (depot, at) ->
+            extras.merge(
+                rename.node(depot),
+                at,
+                java.util.function.BinaryOperator.maxBy(Instant::compareTo)));
+    lastExtraByDepot.clear();
+    lastExtraByDepot.putAll(extras);
+    Map<UUID, PendingCallRecord> byId = new java.util.HashMap<>();
+    changes.values().forEach(row -> byId.put(row.id(), row));
+    pending.replaceAll(
+        (id, call) -> {
+          var row = byId.getOrDefault(id, call.record());
+          var pin =
+              call.pin()
+                  .map(p -> new PlatformPin(p.routeId(), p.stopIndex(), rename.node(p.nodeId())));
+          return new PendingCall(
+              id,
+              call.playerId(),
+              row.station(),
+              call.screenPlatforms(),
+              row.directionKey(),
+              call.lineId(),
+              call.createdAt(),
+              call.etaSeconds(),
+              pin,
+              call.turnbackTicket(),
+              call.extra());
+        });
+    invalidate();
   }
 
   // ---------------------------------------------------------------- 查询

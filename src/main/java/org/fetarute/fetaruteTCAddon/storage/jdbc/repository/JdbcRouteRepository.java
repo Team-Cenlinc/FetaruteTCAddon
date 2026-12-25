@@ -75,20 +75,27 @@ public final class JdbcRouteRepository extends JdbcRepositorySupport implements 
 
   @Override
   public List<Route> listByLine(UUID lineId) {
-    return listRoutes(Optional.of(lineId));
+    return listRoutes(Optional.of(lineId), false);
   }
 
   @Override
   public List<Route> listBookRoutes() {
-    return listRoutes(Optional.empty());
+    return listRoutes(Optional.empty(), true);
+  }
+
+  @Override
+  public List<Route> listAll() {
+    return listRoutes(Optional.empty(), false);
   }
 
   /** 带线路时只列正式交路；启动时另一次查询全部一次性快照，按元数据复核归属。 */
-  private List<Route> listRoutes(Optional<UUID> lineId) {
+  private List<Route> listRoutes(Optional<UUID> lineId, boolean booksOnly) {
     String sql =
         "SELECT id, code, line_id, name, secondary_name, pattern_type, operation_type, distance_m, runtime_secs, metadata, created_at, updated_at FROM "
             + table("routes")
-            + (lineId.isPresent() ? " WHERE line_id = ?" : " WHERE code LIKE 'XB%'")
+            + (lineId.isPresent()
+                ? " WHERE line_id = ?"
+                : booksOnly ? " WHERE code LIKE 'XB%'" : "")
             + " ORDER BY code ASC";
     List<Route> results = new ArrayList<>();
     try (var connection = openConnection();
@@ -99,7 +106,7 @@ public final class JdbcRouteRepository extends JdbcRepositorySupport implements 
       try (var rs = statement.executeQuery()) {
         while (rs.next()) {
           Route route = mapRow(rs);
-          if (route.bookSource().isPresent() == lineId.isEmpty()) {
+          if (lineId.isEmpty() && !booksOnly || route.bookSource().isPresent() == booksOnly) {
             results.add(route);
           }
         }

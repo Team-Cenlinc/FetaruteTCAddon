@@ -7,6 +7,10 @@ import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 
 /** 尝试将 SpawnTicket 变成真实列车或将 ticket 分配给待命列车（未来扩展）。 */
 public interface TicketAssigner {
+  /** 已进入折返或实体生成阶段的票不能按普通待派票改写。 */
+  default java.util.List<SpawnTicket> dispatchingTickets() {
+    return snapshotPendingTickets();
+  }
 
   /** 执行一次调度 tick（建议由 Bukkit task 驱动）。 */
   void tick(StorageProvider provider, Instant now);

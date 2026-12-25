@@ -1160,7 +1160,7 @@ public class ReclaimManager {
    *
    * <ul>
    *   <li>有交路 ID 却回溯不到（交路已删除、数据不一致）：拒绝回收。此时运营商标签可能是换线后的外方运营商， 按它找会把搜索顺序颠倒；回收失败后由滞留销毁兜底。
-   *   <li>没有（或无法解析的）交路 ID 的旧数据才按运营商标签找，且 Operator code 只在公司内唯一，仅在全库恰好一个同 code 运营商时允许回退。
+   *   <li>没有（或无法解析的）交路 ID 的旧数据才按运营商标签找，旧库中仅在全库恰好一个同 code 运营商时允许回退。
    * </ul>
    */
   private Optional<Operator> resolveCandidateOperator(

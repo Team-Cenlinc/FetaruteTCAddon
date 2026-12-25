@@ -495,6 +495,12 @@ public final class StationMasterService implements StationMasterGate {
     endDuty(player, StationMasterShift.EndReason.INCAPACITATED);
   }
 
+  /** 改码前核对真实运营商，值守概况只有站名，可能跨线同名。 */
+  public boolean onDutyAt(String operator) {
+    return duties.values().stream()
+        .anyMatch(duty -> operator.equalsIgnoreCase(duty.station.operator()));
+  }
+
   /** 各站长的值守概况。 */
   public List<DutyStatus> status() {
     return duties.values().stream()

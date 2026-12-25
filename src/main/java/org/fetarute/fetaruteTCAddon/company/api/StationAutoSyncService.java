@@ -11,7 +11,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
-import org.fetarute.fetaruteTCAddon.company.model.Company;
 import org.fetarute.fetaruteTCAddon.company.model.Operator;
 import org.fetarute.fetaruteTCAddon.company.model.Station;
 import org.fetarute.fetaruteTCAddon.company.model.StationLocation;
@@ -45,7 +44,11 @@ public final class StationAutoSyncService {
     if (nodes == null || nodes.isEmpty()) {
       return StationAutoSyncResult.empty();
     }
-    Map<String, Operator> operators = buildUniqueOperatorCodeMap(provider);
+    OperatorCodeIndex index = OperatorCodeIndex.load(provider);
+    if (!index.ambiguous().isEmpty()) {
+      debugLogger.accept("站点自愈跳过重复运营商 code: " + String.join(", ", index.ambiguous()));
+    }
+    Map<String, Operator> operators = index.unique();
     if (operators.isEmpty()) {
       return StationAutoSyncResult.empty();
     }
@@ -59,7 +62,7 @@ public final class StationAutoSyncService {
       if (meta == null || meta.kind() != WaypointKind.STATION) {
         continue;
       }
-      String operatorCode = safeLower(meta.operator());
+      String operatorCode = Operator.codeKey(meta.operator());
       String stationCode = meta.originStation();
       if (operatorCode.isBlank() || stationCode == null || stationCode.isBlank()) {
         continue;
@@ -146,46 +149,6 @@ public final class StationAutoSyncService {
     debugLogger.accept(
         "站点自愈: created=" + created + " updated=" + updated + " candidates=" + candidates.size());
     return new StationAutoSyncResult(created, updated, candidates.size());
-  }
-
-  private Map<String, Operator> buildUniqueOperatorCodeMap(StorageProvider provider) {
-    Map<String, Operator> unique = new HashMap<>();
-    java.util.Set<String> ambiguous = new java.util.HashSet<>();
-    for (Company company : provider.companies().listAll()) {
-      if (company == null) {
-        continue;
-      }
-      for (Operator operator : provider.operators().listByCompany(company.id())) {
-        if (operator == null || operator.code() == null) {
-          continue;
-        }
-        String key = safeLower(operator.code());
-        if (key.isBlank()) {
-          continue;
-        }
-        if (ambiguous.contains(key)) {
-          continue;
-        }
-        Operator existing = unique.get(key);
-        if (existing != null && !existing.id().equals(operator.id())) {
-          unique.remove(key);
-          ambiguous.add(key);
-          continue;
-        }
-        unique.putIfAbsent(key, operator);
-      }
-    }
-    if (!ambiguous.isEmpty()) {
-      debugLogger.accept("站点自愈跳过重复运营商 code: " + String.join(", ", ambiguous));
-    }
-    return unique;
-  }
-
-  private static String safeLower(String value) {
-    if (value == null) {
-      return "";
-    }
-    return value.trim().toLowerCase(Locale.ROOT);
   }
 
   public record StationAutoSyncResult(int created, int updated, int candidates) {

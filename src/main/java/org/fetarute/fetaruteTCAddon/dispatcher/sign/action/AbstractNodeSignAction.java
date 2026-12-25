@@ -95,6 +95,9 @@ abstract class AbstractNodeSignAction extends SignAction {
     if (!event.isTrainSign() && !event.isCartSign()) {
       return false;
     }
+    if (registry.isRenaming(event.getBlock())) {
+      return true;
+    }
     // 防止重复注册：如果方块已在注册表中，跳过（可能是 TC loadSign 触发）
     Optional<SignNodeDefinition> registered = registry.get(event.getBlock());
     if (registered.isPresent()
@@ -452,6 +455,9 @@ abstract class AbstractNodeSignAction extends SignAction {
 
   @Override
   public void destroy(SignActionEvent event) {
+    if (registry.isRenaming(event.getBlock())) {
+      return;
+    }
     // 删除牌子时清理注册表，避免陈旧目标干扰路由。
     var definitionOpt = registry.remove(event.getBlock());
     if (definitionOpt.isEmpty()) {

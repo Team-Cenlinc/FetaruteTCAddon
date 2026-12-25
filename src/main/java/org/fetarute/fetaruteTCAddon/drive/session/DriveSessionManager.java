@@ -7006,11 +7006,23 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   /** 重载时存储连接池会被换掉：写入失败隔这么久用新的连接池再试一次。 */
   private static final long RECORD_RETRY_TICKS = 100L;
 
+  private final java.util.Set<UUID> writingShifts =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  /** 包括等待重试的站长和信号员班次，避免改码之后再写回旧运营商。 */
+  public boolean savingShifts() {
+    return !writingShifts.isEmpty();
+  }
+
   private void saveRecord(DriveTaskRecord record) {
     if (!plugin.isEnabled()) {
       // 停用时驾驶模块先于存储关闭，同步写入仍打到打开着的连接池。
       writeRecord(record, false);
       return;
+    }
+    if (DriveTaskRecord.MODE_SIGNALLER.equals(record.mode())
+        || DriveTaskRecord.MODE_STATION_MASTER.equals(record.mode())) {
+      writingShifts.add(record.id());
     }
     Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> writeRecord(record, true));
   }
@@ -7030,9 +7042,11 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
                 plugin, () -> writeRecord(record, false), RECORD_RETRY_TICKS);
         return;
       }
+      writingShifts.remove(record.id());
       plugin.getLogger().warning("保存驾驶任务记录失败: " + record.tripCode() + " " + ex);
       return;
     }
+    writingShifts.remove(record.id());
     // 停服时不再安排任务。已入库但尚未收到回调的记录在下次护照查询时补算。
     if (plugin.isEnabled()) {
       Bukkit.getScheduler().runTask(plugin, () -> recorded.accept(record));

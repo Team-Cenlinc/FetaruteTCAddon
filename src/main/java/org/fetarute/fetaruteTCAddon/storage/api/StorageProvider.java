@@ -6,6 +6,7 @@ import org.fetarute.fetaruteTCAddon.company.repository.CompanyMemberRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.CompanyRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.ControlZoneRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.LineRepository;
+import org.fetarute.fetaruteTCAddon.company.repository.OperatorHistoryRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.OperatorRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.PlayerIdentityRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.RouteRepository;
@@ -78,6 +79,9 @@ public interface StorageProvider extends AutoCloseable {
 
   /** 旅行护照与成就。 */
   PassportRepository passports();
+
+  /** 运营商改码涉及的历史记录。 */
+  OperatorHistoryRepository operatorHistory();
 
   /** 驾驶任务记录。 */
   DriveTaskRecordRepository driveTaskRecords();

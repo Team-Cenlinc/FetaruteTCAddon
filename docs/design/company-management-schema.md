@@ -58,7 +58,8 @@
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | id | UUID | Operator 主键 |
-| code | VARCHAR | 人类可读短 ID，Company 维度唯一 |
+| code | VARCHAR | 运营商代码，保留原始大小写，全服唯一 |
+| code_key | VARCHAR | 由 `Operator.codeKey` 去首尾空格并归一化大小写。新代码使用 ASCII 小写键，旧代码兼顾 PIDS 大写和 Java 忽略大小写的比较规则 |
 | company_id | UUID | 归属公司 |
 | name / secondary_name | VARCHAR | 主/次名称 |
 | color_theme | VARCHAR | MiniMessage 颜色或 HEX |
@@ -66,6 +67,10 @@
 | description | TEXT | 简介 |
 | metadata | JSON | 扩展字段 |
 | created_at / updated_at | TIMESTAMP | 审计 |
+
+牌子、`CHANGE`、`DYNAMIC` 和交路代码都没有公司字段，因此 `SURC` 与 `surc` 占用同一代码。主次显示名可重复。归属公司仍用于权限检查，按 UUID 查找时也要匹配指定公司。
+
+表前缀可以为空，非空时只允许字母、数字、下划线和美元符号。新库对 `code_key` 设非空唯一约束。旧库保留原有记录和索引，增加独立的全局唯一索引。启动时为唯一归属的代码补键，历史重码组暂留空键，注册时也检查这些行。仓库按 UUID 更新资料，禁止用 MySQL 的任意唯一键冲突更新覆盖另一家公司。
 
 ### Line
 | 字段 | 类型 | 说明 |

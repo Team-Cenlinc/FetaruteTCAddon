@@ -40,7 +40,7 @@ class RouteApiStationResolutionTest {
 
   @BeforeEach
   void setUp() throws Exception {
-    storage = TransitTestStorage.open(dir);
+    storage = TransitTestStorage.openLegacy(dir);
     net = new SampleTransitNetwork(storage);
     routes = new RouteDefinitionCache(message -> {});
     directory = new StationDirectory(routes, message -> {});
@@ -122,15 +122,15 @@ class RouteApiStationResolutionTest {
 
   @Test
   void sameOperatorCodeInAnotherCompanyDoesNotHijackRouteStops() {
-    // 另一家公司也有代码为 SURC 的运营商和 PPK 站：交路按自己的运营商解析；全局口径先到先得。
+    // 另一家公司也有代码为 SURC 的运营商和 PPK 站：交路按自己的运营商解析；裸代码查找拒绝歧义。
     var other = storage.company("OTHER");
-    var otherSurc = storage.operator(other, "SURC", null);
+    var otherSurc = storage.legacyOperator(other, "SURC");
     Station otherPpk = storage.station(otherSurc, "PPK", "别家平坪口");
-    var line = storage.line(otherSurc, "XX", "别家线", null);
+    var line = storage.line(otherSurc, "WS", "别家线", null);
     var route =
         storage.route(
             line,
-            "XX-1",
+            "WS-1",
             org.fetarute.fetaruteTCAddon.company.model.RoutePatternType.LOCAL,
             org.fetarute.fetaruteTCAddon.company.model.RouteOperationType.OPERATION);
     storage.stops(
@@ -140,10 +140,20 @@ class RouteApiStationResolutionTest {
 
     assertStop(api.getRoute(route.id()).orElseThrow().stops().get(0), "别家平坪口", otherPpk);
     assertStop(api.getRoute(net.ws1.id()).orElseThrow().stops().get(2), "平坪口", net.ppk);
-    assertEquals(
-        net.ppk.id(),
-        directory.snapshot().findStation("surc", "ppk").orElseThrow().id(),
-        "全局口径：公司列表中先出现的 SURC");
+    assertTrue(directory.snapshot().findStation("surc", "ppk").isEmpty());
+    assertTrue(directory.snapshot().findLine("surc", "ws").isEmpty());
+    assertTrue(directory.snapshot().companyOfOperator("SURC").isEmpty());
+    assertTrue(api.findByCode("SURC", "WS", "WS-1").isEmpty());
+    var original = routes.findById(net.ws1.id()).orElseThrow();
+    var twin = routes.refresh(storage.provider(), otherSurc, line, route).orElseThrow();
+    assertEquals(route.id(), routes.findUuid(twin.id()).orElseThrow());
+    assertEquals(net.ws1.id(), routes.findUuid(original.id()).orElseThrow());
+    assertEquals(2, routes.listStops(twin.id()).size());
+    assertEquals(8, routes.listStops(original.id()).size());
+    assertTrue(routes.findByCodes("SURC", "WS", "WS-1").isEmpty());
+    routes.remove(otherSurc, line, route);
+    assertTrue(routes.findUuid(twin.id()).isEmpty());
+    assertEquals(8, routes.listStops(original.id()).size());
   }
 
   @Test

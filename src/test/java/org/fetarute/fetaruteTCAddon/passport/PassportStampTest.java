@@ -54,11 +54,11 @@ class PassportStampTest {
 
   @Test
   void stampsAndNamesAreScopedEvenWhenEveryCodeIsShared(@TempDir Path dir) throws Exception {
-    try (var storage = TransitTestStorage.open(dir)) {
+    try (var storage = TransitTestStorage.openLegacy(dir)) {
       var alpha = storage.company("Alpha");
       var beta = storage.company("Beta");
       for (var company : List.of(alpha, beta)) {
-        var op = storage.operator(company, "OP", "#ff0000");
+        var op = storage.legacyOperator(company, "OP");
         storage.station(op, "A", company.code() + " Central");
         storage.station(op, "B", company.code() + " North");
         storage.line(op, "L", company.code() + " Line", "#ff0000");
@@ -103,13 +103,13 @@ class PassportStampTest {
 
   @Test
   void onlyUniqueLegacyCodesMigrateAndPersist(@TempDir Path dir) throws Exception {
-    try (var storage = TransitTestStorage.open(dir);
+    try (var storage = TransitTestStorage.openLegacy(dir);
         var db = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("transit.sqlite"));
         var sql = db.createStatement()) {
       var alpha = storage.company("Alpha");
       var beta = storage.company("Beta");
-      var one = storage.operator(alpha, "OP", "#ff0000");
-      var two = storage.operator(beta, "OP", "#ff0000");
+      var one = storage.legacyOperator(alpha, "OP");
+      var two = storage.legacyOperator(beta, "OP");
       storage.operator(beta, "ONLY", "#ff0000");
       storage.station(one, "A", "Alpha Central");
       var betaCentral = storage.station(two, "A", "Beta Central");

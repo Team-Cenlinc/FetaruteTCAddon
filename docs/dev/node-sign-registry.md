@@ -7,6 +7,12 @@
 - 目标：把“节点牌子”稳定抽象为 `Node`，供调度层与 `/fta graph` 建图/诊断使用。
 - 边界：这里只同步节点（`rail_nodes`）。区间距离/边（`rail_edges`）仍需要运维执行 `/fta graph build` 刷新。
 
+## 节点 ID 与运营商代码
+
+牌面只写节点 ID，例如 `SURN:S:X:1`。首段 `SURN` 按文本解析，`waypoint_operator` 保存该文本，节点不存公司或运营商 UUID。放置和编辑时无需先注册运营商，也不检查建牌人的公司身份。节点格式、重复 ID、建牌权限和领地保护仍生效。
+
+全服唯一性由运营商注册和[改码命令](../design/company-management-commands.md)保证。注册和改码时保留 `AUTO`、`PORTAL`、`SWITCHER` 和 `DYNAMIC`，建牌时无需查询运营商。建图后的站点自动补全只为能查到唯一运营商的车站创建或更新站点资料，不给牌子添加归属。
+
 ## 保留前缀 AUTO
 
 `AUTO:` 开头的节点 ID 由建图自动生成（自动闭塞点，见 `docs/dev/graph-build.md`「自动闭塞点」）。牌子解析会拒绝这个前缀，运营商代码不能取 `AUTO`。

@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.storage.jdbc.repository;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -32,15 +33,26 @@ public final class JdbcRouteStopRepository extends JdbcRepositorySupport
 
   @Override
   public List<RouteStop> listByRoute(UUID routeId) {
+    return list(Optional.of(routeId));
+  }
+
+  @Override
+  public List<RouteStop> listAll() {
+    return list(Optional.empty());
+  }
+
+  private List<RouteStop> list(Optional<UUID> routeId) {
     String sql =
         "SELECT route_id, sequence, station_id, waypoint_node_id, dwell_secs, pass_type, notes FROM "
             + table("route_stops")
-            + " WHERE route_id = ?"
+            + (routeId.isPresent() ? " WHERE route_id = ?" : "")
             + " ORDER BY sequence ASC";
     List<RouteStop> results = new ArrayList<>();
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
-      setUuid(statement, 1, routeId);
+      if (routeId.isPresent()) {
+        setUuid(statement, 1, routeId.get());
+      }
       try (var rs = statement.executeQuery()) {
         while (rs.next()) {
           results.add(mapRow(rs));
@@ -49,6 +61,35 @@ public final class JdbcRouteStopRepository extends JdbcRepositorySupport
       return results;
     } catch (SQLException ex) {
       throw new StorageException("列出 RouteStop 失败", ex);
+    }
+  }
+
+  @Override
+  public void updateReferences(Collection<RouteStop> stops) {
+    if (stops.isEmpty()) {
+      return;
+    }
+    String sql =
+        "UPDATE "
+            + table("route_stops")
+            + " SET waypoint_node_id=?, notes=? WHERE route_id=? AND sequence=?";
+    try {
+      inTransaction(
+          connection -> {
+            try (var statement = connection.prepareStatement(sql)) {
+              for (var stop : stops) {
+                statement.setString(1, stop.waypointNodeId().orElse(null));
+                statement.setString(2, stop.notes().orElse(null));
+                setUuid(statement, 3, stop.routeId());
+                statement.setInt(4, stop.sequence());
+                statement.addBatch();
+              }
+              executeCheckedBatch(statement, stops.size());
+            }
+            return true;
+          });
+    } catch (SQLException ex) {
+      throw new StorageException("批量更新停靠表引用失败", ex);
     }
   }
 

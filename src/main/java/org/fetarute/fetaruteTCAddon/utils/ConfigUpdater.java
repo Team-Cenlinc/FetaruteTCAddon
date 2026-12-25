@@ -124,17 +124,24 @@ public final class ConfigUpdater {
     verified.loadFromString(text);
     T result = parser.apply(verified);
     ensureParent();
-    Path file = configFile.toPath().toAbsolutePath();
+    if (exists) {
+      backupConfig();
+    }
+    replaceFile(configFile.toPath(), text);
+    return result;
+  }
+
+  /** 先写同目录临时文件，再替换已验证的配置。备份由调用方管理，以便事务补偿时保留原件。 */
+  public static void replaceFile(Path target, String text) throws IOException {
+    Path file = target.toAbsolutePath();
     Path directory = file.getParent();
-    if (directory == null) {
+    Path name = file.getFileName();
+    if (directory == null || name == null) {
       throw new IOException("无法确定配置文件的父目录 " + file);
     }
-    Path temp = Files.createTempFile(directory, configFile.getName(), ".tmp");
+    Path temp = Files.createTempFile(directory, name.toString(), ".tmp");
     try {
       Files.writeString(temp, text, StandardCharsets.UTF_8);
-      if (exists) {
-        backupConfig();
-      }
       try {
         Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
       } catch (AtomicMoveNotSupportedException ex) {
@@ -143,7 +150,6 @@ public final class ConfigUpdater {
     } finally {
       Files.deleteIfExists(temp);
     }
-    return result;
   }
 
   /** 执行合并。若未检测到差异则不写盘。 */

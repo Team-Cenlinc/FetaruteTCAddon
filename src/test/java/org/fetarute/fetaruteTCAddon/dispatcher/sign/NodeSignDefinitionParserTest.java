@@ -8,10 +8,12 @@ import static org.mockito.Mockito.when;
 import com.bergerkiller.bukkit.tc.SignActionHeader;
 import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import java.util.Optional;
+import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import org.bukkit.block.Sign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.block.sign.SignSide;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.junit.jupiter.api.Test;
@@ -140,5 +142,47 @@ final class NodeSignDefinitionParserTest {
     when(header.isTrain()).thenReturn(true);
     when(header.isCart()).thenReturn(false);
     return header;
+  }
+
+  /** 改码复用建图解析器，保留拆行和第 4 行行为参数。 */
+  @Test
+  void renamePreservesDoorAndSplitLines() {
+    var header = trainHeader();
+    try (MockedStatic<SignActionHeader> mocked = mockStatic(SignActionHeader.class)) {
+      mocked.when(() -> SignActionHeader.parse("[train]")).thenReturn(header);
+      for (String[] lines :
+          java.util.List.of(
+              new String[] {"[train]", "autostation", "OP:S:A:1", "BOTH"},
+              new String[] {"[train]", "autostation", "OP:S:New Town:1", "BOTH"},
+              new String[] {"[train]", "autostation", "OP :S:X: 1", "BOTH"},
+              new String[] {"[train]", "waypoint", "OP:A:B:", "1:01"},
+              new String[] {"[train]", "depot", "OP:D:X:1", "OP:pattern"})) {
+        var d = NodeSignDefinitionParser.parseLines(lines).orElseThrow();
+        var old =
+            new RailNodeRecord(
+                UUID.randomUUID(),
+                d.nodeId(),
+                d.nodeType(),
+                1,
+                2,
+                3,
+                d.trainCartsDestination(),
+                d.waypointMetadata());
+        var next =
+            new RailNodeRecord(
+                old.worldId(),
+                NodeId.of("NEW" + d.nodeId().value().substring(2)),
+                d.nodeType(),
+                1,
+                2,
+                3,
+                d.trainCartsDestination(),
+                d.waypointMetadata());
+        var changed = NodeSignRename.replace(lines, old, next).orElseThrow();
+        assertEquals("NEW" + lines[2].substring(2), changed[2]);
+        assertEquals(lines[3], changed[3]);
+        assertEquals(Optional.empty(), NodeSignRename.replace(changed, old, next));
+      }
+    }
   }
 }

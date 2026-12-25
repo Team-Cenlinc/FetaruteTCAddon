@@ -154,6 +154,13 @@ public record PidsBulletin(
     return id + "@" + updatedAt.toEpochMilli();
   }
 
+  /** 仅迁移发布运营商代码。文字和播出条件不变，保留原内容版本，避免同一公告重新起播。 */
+  public PidsBulletin withOperatorCode(String code) {
+    return new PidsBulletin(
+        id, companyId, code, stations, lines, level, title, body, startsAt, endsAt, createdBy,
+        createdAt, updatedAt);
+  }
+
   /** 改过内容的副本。 */
   public PidsBulletin edited(
       Set<String> stations,

@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.fetarute.fetaruteTCAddon.company.api.PlayerIdentityService;
 import org.fetarute.fetaruteTCAddon.company.model.IdentityAuthType;
@@ -16,7 +17,12 @@ import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 final class PassportWrites {
   private static final int MAX_PENDING = 4096;
   private final Map<UUID, ArrayDeque<Write>> pending = new HashMap<>();
-  private int queued;
+  private final AtomicInteger queued = new AtomicInteger();
+
+  /** 尚有失败后待补记的区间，不能在它们仍引用旧码时提交改码。 */
+  boolean hasPending() {
+    return queued.get() > 0;
+  }
 
   private record Write(
       StorageProvider provider,
@@ -56,11 +62,11 @@ final class PassportWrites {
       return result.passport();
     } catch (StorageException ex) {
       if (leg.isPresent()) {
-        if (queued >= MAX_PENDING) {
+        if (queued.get() >= MAX_PENDING) {
           throw new StorageException("待补记区间已满，本段未保存", ex);
         }
         pending.computeIfAbsent(player, ignored -> new ArrayDeque<>()).addLast(current);
-        queued++;
+        queued.incrementAndGet();
       }
       throw ex;
     }
@@ -74,7 +80,7 @@ final class PassportWrites {
     while (!queue.isEmpty()) {
       var result = queue.getFirst().commit();
       queue.removeFirst();
-      queued--;
+      queued.decrementAndGet();
       committed.accept(result);
     }
     pending.remove(player);

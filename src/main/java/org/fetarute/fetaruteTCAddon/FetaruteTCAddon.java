@@ -233,6 +233,12 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private DwellRegistry dwellRegistry;
   private StationStopObserverHub stationStopHub;
   private PassportService passports;
+
+  /** 运营商改码时刷新线路图鉴的筛选规则。 */
+  public Optional<PassportService> getPassportService() {
+    return Optional.ofNullable(passports);
+  }
+
   private StationPresenceTracker stationPresence;
   private org.fetarute.fetaruteTCAddon.api.internal.ApiEventBridge apiEventBridge;
   private org.fetarute.fetaruteTCAddon.dispatcher.health.HealthAlertBus apiEventAlertBus;
