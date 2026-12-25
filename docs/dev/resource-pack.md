@@ -48,6 +48,7 @@ python3 scripts/resourcepack-items-to-cmd.py <材质包源目录>
 
 | 物品 | 原版物品 | 标记 |
 |---|---|---|
+| 旅行护照 | 成书 | `fetarute:passport` |
 | 车钩扳手 | 绊线钩 | `fetarute:coupler/wrench` |
 | 驾驶台快捷栏（档位） | 绿／灰／橙／红色染料（牵引、惰行、制动、紧急制动） | `fetarute:drive/<档位小写>`，例如 `drive/p1`、`drive/n`、`drive/b4`、`drive/eb` |
 | 驾驶台菜单按钮 | 各色染料 | `fetarute:drive/panel/<按钮>`，键名见 `MenuLayout#modelKey`（`reverser_f[_sel]`、`door_l_on|off`、`key_on|off`、受电开关、`mode_ato|manual`、`end[_confirm]` 等；有故障时去掉 `_on`／`_off` 加 `_fault`） |

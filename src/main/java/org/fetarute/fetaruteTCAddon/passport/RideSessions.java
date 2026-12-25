@@ -6,27 +6,42 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.PlatformResolution;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 
-/** 主线程的乘车会话。一次发车只能消费一次，抵达后保留同车连续站数，直到下车或交路变更。 */
+/** 主线程的乘车会话。一次发车只能消费一次，抵达后保留每名乘客的旅程标识，直到下车或交路变更。 */
 final class RideSessions {
   private final Map<String, Session> trains = new HashMap<>();
 
   private record Session(
-      StationStopEvent stop, Optional<String> variant, boolean moving, Map<UUID, Long> riders) {
+      StationStopEvent stop,
+      Optional<String> variant,
+      boolean moving,
+      Map<UUID, UUID> riders,
+      Map<Integer, NodeId> platforms) {
     boolean sameRoute(StationStopEvent next) {
       return stop.routeUuid().equals(next.routeUuid()) && stop.routeKey().equals(next.routeKey());
     }
   }
 
   record Completed(
-      StationStopEvent departure, Optional<String> variant, long seconds, Map<UUID, Long> riders) {
+      StationStopEvent departure,
+      Optional<String> variant,
+      long seconds,
+      Map<UUID, UUID> riders,
+      Map<Integer, NodeId> platforms) {
     Completed {
       riders = Map.copyOf(riders);
+      platforms = Map.copyOf(platforms);
     }
   }
 
-  void depart(StationStopEvent stop, Optional<String> variant, java.util.Set<UUID> passengers) {
+  void depart(
+      StationStopEvent stop,
+      Optional<String> variant,
+      java.util.Set<UUID> passengers,
+      Map<Integer, NodeId> selected) {
     String key = key(stop.trainName());
     Session previous = trains.get(key);
     boolean continuing =
@@ -37,14 +52,15 @@ final class RideSessions {
     if (continuing && previous.moving) {
       return;
     }
-    Map<UUID, Long> riders = new HashMap<>();
+    Map<UUID, UUID> riders = new HashMap<>();
     for (UUID id : passengers) {
-      riders.put(id, continuing ? previous.riders.getOrDefault(id, 0L) : 0L);
+      UUID ride = continuing ? previous.riders.get(id) : null;
+      riders.put(id, ride == null ? UUID.randomUUID() : ride);
     }
     if (riders.isEmpty()) {
       trains.remove(key);
     } else {
-      trains.put(key, new Session(stop, variant, true, riders));
+      trains.put(key, new Session(stop, variant, true, riders, new HashMap<>(selected)));
     }
   }
 
@@ -66,14 +82,36 @@ final class RideSessions {
       trains.remove(key);
       return Optional.empty();
     }
-    session.riders.replaceAll((id, count) -> count + 1);
-    trains.put(key, new Session(stop, session.variant, false, session.riders));
+    trains.put(key, new Session(stop, session.variant, false, session.riders, Map.of()));
     return Optional.of(
         new Completed(
             session.stop,
             session.variant,
             Duration.between(session.stop.at(), stop.at()).toSeconds(),
-            session.riders));
+            session.riders,
+            session.platforms));
+  }
+
+  /** 选台与改选只影响同一交路的在途区间。到站时覆盖可能已被调度清理，必须先记住途经股道。 */
+  void resolved(PlatformResolution platform) {
+    Session session = trains.get(key(platform.trainName()));
+    if (session != null
+        && session.moving
+        && session.stop.routeKey().equals(platform.routeKey())
+        && platform.stopIndex() > session.stop.stopIndex()) {
+      session.platforms.put(platform.stopIndex(), platform.node());
+    }
+  }
+
+  /** 越站时实测股道优先于预选结果，既不结束乘车区间，也不把通过站加入到访图鉴。 */
+  void passed(StationStopEvent event) {
+    Session session = trains.get(key(event.trainName()));
+    if (session != null
+        && session.moving
+        && session.sameRoute(event)
+        && event.stopIndex() > session.stop.stopIndex()) {
+      session.platforms.put(event.stopIndex(), NodeId.of(event.nodeId()));
+    }
   }
 
   void release(String train) {

@@ -1,4 +1,4 @@
-config-version: 2
+config-version: 4
 # 车系以代表车型的编组键命名。例：SH_A8: [SH_A8, SH_A8_RED]
 # 图鉴只展示编组方案中 name= 指定的公开名称。同名编组自动合并为一种车型，具体编组乘次仍单独保留。
 families: {}
@@ -8,6 +8,14 @@ achievements:
     name: 初次启程
     description: 完整乘坐一站
     condition: {type: STOPS, target: 1}
+  ten-stops:
+    name: 渐入佳境
+    description: 累计乘坐 10 站
+    condition: {type: STOPS, target: 10}
+  five-in-a-row:
+    name: 再坐一站
+    description: 单次连续乘坐 5 站
+    condition: {type: LONGEST, target: 5}
   commuter:
     name: 日常通勤
     description: 累计乘坐 100 站
@@ -20,10 +28,30 @@ achievements:
     name: 初来乍到
     description: 到访 5 座不同车站
     condition: {type: UNIQUE_STATIONS, target: 5}
+  line-hopper:
+    name: 换线旅行家
+    description: 乘坐 3 条不同线路
+    condition: {type: UNIQUE_LINES, target: 3}
+  first-rapid:
+    name: 快速初体验
+    description: 首次乘坐快速列车
+    condition: {type: RIDES, service-pattern: RAPID, target: 1}
+  two-patterns:
+    name: 换个节奏
+    description: 体验 2 种不同车种
+    condition: {type: UNIQUE_PATTERNS, target: 2}
+  local-regular:
+    name: 站站不落
+    description: 乘坐各站停列车 10 次
+    condition: {type: RIDES, service-pattern: LOCAL, target: 10}
   hundred-stations:
     name: 百站巡礼
     description: 到访 100 座不同车站
     condition: {type: UNIQUE_STATIONS, target: 100}
+  spotter:
+    name: 编组观察员
+    description: 体验 3 种不同编组或涂装
+    condition: {type: UNIQUE_VARIANTS, target: 3}
   collector:
     name: 铁道爱好者
     description: 体验 5 种不同车型
@@ -36,6 +64,10 @@ achievements:
     name: 跨越边界
     description: 乘坐 3 家不同运营商的列车
     condition: {type: UNIQUE_OPERATORS, target: 3}
+  hour-on-rails:
+    name: 车窗外的一小时
+    description: 累计在途 60 分钟，不含停站
+    condition: {type: SECONDS, target: 3600}
   distance:
     name: 千里之行
     description: 累计乘车 1,000 公里（以米计）
@@ -49,6 +81,10 @@ achievements:
     name: 新人司机
     description: 完成首趟驾驶任务
     condition: {type: DRIVER_TRIPS, target: 1}
+  driver-ten:
+    name: 轻车熟路
+    description: 完成 10 趟驾驶任务
+    condition: {type: DRIVER_TRIPS, target: 10}
   driver-veteran:
     name: 百趟值乘
     description: 完成 100 趟驾驶任务
@@ -61,6 +97,10 @@ achievements:
     name: 首次随车
     description: 完成首趟车掌任务
     condition: {type: GUARD_TRIPS, target: 1}
+  guard-ten:
+    name: 随车十程
+    description: 完成 10 趟车掌任务
+    condition: {type: GUARD_TRIPS, target: 10}
   guard-veteran:
     name: 优秀车掌
     description: 完成 100 趟车掌任务
@@ -73,6 +113,10 @@ achievements:
     name: 首次接车
     description: 首次亲手排列进路并接入列车
     condition: {type: SIGNALLER_TRAINS, target: 1}
+  signaller-ten:
+    name: 进路就绪
+    description: 通过人工进路接入 10 列车
+    condition: {type: SIGNALLER_TRAINS, target: 10}
   signaller-veteran:
     name: 一路绿灯
     description: 通过人工进路接入 100 列车
@@ -85,6 +129,10 @@ achievements:
     name: 发车在即
     description: 首次亲手发出发车信号
     condition: {type: STATION_MASTER_SIGNALS, target: 1}
+  station-master-ten:
+    name: 一路顺风
+    description: 亲手发出 10 次发车信号
+    condition: {type: STATION_MASTER_SIGNALS, target: 10}
   station-master-veteran:
     name: 站台守护者
     description: 亲手发出 100 次发车信号

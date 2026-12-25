@@ -8,8 +8,9 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 
-/** 个人旅行护照。仅保存累计量与图鉴，不保留逐次行程或乘车时间线。 车型及涂装按乘次统计，未知编组只累计旅程；里程不完整的区间单独计数。 */
+/** 个人旅行护照。仅保存累计量与图鉴，不保留逐次行程或乘车时间线。 车种、车型及涂装按乘次统计，编组未知时仍可记录车种；里程不完整的区间单独计数。 */
 public record Passport(
     long rides,
     long stops,
@@ -20,14 +21,19 @@ public record Passport(
     Set<String> stations,
     Set<String> lines,
     Set<String> operators,
+    Map<RoutePatternType, Long> patterns,
     Map<String, Vehicle> models,
     Map<String, Vehicle> variants,
     Set<String> unlocked,
-    CareerProgress career) {
+    CareerProgress career,
+    Map<String, RideCursor> cursors) {
   public Passport {
+    cursors = cursors == null ? Map.of() : Map.copyOf(cursors);
     stations = Set.copyOf(stations);
     lines = Set.copyOf(lines);
     operators = Set.copyOf(operators);
+    // 旧快照无法从车型或线路反推当次列车的停站模式。
+    patterns = patterns == null ? Map.of() : Map.copyOf(patterns);
     models = Map.copyOf(models);
     variants = indexVariants(variants);
     unlocked = Set.copyOf(unlocked);
@@ -48,8 +54,10 @@ public record Passport(
         Set.of(),
         Map.of(),
         Map.of(),
+        Map.of(),
         Set.of(),
-        CareerProgress.EMPTY);
+        CareerProgress.EMPTY,
+        Map.of());
   }
 
   /** 旧护照只以编组键索引，能恢复的归属以条目中保存的公司为准。再次读取新快照不重复合并。 */
@@ -75,15 +83,21 @@ public record Passport(
     }
   }
 
-  /** 一名乘客完成的一个停站区间。连续站数由在车会话提供，不从历史累计值推断。 */
+  /** 每服仅保留最近一次成功入账的旅程、到站下标和站数。与累计值一同提交，重试不会重复累计。 */
+  public record RideCursor(UUID rideId, int arrivalIndex, long stops) {}
+
+  /** 一名乘客完成的一个区间。同次乘车的到站下标严格递增，越站造成的下标跳跃仍只记一站。 */
   public record Leg(
       String origin,
       String destination,
       String operator,
       String line,
+      RoutePatternType patternType,
       UUID companyId,
       Optional<String> variant,
-      long consecutive,
+      String server,
+      UUID rideId,
+      int arrivalIndex,
       long seconds,
       OptionalLong meters) {}
 
@@ -106,10 +120,12 @@ public record Passport(
             data.stations,
             data.lines,
             data.operators,
+            data.patterns,
             book.group(data.variants),
             data.variants,
             unlocked,
-            progress);
+            progress,
+            data.cursors);
     Set<String> earned = new HashSet<>(unlocked);
     for (var rule : book.rules()) {
       if (rule.progress(current) >= rule.target()) {
@@ -129,17 +145,28 @@ public record Passport(
         current.stations,
         current.lines,
         current.operators,
+        current.patterns,
         current.models,
         current.variants,
         earned,
-        progress);
+        progress,
+        current.cursors);
   }
 
   private Passport recordLeg(Leg leg) {
-    boolean first = leg.consecutive() == 1;
+    RideCursor previous = cursors.get(leg.server());
+    boolean first = previous == null || !previous.rideId().equals(leg.rideId());
+    if (!first && leg.arrivalIndex() <= previous.arrivalIndex()) {
+      return this;
+    }
+    long consecutive = first ? 1 : previous.stops() + 1;
+    var nextCursors = new HashMap<>(cursors);
+    nextCursors.put(leg.server(), new RideCursor(leg.rideId(), leg.arrivalIndex(), consecutive));
 
     Map<String, Vehicle> paints = new HashMap<>(variants);
+    var services = new HashMap<>(patterns);
     if (first) {
+      services.merge(leg.patternType(), 1L, Long::sum);
       leg.variant()
           .ifPresent(
               v -> {
@@ -153,14 +180,16 @@ public record Passport(
         meters + leg.meters().orElse(0),
         missingDistances + (leg.meters().isEmpty() ? 1 : 0),
         seconds + leg.seconds(),
-        Math.max(longest, leg.consecutive()),
+        Math.max(longest, consecutive),
         plus(stations, leg.origin(), leg.destination()),
         plus(lines, leg.line()),
         plus(operators, leg.operator()),
+        services,
         Map.of(),
         paints,
         unlocked,
-        career);
+        career,
+        nextCursors);
   }
 
   private static Set<String> plus(Set<String> source, String... keys) {

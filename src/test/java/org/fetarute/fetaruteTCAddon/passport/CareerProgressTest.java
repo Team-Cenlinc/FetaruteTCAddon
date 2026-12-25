@@ -18,6 +18,7 @@ import java.util.logging.Logger;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.fetarute.fetaruteTCAddon.company.api.PlayerIdentityService;
 import org.fetarute.fetaruteTCAddon.company.model.IdentityAuthType;
+import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.drive.crew.SignallerRecordCodec;
 import org.fetarute.fetaruteTCAddon.drive.crew.SignallerScore;
 import org.fetarute.fetaruteTCAddon.drive.crew.SignallerShift;
@@ -30,6 +31,8 @@ import org.fetarute.fetaruteTCAddon.utils.ConfigUpdater;
 import org.fetarute.fetaruteTCAddon.utils.LoggerManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class CareerProgressTest {
   private static final Path TEMPLATE = Path.of("src/main/resources/achievements.yml");
@@ -43,7 +46,7 @@ class CareerProgressTest {
     Files.writeString(
         file,
         yaml.substring(0, yaml.indexOf("  driver-first:"))
-                .replace("config-version: 2", "config-version: 1")
+                .replace("config-version: 4", "config-version: 1")
                 .replace("初次启程", "我的首程")
             + """
           local:
@@ -56,8 +59,8 @@ class CareerProgressTest {
     var book = AchievementBook.parse(config);
     assertEquals("我的首程", config.getString("achievements.first-ride.name"));
     assertEquals(2, config.getInt("achievements.local.condition.target"));
-    assertEquals(13, book.rules().stream().filter(r -> r.metric().career()).count());
-    assertEquals(24, book.rules().size());
+    assertEquals(17, book.rules().stream().filter(r -> r.metric().career()).count());
+    assertEquals(36, book.rules().size());
   }
 
   private AchievementBook loadCatalog(Path dir) throws Exception {
@@ -89,7 +92,7 @@ class CareerProgressTest {
     Files.writeString(file, original);
     var book = loadCatalog(dir);
     assertEquals(original, Files.readString(dir.resolve("achievements.yml.bak")));
-    assertEquals(23, book.rules().size());
+    assertEquals(35, book.rules().size());
     assertEquals("base", book.families().get("red"));
     var local = book.rules().getFirst();
     assertEquals("local", local.id());
@@ -118,12 +121,61 @@ class CareerProgressTest {
     assertFalse(Files.exists(dir.resolve("achievements.yml.bak")));
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "enabled: 'false'",
+        "hidden: 'true'",
+        "train-model: SH A8",
+        "variant: SH_A8",
+        "enabeld: false"
+      })
+  void invalidFlagsOrMisplacedFilterCannotReplaceCatalog(String field, @TempDir Path dir)
+      throws Exception {
+    var file = dir.resolve("achievements.yml");
+    String original =
+        """
+        config-version: 1
+        achievements:
+          fan:
+            name: 列车爱好者
+            FIELD
+            condition: {type: RIDES, target: 1}
+        """
+            .replace("FIELD", field);
+    Files.writeString(file, original);
+    assertThrows(IllegalArgumentException.class, () -> loadCatalog(dir));
+    assertEquals(original, Files.readString(file));
+    assertFalse(Files.exists(dir.resolve("achievements.yml.bak")));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "config-version: '4'",
+        "families: [a, b]",
+        "families: {a: red}",
+        "families: {a: [true]}",
+        "achievements.fan.condition.variant: true",
+        "achievements.fan.condition.train-model: [A]"
+      })
+  void malformedTypesAreRejected(String input) throws Exception {
+    var yaml = new YamlConfiguration();
+    yaml.loadFromString(
+        "config-version: 4\nachievements: {fan: {name: A, condition: {type: RIDES, target: 1}}}");
+    var patch = new YamlConfiguration();
+    patch.loadFromString(input);
+    String key = input.substring(0, input.indexOf(':'));
+    yaml.set(key, patch.get(key));
+    assertThrows(IllegalArgumentException.class, () -> AchievementBook.parse(yaml));
+  }
+
   @Test
   void firstCreationAndSameVersionCustomCatalog(@TempDir Path dir) throws Exception {
-    assertEquals(23, loadCatalog(dir).rules().size());
+    assertEquals(35, loadCatalog(dir).rules().size());
     var file = dir.resolve("achievements.yml");
     assertEquals(Files.readString(TEMPLATE), Files.readString(file));
-    String custom = "config-version: 2\nachievements: {}\n";
+    String custom = "config-version: 4\nachievements: {}\n";
     Files.writeString(file, custom);
     assertTrue(loadCatalog(dir).rules().isEmpty());
     assertEquals(custom, Files.readString(file));
@@ -133,10 +185,13 @@ class CareerProgressTest {
   void oldPassportRetainsPassengerProgress() {
     var gson = new Gson();
     var json = gson.toJsonTree(Passport.empty()).getAsJsonObject();
+    json.remove("patterns");
     json.remove("career");
+    json.remove("cursors");
     json.addProperty("stops", 51);
     Passport restored = gson.fromJson(json, Passport.class);
     assertEquals(51, restored.stops());
+    assertTrue(restored.patterns().isEmpty());
     assertEquals(CareerProgress.EMPTY, restored.career());
   }
 
@@ -247,8 +302,11 @@ class CareerProgressTest {
               "OP:B",
               "OP",
               "OP:L",
+              RoutePatternType.LOCAL,
               UUID.randomUUID(),
               Optional.empty(),
+              "test",
+              UUID.randomUUID(),
               1,
               60,
               OptionalLong.empty());

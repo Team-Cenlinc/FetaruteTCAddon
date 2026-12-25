@@ -954,7 +954,7 @@
     <!-- 护照的所有集合已经在紧凑构造器中用 Set.copyOf / Map.copyOf 隔离。 -->
     <Match>
         <Class name="org.fetarute.fetaruteTCAddon.passport.Passport"/>
-        <Method name="~(lines|stations|models|variants|operators|unlocked)"/>
+        <Method name="~(lines|stations|models|variants|patterns|operators|unlocked|cursors)"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
     <!-- 表前缀和 upsert 语法来自存储方言，身份与进度全部使用预编译参数。 -->

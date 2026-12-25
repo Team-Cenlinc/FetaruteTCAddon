@@ -75,7 +75,6 @@ public final class PlayerIdentityService {
     PlayerIdentity identity =
         new PlayerIdentity(
             UUID.randomUUID(), playerUuid, name, authType, Optional.empty(), Map.of(), now, now);
-    repository.save(identity);
-    return identity;
+    return repository.createIfAbsent(identity);
   }
 }

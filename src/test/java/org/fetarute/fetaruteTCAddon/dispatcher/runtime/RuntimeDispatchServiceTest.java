@@ -2194,9 +2194,12 @@ class RuntimeDispatchServiceTest {
             10,
             ServiceTicket.TicketMode.OPERATION);
 
+    var observer = mock(StationStopObserver.class);
+    service.stationStops().setObserver(observer);
     LayoverDispatchResult result =
         service.dispatchLayover(
             candidate, ticket, tags.properties(), new FakeTrain(worldId, tags.properties(), false));
+    verify(observer, never()).onLayoverDeparture(anyString(), any());
 
     assertFalse(result.dispatched());
     assertEquals("dynamic-target-unavailable", result.reason());

@@ -17980,6 +17980,8 @@ public final class RuntimeDispatchService {
     }
     requestSignalReevaluationForResources(request.resourceList(), trainName);
 
+    stationStopCoordinator.notifyLayoverDeparture(
+        previousTrainName, trainName, route, ticket.routeId(), startIndex, startNode, now);
     debugLogger.accept("Layover 发车成功: train=" + trainName + " route=" + route.id().value());
     return LayoverDispatchResult.success(trainName);
   }

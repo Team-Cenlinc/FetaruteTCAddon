@@ -19,8 +19,9 @@ public final class FtaPassportCommand {
             .permission("fetarute.passport")
             .senderType(Player.class);
     manager.command(root.handler(ctx -> service.open((Player) ctx.sender(), "summary", 1)));
+    manager.command(root.literal("book").handler(ctx -> service.issue((Player) ctx.sender())));
     for (String section :
-        List.of("achievements", "career", "stations", "models", "variants", "lines")) {
+        List.of("achievements", "career", "stations", "models", "variants", "lines", "patterns")) {
       manager.command(
           root.literal(section)
               .optional("page", IntegerParser.integerParser(1))

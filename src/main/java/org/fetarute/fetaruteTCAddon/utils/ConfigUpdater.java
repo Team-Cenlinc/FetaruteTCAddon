@@ -79,6 +79,9 @@ public final class ConfigUpdater {
     var config = new YamlConfiguration();
     if (exists) {
       config.load(configFile);
+      if (!config.isInt("config-version") || config.getInt("config-version") < 1) {
+        throw new IllegalArgumentException("目录 config-version 必须是正整数");
+      }
       if (config.getInt("config-version") >= version) {
         return parser.apply(config);
       }

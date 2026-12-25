@@ -18,6 +18,7 @@ import java.util.UUID;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.fetarute.fetaruteTCAddon.company.api.PlayerIdentityService;
 import org.fetarute.fetaruteTCAddon.company.model.IdentityAuthType;
+import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistInspection;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistInspector;
@@ -30,21 +31,71 @@ import org.junit.jupiter.api.io.TempDir;
 class PassportTest {
   private final UUID company = UUID.randomUUID();
 
-  private Passport.Leg leg(String variant, int count) {
-    return leg(company, variant, count);
+  private Passport.Leg leg(String variant, int index) {
+    return leg(company, variant, index);
   }
 
-  private Passport.Leg leg(UUID companyId, String variant, int count) {
+  private Passport.Leg leg(UUID companyId, String variant, int index) {
+    return leg(companyId, variant, UUID.randomUUID(), index);
+  }
+
+  private Passport.Leg leg(UUID companyId, String variant, UUID ride, int index) {
+    return leg(companyId, variant, ride, index, RoutePatternType.LOCAL);
+  }
+
+  private Passport.Leg leg(
+      UUID companyId, String variant, UUID ride, int index, RoutePatternType pattern) {
     return new Passport.Leg(
         "OP:A",
         "OP:B",
         "OP",
         "OP:L",
+        pattern,
         companyId,
         Optional.of(variant),
-        count,
+        "test",
+        ride,
+        index,
         40,
         OptionalLong.of(500));
+  }
+
+  @Test
+  void servicePatternsCountRidesIndependentlyOfModelsAndSkippedStops() {
+    var book =
+        AchievementBook.parse(
+            YamlConfiguration.loadConfiguration(
+                Path.of("src/main/resources/achievements.yml").toFile()));
+    var ride = UUID.randomUUID();
+    var rapid =
+        Passport.empty()
+            .update(Optional.of(leg(company, "a", ride, 3, RoutePatternType.RAPID)), book);
+    var next = rapid.update(Optional.of(leg(company, "a", ride, 5, RoutePatternType.RAPID)), book);
+    assertTrue(next.unlocked().contains("first-rapid"));
+    assertFalse(next.unlocked().contains("two-patterns"));
+    assertEquals(Map.of(RoutePatternType.RAPID, 1L), next.patterns());
+    var twice =
+        next.update(
+            Optional.of(leg(company, "a", UUID.randomUUID(), 1, RoutePatternType.RAPID)), book);
+    assertEquals(Map.of(RoutePatternType.RAPID, 2L), twice.patterns());
+    var local = twice.update(Optional.of(leg("a", 1)), book);
+    assertTrue(local.unlocked().contains("two-patterns"));
+    for (int i = 1; i < 9; i++) {
+      local = local.update(Optional.of(leg("a", 1)), book);
+    }
+    assertFalse(local.unlocked().contains("local-regular"));
+    local = local.update(Optional.of(leg("a", 1)), book);
+    assertTrue(local.unlocked().contains("local-regular"));
+    var third =
+        local.update(
+            Optional.of(leg(company, "a", UUID.randomUUID(), 1, RoutePatternType.LIMITED_EXPRESS)),
+            book);
+    assertEquals(1L, third.patterns().get(RoutePatternType.LIMITED_EXPRESS));
+    assertEquals(1, third.models().size());
+    assertEquals(3, third.patterns().size());
+    var gson = new Gson();
+    assertEquals(
+        third, gson.fromJson(gson.toJson(third), Passport.class).update(Optional.empty(), book));
   }
 
   @Test
@@ -106,10 +157,12 @@ class PassportTest {
               .getOrCreate(UUID.randomUUID(), Optional.of("Rider"), IdentityAuthType.ONLINE)
               .id();
       var repo = provider.passports();
-      var first = repo.settle(identity, Optional.of(leg("a", 1)), book);
+      var ride = UUID.randomUUID();
+      var first = repo.settle(identity, Optional.of(leg(company, "a", ride, 1)), book);
       assertEquals(1, first.earned().size());
       assertEquals("first-ride", first.earned().getFirst().id());
-      assertTrue(repo.settle(identity, Optional.of(leg("a", 2)), book).earned().isEmpty());
+      assertTrue(
+          repo.settle(identity, Optional.of(leg(company, "a", ride, 2)), book).earned().isEmpty());
     }
     try (var storage = TransitTestStorage.open(dir)) {
       var repo = storage.provider().passports();
@@ -141,7 +194,7 @@ class PassportTest {
     var yaml = new YamlConfiguration();
     yaml.loadFromString(
         """
-        config-version: 2
+        config-version: 4
         achievements:
           twice:
             name: 体验两次 Alpha
@@ -205,7 +258,7 @@ class PassportTest {
     var yaml = new YamlConfiguration();
     yaml.loadFromString(
         """
-      config-version: 2
+      config-version: 4
       families:
         A: [a, red]
       achievements:

@@ -3,14 +3,13 @@ package org.fetarute.fetaruteTCAddon.passport;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.properties.TrainPropertiesStore;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -18,16 +17,19 @@ import java.util.concurrent.TimeUnit;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDismountEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
-import org.fetarute.fetaruteTCAddon.company.api.PlayerIdentityService;
-import org.fetarute.fetaruteTCAddon.company.model.IdentityAuthType;
+import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistKey;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLineChanges;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.PlatformResolution;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPassThrough;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopObserver;
@@ -35,6 +37,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ShuntingRegistry;
 import org.fetarute.fetaruteTCAddon.drive.driver.record.DriveTaskRecord;
 import org.fetarute.fetaruteTCAddon.drive.seat.SeatLocator;
+import org.fetarute.fetaruteTCAddon.interlink.ServerIdentity;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.fetarute.fetaruteTCAddon.utils.ConfigUpdater;
 
@@ -42,19 +45,23 @@ import org.fetarute.fetaruteTCAddon.utils.ConfigUpdater;
 public final class PassportService implements Listener, StationStopObserver, AutoCloseable {
   private static final String FILE = "achievements.yml";
   private final FetaruteTCAddon plugin;
-  private final Set<UUID> queries = new HashSet<>();
+  private final PassportItem item;
+  private final PassportView.Queries queries = new PassportView.Queries();
   private RideSessions sessions = new RideSessions();
   private AchievementBook book = new AchievementBook(List.of(), Map.of());
   private ExecutorService writer;
+  private PassportWrites writes;
 
   public PassportService(FetaruteTCAddon plugin) {
     this.plugin = plugin;
+    this.item = new PassportItem(plugin);
     reload();
   }
 
   /** 换连接池前排空旧写队列。配置不合法时继续使用最近一次成功读取的规则。 */
   public void reload() {
     close();
+    writes = new PassportWrites();
     writer =
         Executors.newSingleThreadExecutor(
             task -> {
@@ -82,25 +89,36 @@ public final class PassportService implements Listener, StationStopObserver, Aut
     if (writer == null) {
       return;
     }
+    var retiring = writes;
+    writer.execute(() -> retiring.flush(plugin.getLogger()::warning));
     writer.shutdown();
+    var retiringWriter = writer;
+    writer = null;
     try {
-      if (!writer.awaitTermination(5, TimeUnit.SECONDS)) {
-        plugin.getLogger().warning("旅行护照写入超时，取消排队任务数：" + writer.shutdownNow().size());
+      if (!retiringWriter.awaitTermination(5, TimeUnit.SECONDS)) {
+        plugin.getLogger().warning("旅行护照写入超时，取消排队任务数：" + retiringWriter.shutdownNow().size());
       }
     } catch (InterruptedException ex) {
-      writer.shutdownNow();
+      retiringWriter.shutdownNow();
       Thread.currentThread().interrupt();
     }
   }
 
   @Override
   public void onStationDeparture(StationStopEvent event) {
-    observe(event, false);
+    observe(event, false, Optional.empty());
+  }
+
+  /** 换号时先终止上一趟旅程。新交路从折返站起算，即使下一站为通过站也保留这次发车。 */
+  @Override
+  public void onLayoverDeparture(String previousTrainName, StationStopEvent event) {
+    sessions.release(previousTrainName);
+    observe(event, false, Optional.of(previousTrainName));
   }
 
   @Override
   public void onStationArrival(StationStopEvent event) {
-    observe(event, true);
+    observe(event, true, Optional.empty());
   }
 
   @Override
@@ -108,8 +126,17 @@ public final class PassportService implements Listener, StationStopObserver, Aut
     sessions.release(trainName);
   }
 
-  private void observe(StationStopEvent event, boolean arrival) {
+  @Override
+  public void onPlatformResolved(PlatformResolution resolution) {
+    sessions.resolved(resolution);
+  }
+
+  private void observe(
+      StationStopEvent event, boolean arrival, Optional<String> previousTrainName) {
     if (StationPassThrough.active()) {
+      if (arrival) {
+        sessions.passed(event);
+      }
       return;
     }
     String train = event.trainName();
@@ -129,6 +156,9 @@ public final class PassportService implements Listener, StationStopObserver, Aut
     if (!Journey.passengerStop(
         route.get().route().operationType(), routeStops, event.stopIndex())) {
       // 通过站不能消耗前一站的发车记录。
+      if (arrival) {
+        sessions.passed(event);
+      }
       return;
     }
     var properties = TrainPropertiesStore.get(train);
@@ -146,11 +176,24 @@ public final class PassportService implements Listener, StationStopObserver, Aut
     }
     if (!passengers.isEmpty()) {
       plugin.trainCrew(train).forEach(passengers::remove);
+      // 折返改名和乘务会话交接并非同一步，旧名下的司机、车掌同样不能作为乘客入账。
+      previousTrainName
+          .filter(old -> !old.equalsIgnoreCase(train))
+          .ifPresent(old -> plugin.trainCrew(old).forEach(passengers::remove));
     }
     if (!arrival) {
       var variant =
           TrainTagHelper.readTagValue(properties, ConsistKey.TRAIN_TAG).flatMap(ConsistKey::of);
-      sessions.depart(event, variant, passengers.keySet());
+      var selected =
+          passengers.isEmpty()
+              ? Map.<Integer, NodeId>of()
+              : plugin
+                  .getRuntimeDispatchService()
+                  .map(
+                      dispatch ->
+                          Journey.selectedPlatforms(dispatch, event, definition.get(), routeStops))
+                  .orElseGet(Map::of);
+      sessions.depart(event, variant, passengers.keySet(), selected);
       return;
     }
     var completed = sessions.arrive(event, passengers.keySet());
@@ -164,6 +207,7 @@ public final class PassportService implements Listener, StationStopObserver, Aut
             .getNetworkSnapshot(group.getWorld().getUID())
             .map(snapshot -> snapshot.graph());
     var stops = definition.get().waypoints();
+    String server = ServerIdentity.id().orElse("");
     var serviceLine =
         RouteLineChanges.lineAt(
             routeStops,
@@ -175,11 +219,12 @@ public final class PassportService implements Listener, StationStopObserver, Aut
     String destination = Journey.station(event).orElseThrow();
     var provider = plugin.getStorageManager().provider().orElseThrow();
     var rules = book.withPlans(plugin.getConsistPlanService());
+    var target = writes;
     writer.execute(
         () -> {
           OptionalLong distance;
           try {
-            distance = Journey.meters(graph, stops, ride.departure(), event);
+            distance = Journey.meters(graph, stops, routeStops, ride, event);
           } catch (RuntimeException ex) {
             plugin.getLogger().warning("旅行里程计算失败：" + ex);
             distance = OptionalLong.empty();
@@ -192,12 +237,22 @@ public final class PassportService implements Listener, StationStopObserver, Aut
                     destination,
                     operator,
                     line,
+                    route.get().route().patternType(),
                     route.get().operator().companyId(),
                     ride.variant(),
+                    server,
                     passenger.getValue(),
+                    event.stopIndex(),
                     ride.seconds(),
                     distance);
-            settle(provider, rules, id, passengers.get(id), Optional.of(leg), Optional.empty());
+            settle(
+                target,
+                provider,
+                rules,
+                id,
+                passengers.get(id),
+                Optional.of(leg),
+                Optional.empty());
           }
         });
   }
@@ -209,6 +264,39 @@ public final class PassportService implements Listener, StationStopObserver, Aut
     }
   }
 
+  /** 领取或补领空白护照，不需要访问数据库。 */
+  public void issue(Player player) {
+    item.issue(player, plugin.getLocaleManager());
+  }
+
+  /** 右键只查当前持有人的档案。空气交互可能已禁止方块操作，单独判断手中物品是否可用。 */
+  @EventHandler(priority = EventPriority.HIGHEST)
+  public void onRead(PlayerInteractEvent event) {
+    if (!event.getAction().isRightClick()
+        || event.useItemInHand() == Event.Result.DENY
+        || !item.matches(event.getItem())) {
+      return;
+    }
+    event.setCancelled(true);
+    Player player = event.getPlayer();
+    if (!canRead(player)) {
+      return;
+    }
+    open(player, "book", 1);
+  }
+
+  private boolean canRead(Player player) {
+    var drive = plugin.getDriveSessionManager();
+    if (drive != null && drive.isProtected(player.getUniqueId())) {
+      return false;
+    }
+    if (!player.hasPermission("fetarute.passport")) {
+      player.sendMessage(plugin.getLocaleManager().component("error.no-permission"));
+      return false;
+    }
+    return true;
+  }
+
   /** 同一玩家最多排队一份查询；与写入共用队列，避免到站后立刻查询仍读到旧进度。 */
   public void open(Player player, String section, int page) {
     UUID id = player.getUniqueId();
@@ -216,76 +304,87 @@ public final class PassportService implements Listener, StationStopObserver, Aut
       player.sendMessage(plugin.getLocaleManager().component("passport.unavailable"));
       return;
     }
-    if (!queries.add(id)) {
-      return;
-    }
-    reconcile(id, player.getName(), Optional.of(new PassportView(section, page)));
+    queries
+        .begin(id, section, page)
+        .ifPresent(view -> reconcile(id, player.getName(), Optional.of(view)));
   }
 
   private void reconcile(UUID id, String name, Optional<PassportView> view) {
     var provider = plugin.getStorageManager().provider().orElseThrow();
     var rules = book.withPlans(plugin.getConsistPlanService());
-    writer.execute(() -> settle(provider, rules, id, name, Optional.empty(), view));
+    var target = writes;
+    writer.execute(() -> settle(target, provider, rules, id, name, Optional.empty(), view));
   }
 
   private void settle(
+      PassportWrites target,
       StorageProvider provider,
       AchievementBook rules,
       UUID id,
       String name,
       Optional<Passport.Leg> leg,
       Optional<PassportView> view) {
+    var earned = new ArrayList<AchievementBook.Rule>();
+    Optional<Passport> result;
     try {
-      var identity =
-          new PlayerIdentityService(provider.playerIdentities())
-              .getOrCreate(id, Optional.of(name), IdentityAuthType.ONLINE);
-      var result = provider.passports().settle(identity.id(), leg, rules);
-      if (view.isEmpty() && result.earned().isEmpty()) {
-        return;
-      }
-      respond(
-          id,
-          view.isPresent(),
-          player -> {
-            var locale = plugin.getLocaleManager();
-            for (var rule : result.earned()) {
-              player.sendMessage(
-                  locale.component(
-                      "passport.unlock",
-                      Map.of("name", rule.name(), "description", rule.description())));
-            }
-            if (!result.earned().isEmpty()) {
-              player.playSound(player.getLocation(), "ui.toast.challenge_complete", 0.5f, 1f);
-            }
-            view.ifPresent(
-                v ->
-                    v.show(
-                        player, locale, rules, result.passport(), plugin.getConsistPlanService()));
-          });
+      result = Optional.of(target.settle(provider, rules, id, name, leg, earned::addAll));
     } catch (RuntimeException ex) {
       plugin.getLogger().warning("旅行护照结算失败：" + id + " " + ex);
-      if (view.isPresent()) {
-        respond(
-            id,
-            true,
-            p -> p.sendMessage(plugin.getLocaleManager().component("passport.unavailable")));
-      }
+      result = Optional.empty();
+    }
+    if (plugin.isEnabled() && (view.isPresent() || !earned.isEmpty())) {
+      var snapshot = result;
+      Bukkit.getScheduler()
+          .runTask(plugin, () -> respond(target, id, view, rules, snapshot, earned));
     }
   }
 
-  private void respond(UUID id, boolean query, java.util.function.Consumer<Player> display) {
-    if (!plugin.isEnabled()) {
+  /** 只投递当前连接池的结果。解锁提示取决于已提交的区间，查询失败不影响这些提示。 */
+  private void respond(
+      PassportWrites target,
+      UUID id,
+      Optional<PassportView> view,
+      AchievementBook rules,
+      Optional<Passport> result,
+      List<AchievementBook.Rule> earned) {
+    if (target != writes) {
       return;
     }
-    Bukkit.getScheduler()
-        .runTask(
-            plugin,
-            () -> {
-              if (query) {
-                queries.remove(id);
-              }
-              Optional.ofNullable(Bukkit.getPlayer(id)).ifPresent(display);
-            });
+    var requested = view.filter(v -> queries.complete(id, v));
+    Player player = Bukkit.getPlayer(id);
+    if (player == null) {
+      return;
+    }
+    var locale = plugin.getLocaleManager();
+    for (var rule : earned) {
+      player.sendMessage(
+          locale.component(
+              "passport.unlock", Map.of("name", rule.name(), "description", rule.description())));
+    }
+    if (!earned.isEmpty()) {
+      player.playSound(player.getLocation(), "ui.toast.challenge_complete", 0.5f, 1f);
+    }
+    if (requested.isEmpty() || !player.hasPermission("fetarute.passport")) {
+      return;
+    }
+    var page = requested.get();
+    if (page.section().equals("book") && (!item.heldBy(player) || !canRead(player))) {
+      return;
+    }
+    if (result.isEmpty()) {
+      player.sendMessage(locale.component("passport.unavailable"));
+      return;
+    }
+    page.show(
+        player,
+        locale,
+        rules,
+        result.get(),
+        plugin.getConsistPlanService(),
+        plugin
+            .getStationDirectory()
+            .map(StationDirectory::snapshot)
+            .orElseGet(StationDirectory::detachedSnapshot));
   }
 
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -303,6 +402,7 @@ public final class PassportService implements Listener, StationStopObserver, Aut
 
   @EventHandler
   public void onQuit(PlayerQuitEvent event) {
+    queries.cancel(event.getPlayer().getUniqueId());
     sessions.leaveExcept(event.getPlayer().getUniqueId(), Optional.empty());
   }
 }

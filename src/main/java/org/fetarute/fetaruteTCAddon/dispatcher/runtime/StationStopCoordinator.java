@@ -993,6 +993,27 @@ public final class StationStopCoordinator {
     }
   }
 
+  /** 折返发车不经过 AutoStation 放行。只在 TrainCarts 接受启动后报告实际起点，不伪造到站。 */
+  void notifyLayoverDeparture(
+      String previousTrainName,
+      String trainName,
+      RouteDefinition route,
+      UUID routeUuid,
+      int index,
+      NodeId platform,
+      Instant now) {
+    StationStopObserver current = observer;
+    if (current == null) {
+      return;
+    }
+    try {
+      current.onLayoverDeparture(
+          previousTrainName, event(trainName, route, Optional.of(routeUuid), index, platform, now));
+    } catch (RuntimeException ex) {
+      debugLogger.accept("STATION_STOP_OBSERVER_FAILED train=" + trainName + " error=" + ex);
+    }
+  }
+
   /** 播报一次已确认的停靠事件；观察者异常不得影响调度。 */
   public void notifyStop(
       boolean arrival,
