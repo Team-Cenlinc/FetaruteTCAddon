@@ -171,7 +171,8 @@ public final class DepotSpawnScheduler implements DepotDispatchCoordinator {
         .thenComparing(ticket -> ticket.id().toString());
   }
 
-  private static String depotKey(SpawnTicket ticket) {
+  /** 统一按本轮实际选定的车库股道仲裁，未选定时沿用服务的默认车库。 */
+  static String depotKey(SpawnTicket ticket) {
     if (ticket == null || ticket.service() == null) {
       return "unknown";
     }

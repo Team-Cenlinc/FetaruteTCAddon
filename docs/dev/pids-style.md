@@ -33,7 +33,7 @@
 | 单站台 | `metro--platform-1x3`、`metro--platform-1x4` | 首班和后两班，宽屏将经由栏空间留给双语终点和列车爱称 |
 | 双站台 | `metro--island-1x3`、`metro--island-1x4` | 两侧各显示两班，空屏和本侧通过警示期间保留站台号 |
 | 停站屏 | `metro--platform-2x1` | 按实际停站翻页，不另标经由站，保留直通、联挂和取消等提示 |
-| 车站 | `metro--station-3x5` | 固定显示最近六班，无页码，可与状态屏组合 |
+| 车站 | `metro--station-3x5` | 固定显示最近六班，无页码，可与状态屏组合。每行底线横跨 640 像素，线路标和到站栏仍保留原有边距 |
 | 线路运行状况 | `metro--status-3x5` | 线路、状态与说明，支持运营商轮播 |
 
 双站台组件使用 `commuter="island-eta"`，与 `island` 共用选台和警示逻辑。A2 简化版把站台号放在外角的 40×32 反色块里，旁边只写双语站台标签。横线以下分左右两栏，首班与下一班的圆标居中对齐，终点左对齐。警示仅替换本侧横线以下的内容。执行 `./gradlew test --tests '*PidsRendererTest.metroPreview'` 在 `build/reports/pids/metro/` 生成地图调色板预览。

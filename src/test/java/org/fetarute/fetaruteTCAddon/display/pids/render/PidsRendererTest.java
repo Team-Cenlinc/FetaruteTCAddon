@@ -430,6 +430,18 @@ class PidsRendererTest {
         y += 50;
       }
       assertEquals(1, heights.size(), "同一列 WS、DS、MT 的字母笔画等高");
+      // 车站统屏每行的分隔线与底线都应触及两侧边缘，文字和线路标仍留在原来的列内。
+      for (int row = 0; row < 6; row++) {
+        assertEquals(
+            board.getWidth(),
+            countColor(
+                board,
+                0,
+                131 + row * 50,
+                board.getWidth(),
+                1,
+                registry.theme(station, dark).outline()));
+      }
       writePreview(board, palette, output.resolve(station.id() + suffix));
       var commuter = registry.find("commuter--station-3x5").orElseThrow();
       var theme = registry.theme(commuter, dark);
@@ -771,7 +783,8 @@ class PidsRendererTest {
               inkRight(frame.getSubimage(520, 48, 120, 34), 0, 34, theme.text()),
               inkRight(frame.getSubimage(520, 82, 120, 50), 0, 50, theme.info()));
           assertEquals(WS, rgb(active, 0, 132));
-          assertEquals(WS, rgb(active, 639, 181));
+          assertEquals(WS, rgb(active, 639, 180));
+          assertEquals(theme.outline(), rgb(active, 639, 181));
           assertEquals(theme.background(), rgb(active, 0, 182));
           writePreview(active, palette, output.resolve(page.id() + "-arriving" + suffix));
         }

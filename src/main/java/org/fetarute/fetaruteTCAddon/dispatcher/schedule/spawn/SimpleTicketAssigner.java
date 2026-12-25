@@ -1233,6 +1233,9 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     Map<UUID, PendingLayoverDispatchEntry> pending = Map.of();
     try {
       ordered = orderDueTicketsWithRouteRotation(dueTickets);
+      if (spawnManager instanceof TimetableSpawnManager scheduled) {
+        ordered = scheduled.replacementLast(ordered);
+      }
       ordered = applyDepotDispatchCoordination(provider, ordered, selectedDepotsThisTick, now);
       ordered = orderDepotTicketsByLineDepotLoad(provider, ordered);
       if (spawnManager instanceof TimetableSpawnManager scheduled) {
@@ -1251,6 +1254,8 @@ public final class SimpleTicketAssigner implements TicketAssigner {
         ordered =
             scheduled.orderReadyDepartures(
                 ordered, java.util.function.Function.identity(), layoverRegistry, now);
+        // 门控重试可能刚好获准，不能让车库负载排序或折返排序把替补移到它前面。
+        ordered = scheduled.replacementLast(ordered);
       }
     } catch (RuntimeException | LinkageError failure) {
       // 排序与车库仲裁出错时还没有哪张票被处理过：没有去向的原样放回队列，不计重试次数。
@@ -1273,6 +1278,10 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       try {
         if (waiting != null) {
           dispatchPendingLayover(now, Optional.of(provider), waiting);
+        } else if (!spawnBudgetLeft()
+            && spawnManager instanceof TimetableSpawnManager scheduled
+            && scheduled.isReplacementTicket(ticket)) {
+          deferWithoutAttempt(ticket, now, "spawn-per-tick-limit");
         } else {
           trySpawn(provider, now, ticket, selectedDepotsThisTick);
         }
@@ -1742,6 +1751,11 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       }
       SpawnTicket prepared =
           prepareDepotDispatchTicket(provider, ticket, runtimeSnapshot, selectedThisTick, now);
+      if (spawnManager instanceof TimetableSpawnManager scheduled
+          && scheduled.yieldsToDepotTicket(prepared, depotTickets)) {
+        deferWithoutAttempt(prepared, now, "replacement-depot-busy");
+        continue;
+      }
       depotTickets.add(prepared);
     }
     if (depotTickets.isEmpty()) {
@@ -4888,7 +4902,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     if (ticket == null) {
       return;
     }
-    if (isDepotGateFailure(error)
+    if (SpawnTicket.isDepotGateFailure(error)
         || (error != null && error.contains("spawn-failed") && isEarlySpawnTicket(ticket, now))) {
       depotDispatchCoordinator.recordOccupancyFailure(ticket, now);
     }
@@ -4977,7 +4991,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     if (ticket == null) {
       return;
     }
-    if (isDepotGateFailure(reason)) {
+    if (SpawnTicket.isDepotGateFailure(reason)) {
       depotDispatchCoordinator.recordOccupancyFailure(ticket, now);
     }
     spawnRetries.increment();
@@ -5016,15 +5030,6 @@ public final class SimpleTicketAssigner implements TicketAssigner {
             + deferred.notBefore()
             + " reason="
             + reason);
-  }
-
-  private static boolean isDepotGateFailure(String error) {
-    if (error == null) {
-      return false;
-    }
-    return error.contains("gate-blocked")
-        || error.contains("occupancy")
-        || error.contains("route-blocked");
   }
 
   private void warnThrottled(String key, String message) {

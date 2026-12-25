@@ -22,6 +22,6 @@
     <text x="352" y="30" width="146" class="sub">{train.brand.secondary}</text>
     <!-- 到站格右侧内缩 4 像素，让单位、进站文字与表头、时钟共用右缘。 -->
     <arrival-cell x="508" y="5" width="124" height="40" />
-    <line x="12" y="49" width="616" color="outline" />
+    <line x="0" y="49" width="640" color="outline" />
   </repeat>
 </screen>

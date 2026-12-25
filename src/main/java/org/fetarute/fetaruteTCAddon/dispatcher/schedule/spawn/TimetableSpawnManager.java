@@ -24,6 +24,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService.TicketIntent;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableTrip;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TripCancellations;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 
 /**
@@ -153,7 +154,51 @@ public final class TimetableSpawnManager
           services.demandCreates(), services.byRoute().keySet(), now);
     }
     out.addAll(withoutRunningDuties(buildReplacementTickets(now, reserveReplacementSlot(out))));
+    // 必须等首班票入队再恢复归属，且本轮评估替补时可能刚取消一张续班票。
+    out.removeIf(this::withdrawUnavailable);
     return List.copyOf(out);
+  }
+
+  /** 撤下同轮刚失效的续班和冷启动时无车可接的回库票。已有取消记录，无需再按弃票通知一次。 */
+  private boolean withdrawUnavailable(SpawnTicket ticket) {
+    OwnedTicket owned = ownedTickets.get(ticket.id());
+    if (owned == null || owned.replacement()) {
+      return false;
+    }
+    if (owned.intent().filter(timetableService::missingColdStartStock).isPresent()
+        || (owned.trip().filter(this::cancelledFromOrigin).isPresent()
+            && owned.intent().filter(timetableService::awaitsOwnVehicle).isEmpty())) {
+      ownedTickets.remove(ticket.id());
+      return true;
+    }
+    return false;
+  }
+
+  /** 用票号识别替补，换股道或退避产生的新票据对象仍指向同一份交路意图。 */
+  boolean isReplacementTicket(SpawnTicket ticket) {
+    OwnedTicket owned = ownedTickets.get(ticket.id());
+    return owned != null && owned.replacement();
+  }
+
+  /** 每批最多一张替补，只有它被排到正常票之前时才复制列表，不打乱其他票的次序。 */
+  List<SpawnTicket> replacementLast(List<SpawnTicket> tickets) {
+    for (int i = 0; i + 1 < tickets.size(); i++) {
+      if (isReplacementTicket(tickets.get(i))) {
+        var ordered = new ArrayList<>(tickets);
+        ordered.add(ordered.remove(i));
+        return ordered;
+      }
+    }
+    return tickets;
+  }
+
+  /** 本轮已选定同一股道的正常票先过车库仲裁，避免替补参与轮转后抢走刚解除封锁的正常班次。 */
+  boolean yieldsToDepotTicket(SpawnTicket ticket, List<SpawnTicket> prepared) {
+    if (prepared.isEmpty() || !isReplacementTicket(ticket)) {
+      return false;
+    }
+    String key = DepotSpawnScheduler.depotKey(ticket);
+    return prepared.stream().anyMatch(other -> key.equals(DepotSpawnScheduler.depotKey(other)));
   }
 
   /** 在车库仲裁和股道选择之前让正常出库先行，避免替补占用它们的租约和实体化名额。 只查本轮票据。替补重试与新票共用一个名额，推迟时保留原票和原截止时间。 */
@@ -167,8 +212,9 @@ public final class TimetableSpawnManager
       OwnedTicket owned = ownedTickets.get(ticket.id());
       if (owned != null && owned.replacement()) {
         hasRetry = true;
-      } else if (owned == null
-          || owned.intent().map(timetableService::materializesVehicle).orElse(true)) {
+      } else if (ticket.lastError().filter(SpawnTicket::isDepotGateFailure).isEmpty()
+          && (owned == null
+              || owned.intent().map(timetableService::materializesVehicle).orElse(true))) {
         available = false;
       }
     }
@@ -737,6 +783,7 @@ public final class TimetableSpawnManager
     for (TimetableService.DueTrip trip : timetableService.tripsBetween(now, until)) {
       Optional<TicketIntent> intent = intentOf(trip);
       if (!cancelledFromOrigin(trip)
+          && intent.filter(timetableService::missingColdStartStock).isEmpty()
           && intent.filter(target.intent()::equals).isEmpty()
           && intent.filter(this::alreadyIssued).isEmpty()) {
         buildTicket(trip).ifPresent(out::add);
@@ -1064,15 +1111,15 @@ public final class TimetableSpawnManager
     }
     Map<String, TicketIntent> intents = new HashMap<>();
     for (TimetableService.DueTrip due : timetableService.tripsBetween(now, now.plus(horizon))) {
-      if (!cancelledFromOrigin(due)) {
+      var dueIntent = intentOf(due);
+      if (!cancelledFromOrigin(due)
+          && dueIntent.filter(timetableService::missingColdStartStock).isEmpty()) {
         buildTicket(due, unplannedServices)
             .ifPresent(
                 built -> {
                   out.add(built);
-                  intentOf(due)
-                      .ifPresent(
-                          intent ->
-                              built.serviceTripId().ifPresent(trip -> intents.put(trip, intent)));
+                  dueIntent.ifPresent(
+                      intent -> built.serviceTripId().ifPresent(trip -> intents.put(trip, intent)));
                 });
       }
     }
@@ -1321,11 +1368,13 @@ public final class TimetableSpawnManager
         leg.timetable().id(), leg.duty().id(), leg.serviceDate(), leg.kind(), 0);
   }
 
-  /** 整趟取消的车次不会开出，不再预测；站牌与站台屏从时刻表的取消标记显示它。 */
+  /** 整趟取消的车次不再出票或预测，站牌读取已有的取消记录；首站序号不一定是零。 */
   private boolean cancelledFromOrigin(TimetableService.DueTrip due) {
     return timetableService
         .cancellationOf(due.timetable().id(), due.trip().id(), due.serviceDate())
-        .filter(cancellation -> cancellation.covers(0))
+        .filter(
+            cancellation ->
+                cancellation.scope() == TripCancellations.Scope.FULL || cancellation.covers(0))
         .isPresent();
   }
 
@@ -1381,6 +1430,13 @@ public final class TimetableSpawnManager
         from == null ? List.of() : timetableService.dueTrips(from, to);
     List<TimetableService.DueLeg> legs =
         from == null ? List.of() : timetableService.dueLegs(from, to);
+    var continuations =
+        timetableService.drainRecoveredContinuations(
+            to, routeId -> findService(routeId).isPresent());
+    if (!continuations.isEmpty()) {
+      due = new ArrayList<>(due);
+      due.addAll(continuations);
+    }
     List<TimetableService.DueLeg> missed =
         timetableService.drainRecoveredReturns(to, routeId -> findService(routeId).isPresent());
     if (!missed.isEmpty()) {
@@ -1418,13 +1474,16 @@ public final class TimetableSpawnManager
               });
     }
     for (TimetableService.DueTrip trip : due) {
-      if (intentOf(trip).filter(this::hasPendingTicket).isPresent()) {
+      var intent = intentOf(trip);
+      if ((cancelledFromOrigin(trip) && intent.filter(timetableService::awaitsOwnVehicle).isEmpty())
+          || intent.filter(timetableService::missingColdStartStock).isPresent()
+          || intent.filter(this::hasPendingTicket).isPresent()) {
         continue;
       }
       buildTicket(trip, issuingFallback(trip))
           .ifPresent(
               built -> {
-                track(built, intentOf(trip), Optional.of(trip));
+                track(built, intent, Optional.of(trip));
                 out.add(built);
                 debugLogger.accept(
                     "TIMETABLE_SPAWN_TICKET kind=OPERATION trip="
@@ -1454,6 +1513,10 @@ public final class TimetableSpawnManager
    * <p>出库票走 CREATE 线路从车库实体化一辆车送到首站；回库票走 RETURN 线路把跑完交路的车送回车库。 两者都必须本来就是可发车服务，否则跳过并只警告一次——理由同运营票。
    */
   private Optional<SpawnTicket> buildLegTicket(TimetableService.DueLeg due) {
+    if (due.kind() == RouteOperationType.RETURN
+        && timetableService.missingColdStartStock(legIntent(due))) {
+      return Optional.empty();
+    }
     return buildLegTicket(due, 0);
   }
 

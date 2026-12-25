@@ -397,6 +397,43 @@ class TimetableDutyRecoveryTest {
     assertTrue(service.dutyProgressOf("train-A").isEmpty());
   }
 
+  /** 跨日续班按原服务日恢复，秒以下的窗口端点按左开右闭处理。超出晚点上限或已有取消记录的票不追补。 */
+  @Test
+  void continuationAfterMidnightMustStillBeUsable() {
+    var table = TimetableDutyReplacementTest.overnight(timetable(TimetableStatus.PUBLISHED, 2));
+    var midnight = Instant.parse("2026-03-03T00:00:00Z");
+    var day = LocalDate.parse("2026-03-02");
+    for (int delay : List.of(-1, 0, 59, 60, 300)) {
+      clock.set(midnight.plusSeconds(delay));
+      var active = service(table, Duration.ofMinutes(1));
+      active.setDutyStore(new RecordingStore(new HashMap<>(Map.of("old", token(table, day, 0)))));
+      active.restoreDutyBindings(clock.get());
+      var due = active.tripsBetween(midnight.minusNanos(1), midnight);
+      assertEquals(1, due.size());
+      assertTrue(active.tripsBetween(midnight, midnight.plusNanos(1)).isEmpty());
+      var recovered = active.drainRecoveredContinuations(clock.get(), id -> true);
+      assertEquals(delay >= 0 && delay < 60 ? due : List.of(), recovered);
+      assertTrue(active.drainRecoveredContinuations(clock.get(), id -> true).isEmpty());
+    }
+  }
+
+  /** 已经被取消的续班不能因恢复车底而自动恢复出票。 */
+  @Test
+  void cancelledContinuationStaysCancelledOnRestore() {
+    var table = timetable(TimetableStatus.PUBLISHED, 2);
+    var departure = Instant.parse("2026-03-02T08:10:00Z");
+    clock.set(departure.plusSeconds(4));
+    var active = service(table, Duration.ofMinutes(1));
+    active.setDutyStore(
+        new RecordingStore(
+            new HashMap<>(Map.of("old", token(table, LocalDate.parse("2026-03-02"), 0)))));
+    var trip = active.tripsBetween(departure.minusSeconds(1), departure).getFirst();
+    active.cancelUndispatched(trip, "cancel-before-restore");
+    active.restoreDutyBindings(clock.get());
+    assertTrue(active.drainRecoveredContinuations(clock.get(), id -> true).isEmpty());
+    assertTrue(active.cancellationOf(table.id(), trip.trip().id(), trip.serviceDate()).isPresent());
+  }
+
   /** 停服错过末班回库，首次出票只补当前服务日的这一张；未跑完、尚未到点或超窗都不补。 */
   @Test
   void recoveredPassengerReturnRequiresLastTripAndLiveWindow() {

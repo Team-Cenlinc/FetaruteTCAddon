@@ -34,6 +34,9 @@ final class DutyLedger {
   private final ConcurrentMap<String, TimetableService.DutyKey> bindings =
       new ConcurrentHashMap<>();
 
+  /** 本轮恢复确认错过出库的交路。按服务日隔离，原车或替补绑定时即移除，站牌预测不需要逐车查归属。 */
+  private final Set<TimetableService.DutyKey> missedStarts = ConcurrentHashMap.newKeySet();
+
   /** 空缺的交路：原来的车已经解下，还有班次等替补车来接。替补车绑上即移除。 */
   private final ConcurrentMap<TimetableService.DutyKey, Vacancy> vacancies =
       new ConcurrentHashMap<>();
@@ -103,7 +106,11 @@ final class DutyLedger {
   }
 
   boolean isEmpty() {
-    return progress.isEmpty() && bindings.isEmpty() && vacancies.isEmpty() && retired.isEmpty();
+    return progress.isEmpty()
+        && bindings.isEmpty()
+        && missedStarts.isEmpty()
+        && vacancies.isEmpty()
+        && retired.isEmpty();
   }
 
   /**
@@ -177,6 +184,7 @@ final class DutyLedger {
               + duty.describe()
               + " reason="
               + reason);
+      missedStarts.remove(duty);
       Vacancy filled = vacancies.remove(duty);
       if (filled != null) {
         debugLogger.accept(
@@ -312,6 +320,21 @@ final class DutyLedger {
   /** 热路径只读现有键集，不复制绑定表。 */
   boolean hasMissingOwner(Set<String> keep) {
     return hasBindings() && !keep.containsAll(bindings.keySet());
+  }
+
+  /** 开服或换表核对时只记本轮错过首班的交路，不能把上一张表的判断带过来。 */
+  void resetMissedStarts() {
+    missedStarts.clear();
+  }
+
+  /** 仅由恢复流程在排除已绑定和正常待发车辆后调用。 */
+  void markMissedStart(TimetableService.DutyKey duty) {
+    missedStarts.add(duty);
+  }
+
+  /** 已登记空缺期间仍由替补流程决定哪些班次可接，不能提前隐去接班目标。 */
+  boolean missingColdStartStock(TimetableService.DutyKey duty) {
+    return missedStarts.contains(duty) && !isVacant(duty);
   }
 
   /** 这个交路此刻空缺。 */
@@ -532,6 +555,7 @@ final class DutyLedger {
     progress.clear();
     bindings.clear();
     vacancies.clear();
+    missedStarts.clear();
     retired.clear();
     changed.forEach(changeListener);
     displayNames.clear();

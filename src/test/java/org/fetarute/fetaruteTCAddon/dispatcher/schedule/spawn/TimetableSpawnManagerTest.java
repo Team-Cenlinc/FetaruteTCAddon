@@ -251,6 +251,37 @@ class TimetableSpawnManagerTest {
     assertEquals(1, closed, fixture.logs::toString);
   }
 
+  /** 正常票从门控重试恢复时优先，替补只在另一股道或车库有余量时尝试。 */
+  @Test
+  void gateRetryAlwaysPrecedesReliefOnTheSelectedTrack() {
+    Fixture fixture = fixture(timetable(), demandPlan());
+    Instant now = DAY.plusSeconds(8 * 3600 + 7 * 60);
+    fixture.manager.pollDueTickets(fixture.provider, now.minusSeconds(120));
+    SpawnTicket replacement =
+        fixture
+            .manager
+            .pollDueTickets(fixture.provider, now)
+            .getFirst()
+            .withSelectedDepot("OP:D:DEP:1");
+    var normal =
+        new SpawnTicket(
+            UUID.randomUUID(),
+            replacement.service(),
+            now,
+            now,
+            0,
+            0,
+            Optional.of("op:d:dep:1"),
+            Optional.of("route-blocked:origin"));
+    var other = normal.withSelectedDepot("OP:D:DEP:2");
+    assertEquals(
+        List.of(normal, other, replacement),
+        fixture.manager.replacementLast(List.of(normal, replacement, other)));
+    assertTrue(fixture.manager.yieldsToDepotTicket(replacement, List.of(normal)));
+    assertFalse(fixture.manager.yieldsToDepotTicket(replacement, List.of(other)));
+    assertFalse(fixture.manager.yieldsToDepotTicket(normal, List.of(replacement)));
+  }
+
   /** 排队期间接班目标被取消，重试不能继续放车，也不能改绑到别的班次。 */
   @Test
   void queuedReplacementRechecksTargetAfterDepotWasBusy() {
