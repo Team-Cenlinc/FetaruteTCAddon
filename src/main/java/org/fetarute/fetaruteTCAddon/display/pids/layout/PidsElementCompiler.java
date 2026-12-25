@@ -22,6 +22,20 @@ final class PidsElementCompiler {
           "stack",
           "repeat",
           "spacer");
+
+  /** 通用图元与分行车厢接受相同的主题色及六位 RGB 色值。 */
+  static boolean isPaletteColor(String color) {
+    return Set.of(
+                "text", "background", "panel", "muted", "amber", "red", "green", "info", "outline")
+            .contains(color)
+        || color.matches("#[0-9a-fA-F]{6}");
+  }
+
+  /** 这两种绑定只依赖色牌，分行页无需构造完整到发记录。 */
+  static boolean isBadgeColor(String color) {
+    return color.equals("{train.line.color}") || color.equals("{train.badge.color}");
+  }
+
   private final PidsStyleSheet sheet;
   private final List<Map<String, Object>> target;
   private final Optional<PidsSlide.Kind> slide;
@@ -189,25 +203,10 @@ final class PidsElementCompiler {
         throw new IllegalArgumentException(tag + " 缺少正尺寸");
       }
       String color = value(attrs, "color", isText ? "text" : "panel");
-      if (!color.matches("#[0-9a-fA-F]{6}")
-          && !Set.of(
-                  "text",
-                  "background",
-                  "panel",
-                  "muted",
-                  "amber",
-                  "red",
-                  "green",
-                  "info",
-                  "outline")
-              .contains(color)
+      if (!isPaletteColor(color)
           && !(index >= 0
-              && Set.of(
-                      "{train.line.color}",
-                      "{train.badge.color}",
-                      "{train.badge.ink}",
-                      "{train.status.color}")
-                  .contains(color))) {
+              && (isBadgeColor(color)
+                  || Set.of("{train.badge.ink}", "{train.status.color}").contains(color)))) {
         throw new IllegalArgumentException("未知颜色或当前没有班次 " + color);
       }
       var when =

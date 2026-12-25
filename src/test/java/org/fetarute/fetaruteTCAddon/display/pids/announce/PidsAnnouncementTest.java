@@ -48,6 +48,22 @@ class PidsAnnouncementTest {
   }
 
   @Test
+  void holdOverridesTheLeadWithoutSuppressingDelay() {
+    var snapshot =
+        new PidsSnapshot(
+            TPC,
+            NOW,
+            List.of(
+                row(PidsRow.Status.EN_ROUTE, "train", 15, 380, false, false, false),
+                row(PidsRow.Status.ARRIVING, "pass", 5, 0, true, false, false)));
+    assertEquals(
+        List.of(PidsAnnouncement.Kind.DELAYED),
+        PidsAnnouncement.active(snapshot, NOW, BroadcastSettings.DEFAULT, name -> true).stream()
+            .map(PidsAnnouncement::kind)
+            .toList());
+  }
+
+  @Test
   void arrivalWaitsForThePlatformToBeChosen() {
     assertEquals(
         List.of(),

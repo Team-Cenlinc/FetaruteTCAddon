@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
+import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsSlide;
 
 /**
  * 公告页排版：把标题与正文排进一块屏幕，放不下时分页。发布时检查长度与站台屏显示用同一套排法，页数不会对不上。
@@ -152,8 +153,9 @@ public final class PidsBulletinTypesetter {
             .map(PidsLayout.LineBand.class::cast)
             .findFirst()
             .map(PidsLayout.LineBand::y)
-            .orElse(layout.height());
-    return bottom - BOTTOM_GAP;
+            .orElse(layout.canvasHeight());
+    int pitch = layout.slides().get(PidsSlide.Kind.BULLETIN).dotPitch();
+    return (bottom * layout.dotPitch() - BOTTOM_GAP) / pitch;
   }
 
   /** 横屏排法：两块地图宽及以上。 */
@@ -185,27 +187,32 @@ public final class PidsBulletinTypesetter {
 
   private Result landscapePages(
       PidsLayout layout, String title, String bodyPrimary, String bodySecondary, int labelWidth) {
-    int titleRoom = layout.width() - INSET - labelWidth - INSET - LANDSCAPE_TITLE_X;
-    boolean titleTruncated = measure.width(title, LANDSCAPE_TITLE, true) > titleRoom;
-    int width = layout.width() - INSET * 2;
-    int room = contentBottom(layout) - LANDSCAPE_BODY_TOP;
-    List<String> primary = wrap(bodyPrimary, PRIMARY, width, true);
-    List<String> secondary = wrap(bodySecondary, SECONDARY, width, false);
-    Page together = new Page(body(primary, secondary));
+    var slide = layout.slides().get(PidsSlide.Kind.BULLETIN);
+    int pitch = slide.dotPitch();
+    int titleRoom = layout.width() / pitch - (INSET * 2 + LANDSCAPE_TITLE_X) / pitch - labelWidth;
+    boolean titleTruncated = measure.width(title, LANDSCAPE_TITLE / pitch, true) > titleRoom;
+    int width = (layout.width() - INSET * 2) / pitch;
+    int room = contentBottom(layout) - LANDSCAPE_BODY_TOP / pitch;
+    // 排版和绘制均在逻辑画布内进行，分页时不能再用地图像素测量。
+    int mainSize = slide.matrix() ? 10 : PRIMARY;
+    int subSize = SECONDARY;
+    List<String> primary = wrap(bodyPrimary, mainSize, width, true);
+    List<String> secondary = wrap(bodySecondary, subSize, width, false);
+    Page together = new Page(body(primary, secondary, mainSize, subSize, LANGUAGE_GAP / pitch));
     if (together.height() <= room) {
       return new Result(List.of(together), titleTruncated, false);
     }
     List<Page> pages = new ArrayList<>();
     boolean truncated = false;
     if (!primary.isEmpty()) {
-      List<String> fitted = fit(primary, PRIMARY, room, width, true);
+      List<String> fitted = fit(primary, mainSize, room, width, true);
       truncated |= fitted.size() < primary.size();
-      pages.add(new Page(List.of(new Block(fitted, PRIMARY, true, 0))));
+      pages.add(new Page(List.of(new Block(fitted, mainSize, true, 0))));
     }
     if (!secondary.isEmpty()) {
-      List<String> fitted = fit(secondary, SECONDARY, room, width, false);
+      List<String> fitted = fit(secondary, subSize, room, width, false);
       truncated |= fitted.size() < secondary.size();
-      pages.add(new Page(List.of(new Block(fitted, SECONDARY, false, 0))));
+      pages.add(new Page(List.of(new Block(fitted, subSize, false, 0))));
     }
     return new Result(pages, titleTruncated, truncated);
   }
@@ -235,7 +242,7 @@ public final class PidsBulletinTypesetter {
               false,
               2));
     }
-    List<Block> body = body(primary, secondary);
+    List<Block> body = body(primary, secondary, PRIMARY, SECONDARY, LANGUAGE_GAP);
     if (!body.isEmpty()) {
       together.add(withGap(body.get(0), TITLE_GAP));
       together.addAll(body.subList(1, body.size()));
@@ -284,13 +291,14 @@ public final class PidsBulletinTypesetter {
   }
 
   /** 正文：中文一组、英文一组，两组都有时中间留空隙。 */
-  private static List<Block> body(List<String> primary, List<String> secondary) {
+  private static List<Block> body(
+      List<String> primary, List<String> secondary, int mainSize, int subSize, int languageGap) {
     List<Block> blocks = new ArrayList<>();
     if (!primary.isEmpty()) {
-      blocks.add(new Block(primary, PRIMARY, true, 0));
+      blocks.add(new Block(primary, mainSize, true, 0));
     }
     if (!secondary.isEmpty()) {
-      blocks.add(new Block(secondary, SECONDARY, false, blocks.isEmpty() ? 0 : LANGUAGE_GAP));
+      blocks.add(new Block(secondary, subSize, false, blocks.isEmpty() ? 0 : languageGap));
     }
     return blocks;
   }

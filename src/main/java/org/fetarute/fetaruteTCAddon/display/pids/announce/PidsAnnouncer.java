@@ -14,6 +14,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -25,6 +26,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSettings;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSnapshot;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
@@ -53,6 +55,7 @@ public final class PidsAnnouncer {
   private final Supplier<? extends Collection<PidsScreen>> screens;
   private final Function<PidsStationKey, PidsSnapshot> snapshots;
   private final PidsAnnouncementText text;
+  private Predicate<PidsRow> approachBlocked = train -> false;
   private final Supplier<PidsSettings> settings;
   private final InstantSource clock;
   private final NamespacedKey mutedKey;
@@ -103,6 +106,11 @@ public final class PidsAnnouncer {
         new PidsAnnouncementText(directory, localeText, ZoneId.systemDefault()),
         settings,
         clock);
+  }
+
+  /** 与站台屏共用实际扣停判据。只过滤进站和通过，不影响改台与晚点播报。 */
+  public void setApproachBlocked(Predicate<PidsRow> blocked) {
+    approachBlocked = Objects.requireNonNull(blocked);
   }
 
   public void start() {
@@ -167,7 +175,9 @@ public final class PidsAnnouncer {
                   station ->
                       byStation.computeIfAbsent(
                           station,
-                          key -> PidsAnnouncement.active(snapshots.apply(key), now, broadcast)))
+                          key ->
+                              PidsAnnouncement.active(
+                                  snapshots.apply(key), now, broadcast, approachBlocked)))
               .orElse(List.of());
       PidsAnnouncementLedger.Delivery delivery =
           ledger.deliver(player.getUniqueId(), active, now, remember);

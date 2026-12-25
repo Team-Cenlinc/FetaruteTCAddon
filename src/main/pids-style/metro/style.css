@@ -7,7 +7,7 @@
 .sub { size: 10px; color: muted; }
 .medium { size: 20px; min-size: 12px; }
 .large { size: 30px; min-size: 12px; }
-.consist { y: 44px; height: 24px; inset: 9px; gap: 3px; }
+.consist { y: 48px; height: 24px; inset: 8px; gap: 3px; }
 .badge-stops { width: 36px; height: 32px; code-width: 24px; code: 12px; type: 10px; type-gap: 1px; }
 .unit-next { size: 12px; secondary: 10px; gap: 1px; }
 .destination-compact { height: 34px; size: 20px; secondary: 10px; gap: 2px; }

@@ -151,6 +151,9 @@ class PidsRendererTest {
     var rows = List.of(countdown(), maintenance, express);
     for (String id : PidsLayoutRegistry.BUILT_IN) {
       var layout = registry.find(id).orElseThrow();
+      assertEquals(1, layout.dotPitch());
+      assertEquals(layout.height(), layout.canvasHeight());
+      assertEquals(layout.width(), layout.canvasWidth());
       for (boolean dark : List.of(true, false)) {
         var legacy =
             classicFrame(
@@ -201,6 +204,120 @@ class PidsRendererTest {
     }
   }
 
+  /** 直接安装外部 Retro 包，检查线路、终点、分行说明等原生组件与自定义图元共用同一张灯阵。 */
+  @Test
+  void retroLightsStayOnOneGrid(@TempDir Path dir) throws Exception {
+    var registry =
+        new PidsLayoutRegistry(
+            dir, getClass().getClassLoader()::getResourceAsStream, Logger.getAnonymousLogger());
+    var style = Files.createDirectories(dir.resolve("style"));
+    try (var in = getClass().getResourceAsStream("/pids/example/retro.zip")) {
+      Files.copy(java.util.Objects.requireNonNull(in), style.resolve("retro.zip"));
+    }
+    registry.reload();
+    var v = new PidsVocabulary(SignalboxFixtures.language("zh_CN"));
+    for (String id : List.of("retro--platform-1x3", "retro--platform-1x4")) {
+      var layout = registry.find(id).orElseThrow();
+      assertEquals(2, layout.dotPitch());
+      assertEquals(64, layout.canvasHeight());
+      assertEquals(64 * layout.tileCols(), layout.canvasWidth());
+      for (boolean dark : List.of(true, false)) {
+        var theme = registry.theme(layout, dark);
+        var frames = slideFrames(layout, theme, v);
+        frames.put("main", renderer.render(layout, platformView(theme, List.of(countdown()))));
+        frames.put(
+            "maintenance",
+            renderer.renderMaintenance(
+                layout,
+                List.of(
+                    new Names("工程车", "Maintenance"),
+                    new Names("禁止乘坐", "Do not board"),
+                    new Names("即将通过", "Stand back")),
+                theme));
+        for (var frame : frames.entrySet()) {
+          var image = frame.getValue();
+          assertEquals(layout.width(), image.getWidth());
+          assertEquals(layout.height(), image.getHeight());
+          int off = image.getRGB(1, 1);
+          assertEquals(theme.background(), off & 0xffffff, frame.getKey());
+          int lit = 0;
+          for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+              if (image.getRGB(x, y) != off) {
+                assertEquals(0, (x | y) & 1, frame.getKey());
+                lit++;
+              }
+            }
+          }
+          assertTrue(lit > 100, frame.getKey());
+        }
+        var home = frames.get("main");
+        // 箭头尖端与分隔线都是单格图元，不能因行列奇偶被吞掉。
+        assertEquals(theme.green(), home.getRGB(12, 32) & 0xffffff);
+        for (int x = 0; x < layout.width(); x += 2) {
+          assertEquals(theme.outline(), home.getRGB(x, 64) & 0xffffff);
+        }
+        var division = frames.get("division");
+        assertTrue(countColor(division, 6, 0, 44, 42, theme.green()) > 30);
+        assertTrue(countColor(division, 58, 0, 190, 42, theme.text()) > 100);
+        // 右半为车头，英文应显示真实终点，不能把句末站名截掉。
+        var target =
+            renderer.renderDivision(
+                layout,
+                new PidsDivisionView(
+                    theme,
+                    new Badge("WS", Optional.of("快速"), WS, false),
+                    new Names("海湾", "Bay"),
+                    countdown().arrival(),
+                    List.of(
+                        new PidsDivisionView.Segment(4, new Names("大港城", "The Port City"), false),
+                        new PidsDivisionView.Segment(4, new Names("松林", "Pines"), true)),
+                    Optional.of(PidsVacancyView.Front.RIGHT),
+                    v.vacancyLabels().minutes(),
+                    List.of()));
+        assertArrayEquals(
+            pixels(target.getSubimage(0, 106, layout.width(), 22)),
+            pixels(division.getSubimage(0, 106, layout.width(), 22)));
+        assertTrue(
+            countColor(division, layout.width() / 2, 106, layout.width() / 2, 22, theme.text())
+                > 45);
+      }
+    }
+  }
+
+  /** 自定义样式允许奇数直径与非正方形区域，空心取消标记的笔画不能随实心圆偏移。 */
+  @Test
+  void roundBadgeUsesPaintedBounds(@TempDir Path dir) {
+    var registry =
+        new PidsLayoutRegistry(
+            dir.resolve("layouts"),
+            getClass().getClassLoader()::getResourceAsStream,
+            Logger.getAnonymousLogger());
+    registry.reload();
+    var page = registry.find("metro--platform-1x3").orElseThrow();
+    var theme = registry.theme(page, false);
+    for (int size : List.of(23, 24, 35, 40, 60)) {
+      var solid =
+          renderer.paint(
+              size + 8,
+              size,
+              theme,
+              page.boldFrom(),
+              painter -> painter.lineBadge(0, 0, size + 8, size, "WS", WS, false));
+      assertRoundBadge(solid, 4, 0, size, WS);
+      var ring =
+          renderer.paint(
+              size,
+              size,
+              theme,
+              page.boldFrom(),
+              painter -> painter.lineBadge(0, 0, size, size, "1", WS, true));
+      // 只看内接正方形内的数字，避开同色的外圈。
+      int inset = (size + 4) / 5;
+      assertBadgeCentered(ring.getSubimage(inset, inset, size - 2 * inset, size - 2 * inset), WS);
+    }
+  }
+
   /** 用实际 ZIP 和调色板检验地铁屏。表定时间不能替换倒计时，进站后分钟和单位必须同时消失。 */
   @Test
   void metroPreview(@TempDir Path dir) throws Exception {
@@ -218,7 +335,7 @@ class PidsRendererTest {
             new Badge("WS", Optional.of("快速"), WS, false, WS, "Rapid"),
             new Destination(new Names("大港城", "The Port City"), Tone.NORMAL, false),
             new PlatformCell("3", false),
-            new Arrival(ArrivalMode.COUNTDOWN, 2, Tone.NORMAL, Optional.empty()),
+            Arrival.liveCountdown(2),
             Optional.of("07:59"),
             Optional.of(new Names("经由 海湾", "via Bay")));
     var next =
@@ -226,13 +343,13 @@ class PidsRendererTest {
             new Badge("WS", Optional.of("各停"), WS, false, WS, "Local"),
             countdown().destination(),
             lead.platform(),
-            new Arrival(ArrivalMode.COUNTDOWN, 5, Tone.NORMAL, lead.arrival().status()));
+            Arrival.liveCountdown(5));
     var last =
         new PidsView.Row(
             new Badge("A12", Optional.of("特快"), 0xD87F33, false, 0xD87F33, "Express"),
             new Destination(new Names("北松林", "North Pine"), Tone.NORMAL, false),
             new PlatformCell("4", false),
-            new Arrival(ArrivalMode.COUNTDOWN, 8, Tone.NORMAL, Optional.empty()));
+            Arrival.liveCountdown(8));
     var arriving = withArrival(lead, Arrival.arriving(v.arriving(), WS));
     var pages = registry.all().stream().filter(p -> p.id().startsWith("metro--")).toList();
     assertEquals(7, pages.size());
@@ -255,6 +372,9 @@ class PidsRendererTest {
         assertFalse(page.binds("platforms"));
         assertFalse(page.binds("train.type.primary"));
         assertFalse(page.binds("train.type.secondary"));
+        assertFalse(page.binds("train.via.primary"));
+        assertFalse(page.binds("train.via.secondary"));
+        assertFalse(page.binds("train.type.secondary-or-via"));
         assertTrue(page.widgets().stream().noneMatch(PidsLayout.Platform.class::isInstance));
         BufferedImage frame;
         if (page.island()) {
@@ -274,6 +394,9 @@ class PidsRendererTest {
           var right = new PidsCommuterPainter.Side(opposite, List.of());
           frame = painter.island(theme, List.of(left, right));
           assertEquals(WS, rgb(frame, 26, 46));
+          int diameter = page.tileCols() == 3 ? 36 : 42;
+          assertRoundBadge(frame, 8, 61 - diameter / 2, diameter, WS);
+          assertRoundBadge(frame, 8 + (diameter - 28) / 2, 94, 28, WS);
           int half = page.width() / 2;
           assertEquals(
               (page.width() - 192) * 32,
@@ -307,7 +430,7 @@ class PidsRendererTest {
           assertTrue(countColor(active, half - 54, 41, 48, 40, PidsTheme.textOn(WS)) > 0);
           writePreview(active, palette, output.resolve(page.id() + "-arriving" + suffix));
           assertTrue(countColor(frame, half - 54, 41, 48, 40, theme.info()) > 0);
-          // 长站名和两位数分钟各自缩排，计划班次同时保留标签与分钟。
+          // 长站名和两位数分钟各自缩排，计划班次只显示灰色分钟。
           var airport =
               new PidsView.Row(
                   lead.badge(),
@@ -316,15 +439,10 @@ class PidsRendererTest {
                       Tone.NORMAL,
                       false),
                   lead.platform(),
-                  new Arrival(ArrivalMode.COUNTDOWN, 12, Tone.NORMAL, Optional.empty()));
+                  Arrival.liveCountdown(12));
           var planned =
               withArrival(
-                  next,
-                  new Arrival(
-                      ArrivalMode.COUNTDOWN,
-                      18,
-                      Tone.MUTED,
-                      Optional.of(Label.boxed(v.planned(), Tone.MUTED))));
+                  next, new Arrival(ArrivalMode.COUNTDOWN, 18, Tone.MUTED, Optional.empty()));
           var future =
               new PidsView(
                   theme,
@@ -371,6 +489,9 @@ class PidsRendererTest {
           assertEquals(WS, rgb(frame, 38, 10));
           assertEquals(theme.panel(), rgb(frame, 10, 77));
           assertEquals(WS, rgb(frame, 38, 80));
+          assertRoundBadge(frame, 8, 8, 60, WS);
+          assertRoundBadge(frame, 26, 77, 24, WS);
+          assertRoundBadge(frame, 26, 103, 24, last.badge().color());
           assertTrue(countColor(frame, page.width() - 120, 0, 120, 49, theme.info()) > 0);
           var active =
               renderer.render(
@@ -401,6 +522,35 @@ class PidsRendererTest {
                 inkRight(active.getSubimage(start, top, 120, h), 0, h, PidsTheme.textOn(WS));
             assertTrue(Math.abs(labelRight - unitRight) <= 1, labelRight + " / " + unitRight);
           }
+          // 计划转实时后，只有角标和色调变化，三行分钟单位仍共用右缘。
+          var scheduled =
+              withArrival(
+                  next, new Arrival(ArrivalMode.COUNTDOWN, 13, Tone.MUTED, Optional.empty()));
+          var later =
+              withArrival(
+                  next, new Arrival(ArrivalMode.COUNTDOWN, 15, Tone.MUTED, Optional.empty()));
+          var tail =
+              withArrival(
+                  next, new Arrival(ArrivalMode.COUNTDOWN, 21, Tone.MUTED, Optional.empty()));
+          var timetable =
+              renderer.render(page, platformView(theme, List.of(scheduled, later, tail)));
+          var mixed =
+              renderer.render(
+                  page,
+                  platformView(
+                      theme, List.of(withArrival(next, Arrival.liveCountdown(13)), later, tail)));
+          assertEquals(0, countColor(timetable, start, 0, 112, 76, theme.info()));
+          assertEquals(0, countColor(mixed, start, 77, 112, 51, theme.info()));
+          // 只在实时分钟左侧画波纹，计划班次的同一区域应完全留空。
+          assertTrue(countColor(mixed, start, 0, 32, 76, theme.info()) > 0);
+          assertEquals(0, countColor(timetable, start, 0, 32, 76, theme.muted()));
+          assertEquals(
+              unitRight, inkRight(mixed.getSubimage(start, 0, 120, 76), 0, 76, theme.info()));
+          assertEquals(
+              unitRight, inkRight(mixed.getSubimage(start, 77, 120, 51), 0, 51, theme.muted()));
+          assertRealtimeCorner(timetable, mixed, start, theme);
+          writePreview(timetable, palette, output.resolve(page.id() + "-planned" + suffix));
+          writePreview(mixed, palette, output.resolve(page.id() + "-mixed" + suffix));
           // 深色线路在日间也要使用浅字，停靠仍保留主题提示色。
           int navy = 0x183060;
           var darkLine = withArrival(lead, Arrival.arriving(v.arriving(), navy));
@@ -422,6 +572,9 @@ class PidsRendererTest {
           if (page.tileCols() == 3) {
             var slides = slideFrames(page, theme, v);
             assertEquals(6, slides.size());
+            for (String slide : List.of("vacancy", "division")) {
+              assertRoundBadge(slides.get(slide), 8, 4, 34, WS);
+            }
             for (var entry : slides.entrySet()) {
               writePreview(entry.getValue(), palette, output.resolve(entry.getKey() + suffix));
             }
@@ -446,12 +599,18 @@ class PidsRendererTest {
                           new Names("延误", "Delayed"),
                           PidsLineStatusView.Style.AMBER,
                           Optional.of(new Names("约 2 分钟", "About 2 min")))));
+          assertRoundBadge(frame, 18, 87, 40, WS);
         } else if (page.stopList().isPresent()) {
           assertEquals(1, PidsPlatformSelection.limit(page).orElseThrow());
-          frame = classicFrame(page, theme, board.rows());
+          boolean showVia = page.stopList().orElseThrow().showVia();
+          assertFalse(showVia);
+          frame =
+              renderer.renderStopList(
+                  page, stopListView(theme, lead.arrival(), Optional.empty(), 6, showVia));
+          assertRoundBadge(frame, 6, 2, 32, WS);
           var active =
               renderer.renderStopList(
-                  page, stopListView(theme, arriving.arrival(), Optional.empty(), 6));
+                  page, stopListView(theme, arriving.arrival(), Optional.empty(), 6, showVia));
           assertEquals(WS, rgb(active, 0, 0));
           assertEquals(WS, rgb(active, 127, 35));
           writePreview(active, palette, output.resolve(page.id() + "-arriving" + suffix));
@@ -474,6 +633,10 @@ class PidsRendererTest {
           assertArrayEquals(
               frame.getRGB(0, 0, 640, 132, null, 0, 640),
               active.getRGB(0, 0, 640, 132, null, 0, 640));
+          assertRoundBadge(frame, 19, 87, 40, WS);
+          assertEquals(
+              inkRight(frame.getSubimage(520, 48, 120, 34), 0, 34, theme.text()),
+              inkRight(frame.getSubimage(520, 82, 120, 50), 0, 50, theme.info()));
           assertEquals(WS, rgb(active, 0, 132));
           assertEquals(WS, rgb(active, 639, 181));
           assertEquals(theme.background(), rgb(active, 0, 182));
@@ -1117,7 +1280,10 @@ class PidsRendererTest {
         "campaign", renderer.renderCampaign(layout, new PidsCampaignView(theme, art, "", band)));
     if (layout.tileCols() > 1) {
       var badge = new Badge("WS", Optional.of("快速"), WS, false);
-      var arrival = countdown().arrival();
+      var arrival =
+          theme.timing() == PidsTheme.Timing.SIGNAL
+              ? Arrival.liveCountdown(2)
+              : countdown().arrival();
       var front = Optional.of(PidsVacancyView.Front.RIGHT);
       var end = new Names("大港城", "The Port City");
       var other = new Names("松林", "Pines");
@@ -1136,9 +1302,17 @@ class PidsRendererTest {
       var segments =
           List.of(
               new PidsDivisionView.Segment(
-                  4, v.divisionSegment(true, 4, Optional.of(end), Optional.empty()), false),
+                  4,
+                  v.divisionSegment(true, 4, Optional.of(end), Optional.empty()),
+                  PidsDivisionView.Style.SOLID,
+                  false,
+                  Optional.of(end)),
               new PidsDivisionView.Segment(
-                  4, v.divisionSegment(false, 4, Optional.of(other), Optional.empty()), true));
+                  4,
+                  v.divisionSegment(false, 4, Optional.of(other), Optional.empty()),
+                  PidsDivisionView.Style.HOLLOW,
+                  false,
+                  Optional.of(other)));
       result.put(
           "division",
           renderer.renderDivision(
@@ -1778,6 +1952,34 @@ class PidsRendererTest {
     }
   }
 
+  /** 同一班从计划切到实时，数字及单位不能移动。两道波纹在左上，圆点靠近首位数字。 */
+  private static void assertRealtimeCorner(
+      BufferedImage planned, BufferedImage live, int x, PidsTheme theme) {
+    var before = planned.getSubimage(x, 0, 112, 76);
+    var after = live.getSubimage(x, 0, 112, 76);
+    var digits = colorBounds(before, theme.muted());
+    var signal = colorBounds(after.getSubimage(0, 0, digits.x, 76), theme.info());
+    assertTrue(signal.y < digits.y && signal.getMaxY() <= digits.getCenterY());
+    assertTrue(signal.getMaxX() < digits.x);
+    assertEquals(
+        theme.info(), rgb(after, signal.x + signal.width - 1, signal.y + signal.height - 1));
+    assertEquals(theme.background(), rgb(after, signal.x, signal.y));
+    for (int col = digits.x; col < after.getWidth(); col++) {
+      for (int row = 0; row < after.getHeight(); row++) {
+        assertEquals(rgb(before, col, row) == theme.muted(), rgb(after, col, row) == theme.info());
+      }
+    }
+  }
+
+  /** 按实心圆实际着色的边界截取号牌，不能用 XML 的外接框替代。 */
+  private static void assertRoundBadge(BufferedImage frame, int x, int y, int size, int color) {
+    BufferedImage square = frame.getSubimage(x, y, size, size);
+    var disc = colorBounds(square, color);
+    assertTrue(disc.width >= size - 1 && disc.height >= size - 1, disc.toString());
+    assertBadgeCentered(
+        square.getSubimage(disc.x, disc.y, disc.width, disc.height), PidsTheme.textOn(color));
+  }
+
   /** 可见笔画与色块的中心差最多半个像素。 */
   private static void assertBadgeCentered(BufferedImage badge, int ink) {
     var letters = colorBounds(badge, ink);
@@ -2097,12 +2299,17 @@ class PidsRendererTest {
 
   private static PidsStopListView stopListView(
       PidsTheme theme, Arrival arrival, Optional<Label> status, int stopCount) {
+    return stopListView(theme, arrival, status, stopCount, true);
+  }
+
+  private static PidsStopListView stopListView(
+      PidsTheme theme, Arrival arrival, Optional<Label> status, int stopCount, boolean showVia) {
     List<PidsStopListView.Stop> stops = new ArrayList<>();
     for (int i = 0; i < stopCount; i++) {
       PidsStopListView.Kind kind =
           i == 0
               ? PidsStopListView.Kind.NEXT
-              : i == 1
+              : showVia && i == 1
                   ? PidsStopListView.Kind.VIA
                   : i == stopCount - 1
                       ? PidsStopListView.Kind.TERMINAL

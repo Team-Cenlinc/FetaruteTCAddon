@@ -131,6 +131,41 @@ public record PidsRow(
     joining = joining == null ? Optional.empty() : joining;
   }
 
+  /** 只替换现场已经确认的阶段与股道，保留该班车的车种、语言、编组与表定发车信息。 */
+  PidsRow withTraffic(Status phase, Optional<String> track, Optional<String> previous, Instant at) {
+    String actual = track.orElse(platform);
+    if (status == phase
+        && actual.equals(platform)
+        && previousPlatform.equals(previous)
+        && (track.isEmpty() || !platformPending)) {
+      return this;
+    }
+    return new PidsRow(
+        phase,
+        lineName,
+        routeId,
+        destination,
+        destinationId,
+        actual,
+        phase == Status.BOARDING ? at : expectedAt,
+        delaySeconds,
+        stopSequence,
+        passing,
+        terminating,
+        outOfService,
+        trainName,
+        track.isEmpty() && platformPending,
+        track.isPresent() ? List.of() : platformCandidates,
+        cars,
+        previous,
+        lastTrain,
+        division,
+        joining,
+        skipped,
+        specialService,
+        plannedDeparture);
+  }
+
   /** 站牌推荐与叫车判定共用的普通乘客可乘条件，包含尚未发车的班次。 */
   public boolean rideable() {
     return status != Status.CANCELLED && !restricted() && !passing && !terminating && !outOfService;

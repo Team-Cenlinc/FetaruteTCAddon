@@ -19,9 +19,11 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.fetarute.fetaruteTCAddon.api.eta.EtaApi;
+import org.fetarute.fetaruteTCAddon.api.internal.EtaApiImpl;
 import org.fetarute.fetaruteTCAddon.api.route.RouteApi;
 import org.fetarute.fetaruteTCAddon.api.timetable.TimetableApi;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
 
 /**
@@ -40,7 +42,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
  * <h2>缓存与失败</h2>
  *
  * <p>有效期从站牌采集时刻起算，上限取 {@code render.snapshot-ttl-seconds}，有临近列车时缩短至最多两秒。 查询窗口取 {@code
- * render.horizon-minutes}，同一车站的并发请求只算一次。 查询失败时沿用上一份快照的行并留下调试日志，时间戳记为本次，等下一个有效期再重试，避免每块屏每次刷新都重试。
+ * render.horizon-minutes}，同一车站的并发请求只算一次。查询失败时保留上一份快照的采集时间，从本次失败起等待一个有效期再重试，避免每块屏每次刷新都重试。
  *
  * <p>运行中列车的行按最近的站台变更（{@link PidsPlatformChanges}）标出变更前的站台；变更时整份缓存作废。 通过行按信号员的越站令（{@link
  * SkippedRows}）标出本应停车。
@@ -203,7 +205,26 @@ public final class PidsSnapshotProvider {
         .snapshot();
   }
 
-  /** 丢弃各车站缓存的快照：站台变更时调用，屏幕与广播下一次取数就能看到。 */
+  /** 到站早于首份采样时补一行，只复用已有的计划缓存，不触发全站到发查询。 */
+  Optional<PidsRow> confirmedArrival(PidsStationKey station, StationStopEvent event) {
+    if (!(eta instanceof EtaApiImpl internal)) {
+      return Optional.empty();
+    }
+    try {
+      var last =
+          Optional.ofNullable(planned.get(station))
+              .map(TimetableRows::lastTrains)
+              .orElse(PidsLastTrains.NONE);
+      return internal
+          .confirmedArrival(event)
+          .map(row -> fromBoard(row, station, event.at(), last, settings.get()));
+    } catch (RuntimeException ex) {
+      debugLogger.accept("PIDS_ARRIVAL_FAILED station=" + station + " error=" + ex);
+      return Optional.empty();
+    }
+  }
+
+  /** 丢弃各车站缓存的快照，供叫车等全局变化使用。 */
   public void invalidateSnapshots() {
     cache.clear();
   }
@@ -288,8 +309,10 @@ public final class PidsSnapshotProvider {
                           row.status() != PidsRow.Status.CANCELLED
                               || cancelledStillShown(row, timetable, now))
                   .toList();
+      // 失败没有带来新的站牌输入，不能据此撤下两次采样之间收到的现场事件。
+      Instant captured = previous == null ? Instant.MIN : previous.takenAt();
       return new CachedSnapshot(
-          new PidsSnapshot(station, now, kept), now.plusSeconds(render.snapshotTtlSeconds()));
+          new PidsSnapshot(station, captured, kept), now.plusSeconds(render.snapshotTtlSeconds()));
     }
   }
 

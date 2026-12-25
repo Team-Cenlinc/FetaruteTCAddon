@@ -230,7 +230,7 @@ public final class PidsCommuterPainter {
           var style = carStyle(PidsSlide.Kind.DIVISION).withGeometry(65, 9, 18, 3);
           var spans =
               renderer.drawDividedTrain(
-                  f.p, parts.segments(), parts.badge().color(), right, 9, width - 9, style, true);
+                  f.p, parts.segments(), parts.badge(), right, 9, width - 9, style, true);
           renderer.drawSegmentLabels(
               f.p, parts.segments(), spans, 84, 9, width - 9, style.centerInk());
         });
@@ -464,6 +464,10 @@ public final class PidsCommuterPainter {
                   .map(label -> label.boxed() ? 76 : 68)
                   .orElse(!lead || (arrival.minutes() > 9 && !crowded) ? 60 : 48);
             };
+        // 窄屏的两位数需同时放下角标和分钟，不挤占长站名的最后一个字。
+        if (t.timing() == PidsTheme.Timing.SIGNAL && arrival.minutes() > 9) {
+          cell = Math.max(cell, 56);
+        }
         int end = x + half - 6 - cell;
         var dest = row.destination().terminus();
         left(

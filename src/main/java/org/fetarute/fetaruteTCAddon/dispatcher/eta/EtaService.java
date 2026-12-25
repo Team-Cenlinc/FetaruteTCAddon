@@ -41,6 +41,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLineChanges;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPresenceTracker;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DepotSpawnPattern;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DutyContinuitySupport;
@@ -955,6 +956,11 @@ public final class EtaService implements AutoCloseable {
   BoardResult computeBoardFromLiveSources(
       String stationId, String lineId, Duration horizon, Instant now) {
     return liveCalculator().computeBoard(stationId, lineId, horizon, now);
+  }
+
+  /** 仅在站牌缺少已确认到站的列车时补查单行，调用方须在主线程、调度回调之外调用。 */
+  public Optional<BoardResult.BoardRow> confirmedArrival(StationStopEvent event) {
+    return liveCalculator().confirmedArrival(event);
   }
 
   /** 查询运行时采样快照（用于调试输出）。 */

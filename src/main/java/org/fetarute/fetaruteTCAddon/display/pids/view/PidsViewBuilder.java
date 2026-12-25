@@ -582,7 +582,9 @@ public final class PidsViewBuilder {
           new PidsDivisionView.Segment(
               part.cars(),
               vocabulary.divisionSegment(i == 0, part.cars(), destination, station),
-              part.detached()));
+              part.detached() ? PidsDivisionView.Style.HOLLOW : PidsDivisionView.Style.SOLID,
+              false,
+              destination));
     }
     return Optional.of(
         new PidsDivisionView(
@@ -619,14 +621,19 @@ public final class PidsViewBuilder {
         title = vocabulary.dividedTitle(i == 0, part.cars(), to);
         segments.add(
             new PidsDivisionView.Segment(
-                part.cars(), vocabulary.dividedDeparting(to), PidsDivisionView.Style.SOLID, i > 0));
+                part.cars(),
+                vocabulary.dividedDeparting(to),
+                PidsDivisionView.Style.SOLID,
+                i > 0,
+                Optional.of(to)));
       } else if (destination.isPresent()) {
         segments.add(
             new PidsDivisionView.Segment(
                 part.cars(),
                 vocabulary.divisionSegment(i == 0, part.cars(), destination, Optional.empty()),
                 PidsDivisionView.Style.HOLLOW,
-                i > 0));
+                i > 0,
+                destination));
       } else {
         segments.add(
             new PidsDivisionView.Segment(
@@ -821,6 +828,16 @@ public final class PidsViewBuilder {
    * @return 第 0 页；合成器按布局每页行数与时钟翻页
    */
   public PidsStopListView stopList(Request request) {
+    return stopList(request, true);
+  }
+
+  /**
+   * 按停站屏布局生成首班和停站表。分页前就决定是否标出经由站，避免隐藏提示后仍少显示一站。
+   *
+   * @param request 站台与班次筛选条件，备注轮换仍控制联挂和分行的语言
+   * @param showVia 关闭时不查询经由站，保留实际停站、直通和其他运营提示
+   */
+  public PidsStopListView stopList(Request request, boolean showVia) {
     List<PidsRow> here = platformRows(request);
     int index = nextIndex(here);
     Optional<PidsRow> next = index < 0 ? Optional.empty() : Optional.of(here.get(index));
@@ -831,12 +848,14 @@ public final class PidsViewBuilder {
                 .filter(PidsViewBuilder::cancelled)
                 .filter(row -> next.isEmpty() || !row.expectedAt().isAfter(next.get().expectedAt()))
                 .findFirst();
-    List<PidsView.Row> rows = next.map(row -> List.of(row(row, request))).orElse(List.of());
+    // 停站屏单独编排提示，不需要到发表替换终点译名的备注。
+    List<PidsView.Row> rows =
+        next.map(row -> List.of(row(row, request.withoutRemarks()))).orElse(List.of());
     return new PidsStopListView(
         request.theme(),
         CLOCK.format(request.now().atZone(request.zone())),
         request.platformLabels(),
-        next.map(row -> train(row, rows.get(0), request)),
+        next.map(row -> train(row, rows.get(0), request, showVia)),
         cancelled.map(row -> cancelledNote(row, request)),
         0,
         vocabulary.stopListLabels(),
@@ -957,7 +976,8 @@ public final class PidsViewBuilder {
                     : "route:" + row.routeId() + "#" + row.stopSequence());
   }
 
-  private PidsStopListView.Train train(PidsRow row, PidsView.Row view, Request request) {
+  private PidsStopListView.Train train(
+      PidsRow row, PidsView.Row view, Request request, boolean showVia) {
     PidsTheme theme = request.theme();
     Marks marks = marks(row, view, request.remarks());
     Optional<PidsRemarks.Trip> trip = remarks.journey(row);
@@ -974,7 +994,7 @@ public final class PidsViewBuilder {
           marks.advice());
     }
     Optional<PidsRemarks.Through> through = remarks.through(trip.get());
-    List<String> via = remarks.via(row, trip.get());
+    List<String> via = showVia ? remarks.via(row, trip.get()) : List.of();
     Optional<PidsStopListView.Note> note =
         through
             .map(found -> throughNote(found, trip.get(), theme))
@@ -1412,22 +1432,29 @@ public final class PidsViewBuilder {
             ? highlight(vocabulary.arriving())
             : Arrival.arriving(vocabulary.arriving(), badge.lineColor());
       }
-      case PLANNED -> {
-        return new Arrival(
-            ArrivalMode.COUNTDOWN,
-            minutesUntil(row.expectedAt(), now),
-            Tone.MUTED,
-            Optional.of(Label.boxed(vocabulary.planned(), Tone.MUTED)));
-      }
       default -> {
+        int minutes = minutesUntil(row.expectedAt(), now);
+        if (request.theme().timing() == PidsTheme.Timing.SIGNAL && !row.passing()) {
+          // 出票不等于发车，只有能关联到列车的在途预测才显示信号。
+          return row.status() == PidsRow.Status.EN_ROUTE && row.trainName().isPresent()
+              ? Arrival.liveCountdown(minutes)
+              : new Arrival(ArrivalMode.COUNTDOWN, minutes, Tone.MUTED, Optional.empty());
+        }
+        if (row.status() == PidsRow.Status.PLANNED
+            && request.theme().timing() != PidsTheme.Timing.SIGNAL) {
+          return new Arrival(
+              ArrivalMode.COUNTDOWN,
+              minutes,
+              Tone.MUTED,
+              Optional.of(Label.boxed(vocabulary.planned(), Tone.MUTED)));
+        }
         Optional<Label> status =
             row.passing()
                 ? Optional.of(Label.of(vocabulary.passing(), Tone.NORMAL))
                 : request.theme().countdownOnly()
                     ? Optional.empty()
                     : delayStatus(row.delaySeconds());
-        return new Arrival(
-            ArrivalMode.COUNTDOWN, minutesUntil(row.expectedAt(), now), Tone.NORMAL, status);
+        return new Arrival(ArrivalMode.COUNTDOWN, minutes, Tone.NORMAL, status);
       }
     }
   }

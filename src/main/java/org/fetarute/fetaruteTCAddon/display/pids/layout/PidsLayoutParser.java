@@ -101,6 +101,11 @@ public final class PidsLayoutParser {
 
   /** 两种格式转换成同一棵组件树后，共用所有解析和尺寸约束。 */
   static Result parseMap(String id, Map<String, Object> values) {
+    return parseMap(id, values, 1);
+  }
+
+  /** 先按逻辑尺寸校验展开后的组件，避免贴边的最后一颗灯被裁掉。 */
+  static Result parseMap(String id, Map<String, Object> values, int dotPitch) {
     List<String> problems = new ArrayList<>();
     Node node = new Node("", values, problems);
     int format = node.optInt("format", FORMAT);
@@ -134,7 +139,15 @@ public final class PidsLayoutParser {
       problems.add("bold-from 不能为负数");
     }
     PidsLayout layout =
-        new PidsLayout(id, node.optString("name", id), rows, cols, boldFrom, widgets);
+        new PidsLayout(
+            id,
+            node.optString("name", id),
+            rows,
+            cols,
+            boldFrom,
+            widgets,
+            PidsSlide.defaults(),
+            dotPitch);
     new Validator(layout, problems).run();
     return problems.isEmpty()
         ? new Result(Optional.of(layout), problems)
@@ -284,7 +297,8 @@ public final class PidsLayoutParser {
         stops.optInt("row", 24),
         textStyle(stops, 12, 10, 1),
         footer.optInt("height", 12),
-        footer.optInt("size", 10));
+        footer.optInt("size", 10),
+        node.optBool("show-via", true));
   }
 
   private static PidsLayout.LineStatus lineStatus(Node node) {
@@ -888,13 +902,16 @@ public final class PidsLayoutParser {
     }
 
     private void within(String path, int x, int y, int width, int height) {
-      if (x < 0 || y < 0 || x + width > layout.width() || y + height > layout.height()) {
+      if (x < 0
+          || y < 0
+          || x + width > layout.canvasWidth()
+          || y + height > layout.canvasHeight()) {
         problems.add(
             path
                 + ": 超出画布 "
-                + layout.width()
+                + layout.canvasWidth()
                 + "×"
-                + layout.height()
+                + layout.canvasHeight()
                 + "（x="
                 + x
                 + " y="

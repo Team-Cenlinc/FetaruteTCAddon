@@ -273,6 +273,24 @@ class PidsStopListViewTest {
   }
 
   @Test
+  void hidingViaPreservesStopsAndThroughNotes() {
+    net.via.put(PLAIN, List.of("KPO"));
+    var request = request(true, row(PLAIN, PidsRow.Status.PLANNED, "2"));
+    var normal = builder.stopList(request).train().orElseThrow();
+    var plain = builder.stopList(request, false);
+    var stops = plain.train().orElseThrow().stops();
+
+    assertFalse(plain.noted());
+    assertEquals(
+        normal.stops().stream().map(Stop::names).toList(),
+        stops.stream().map(Stop::names).toList());
+    assertEquals(
+        List.of(Kind.NEXT, Kind.STOP, Kind.TERMINAL), stops.stream().map(Stop::kind).toList());
+    var through = builder.stopList(request(row(THROUGH, PidsRow.Status.EN_ROUTE, "2")), false);
+    assertEquals(new Names("直通", "thru"), through.note().orElseThrow().tag());
+  }
+
+  @Test
   void theNextRideableTrainIsChosen() {
     PidsRow passing = copy(row(THROUGH, PidsRow.Status.ARRIVING, "2"), true, false, false);
     PidsRow terminating = copy(row(THROUGH, PidsRow.Status.EN_ROUTE, "2"), false, true, false);

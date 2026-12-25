@@ -1,4 +1,4 @@
-<slide>
+<slide variant="round">
   <train-header />
   <car-list class="consist" items="{train.cars}">
     <car color="{car.level.color}">

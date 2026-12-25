@@ -265,7 +265,11 @@ public final class PidsComposer {
 
   /** 单站台工程车提示，文案与尺寸共同决定缓存帧。 */
   record MaintenanceKey(
-      PidsLayout layout, List<Names> labels, String track, PidsView.Labels captions) {
+      PidsLayout layout,
+      List<Names> labels,
+      String track,
+      PidsView.Labels captions,
+      PidsTheme theme) {
     MaintenanceKey {
       labels = List.copyOf(labels);
     }
@@ -780,7 +784,8 @@ public final class PidsComposer {
             layout.rowCapacity(),
             layout.hasPlatformColumn(),
             Optional.of(placement(screen)),
-            PidsCarousel.remarks(station, now, settings.get().render(), rotating),
+            !layout.has(PidsLayout.Commuter.ISLAND_ETA)
+                && PidsCarousel.remarks(station, now, settings.get().render(), rotating),
             callsOf(screen, layout));
     // 已确定股道的禁乘列车抢占单站台屏，包括自定义页面；多站台到发表保留其他班次。
     if (!layout.island()
@@ -797,12 +802,13 @@ public final class PidsComposer {
           var labels = workLabels(row);
           var captions = vocabulary.labels();
           String track = row.platform();
+          PidsTheme warning = layout.dotPitch() == 2 ? request.theme() : PidsTheme.DARK;
           return new PidsContent(
-              new MaintenanceKey(layout, labels, track, captions),
+              new MaintenanceKey(layout, labels, track, captions, warning),
               () ->
                   layout.compact()
                       ? new PidsCommuterPainter(renderer, layout, captions).warning(track, labels)
-                      : renderer.renderMaintenance(layout, labels));
+                      : renderer.renderMaintenance(layout, labels, warning));
         }
       }
     }
@@ -1007,7 +1013,7 @@ public final class PidsComposer {
       PidsSnapshot snapshot,
       PidsViewBuilder.Request request,
       Instant now) {
-    PidsStopListView full = views.stopList(request);
+    PidsStopListView full = views.stopList(request, widget.showVia());
     int pages =
         full.train().map(train -> widget.pages(train.stops().size(), full.noted())).orElse(1);
     Object train =

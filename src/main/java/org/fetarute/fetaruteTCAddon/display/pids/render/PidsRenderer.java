@@ -6,7 +6,9 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -95,6 +97,12 @@ public final class PidsRenderer {
   /** 一块地图的边长。 */
   private static final int TILE = 128;
 
+  /** 实时角标为 10×10 像素，最低位在左。圆点靠近数字，双弧朝左上方展开。 */
+  private static final int[] SIGNAL = {
+    0b1111000000, 0b0001110000, 0b0000011000, 0b0000001100, 0b1110000110,
+    0b0011100010, 0b0000100011, 0b0000110001, 0b1100010001, 0b1100010001
+  };
+
   private static final int CARD_TITLE = 20;
   private static final int CARD_TEXT = 12;
   private static final int CARD_SMALL = 10;
@@ -125,15 +133,33 @@ public final class PidsRenderer {
    * @param labels 依次为列车用途、禁乘提示、现场动作
    */
   public BufferedImage renderMaintenance(PidsLayout layout, List<Names> labels) {
-    int width = layout.width();
-    int height = layout.height();
-    PidsTheme theme = PidsTheme.DARK;
+    return renderMaintenance(layout, labels, PidsTheme.DARK);
+  }
+
+  /** 灯阵的禁乘警示沿用当前日夜主题，熄灯色和警示色与其他轮播页相同。 */
+  public BufferedImage renderMaintenance(PidsLayout layout, List<Names> labels, PidsTheme theme) {
+    int pitch = layout.slides().get(Kind.PASSING).dotPitch();
+    int width = layout.width() / pitch;
+    int height = layout.height() / pitch;
     return paint(
         width,
         height,
+        pitch,
         theme,
         layout.boldFrom(),
         p -> {
+          if (layout.slides().get(Kind.PASSING).matrix()) {
+            var matrix = new PidsMatrixSlidePainter(p, width);
+            matrix.maintenance(labels);
+            return;
+          }
+          if (layout.slides().get(Kind.PASSING).round()
+              && width >= 3 * TILE
+              && height == TILE
+              && labels.size() == 3) {
+            new PidsRoundSlidePainter(p, width).maintenance(labels);
+            return;
+          }
           boolean horizontal = width >= 3 * TILE;
           int band = Math.max(0, height / TILE / 2 - 1) * TILE;
           for (int i = 0; i < labels.size(); i++) {
@@ -182,8 +208,9 @@ public final class PidsRenderer {
     Objects.requireNonNull(layout, "layout");
     Objects.requireNonNull(view, "view");
     return paint(
-        layout.width(),
-        layout.height(),
+        layout.canvasWidth(),
+        layout.canvasHeight(),
+        layout.dotPitch(),
         view.theme(),
         layout.boldFrom(),
         painter -> {
@@ -273,12 +300,12 @@ public final class PidsRenderer {
   public BufferedImage renderNotice(PidsLayout layout, PidsNoticeView view) {
     Objects.requireNonNull(layout, "layout");
     Objects.requireNonNull(view, "view");
-    int width = layout.width();
+    Kind kind = view.notice().warning() ? Kind.PASSING : Kind.COURTESY;
+    int width = layout.width() / layout.slides().get(kind).dotPitch();
     Optional<PidsLayout.LineBand> band = lineBand(layout);
     int content = band.map(PidsLayout.LineBand::y).orElse(layout.height());
     boolean withBody = layout.tileCols() >= 3;
     PidsTheme theme = view.theme();
-    Kind kind = view.notice().warning() ? Kind.PASSING : Kind.COURTESY;
     return slide(
         layout,
         kind,
@@ -288,6 +315,14 @@ public final class PidsRenderer {
         (p, layer) -> {
           var notice = (PidsSlide.Notice) layer;
           int titleSize = notice.titleSize();
+          if (layout.slides().get(kind).matrix()) {
+            new PidsMatrixSlidePainter(p, width).notice(view, notice.right(), titleSize);
+            return;
+          }
+          if (layout.slides().get(kind).round() && (width >= 3 * TILE || content >= 240)) {
+            new PidsRoundSlidePainter(p, width).notice(view, notice.right(), titleSize, content);
+            return;
+          }
           if (layout.tileCols() == 1) {
             drawPortraitNotice(p, view, width, content, titleSize);
             return;
@@ -373,7 +408,16 @@ public final class PidsRenderer {
         },
         (p, layer) -> {
           if (layer == Part.CAMPAIGN_ART) {
-            view.art().paint(p, layout.width(), band.y());
+            if (layout.slides().get(Kind.CAMPAIGN).round()
+                && layout.tileCols() >= 3
+                && layout.tileRows() == 1
+                && view.art() instanceof PidsCampaignArt.Branded art) {
+              new PidsRoundSlidePainter(p, layout.width()).campaign(art, band.y());
+            } else {
+              view.art()
+                  .paint(
+                      p, layout.width() / layout.slides().get(Kind.CAMPAIGN).dotPitch(), band.y());
+            }
           } else if (!view.clock().isEmpty()) {
             layout.widgets().stream()
                 .filter(PidsLayout.Clock.class::isInstance)
@@ -451,13 +495,16 @@ public final class PidsRenderer {
       List<Integer> colors,
       Function<String, String> fields,
       BiConsumer<Painter, PidsSlide.Layer> draw) {
+    var slide = layout.slides().get(kind);
+    int pitch = slide.dotPitch();
     return paint(
-        layout.width(),
-        layout.height(),
+        layout.width() / pitch,
+        layout.height() / pitch,
+        pitch,
         theme,
         layout.boldFrom(),
         p -> {
-          for (var layer : layout.slides().get(kind).layers()) {
+          for (var layer : slide.layers()) {
             if (layer instanceof PidsElement e) {
               drawPrimitive(p, e, Optional.empty(), text -> text.resolve(fields));
             } else if (layer == Part.LINE_BAND) {
@@ -475,8 +522,12 @@ public final class PidsRenderer {
   }
 
   private static PidsLayout.LineBand campaignBand(PidsLayout layout) {
+    int pitch = layout.slides().get(Kind.CAMPAIGN).dotPitch();
     return new PidsLayout.LineBand(
-        0, layout.height() - CAMPAIGN_BAND, layout.width(), CAMPAIGN_BAND);
+        0,
+        (layout.height() - CAMPAIGN_BAND) / pitch,
+        layout.width() / pitch,
+        CAMPAIGN_BAND / pitch);
   }
 
   /** 名称取自主副语言对，缺少副名时不重复主名。 */
@@ -601,7 +652,7 @@ public final class PidsRenderer {
   public BufferedImage renderVacancy(PidsLayout layout, PidsVacancyView view) {
     Objects.requireNonNull(layout, "layout");
     Objects.requireNonNull(view, "view");
-    int width = layout.width();
+    int width = layout.width() / layout.slides().get(Kind.VACANCY).dotPitch();
     BadgeStyle badgeStyle =
         layout
             .departures()
@@ -635,6 +686,16 @@ public final class PidsRenderer {
         fields,
         (p, layer) -> {
           if (layer == Part.TRAIN_HEADER) {
+            if (layout.slides().get(Kind.VACANCY).matrix()) {
+              new PidsMatrixSlidePainter(p, width)
+                  .train(view.badge(), view.destination(), view.arrival(), labels.minutes());
+              return;
+            }
+            if (layout.slides().get(Kind.VACANCY).round() && width >= 3 * TILE) {
+              new PidsRoundSlidePainter(p, width)
+                  .train(view.badge(), view.destination(), view.arrival(), labels.minutes());
+              return;
+            }
             int left = VACANCY_INSET;
             int right = width - VACANCY_INSET;
             drawBadgeAt(p, left, VACANCY_TOP, badgeStyle, view.badge());
@@ -665,7 +726,11 @@ public final class PidsRenderer {
                 p.theme.muted(),
                 false);
           } else if (layer == Part.LEGEND) {
-            drawVacancyFoot(p, labels, VACANCY_INSET, width - VACANCY_INSET);
+            if (p.matrix) {
+              new PidsMatrixSlidePainter(p, width).legend(labels);
+            } else {
+              drawVacancyFoot(p, labels, VACANCY_INSET, width - VACANCY_INSET);
+            }
           } else if (layer instanceof Cars cars) {
             int left = cars.inset(), right = width - left;
             drawTrain(p, view.cars(), frontRight, left, right, cars);
@@ -687,7 +752,7 @@ public final class PidsRenderer {
   public BufferedImage renderDivision(PidsLayout layout, PidsDivisionView view) {
     Objects.requireNonNull(layout, "layout");
     Objects.requireNonNull(view, "view");
-    int width = layout.width();
+    int width = layout.width() / layout.slides().get(Kind.DIVISION).dotPitch();
     BadgeStyle badgeStyle =
         layout
             .departures()
@@ -710,6 +775,16 @@ public final class PidsRenderer {
         fields,
         (p, layer) -> {
           if (layer == Part.TRAIN_HEADER) {
+            if (layout.slides().get(Kind.DIVISION).matrix()) {
+              new PidsMatrixSlidePainter(p, width)
+                  .train(view.badge(), view.title(), view.arrival(), view.minutes());
+              return;
+            }
+            if (layout.slides().get(Kind.DIVISION).round() && width >= 3 * TILE) {
+              new PidsRoundSlidePainter(p, width)
+                  .train(view.badge(), view.title(), view.arrival(), view.minutes());
+              return;
+            }
             int left = VACANCY_INSET;
             int right = width - VACANCY_INSET;
             // 色牌、标题（中英两行）与多久到达（中英两行）三者上下居中对齐
@@ -754,29 +829,45 @@ public final class PidsRenderer {
             int left = cars.inset(), right = width - left;
             var spans =
                 drawDividedTrain(
-                    p, view.segments(), view.badge().color(), frontRight, left, right, cars, false);
+                    p, view.segments(), view.badge(), frontRight, left, right, cars, false);
             int below = drawPlatformLine(p, cars, width);
-            drawSegmentLabels(p, view.segments(), spans, below, left, right, cars.centerInk());
+            if (layout.slides().get(Kind.DIVISION).matrix()) {
+              new PidsMatrixSlidePainter(p, width)
+                  .segments(view.segments(), spans, below, left, right);
+            } else {
+              drawSegmentLabels(p, view.segments(), spans, below, left, right, cars.centerInk());
+            }
           }
         });
   }
 
   /** 车厢行与站台线共用边距，返回分段括号的起点。 */
   private int drawPlatformLine(Painter p, Cars cars, int width) {
+    if (p.matrix) {
+      int y = cars.y() + cars.height() + 2;
+      p.fill(cars.inset(), y, width - 2 * cars.inset(), 1, p.theme.muted());
+      return y + 1;
+    }
     int y = cars.y() + cars.height() + VACANCY_PLATFORM_GAP;
-    p.fill(cars.inset(), y, width - 2 * cars.inset(), VACANCY_PLATFORM, p.theme.muted());
+    if (cars.dotPitch() == 1) {
+      p.fill(cars.inset(), y, width - 2 * cars.inset(), VACANCY_PLATFORM, p.theme.muted());
+    } else {
+      for (int x = cars.inset() + cars.inset() % 2; x < width - cars.inset(); x += 2) {
+        p.fill(x, y + y % 2, 1, 1, p.theme.muted());
+      }
+    }
     return y + VACANCY_PLATFORM;
   }
 
   /**
-   * 分段的列车示意图：几何与空位页相同。留下的一段实心（线路色），解下的一段空心（描线路色）。
+   * 分段示意图与空位页共用车厢几何。留下的一段实心，解下的一段空心，二者共用样式指定的颜色。
    *
    * @return 各段在屏幕上的左右缘（与 {@code segments} 同序）
    */
   List<int[]> drawDividedTrain(
       Painter p,
       List<PidsDivisionView.Segment> segments,
-      int color,
+      PidsView.Badge badge,
       boolean frontRight,
       int left,
       int right,
@@ -790,13 +881,17 @@ public final class PidsRenderer {
     int splits = (int) segments.stream().filter(PidsDivisionView.Segment::gapBefore).count();
     var strip = PidsCarStrip.fit(left, right, count, splits, style);
     int carWidth = strip.width();
-    if (carWidth < 2) {
+    if (carWidth < 2 * style.dotPitch()) {
       return spans;
     }
-    int top = style.y();
-    int height = style.height();
     int background = p.theme.background();
-    // 空心段只有 1 像素描边：线路色与底色对比不够（浅色主题上的浅色线路）时改用正文色
+    int color =
+        switch (style.color()) {
+          case "{train.line.color}" -> badge.lineColor();
+          case "{train.badge.color}" -> badge.color();
+          default -> paletteColor(p.theme, style.color());
+        };
+    // 空心段只有 1 像素描边，车色与底色对比不足时改用正文色。
     int stroke = contrast(color, background) >= 3.0 ? color : p.theme.text();
     int index = 0;
     int offset = 0;
@@ -817,50 +912,24 @@ public final class PidsRenderer {
               case INACTIVE -> p.theme.muted();
             };
         boolean solid = segment.style() == PidsDivisionView.Style.SOLID;
-        if (solid) {
-          p.fill(x, top, carWidth, height, color);
-        } else if (segment.style() == PidsDivisionView.Style.HOLLOW) {
-          p.fill(x, top, carWidth, height, outline);
-          p.fill(x + 1, top + 1, carWidth - 2, height - 2, background);
-        } else {
-          drawDashedBox(p, x, top, carWidth, height, outline);
-        }
-        p.fill(x, top, 1, 1, background);
-        p.fill(x + carWidth - 1, top, 1, 1, background);
-        p.fill(x, top + height - 1, 1, 1, background);
-        p.fill(x + carWidth - 1, top + height - 1, 1, 1, background);
+        strip.body(p, x, segment.style(), outline);
         if (numbered) {
           String number = Integer.toString(index + 1);
-          int ink = solid ? PidsTheme.textOn(color) : p.theme.text();
+          int ink = solid ? strip.ink(p, color) : p.theme.text();
           if (index == 0) {
             p.carWindow(strip, x, frontRight, ink, number, 12);
           }
-          if (p.width(number, 12) <= carWidth - 2) {
+          if (strip.labelFits(p, number, 12)) {
             p.carLabel(number, 12, x, carWidth, style, ink);
           }
         } else if (index == 0) {
           strip.window(p, x, frontRight, solid ? background : outline, 0, 0);
         }
+        strip.finish(p, x);
       }
       spans.add(new int[] {spanLeft, spanRight});
     }
     return spans;
-  }
-
-  /** 1 像素虚线框：2 像素画、1 像素空，四边各自从角上起画。 */
-  private static void drawDashedBox(Painter p, int x, int y, int width, int height, int color) {
-    for (int i = 0; i < width; i++) {
-      if (i % 3 != 2) {
-        p.fill(x + i, y, 1, 1, color);
-        p.fill(x + i, y + height - 1, 1, 1, color);
-      }
-    }
-    for (int j = 0; j < height; j++) {
-      if (j % 3 != 2) {
-        p.fill(x, y + j, 1, 1, color);
-        p.fill(x + width - 1, y + j, 1, 1, color);
-      }
-    }
   }
 
   /** 两色的对比度（WCAG 口径）。 */
@@ -1009,10 +1078,7 @@ public final class PidsRenderer {
     }
   }
 
-  /**
-   * 列车示意图：各节等宽的圆角矩形，按座位情况着色、块内写空位数；车头一节在前进方向一端挖一个小窗。 车厢不宽于 {@value #VACANCY_FULL_TRAIN}
-   * 节铺满时的宽度，编组短时整列居中。
-   */
+  /** 列车示意图：各节等宽的圆角矩形，按座位情况着色、块内写空位数；车头一节在前进方向一端挖一个小窗。 短编组整列居中。 */
   private void drawTrain(
       Painter p,
       List<PidsVacancyView.Car> cars,
@@ -1026,42 +1092,77 @@ public final class PidsRenderer {
     }
     var strip = PidsCarStrip.fit(left, right, count, 0, style);
     int carWidth = strip.width();
-    if (carWidth < 2) {
+    if (carWidth < 2 * style.dotPitch()) {
       return;
     }
-    int top = style.y();
-    int height = style.height();
+    var label = style.label();
+    int rowSize = label.size();
+    if (label.uniform()) {
+      // 按最宽的车厢标注选择同一字号，避免一位数和两位数在同一排忽大忽小。
+      for (int i = 0; i < count; i++) {
+        String value = label.resolve(i + 1, vacantText(cars.get(i)));
+        rowSize = Math.min(rowSize, strip.labelSize(p, value, rowSize));
+      }
+    }
     for (int i = 0; i < count; i++) {
       int x = strip.x(i, 0, frontRight);
       PidsVacancyView.Car car = cars.get(i);
       int color = levelColor(p.theme, car.level());
       boolean hollow = car.level() == PidsVacancyView.Level.NONE;
-      p.fill(x, top, carWidth, height, color);
-      if (hollow) {
-        p.fill(x + 1, top + 1, carWidth - 2, height - 2, p.theme.background());
+      boolean outlined = hollow || style.outline();
+      strip.body(
+          p, x, outlined ? PidsDivisionView.Style.HOLLOW : PidsDivisionView.Style.SOLID, color);
+      if (!hollow && outlined) {
+        strip.sill(p, x, color);
       }
-      // 圆角：四角各去一个像素
-      int background = p.theme.background();
-      p.fill(x, top, 1, 1, background);
-      p.fill(x + carWidth - 1, top, 1, 1, background);
-      p.fill(x, top + height - 1, 1, 1, background);
-      p.fill(x + carWidth - 1, top + height - 1, 1, 1, background);
-      String vacant = hollow ? "-" : Integer.toString(car.vacant());
-      var label = style.label();
+      String vacant = vacantText(car);
       String seats = label.resolve(i + 1, vacant);
-      int size = label.size();
-      if (p.width(seats, size) > carWidth - 2) {
+      int size = p.matrix ? strip.labelSize(p, seats, rowSize) : rowSize;
+      if (!strip.labelFits(p, seats, size)) {
         seats = vacant;
-        size = CARD_TEXT;
+        size =
+            p.matrix ? strip.labelSize(p, seats, rowSize) : label.uniform() ? rowSize : CARD_TEXT;
       }
       if (i == 0) {
-        p.carWindow(strip, x, frontRight, hollow ? color : background, seats, size);
+        int window = outlined ? color : p.theme.background();
+        if (size == 5) {
+          strip.window(p, x, frontRight, window, seats.length() * 4 - 1, 5);
+        } else {
+          p.carWindow(strip, x, frontRight, window, seats, size);
+        }
       }
-      if (p.width(seats, size) <= carWidth - 2) {
+      if (strip.labelFits(p, seats, size)) {
         p.carLabel(
-            seats, size, x, carWidth, style, hollow ? p.theme.muted() : PidsTheme.textOn(color));
+            seats,
+            size,
+            x,
+            carWidth,
+            style,
+            hollow ? p.theme.muted() : outlined ? color : strip.ink(p, color));
       }
+      strip.finish(p, x);
     }
+  }
+
+  /** 预排版与实际绘制使用相同的空位占位符。 */
+  private static String vacantText(PidsVacancyView.Car car) {
+    return car.level() == PidsVacancyView.Level.NONE ? "-" : Integer.toString(car.vacant());
+  }
+
+  /** 图元和分行车厢在绘制时共用当前昼夜主题，显式 RGB 则保持原值。 */
+  private static int paletteColor(PidsTheme theme, String color) {
+    return switch (color) {
+      case "text" -> theme.text();
+      case "muted" -> theme.muted();
+      case "panel" -> theme.panel();
+      case "outline" -> theme.outline();
+      case "background" -> theme.background();
+      case "red" -> theme.red();
+      case "amber" -> theme.amber();
+      case "info" -> theme.info();
+      case "green" -> theme.green();
+      default -> Integer.parseInt(color.substring(1), 16);
+    };
   }
 
   static int levelColor(PidsTheme theme, PidsVacancyView.Level level) {
@@ -1116,8 +1217,20 @@ public final class PidsRenderer {
         .findFirst();
   }
 
+  /** 在灯阵画布上将 48 格的矢量图标直接栅格化为 24 格，文字不参与坐标变换。 */
+  static void matrixNoticeIcon(Painter p, PidsNotice notice, int x, int y, int rgb) {
+    var saved = p.g.getTransform();
+    try {
+      p.g.translate(x, y);
+      p.g.scale(0.5, 0.5);
+      drawNoticeIcon(p, notice, 0, 0, rgb);
+    } finally {
+      p.g.setTransform(saved);
+    }
+  }
+
   /** 48×48 像素图标，坐标都是整数，笔画与像素对齐。 */
-  private static void drawNoticeIcon(Painter p, PidsNotice notice, int x, int y, int rgb) {
+  static void drawNoticeIcon(Painter p, PidsNotice notice, int x, int y, int rgb) {
     switch (notice) {
       case ORDER -> {
         // 上方向左、下方向右的两支箭头：先下后上
@@ -1189,6 +1302,12 @@ public final class PidsRenderer {
 
   BufferedImage paint(
       int width, int height, PidsTheme theme, int boldFrom, Consumer<Painter> body) {
+    return paint(width, height, 1, theme, boldFrom, body);
+  }
+
+  /** 字形测量、裁剪和图层合成都在逻辑画布上完成。连续像素直接复用成图，点阵只在输出时展开一次。 */
+  private BufferedImage paint(
+      int width, int height, int pitch, PidsTheme theme, int boldFrom, Consumer<Painter> body) {
     BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
     Graphics2D g = image.createGraphics();
     try {
@@ -1197,13 +1316,30 @@ public final class PidsRenderer {
           RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
       g.setRenderingHint(
           RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_OFF);
-      Painter painter = new Painter(g, theme, boldFrom);
+      Painter painter = new Painter(g, theme, boldFrom, pitch > 1);
       painter.fill(0, 0, width, height, theme.background());
       body.accept(painter);
     } finally {
       g.dispose();
     }
-    return image;
+    return pitch == 1 ? image : expandDots(image, pitch, theme.background());
+  }
+
+  /** 新建的 RGB 画布连续存储。每格写入一个地图像素，格间始终保留主题的熄灯色。 */
+  private static BufferedImage expandDots(BufferedImage cells, int pitch, int background) {
+    int width = cells.getWidth() * pitch;
+    var output = new BufferedImage(width, cells.getHeight() * pitch, BufferedImage.TYPE_INT_RGB);
+    int[] src = ((DataBufferInt) cells.getRaster().getDataBuffer()).getData();
+    int[] dst = ((DataBufferInt) output.getRaster().getDataBuffer()).getData();
+    Arrays.fill(dst, background);
+    int index = 0;
+    for (int y = 0; y < cells.getHeight(); y++) {
+      int row = y * pitch * width;
+      for (int x = 0; x < width; x += pitch) {
+        dst[row + x] = src[index++];
+      }
+    }
+    return output;
   }
 
   /**
@@ -1423,15 +1559,6 @@ public final class PidsRenderer {
       Function<PidsElement.Text, String> resolve) {
     int color =
         switch (element.color()) {
-          case "text" -> p.theme.text();
-          case "muted" -> p.theme.muted();
-          case "panel" -> p.theme.panel();
-          case "outline" -> p.theme.outline();
-          case "background" -> p.theme.background();
-          case "red" -> p.theme.red();
-          case "amber" -> p.theme.amber();
-          case "info" -> p.theme.info();
-          case "green" -> p.theme.green();
           case "{train.line.color}" -> row.orElseThrow().badge().lineColor();
           case "{train.badge.color}" -> row.orElseThrow().badge().color();
           case "{train.badge.ink}" -> PidsTheme.textOn(row.orElseThrow().badge().color());
@@ -1440,7 +1567,7 @@ public final class PidsRenderer {
               .status()
               .map(label -> p.color(label.tone()))
               .orElse(p.theme.text());
-          default -> Integer.parseInt(element.color().substring(1), 16);
+          default -> paletteColor(p.theme, element.color());
         };
     if (element.arrivalFill()) {
       var arrival = row.orElseThrow().arrival();
@@ -2224,7 +2351,10 @@ public final class PidsRenderer {
     private final PidsTheme theme;
     private final PidsTextMeasure measure;
 
-    private Painter(Graphics2D g, PidsTheme theme, int boldFrom) {
+    final boolean matrix;
+
+    private Painter(Graphics2D g, PidsTheme theme, int boldFrom, boolean matrix) {
+      this.matrix = matrix;
       this.g = g;
       this.theme = theme;
       this.measure = new PidsTextMeasure(fonts, boldFrom);
@@ -2378,7 +2508,9 @@ public final class PidsRenderer {
 
     /** 车号和余座共用车厢内框，点阵字体按着色边界消除数字两侧留白的差异。 */
     private void carLabel(String value, int size, int x, int width, Cars style, int color) {
-      if (style.centerInk()) {
+      if (size == 5 || (style.dotPitch() == 2 && size < 20)) {
+        PidsCarStrip.smallDigits(this, value, x, width, style, color);
+      } else if (style.centerInk()) {
         aligned(value, size, x, style.y(), width, style.height(), color, 1);
       } else {
         textCentered(value, size, x + width / 2, style.y() + (style.height() - size) / 2, color);
@@ -2400,7 +2532,7 @@ public final class PidsRenderer {
       line.draw(x, y + top, w, color, align);
     }
 
-    private int fittedSize(String s, int w, int size) {
+    int fittedSize(String s, int w, int size) {
       int font = size;
       while (font > 10 && width(s, font) > w) {
         do {
@@ -2414,6 +2546,18 @@ public final class PidsRenderer {
     private void arrivalText(String value, int right, int top, int width, int size, int ink) {
       int font = fittedSize(value, width, size);
       textInkRight(ellipsizeWords(value, font, width), font, right, top + (size - font) / 2, ink);
+    }
+
+    /** 按整数倍绘制实时角标，保留两道波纹之间的空隙。 */
+    private void signal(int x, int y, int scale, int ink) {
+      for (int row = 0; row < SIGNAL.length; row++) {
+        int mask = SIGNAL[row];
+        while (mask != 0) {
+          int column = Integer.numberOfTrailingZeros(mask);
+          fill(x + column * scale, y + row * scale, scale, scale, ink);
+          mask &= mask - 1;
+        }
+      }
     }
 
     /** 分钟和双语单位共用右缘。进站时反白，窄格优先完整显示改站、通过等提示。 */
@@ -2437,7 +2581,7 @@ public final class PidsRenderer {
         }
         int size = h >= 52 ? 30 : h >= 34 ? 20 : 12;
         int top = mid - (size + 12) / 2;
-        if (arrival.highlightColor().isPresent()) {
+        if (arrival.highlightColor().isPresent() || theme.timing() == PidsTheme.Timing.SIGNAL) {
           // 与下方 20 像素单位栏的可见右缘对齐，窄格优先给长译文留空间。
           int inset = Math.min(4, Math.max(0, area - width(status.text().secondary(), 10)));
           int right = x + area - inset;
@@ -2461,14 +2605,43 @@ public final class PidsRenderer {
       boolean largeUnit = h >= 50 && room >= 80;
       int units = largeUnit ? 32 : 20;
       int right = x + w;
-      fit(
-          Integer.toString(arrival.minutes()),
-          right - room,
-          mid - size / 2,
-          room - units - 2,
-          size,
-          ink,
-          2);
+      String digits = Integer.toString(arrival.minutes());
+      if (theme.timing() == PidsTheme.Timing.SIGNAL && label.isEmpty() && room >= 44) {
+        int scale = largeUnit ? 2 : 1;
+        int numberRight = right - units - 2;
+        int available = room - units - 2;
+        // 计划切到实时也不移动数字，留白足够时再加角标。
+        int reserve = (SIGNAL.length + 2) * scale;
+        int font = fittedSize(digits, available - reserve, size);
+        String value = ellipsizeWords(digits, font, available);
+        Font face = font(value, font);
+        var bounds = fonts.pixelBounds(face, value);
+        int visible = bounds.width + (bold(font) ? 1 : 0);
+        int numberLeft = numberRight - visible;
+        int numberTop = y + (h - bounds.height) / 2;
+        // 按缩字后的真实字形定位，圆点靠近首位数字的左上角。窄行内不能越过分隔线。
+        if (arrival.live() && visible + reserve <= available) {
+          int signalTop = Math.max(y, numberTop - 2 * scale);
+          signal(numberLeft - reserve, signalTop, scale, ink);
+        }
+        textAtBaseline(value, face, numberLeft - bounds.x, numberTop - bounds.y, ink, bold(font));
+        arrivalText(
+            unit.primary(),
+            right - 4,
+            mid - (largeUnit ? 17 : 12),
+            units - 4,
+            largeUnit ? 20 : 12,
+            ink);
+        arrivalText(
+            unit.secondary(),
+            right - 4,
+            mid + (largeUnit ? 5 : 2),
+            units - 4,
+            largeUnit ? 12 : 10,
+            ink);
+        return;
+      }
+      fit(digits, right - room, mid - size / 2, room - units - 2, size, ink, 2);
       fit(
           unit.primary(),
           right - units,
@@ -2491,14 +2664,23 @@ public final class PidsRenderer {
     void lineBadge(int x, int y, int w, int h, String code, int color, boolean hollow) {
       boolean round = theme.roundLineBadges();
       int diameter = Math.min(w, h);
-      int cx = x + w / 2, cy = y + h / 2;
       if (round) {
-        g.setColor(new Color(color));
-        int left = cx - diameter / 2, top = cy - diameter / 2;
+        x += (w - diameter) / 2;
+        y += (h - diameter) / 2;
+        w = diameter;
+        h = diameter;
         if (hollow) {
-          g.drawOval(left, top, diameter - 1, diameter - 1);
+          g.setColor(new Color(color));
+          g.drawOval(x, y, diameter - 1, diameter - 1);
         } else {
-          g.fillOval(left, top, diameter, diameter);
+          disc(x, y, diameter, color);
+          // 无抗锯齿的 Java2D 填圆不着色上切线，奇数直径还会留空最左列。
+          // 以实际色块居中。空心描边覆盖四边，不能套用实心圆的边界。
+          int skipLeft = diameter % 2;
+          x += skipLeft;
+          w -= skipLeft;
+          y++;
+          h--;
         }
       } else if (hollow) {
         outline(x, y, w, h, color);
@@ -2506,7 +2688,7 @@ public final class PidsRenderer {
         fill(x, y, w, h, color);
       }
       int inset = hollow ? 4 : 2;
-      int size = Math.min(48, h - inset);
+      int size = Math.min(48, (round ? diameter : h) - inset);
       int room = 0;
       for (; size >= 10; size--) {
         if (!PidsFonts.supports(size)) {
@@ -2530,6 +2712,12 @@ public final class PidsRenderer {
     void centeredCode(String code, int size, int room, int x, int y, int w, int h, int color) {
       int actual = fittedSize(code, room, size);
       aligned(ellipsize(code, actual, room), actual, x, y, w, h, color, 1);
+    }
+
+    /** 用与线路标相同的整数像素网格绘制提示图标底盘。 */
+    void disc(int x, int y, int diameter, int rgb) {
+      g.setColor(new Color(rgb));
+      g.fillOval(x, y, diameter, diameter);
     }
 
     void fill(int x, int y, int width, int height, int rgb) {

@@ -48,6 +48,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteMetadata;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DutyContinuitySupport;
@@ -1403,6 +1404,65 @@ final class EtaCalculator {
         .orElse(plan);
   }
 
+  /** 站牌还没采到这辆车时，从已确认的停靠事件补一行。只读取这一趟的交路与停靠计划， 不遍历车队、不搜索路径、不伪造用于控车或里程计算的列车采样。 */
+  Optional<BoardResult.BoardRow> confirmedArrival(StationStopEvent event) {
+    var found =
+        event
+            .routeUuid()
+            .flatMap(sources.routes()::findById)
+            .filter(route -> route.id().value().equalsIgnoreCase(event.routeKey()));
+    if (found.isEmpty() || event.nodeId().isBlank()) {
+      return Optional.empty();
+    }
+    RouteDefinition route = found.get();
+    UUID id = event.routeUuid().orElseThrow();
+    int index = event.stopIndex();
+    String train = event.trainName();
+    RouteStopPlan plan = stopPlan(train, id, route);
+    if (index < 0
+        || index >= plan.size()
+        || !plan.stopsAt(index)
+        || sources.divisionRemainders().remainsAt(train, event.routeKey(), index)) {
+      return Optional.empty();
+    }
+    NodeId node = NodeId.of(event.nodeId());
+    BoardStop stop =
+        new BoardStop(
+            route,
+            id,
+            plan.withPlaced(index, node),
+            new TargetSelection(node, index),
+            lineAtStation(route, index),
+            Optional.empty());
+    EtaResult result =
+        new EtaResult(
+            false,
+            "Boarding",
+            event.at().toEpochMilli(),
+            0,
+            0,
+            plan.plannedDwellSec(index),
+            0,
+            List.of(),
+            EtaConfidence.HIGH);
+    return Optional.of(
+        boardRow(
+            stop,
+            result,
+            BoardPhase.AT_STATION,
+            Optional.of(train),
+            OptionalLong.empty(),
+            loadOf(train),
+            new HashMap<>(),
+            new TerminalResolveContext(new HashMap<>())));
+  }
+
+  /** 直通运转按该次停靠实际所属的线路显示。 */
+  private String lineAtStation(RouteDefinition route, int index) {
+    return lineAtStop(route, route.metadata().flatMap(RouteLineChanges.LineRef::of), index)
+        .orElseGet(() -> resolveLineName(route));
+  }
+
   /** 运行中列车在本站的停靠；按到本站时所属线路过滤，不匹配时为空。尚未选台时标上这一趟的计划站台。 */
   private Optional<BoardStop> runningBoardStop(
       String trainName,
@@ -1411,10 +1471,7 @@ final class EtaCalculator {
       RouteStopPlan plan,
       TargetSelection target,
       String lineId) {
-    // 直通运转：列车到本站时属于哪条线，就按哪条线显示与过滤。
-    String lineName =
-        lineAtStop(route, route.metadata().flatMap(RouteLineChanges.LineRef::of), target.index())
-            .orElseGet(() -> resolveLineName(route));
+    String lineName = lineAtStation(route, target.index());
     return lineMatches(route, lineName, lineId)
         ? Optional.of(
             new BoardStop(

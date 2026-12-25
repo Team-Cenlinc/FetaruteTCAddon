@@ -152,6 +152,23 @@ class EtaBoardBackgroundRefreshTest {
     assertEquals(1L, service.boardStatsSnapshot().refreshes());
   }
 
+  /** 到站时还没有任何采样，事件仍能提供实际股道、交路和终点，不触发全网站牌计算。 */
+  @Test
+  void confirmedArrivalBeforeFirstSample() {
+    service = service();
+    snapshots.remove("train-1");
+    var event =
+        new StationStopEvent(
+            "train-1", Optional.of(routeUuid), "SURN:L1:R1", 1, 3, BBB.value(), clock[0]);
+    var row = new EtaApiImpl(service).confirmedArrival(event).orElseThrow();
+    assertEquals(org.fetarute.fetaruteTCAddon.api.eta.EtaApi.BoardPhase.AT_STATION, row.phase());
+    assertEquals("1", row.platform());
+    assertEquals("SURN:L1:R1", row.routeId());
+    assertEquals(1, row.stopSequence());
+    assertEquals(0L, service.boardStatsSnapshot().captures());
+    assertTrue(snapshots.snapshot().isEmpty());
+  }
+
   /** 短站距下，前一站尚未放行或中途还有必停车站时，下一站不能同时报进站。 */
   @Test
   void nearbyStationsDoNotAnnounceTheSameTrainWhileItIsBoarding() {

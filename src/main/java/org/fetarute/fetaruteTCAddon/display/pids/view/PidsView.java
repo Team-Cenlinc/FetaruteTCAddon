@@ -280,15 +280,23 @@ public record PidsView(
    * @param minutesTone 分钟数的色调（计划班次为次要色）
    * @param status 状态或提示
    * @param highlightColor 进站提示的线路底色，未指定时沿用主题提示色
+   * @param live 倒计时来自在途列车，允许显示实时信号角标
    */
   public record Arrival(
       ArrivalMode mode,
       int minutes,
       Tone minutesTone,
       Optional<Label> status,
-      OptionalInt highlightColor) {
+      OptionalInt highlightColor,
+      boolean live) {
     public Arrival(ArrivalMode mode, int minutes, Tone minutesTone, Optional<Label> status) {
-      this(mode, minutes, minutesTone, status, OptionalInt.empty());
+      this(mode, minutes, minutesTone, status, OptionalInt.empty(), false);
+    }
+
+    /** 只用于已关联在途列车的分钟格，状态接管时不再绘制角标。 */
+    public static Arrival liveCountdown(int minutes) {
+      return new Arrival(
+          ArrivalMode.COUNTDOWN, minutes, Tone.NORMAL, Optional.empty(), OptionalInt.empty(), true);
     }
 
     /** 仅载客进站使用本班线路色，避免通过和停靠共用高亮形态时混淆。 */
@@ -298,7 +306,8 @@ public record PidsView(
           0,
           Tone.NORMAL,
           Optional.of(Label.of(text, Tone.NORMAL)),
-          OptionalInt.of(lineColor));
+          OptionalInt.of(lineColor),
+          false);
     }
 
     /** 进站行的文字和圆标共用同一对比色，昼夜切换时保持不变。 */

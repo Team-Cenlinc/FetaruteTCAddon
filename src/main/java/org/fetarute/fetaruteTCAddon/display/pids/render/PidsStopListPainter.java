@@ -179,7 +179,7 @@ final class PidsStopListPainter {
       if (width >= 48 && height >= 24) {
         // 停站屏的计划、变更提示另有说明行，倒计时格只接管分钟和进站状态。
         var cell =
-            arrival.mode() == ArrivalMode.COUNTDOWN
+            arrival.mode() == ArrivalMode.COUNTDOWN && arrival.status().isPresent()
                 ? new Arrival(
                     arrival.mode(), arrival.minutes(), arrival.minutesTone(), Optional.empty())
                 : arrival;

@@ -66,6 +66,12 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
         || id.contains("--")) {
       throw new IOException("pack.xml 需要 style、format=1 与有效 id");
     }
+    int pitch =
+        switch (meta.getAttribute("dot-pitch")) {
+          case "", "1" -> 1;
+          case "2" -> 2;
+          default -> throw new IOException("pack.xml 的 dot-pitch 仅接受 1 或 2");
+        };
     var sheet = new PidsStyleSheet(new String(files.remove("style.css"), StandardCharsets.UTF_8));
     Map<String, Map<PidsSlide.Kind, PidsSlide>> slides = new LinkedHashMap<>();
     for (var path : List.copyOf(files.keySet())) {
@@ -80,7 +86,7 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
                     .toUpperCase(java.util.Locale.ROOT));
         slides
             .computeIfAbsent(size, k -> new java.util.EnumMap<>(PidsSlide.Kind.class))
-            .put(kind, PidsSlide.compile(kind, xml(files.remove(path)), sheet));
+            .put(kind, PidsSlide.compile(kind, xml(files.remove(path)), sheet, pitch));
       } catch (IllegalArgumentException | IOException ex) {
         throw new IOException(path + " " + ex.getMessage(), ex);
       }
@@ -100,8 +106,11 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
                   + " · "
                   + (root.hasAttribute("name") ? root.getAttribute("name") : local));
         }
-        PidsLayout base = page(key, root, sheet);
+        PidsLayout base = page(key, root, sheet, pitch);
         var selected = new java.util.EnumMap<>(base.slides());
+        if (pitch == 2) {
+          selected.replaceAll((kind, slide) -> slide.matrixFallback());
+        }
         selected.putAll(slides.getOrDefault("slides/", Map.of()));
         selected.putAll(
             slides.getOrDefault(
@@ -115,7 +124,8 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
                 base.tileCols(),
                 base.boldFrom(),
                 base.widgets(),
-                selected);
+                selected,
+                pitch);
         add(pages, layout);
         if ("true".equals(root.getAttribute("mirror"))) {
           add(pages, PidsLayoutRegistry.mirror(key + "-right", layout));
@@ -133,17 +143,15 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
           case "circle" -> true;
           default -> throw new IOException("line-badge 仅支持 rectangle 或 circle");
         };
-    boolean countdownOnly =
+    var timing =
         switch (meta.getAttribute("timing")) {
-          case "", "full" -> false;
-          case "countdown" -> true;
-          default -> throw new IOException("timing 仅支持 full 或 countdown");
+          case "", "full" -> PidsTheme.Timing.FULL;
+          case "countdown" -> PidsTheme.Timing.COUNTDOWN;
+          case "signal" -> PidsTheme.Timing.SIGNAL;
+          default -> throw new IOException("timing 仅支持 full、countdown 或 signal");
         };
     return new PidsStylePack(
-        id,
-        pages,
-        sheet.theme(true, round, countdownOnly),
-        sheet.theme(false, round, countdownOnly));
+        id, pages, sheet.theme(true, round, timing), sheet.theme(false, round, timing));
   }
 
   private static void add(Map<String, PidsLayout> pages, PidsLayout layout) {
@@ -173,7 +181,7 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
   }
 
   /** 页面声明尺寸，具名组件绑定现有到发、时钟、站场等数据。与 YAML 共用几何和命中区域校验。 */
-  private static PidsLayout page(String id, Element root, PidsStyleSheet sheet) {
+  private static PidsLayout page(String id, Element root, PidsStyleSheet sheet, int pitch) {
     if (!root.getTagName().equals("screen")) {
       throw new IllegalArgumentException("根元素应为 screen");
     }
@@ -233,10 +241,22 @@ record PidsStylePack(String id, Map<String, PidsLayout> pages, PidsTheme dark, P
       widgets.add(Map.of("element", mode));
     }
     data.put("widgets", widgets);
-    var parsed = PidsLayoutParser.parseMap(id, data);
-    return parsed
-        .layout()
-        .orElseThrow(() -> new IllegalArgumentException(String.join("；", parsed.problems())));
+    var parsed = PidsLayoutParser.parseMap(id, data, pitch);
+    var layout =
+        parsed
+            .layout()
+            .orElseThrow(() -> new IllegalArgumentException(String.join("；", parsed.problems())));
+    if (pitch == 2
+        && layout.widgets().stream()
+            .anyMatch(
+                w ->
+                    !(w instanceof PidsElement
+                        || w instanceof PidsLayout.SinglePlatform
+                        || w instanceof PidsLayout.Clock
+                        || w instanceof PidsLayout.LineBand))) {
+      throw new IllegalArgumentException("灯阵主页支持 XML 图元、时钟、线路色带与单站台到发循环");
+    }
+    return layout;
   }
 
   static List<Element> children(Element parent) {

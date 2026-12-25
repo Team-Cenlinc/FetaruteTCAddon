@@ -18,6 +18,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaTarget;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.TrainRuntimeSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 
 /**
  * EtaApi 内部实现：桥接到 EtaService。
@@ -230,6 +231,19 @@ public final class EtaApiImpl implements EtaApi {
       case MED -> Confidence.MED;
       case LOW -> Confidence.LOW;
     };
+  }
+
+  /** 供内置站台屏补回尚未采到的到站车，复用正常站牌的联挂、分行和终点转换。 */
+  public Optional<BoardRow> confirmedArrival(StationStopEvent event) {
+    return etaService
+        .confirmedArrival(event)
+        .flatMap(
+            row ->
+                convertBoard(
+                        new org.fetarute.fetaruteTCAddon.dispatcher.eta.BoardResult(List.of(row)))
+                    .rows()
+                    .stream()
+                    .findFirst());
   }
 
   private BoardResult convertBoard(org.fetarute.fetaruteTCAddon.dispatcher.eta.BoardResult board) {

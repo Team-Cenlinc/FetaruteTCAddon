@@ -1,0 +1,19 @@
+<slide>
+  <text x="4" y="3" width="52" size="12" color="green" align="center">{title.primary}</text>
+  <text x="60" y="4" width="191" size="10" color="green" align="right">{title.secondary}</text>
+  <rect x="5" y="19" width="246" height="1" color="outline" />
+  <rect x="5" y="16" width="1" height="7" color="green" />
+  <rect x="6" y="17" width="1" height="5" color="green" />
+  <rect x="7" y="18" width="1" height="3" color="green" />
+  <rect x="8" y="19" width="1" height="1" color="green" />
+  <rect x="11" y="16" width="1" height="7" color="green" />
+  <rect x="12" y="17" width="1" height="5" color="green" />
+  <rect x="13" y="18" width="1" height="3" color="green" />
+  <rect x="14" y="19" width="1" height="1" color="green" />
+  <rect x="17" y="16" width="1" height="7" color="green" />
+  <rect x="18" y="17" width="1" height="5" color="green" />
+  <rect x="19" y="18" width="1" height="3" color="green" />
+  <rect x="20" y="19" width="1" height="1" color="green" />
+  <text x="2" y="26" width="252" size="12" color="text" align="center">{body.primary}</text>
+  <text x="2" y="44" width="252" size="10" color="text" align="center">{body.secondary}</text>
+</slide>

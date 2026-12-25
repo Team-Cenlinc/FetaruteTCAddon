@@ -139,8 +139,10 @@ def gitCommitProvider = providers.exec {
     commandLine 'git', 'rev-parse', '--short', 'HEAD'
 }.standardOutput.asText.map { it.trim() }
 def gitCommit = gitCommitProvider.getOrElse("unknown")
+def retroSource = 'example/pids/retro'
 def sourceFingerprintFiles = files(
         fileTree("src/main"),
+        fileTree(retroSource),
         file("build.gradle"),
         file("gradle.properties")
 ).files.findAll { it.isFile() }.sort { left, right ->
@@ -201,25 +203,19 @@ tasks.named("jar") {
     enabled = false
 }
 
-// 示例包和插件使用同一份可编辑源文件，避免手工打包后示例落后。
-def bundledStyles = ['classic', 'commuter', 'metro'].collect { style ->
+// 内置包、随插件分发的安装示例和测试样例共用打包规则。
+def styleZip = { style, source = "src/main/pids-style/${style}" ->
     tasks.register("${style}Style", Zip) {
-        from("src/main/pids-style/${style}")
+        from(source)
         destinationDirectory = layout.buildDirectory.dir('pids')
         archiveFileName = "${style}.zip"
         preserveFileTimestamps = false
         reproducibleFileOrder = true
     }
 }
-
-// 独立绑定示例只进测试资源，验证外部 ZIP 安装流程，不替换玩家已有布局。
-def duoStyle = tasks.register('duoStyle', Zip) {
-    from('src/main/pids-style/duo')
-    destinationDirectory = layout.buildDirectory.dir('pids')
-    archiveFileName = 'duo.zip'
-    preserveFileTimestamps = false
-    reproducibleFileOrder = true
-}
+def bundledStyles = ['classic', 'commuter', 'metro'].collect(styleZip)
+def retroStyle = styleZip('retro', retroSource)
+def duoStyle = styleZip('duo')
 
 processTestResources {
     from(duoStyle) { into 'pids/examples' }
@@ -227,6 +223,7 @@ processTestResources {
 
 processResources {
     from(bundledStyles) { into 'pids/style' }
+    from(retroStyle) { into 'pids/example' }
     def props = [
             version: version,
             gitCommit: gitCommit,

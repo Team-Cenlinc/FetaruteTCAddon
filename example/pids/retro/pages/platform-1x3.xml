@@ -1,0 +1,36 @@
+<screen bold-from="0" name="复古点阵 LED 1×3" rows="1" cols="3" single-platform="true">
+  <text x="0" y="15" width="192" size="12" color="text" align="center" when="empty">{empty.primary}</text>
+  <text x="0" y="38" width="192" size="10" color="text" align="center" when="empty">{empty.secondary}</text>
+  <repeat items="{departures}" as="train" y="0" height="32" offset="0" limit="1">
+    <!-- 首班箭头的尖端位于整行中线 y=16。两班的文字从同一列起排。 -->
+    <line x="2" y="12" height="9" color="green" />
+    <line x="3" y="13" height="7" color="green" />
+    <line x="4" y="14" height="5" color="green" />
+    <line x="5" y="15" height="3" color="green" />
+    <line x="6" y="16" height="1" color="green" />
+    <text x="10" y="5" width="54" size="10" color="green" align="left">{train.line.code} {train.type.primary}</text>
+    <text x="10" y="18" width="54" size="10" color="green" align="left" when="brand">Ltd. Exp.</text>
+    <text x="10" y="18" width="54" size="10" color="green" align="left" when="no-brand">{train.type.secondary}</text>
+    <text x="68" y="5" width="72" size="10" color="text" align="left">{train.destination.primary}</text>
+    <text x="68" y="18" width="72" size="10" color="text" align="left">{train.destination.secondary}</text>
+    <text x="150" y="5" width="18" size="10" color="green" align="center" when="countdown">{train.eta.minutes}</text>
+    <text x="165" y="5" width="10" size="10" color="green" align="center" when="countdown">{minutes.primary}</text>
+    <text x="140" y="18" width="50" size="10" color="{train.status.color}" align="center" when="countdown">{train.status.primary}</text>
+    <text x="140" y="5" width="50" size="10" color="{train.status.color}" align="center" when="no-countdown">{train.status.primary}</text>
+    <text x="140" y="18" width="50" size="10" color="{train.status.color}" align="center" when="no-countdown">{train.status.secondary}</text>
+  </repeat>
+  <repeat items="{departures}" as="train" y="32" height="32" offset="1" limit="1">
+    <text x="10" y="5" width="54" size="10" color="muted" align="left">{train.line.code} {train.type.primary}</text>
+    <text x="10" y="18" width="54" size="10" color="muted" align="left" when="brand">Ltd. Exp.</text>
+    <text x="10" y="18" width="54" size="10" color="muted" align="left" when="no-brand">{train.type.secondary}</text>
+    <text x="68" y="5" width="72" size="10" color="muted" align="left">{train.destination.primary}</text>
+    <text x="68" y="18" width="72" size="10" color="muted" align="left">{train.destination.secondary}</text>
+    <text x="150" y="5" width="18" size="10" color="muted" align="center" when="countdown">{train.eta.minutes}</text>
+    <text x="165" y="5" width="10" size="10" color="muted" align="center" when="countdown">{minutes.primary}</text>
+    <text x="140" y="18" width="50" size="10" color="{train.status.color}" align="center" when="countdown">{train.status.primary}</text>
+    <text x="140" y="5" width="50" size="10" color="{train.status.color}" align="center" when="no-countdown">{train.status.primary}</text>
+    <text x="140" y="18" width="50" size="10" color="{train.status.color}" align="center" when="no-countdown">{train.status.secondary}</text>
+  </repeat>
+  <!-- 分隔线占一行灯。 -->
+  <line y="32" width="192" color="outline" />
+</screen>

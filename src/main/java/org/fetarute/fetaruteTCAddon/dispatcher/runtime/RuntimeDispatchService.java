@@ -38,6 +38,7 @@ import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaService;
+import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.ArrivingClassifier;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.RunCurveModel;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.RunTimeModel;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCeiling;
@@ -20343,6 +20344,7 @@ public final class RuntimeDispatchService {
       activeStopStates.put(key, previous);
       return;
     }
+    stationStopCoordinator.observeHold(state.trainName(), previous, state);
     // previousAspect：停因记下的**这一刻**该车正在显示的物理灯位，也就是"变红之前是什么"。
     //
     // 为什么在这里而不是在灯位计算那边：硬停根本不走
@@ -20385,6 +20387,7 @@ public final class RuntimeDispatchService {
     if (cleared == null) {
       return;
     }
+    stationStopCoordinator.observeHold(cleared.trainName(), cleared, null);
     debugLogger.accept(
         "SMART_STOP_LIFECYCLE event=clear train="
             + cleared.trainName()
@@ -29307,6 +29310,12 @@ public final class RuntimeDispatchService {
     }
     // 停车点本身：只用于判断是否已在进站范围内与诊断，速度由天花板给出。
     double stopAhead = positions[last] - head;
+    stationStopCoordinator.observeApproach(
+        trainName,
+        route.id().value(),
+        indexedStop.index(),
+        target.stopNode(),
+        "station".equals(target.kind()) && ArrivingClassifier.inRange(firstTrigger, stopAhead));
     zones.add(new StopApproach.Zone(stopAhead, stopAhead));
     boolean engaged = false;
     for (StopApproach.Zone zone : zones) {

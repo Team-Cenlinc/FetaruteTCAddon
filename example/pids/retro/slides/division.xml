@@ -1,0 +1,4 @@
+<slide>
+  <train-header />
+  <car-list class="train-cars" color="green" />
+</slide>

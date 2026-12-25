@@ -510,7 +510,11 @@ class PidsViewBuilderTest {
     assertEquals(
         List.of(
             new PidsDivisionView.Segment(
-                4, new Names("前 4 节开往南渡", "Front 4 cars to Nam Toa"), false),
+                4,
+                new Names("前 4 节开往南渡", "Front 4 cars to Nam Toa"),
+                PidsDivisionView.Style.SOLID,
+                false,
+                Optional.of(new Names("南渡", "Nam Toa"))),
             new PidsDivisionView.Segment(
                 2,
                 new Names("后 2 节至新笛矢·壑湖止", "Rear 2 cars terminate at Neo Fueya - Hor Huu"),
@@ -567,7 +571,8 @@ class PidsViewBuilderTest {
                 4,
                 new Names("开往南渡，即将发车", "To Nam Toa · departing soon"),
                 PidsDivisionView.Style.SOLID,
-                true)),
+                true,
+                Optional.of(new Names("南渡", "Nam Toa")))),
         view.segments());
     assertEquals(
         Optional.of(PidsVacancyView.Front.LEFT), view.front(), "这一班顺着交路往右开，解下的车尾一段是倒着开走的：原来的车头在左");

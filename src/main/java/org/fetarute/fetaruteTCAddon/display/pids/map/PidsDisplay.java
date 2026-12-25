@@ -12,6 +12,8 @@ import org.bukkit.entity.Player;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsComposer;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsService;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
+import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
 import org.fetarute.fetaruteTCAddon.signaller.console.ConsoleTarget;
 
 /**
@@ -19,7 +21,7 @@ import org.fetarute.fetaruteTCAddon.signaller.console.ConsoleTarget;
  *
  * <ul>
  *   <li>{@link MapSessionMode#VIEWING}：没人看时 BKC 结束会话，不占任何开销；有人走近再重新创建。
- *   <li>每隔 {@code render.check-interval-ticks} 问一次服务该显示什么；内容标识与上次相同就什么都不做。
+ *   <li>本站到发版本变化时提前检查，不等固定间隔。每隔 {@code render.check-interval-ticks} 问一次服务该显示什么；内容标识与上次相同就什么都不做。
  *   <li>内容变了才取帧：换算好的调色板帧按内容标识在各屏间共享（{@link PidsFrameCache}），缓存里有就当拍用上；没有的交站台屏的渲染线程 渲染整帧、换算，完成后在下一个
  *       tick 用上（{@link PidsFrameQueue}，同一时间只取一帧，期间又变了只取最新的）。 再与已写入画布的帧比对，按地图块得出变化的矩形（{@link
  *       PidsFrameDiff}）。 集中的一次写完；散在各处的每 tick 写一块，免得 BKC 把它们合成一个大矩形、连中间没变的地图一起重发。
@@ -44,6 +46,8 @@ public class PidsDisplay extends MapDisplay {
   private PidsFrameQueue frames;
   private PidsService shownBy;
   private int ticks;
+  private Optional<PidsStationKey> station = Optional.empty();
+  private long trafficRevision;
   private final PidsClickDedupe clicks = new PidsClickDedupe();
 
   @Override
@@ -61,6 +65,16 @@ public class PidsDisplay extends MapDisplay {
 
   @Override
   public void onTick() {
+    var current = service();
+    if (current.isPresent()
+        && (current.get() != shownBy
+            || station.isPresent()
+                && current.get().trafficRevision(station.get()) != trafficRevision)) {
+      // 先提交新内容再看后台结果。旧画面还有未发完的区域时，下一帧按已经写出的像素重新差分。
+      ticks = 0;
+      refresh(true);
+      return;
+    }
     // 这一拍用上了后台画好的帧时，它的第一块已在 show 里写过；不再另写一块，免得两块零散区域被 BKC 合成一个大矩形重发
     Optional<PidsFrameQueue.Ready> ready = frames().poll();
     if (ready.isPresent()) {
@@ -68,7 +82,7 @@ public class PidsDisplay extends MapDisplay {
     } else {
       writeNext();
     }
-    int interval = service().map(PidsService::checkIntervalTicks).orElse(DEFAULT_INTERVAL_TICKS);
+    int interval = current.map(PidsService::checkIntervalTicks).orElse(DEFAULT_INTERVAL_TICKS);
     if (++ticks < interval) {
       return;
     }
@@ -83,6 +97,8 @@ public class PidsDisplay extends MapDisplay {
     // 分辨率变了 BKC 会对同一实例重新挂载：队列按挂载时的尺寸重建，在画的帧不要了
     frames = null;
     shownBy = null;
+    station = Optional.empty();
+    trafficRevision = 0;
     ticks = 0;
   }
 
@@ -138,6 +154,10 @@ public class PidsDisplay extends MapDisplay {
   }
 
   private void refresh() {
+    refresh(false);
+  }
+
+  private void refresh(boolean urgent) {
     Optional<PidsService> service = service();
     if (service.isEmpty()) {
       return;
@@ -148,15 +168,25 @@ public class PidsDisplay extends MapDisplay {
     }
     int width = getWidth();
     int height = getHeight();
+    Optional<UUID> id = PidsFrames.parse(properties.get(PidsFrames.SCREEN_PROPERTY, String.class));
+    station = id.flatMap(service.get()::find).flatMap(PidsScreen::station);
+    trafficRevision = station.map(service.get()::trafficRevision).orElse(0L);
     service
         .get()
-        .content(
-            PidsFrames.parse(properties.get(PidsFrames.SCREEN_PROPERTY, String.class)),
-            width,
-            height)
+        .content(id, width, height)
         .ifPresent(
-            content ->
-                frames().offer(content, next -> service.get().frameLater(next, width, height)));
+            content -> {
+              if (urgent) {
+                frames()
+                    .offerLatest(
+                        content,
+                        next -> service.get().frameLater(next, width, height),
+                        !pending.isEmpty());
+                pending.clear();
+              } else {
+                frames().offer(content, next -> service.get().frameLater(next, width, height));
+              }
+            });
     // 缓存里有的帧当场就完成了，不必等下一个 tick
     frames().poll().ifPresent(this::show);
   }

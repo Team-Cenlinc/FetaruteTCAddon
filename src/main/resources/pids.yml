@@ -1,6 +1,7 @@
 # FetaruteTCAddon 站台 PIDS 配置
 # 本文件只放全局策略；每块屏幕与车站、站台、线路过滤的绑定存放在数据库中，由 /fta pids 命令与配置工具维护。
 # 面向玩家的文案放在 lang/*.yml。
+# 样式安装示例见 pids/example/README.txt。把 ZIP 原样复制到 pids/style/ 后执行 /fta reload。
 config-version: 7
 
 # 总开关。关闭后不加载站台屏，也不播报，不影响调度。

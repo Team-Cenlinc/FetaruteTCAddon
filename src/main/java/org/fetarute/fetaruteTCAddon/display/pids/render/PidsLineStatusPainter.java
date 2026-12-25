@@ -257,7 +257,26 @@ final class PidsLineStatusPainter {
       p.fill(x, top - 7, widget.width(), 1, theme.outline());
       p.fill(x, widget.rowsTop() - 1, widget.width(), 1, theme.outline());
     }
-    header(labels.line(), widget, x + widget.inset(), top, widget.statusX() - widget.inset());
+    if (widget.ruled() && theme.roundLineBadges()) {
+      // 线路表头与下方圆标共用轴线，线路名仍从相邻列的左缘起排。
+      var style = widget.header();
+      int height = style.size() + (style.hasSecondary() ? style.gap() + style.secondarySize() : 0);
+      int y = top + (widget.rowsTop() - top - 1 - height) / 2;
+      int left = x + widget.inset();
+      p.fit(labels.line().primary(), left, y, row.badgeWidth(), style.size(), theme.muted(), 1);
+      if (style.hasSecondary()) {
+        p.fit(
+            labels.line().secondary(),
+            left,
+            y + style.size() + style.gap(),
+            row.badgeWidth(),
+            style.secondarySize(),
+            theme.muted(),
+            1);
+      }
+    } else {
+      header(labels.line(), widget, x + widget.inset(), top, widget.statusX() - widget.inset());
+    }
     header(labels.status(), widget, x + statusX, top, widget.detailX() - statusX);
     header(
         labels.details(),

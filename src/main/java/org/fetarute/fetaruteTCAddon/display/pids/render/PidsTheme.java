@@ -19,8 +19,8 @@ package org.fetarute.fetaruteTCAddon.display.pids.render;
  * @param red 严重晚点、取消
  * @param info 宣传页的图标块（钢蓝，两种主题相同）
  * @param green 空位页“座位充足”的车厢
- * @param countdownOnly 到站格省略正晚点，保留进站、通过和站台变更等运营提示
  * @param roundLineBadges 线路标仅显示圆形线路编号，不拼接车种
+ * @param timing 倒计时与运营提示的显示方式
  */
 public record PidsTheme(
     int background,
@@ -36,19 +36,55 @@ public record PidsTheme(
     int info,
     int green,
     boolean roundLineBadges,
-    boolean countdownOnly) {
+    Timing timing) {
+
+  /** 到站格可保留正晚点、只报分钟，或以信号角标区分实时和计划。 */
+  public enum Timing {
+    FULL,
+    COUNTDOWN,
+    SIGNAL
+  }
+
+  /** 简化模式仍保留进站、通过和站台变更等运营提示。 */
+  public boolean countdownOnly() {
+    return timing != Timing.FULL;
+  }
 
   /** 深色（夜间）。 */
   public static final PidsTheme DARK =
       new PidsTheme(
-          0x191919, 0x282828, 0xFFFFFF, 0xB4B4B4, 0x696969, 0xFFFFFF, 0x191919, 0x3D4040, 0xFAEE4D,
-          0xFF0000, 0x365172, 0x7FCC19, false, false);
+          0x191919,
+          0x282828,
+          0xFFFFFF,
+          0xB4B4B4,
+          0x696969,
+          0xFFFFFF,
+          0x191919,
+          0x3D4040,
+          0xFAEE4D,
+          0xFF0000,
+          0x365172,
+          0x7FCC19,
+          false,
+          Timing.FULL);
 
   /** 浅色（白天）。 */
   public static final PidsTheme LIGHT =
       new PidsTheme(
-          0xFFFFFF, 0xDCDCDC, 0x191919, 0x646464, 0xB4B4B4, 0x191919, 0xFFFFFF, 0xC7C7C7, 0x985924,
-          0xBD3031, 0x365172, 0x007C00, false, false);
+          0xFFFFFF,
+          0xDCDCDC,
+          0x191919,
+          0x646464,
+          0xB4B4B4,
+          0x191919,
+          0xFFFFFF,
+          0xC7C7C7,
+          0x985924,
+          0xBD3031,
+          0x365172,
+          0x007C00,
+          false,
+          Timing.FULL);
 
   /** 线路色牌上的深色字。 */
   public static final int INK = 0x191919;

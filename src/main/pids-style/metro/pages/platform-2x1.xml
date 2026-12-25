@@ -1,5 +1,5 @@
 <screen name="城市地铁 停站屏 2×1" rows="2" cols="1" single-platform="true">
-  <stop-list x="0" y="0" width="128" height="248" inset="4">
+  <stop-list x="0" y="0" width="128" height="248" inset="4" show-via="false">
     <header height="36" badge-x="4" minutes="24">
       <badge class="badge-stops" />
       <unit class="unit-next" />

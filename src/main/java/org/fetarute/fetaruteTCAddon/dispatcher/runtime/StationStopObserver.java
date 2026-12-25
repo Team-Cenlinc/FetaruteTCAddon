@@ -17,6 +17,13 @@ public interface StationStopObserver {
    */
   String RELEASE_UNLOADED = "train-unloaded";
 
+  /** 车头进入或退出下一停车站的进站范围。解除扣停后若仍在范围内则重申进入，是否停妥另行判断。 */
+  default void onStationApproach(
+      String trainName, String routeKey, int stopIndex, String nodeId, boolean entering) {}
+
+  /** 实际扣停开始或结束。例行停站、终点作业和待命不触发。 */
+  default void onTrainHoldChanged(String trainName, boolean held) {}
+
   /** 列车在车站停稳并完成进度推进。 */
   void onStationArrival(StationStopEvent event);
 

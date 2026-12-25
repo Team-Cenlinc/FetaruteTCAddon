@@ -9,7 +9,7 @@ import java.util.Optional;
 /**
  * 站台屏布局：画布尺寸与一组内置组件的摆放。
  *
- * <p>坐标与尺寸均为地图像素，原点在左上角；一块地图 {@value #TILE}×{@value
+ * <p>坐标与尺寸按画布格数计算，连续屏每格一像素，灯阵每格一颗灯，原点在左上角；一块地图 {@value #TILE}×{@value
  * #TILE}。组件种类是固定的（站台号、时钟、线路色带、站名、换乘条、到发表、停站表、线路运行状况、站场图与图例、信号员控制台的列车表与操作按钮）， XML
  * 样式还可将基础组件编译为带数据绑定的像素绘制指令。
  *
@@ -18,6 +18,7 @@ import java.util.Optional;
  * @param tileRows 地图行数
  * @param tileCols 地图列数
  * @param boldFrom 主文字从这个字号起仿粗体（向右错 1 像素再画一次）；0 表示不加粗。像素字体只有一种字重，大字靠它拉开层级； 12 的中文笔画太密，加粗会糊
+ * @param dotPitch 相邻画布格在地图上的像素距离，参与帧缓存键
  * @param slides 轮播副页，参与帧缓存键，镜像布局继承同一套副页
  * @param widgets 组件，按绘制先后排列
  */
@@ -28,7 +29,30 @@ public record PidsLayout(
     int tileCols,
     int boldFrom,
     List<Widget> widgets,
-    Map<PidsSlide.Kind, PidsSlide> slides) {
+    Map<PidsSlide.Kind, PidsSlide> slides,
+    int dotPitch) {
+
+  /** 未声明整屏灯距的布局保持原有地图像素坐标。 */
+  public PidsLayout(
+      String id,
+      String name,
+      int tileRows,
+      int tileCols,
+      int boldFrom,
+      List<Widget> widgets,
+      Map<PidsSlide.Kind, PidsSlide> slides) {
+    this(id, name, tileRows, tileCols, boldFrom, widgets, slides, 1);
+  }
+
+  /** 主页实际可排版的列数，输出图片宽度仍由地图数量决定。 */
+  public int canvasWidth() {
+    return width() / dotPitch;
+  }
+
+  /** 主页实际可排版的行数。 */
+  public int canvasHeight() {
+    return height() / dotPitch;
+  }
 
   /** YAML 和未提供副页的旧样式沿用原版组件顺序。 */
   public PidsLayout(
@@ -45,6 +69,9 @@ public record PidsLayout(
   public PidsLayout {
     Objects.requireNonNull(id, "id");
     Objects.requireNonNull(name, "name");
+    if (dotPitch != 1 && dotPitch != 2) {
+      throw new IllegalArgumentException("整屏 dot-pitch 仅接受 1 或 2");
+    }
     widgets = List.copyOf(widgets);
     slides = Map.copyOf(slides);
   }
@@ -65,7 +92,7 @@ public record PidsLayout(
    * @throws IllegalArgumentException 布局里有不支持对调的组件
    */
   public PidsLayout mirrored(String mirroredId, String mirroredName) {
-    int canvas = width();
+    int canvas = canvasWidth();
     List<Widget> out = new java.util.ArrayList<>(widgets.size());
     for (Widget widget : widgets) {
       if (widget instanceof Platform p) {
@@ -94,7 +121,8 @@ public record PidsLayout(
             id + " 有不支持左右对调的组件: " + widget.getClass().getSimpleName());
       }
     }
-    return new PidsLayout(mirroredId, mirroredName, tileRows, tileCols, boldFrom, out, slides);
+    return new PidsLayout(
+        mirroredId, mirroredName, tileRows, tileCols, boldFrom, out, slides, dotPitch);
   }
 
   private static Align opposite(Align align) {
@@ -580,6 +608,7 @@ public record PidsLayout(
    * @param stop 站名中英文（上下叠放）
    * @param footerHeight 页码一行的高
    * @param footerSize 页码字号
+   * @param showVia 是否标出经由站，同时控制终点下方的经由提示和站名旁的经由标记
    */
   public record StopList(
       int x,
@@ -600,7 +629,8 @@ public record PidsLayout(
       int rowHeight,
       TextStyle stop,
       int footerHeight,
-      int footerSize)
+      int footerSize,
+      boolean showVia)
       implements Widget {
 
     /** 终点一块的顶边。 */

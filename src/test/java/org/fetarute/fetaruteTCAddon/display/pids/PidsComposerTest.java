@@ -231,6 +231,21 @@ class PidsComposerTest {
             .arrival();
     assertTrue(arrival.status().isEmpty());
     assertEquals(1, arrival.minutes());
+    assertFalse(arrival.live(), "只有预计时间，没有已关联列车");
+    for (var status :
+        List.of(PidsRow.Status.PLANNED, PidsRow.Status.PENDING, PidsRow.Status.EN_ROUTE)) {
+      rows = List.of(atPlatform("3", status));
+      var content = composer.content(Optional.of(screen.id()), 384, 128).orElseThrow();
+      var cell =
+          assertInstanceOf(PidsComposer.LiveKey.class, content.key())
+              .view()
+              .rows()
+              .getFirst()
+              .arrival();
+      assertTrue(cell.status().isEmpty());
+      assertEquals(status == PidsRow.Status.EN_ROUTE, cell.live());
+      assertEquals(cell.live() ? PidsView.Tone.NORMAL : PidsView.Tone.MUTED, cell.minutesTone());
+    }
     settings = withSlides(12, 4);
     now = roundStart().plusSeconds(13);
     rows = List.of(arriving("3"));

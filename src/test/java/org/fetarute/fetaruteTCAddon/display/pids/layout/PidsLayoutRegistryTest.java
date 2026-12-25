@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.display.pids.layout;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -89,6 +90,66 @@ class PidsLayoutRegistryTest {
       assertEquals(0, files.count(), "内置布局不写出到目录");
     }
     assertTrue(warnings.isEmpty(), warnings::toString);
+  }
+
+  @Test
+  void retroIsOnlyLoadedAfterCopyingTheExampleToStyle() throws Exception {
+    registry.exportExample();
+    registry.reload();
+
+    Path example = directory.resolveSibling("example");
+    Path zip = example.resolve("retro.zip");
+    try (var bundled = getClass().getResourceAsStream("/pids/example/retro.zip")) {
+      assertArrayEquals(bundled.readAllBytes(), Files.readAllBytes(zip));
+    }
+    String guide = Files.readString(example.resolve("README.txt"));
+    assertTrue(guide.contains("pids/style/retro.zip"));
+    assertTrue(guide.contains("/fta reload"));
+    assertTrue(registry.find("retro--platform-1x3").isEmpty());
+    assertTrue(registry.find("retro--platform-1x4").isEmpty());
+
+    Path installed = Files.copy(zip, directory.resolveSibling("style").resolve("retro.zip"));
+    registry.reload();
+    for (int cols : List.of(3, 4)) {
+      var page = registry.find("retro--platform-1x" + cols).orElseThrow();
+      assertEquals(cols, page.tileCols());
+      assertEquals(2, page.dotPitch());
+    }
+    Files.delete(installed);
+    registry.reload();
+    assertTrue(registry.find("retro--platform-1x3").isEmpty());
+    assertTrue(warnings.isEmpty(), warnings::toString);
+  }
+
+  @Test
+  void startupOnlyRestoresMissingExampleFiles() throws Exception {
+    Path example = directory.resolveSibling("example");
+    Path guide = example.resolve("README.txt");
+    Path zip = example.resolve("retro.zip");
+    registry.exportExample();
+    Files.writeString(guide, "本服说明");
+    Files.writeString(zip, "自定义样例");
+    registry.exportExample();
+    assertEquals("本服说明", Files.readString(guide));
+    assertEquals("自定义样例", Files.readString(zip));
+
+    Files.delete(guide);
+    registry.exportExample();
+    assertTrue(Files.readString(guide).contains("/fta reload"));
+    assertEquals("自定义样例", Files.readString(zip));
+    assertTrue(warnings.isEmpty(), warnings::toString);
+  }
+
+  @Test
+  void blockedExampleDirectoryDoesNotPreventLayoutLoading() throws Exception {
+    Files.createDirectories(directory);
+    Path blocked = Files.writeString(directory.resolveSibling("example"), "保留");
+    registry.exportExample();
+    registry.reload();
+
+    assertEquals("保留", Files.readString(blocked));
+    assertTrue(registry.find("platform-1x3").isPresent());
+    assertTrue(warnings.stream().anyMatch(message -> message.contains("样式示例写入失败")));
   }
 
   @Test
