@@ -19,6 +19,9 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.fetarute.fetaruteTCAddon.company.api.PlayerIdentityService;
 import org.fetarute.fetaruteTCAddon.company.model.IdentityAuthType;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
+import org.fetarute.fetaruteTCAddon.drive.crew.InspectorRecordCodec;
+import org.fetarute.fetaruteTCAddon.drive.crew.InspectorScore;
+import org.fetarute.fetaruteTCAddon.drive.crew.InspectorShift;
 import org.fetarute.fetaruteTCAddon.drive.crew.SignallerRecordCodec;
 import org.fetarute.fetaruteTCAddon.drive.crew.SignallerScore;
 import org.fetarute.fetaruteTCAddon.drive.crew.SignallerShift;
@@ -46,7 +49,7 @@ class CareerProgressTest {
     Files.writeString(
         file,
         yaml.substring(0, yaml.indexOf("  driver-first:"))
-                .replace("config-version: 4", "config-version: 1")
+                .replace("config-version: 5", "config-version: 1")
                 .replace("初次启程", "我的首程")
             + """
           local:
@@ -59,8 +62,8 @@ class CareerProgressTest {
     var book = AchievementBook.parse(config);
     assertEquals("我的首程", config.getString("achievements.first-ride.name"));
     assertEquals(2, config.getInt("achievements.local.condition.target"));
-    assertEquals(17, book.rules().stream().filter(r -> r.metric().career()).count());
-    assertEquals(36, book.rules().size());
+    assertEquals(22, book.rules().stream().filter(r -> r.metric().career()).count());
+    assertEquals(41, book.rules().size());
   }
 
   private AchievementBook loadCatalog(Path dir) throws Exception {
@@ -92,7 +95,7 @@ class CareerProgressTest {
     Files.writeString(file, original);
     var book = loadCatalog(dir);
     assertEquals(original, Files.readString(dir.resolve("achievements.yml.bak")));
-    assertEquals(35, book.rules().size());
+    assertEquals(40, book.rules().size());
     assertEquals("base", book.families().get("red"));
     var local = book.rules().getFirst();
     assertEquals("local", local.id());
@@ -162,7 +165,7 @@ class CareerProgressTest {
   void malformedTypesAreRejected(String input) throws Exception {
     var yaml = new YamlConfiguration();
     yaml.loadFromString(
-        "config-version: 4\nachievements: {fan: {name: A, condition: {type: RIDES, target: 1}}}");
+        "config-version: 5\nachievements: {fan: {name: A, condition: {type: RIDES, target: 1}}}");
     var patch = new YamlConfiguration();
     patch.loadFromString(input);
     String key = input.substring(0, input.indexOf(':'));
@@ -172,10 +175,10 @@ class CareerProgressTest {
 
   @Test
   void firstCreationAndSameVersionCustomCatalog(@TempDir Path dir) throws Exception {
-    assertEquals(35, loadCatalog(dir).rules().size());
+    assertEquals(40, loadCatalog(dir).rules().size());
     var file = dir.resolve("achievements.yml");
     assertEquals(Files.readString(TEMPLATE), Files.readString(file));
-    String custom = "config-version: 4\nachievements: {}\n";
+    String custom = "config-version: 5\nachievements: {}\n";
     Files.writeString(file, custom);
     assertTrue(loadCatalog(dir).rules().isEmpty());
     assertEquals(custom, Files.readString(file));
@@ -193,6 +196,21 @@ class CareerProgressTest {
     assertEquals(51, restored.stops());
     assertTrue(restored.patterns().isEmpty());
     assertEquals(CareerProgress.EMPTY, restored.career());
+  }
+
+  @Test
+  void inspectorQuizDoesNotCountAsCompletedInspection() {
+    var quiz =
+        CareerProgress.EMPTY.include(
+            "INSPECTOR",
+            "QUIT",
+            "S",
+            "{\"quizRight\":30,\"incomplete\":1,\"protectionTimeouts\":1}");
+    assertEquals(0, quiz.roles());
+    assertEquals(30, quiz.inspectorQuizRight());
+    var old = quiz.include("INSPECTOR", "QUIT", "A", "{\"trains\":1}");
+    assertEquals(1, old.roles());
+    assertEquals(30, old.inspectorQuizRight());
   }
 
   @Test
@@ -270,10 +288,33 @@ class CareerProgressTest {
               station,
               StationMasterScore.evaluate(station),
               ZoneOffset.UTC));
+      var inspector =
+          new InspectorShift(
+              player,
+              "Player",
+              "OP:D:YARD",
+              end.minusSeconds(60),
+              end,
+              new InspectorShift.Counts(10, 100, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 30),
+              InspectorShift.EndReason.OFF_DUTY);
+      records.save(
+          InspectorRecordCodec.record(
+              UUID.randomUUID(),
+              "test",
+              inspector,
+              InspectorScore.evaluate(inspector),
+              ZoneOffset.UTC));
       var repo = provider.passports();
       var result = repo.settle(identity, Optional.empty(), book);
-      assertEquals(new CareerProgress(2, 1, 1, 1, 3, 2, 4, 2), result.passport().career());
-      assertEquals(5, result.earned().size());
+      assertEquals(new CareerProgress(2, 1, 1, 1, 3, 2, 4, 2, 10, 30), result.passport().career());
+      assertEquals(9, result.earned().size());
+      assertTrue(
+          result
+              .passport()
+              .unlocked()
+              .containsAll(
+                  java.util.List.of(
+                      "five-roles", "inspector-first", "inspector-ten", "inspector-quiz")));
       assertTrue(result.passport().unlocked().contains("all-roles"));
       assertEquals(0, result.passport().rides());
       assertTrue(repo.settle(identity, Optional.empty(), book).earned().isEmpty());
@@ -290,7 +331,7 @@ class CareerProgressTest {
       var repo = storage.provider().passports();
       assertTrue(repo.settle(identity, Optional.empty(), book).earned().isEmpty());
       var records = storage.provider().driveTaskRecords();
-      assertEquals(7, records.deleteFinishedBefore(end.plusSeconds(1)));
+      assertEquals(8, records.deleteFinishedBefore(end.plusSeconds(1)));
       records.save(trip("MANUAL", "COMPLETED", "S"));
       var result = repo.settle(identity, Optional.empty(), book);
       assertEquals(3, result.passport().career().driverTrips());

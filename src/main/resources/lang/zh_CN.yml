@@ -5089,6 +5089,8 @@ passport:
     signaller: "信号员 · 接车 <value> 列"
     pre: "<dark_gray>  预排命中 <value> 列</dark_gray>"
     master: "站长 · 发车 <value> 次"
+    inspector: "<black>列检员 检车 <value> 列</black>"
+    quiz: "<dark_gray>  听音答对 <value> 次</dark_gray>"
     watch: "<dark_gray>  监视合格 <value> 次</dark_gray>"
     awards: "<dark_aqua>职业成就 › 聊天栏</dark_aqua>"
     more: "<dark_aqua>在聊天栏继续 ›</dark_aqua>"
@@ -5101,6 +5103,7 @@ passport:
   missing: "<gray>另有 <count> 个区间因路径不完整，未计入里程。</gray>"
   achievements: "<gold>全部成就</gold>"
   career: "<dark_aqua>职业成就 · 已体验岗位</dark_aqua>"
+  career-inspector: "<gray>列检员 完整检车 <white><trains></white> 列 · 听音答对 <white><quiz></white> 次</gray>"
   career-stats: |-
     <gray>司机　 <white><driver></white> 趟 · S 级 <white><driver_s></white> 趟
     车掌　 <white><guard></white> 趟 · S 级 <white><guard_s></white> 趟

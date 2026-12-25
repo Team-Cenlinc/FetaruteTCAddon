@@ -20,7 +20,7 @@ public record AchievementBook(
     Map<String, String> families,
     Optional<ConsistPlanService> plans,
     StationDirectory.Snapshot directory) {
-  static final int VERSION = 4;
+  static final int VERSION = 5;
   private static final StationDirectory.Snapshot NO_DIRECTORY = StationDirectory.detachedSnapshot();
 
   public AchievementBook(List<Rule> rules, Map<String, String> families) {
@@ -80,6 +80,8 @@ public record AchievementBook(
     SIGNALLER_PRE_ROUTED,
     STATION_MASTER_SIGNALS,
     STATION_MASTER_WATCHES,
+    INSPECTOR_TRAINS,
+    INSPECTOR_QUIZ_RIGHT,
     CAREER_ROLES;
 
     boolean career() {
@@ -92,6 +94,8 @@ public record AchievementBook(
             SIGNALLER_PRE_ROUTED,
             STATION_MASTER_SIGNALS,
             STATION_MASTER_WATCHES,
+            INSPECTOR_TRAINS,
+            INSPECTOR_QUIZ_RIGHT,
             CAREER_ROLES -> true;
         default -> false;
       };
@@ -157,6 +161,8 @@ public record AchievementBook(
         case SIGNALLER_PRE_ROUTED -> p.career().preRouted();
         case STATION_MASTER_SIGNALS -> p.career().stationSignals();
         case STATION_MASTER_WATCHES -> p.career().departureWatches();
+        case INSPECTOR_TRAINS -> p.career().inspectedTrains();
+        case INSPECTOR_QUIZ_RIGHT -> p.career().inspectorQuizRight();
         case CAREER_ROLES -> p.career().roles();
       };
     }
@@ -226,7 +232,7 @@ public record AchievementBook(
     if (name.isEmpty()
         || target <= 0
         || (!lines.isEmpty() && (metric != Metric.UNIQUE_LINES || target > lines.size()))
-        || (metric == Metric.CAREER_ROLES && target > 4)
+        || (metric == Metric.CAREER_ROLES && target > CareerProgress.ROLE_COUNT)
         || (metric == Metric.UNIQUE_PATTERNS && target > RoutePatternType.values().length)
         || rideFilters > (metric == Metric.RIDES ? 1 : 0)) {
       throw new IllegalArgumentException("成就条件无效：" + id);

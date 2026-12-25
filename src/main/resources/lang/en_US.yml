@@ -3197,6 +3197,8 @@ passport:
     signaller: "Signaller  <value> trains"
     pre: "<dark_gray>  Pre-routed  <value></dark_gray>"
     master: "Master  <value> signals"
+    inspector: "<black>Inspector <value></black>"
+    quiz: "<dark_gray>  Quiz hits <value></dark_gray>"
     watch: "<dark_gray>  Watched  <value></dark_gray>"
     awards: "<dark_aqua>Duty awards › chat</dark_aqua>"
     more: "<dark_aqua>More in chat ›</dark_aqua>"
@@ -3209,6 +3211,7 @@ passport:
   missing: "<gray>Distance unavailable for <count> segments.</gray>"
   achievements: "<gold>All achievements</gold>"
   career: "<dark_aqua>Career achievements · Roles served</dark_aqua>"
+  career-inspector: "<gray>Inspector · <white><trains></white> trains inspected · <white><quiz></white> correct listening answers</gray>"
   career-stats: |-
     <gray>Driver · <white><driver></white> trips · <white><driver_s></white> S grades
     Guard · <white><guard></white> trips · <white><guard_s></white> S grades

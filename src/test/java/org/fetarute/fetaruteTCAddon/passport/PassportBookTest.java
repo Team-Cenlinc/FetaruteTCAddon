@@ -75,12 +75,12 @@ class PassportBookTest {
             Optional.empty(),
             StationDirectory.detachedSnapshot());
     var pages = List.copyOf(book.render("FtaPassportTest").pages());
-    assertEquals(15, pages.size());
+    assertEquals(16, pages.size());
     assertTrue(plain(pages.get(0)).contains("FtaPassportTest"));
     assertFalse(book.render("NextPassenger").pages().toString().contains("FtaPassportTest"));
     assertFalse(pages.toString().contains("一路向前"));
     assertFalse(pages.toString().contains("单次连续乘坐 30 站"));
-    for (int target : List.of(2, 3, 4, 11, 12, 13, 14, 15)) {
+    for (int target : List.of(2, 3, 4, 12, 13, 14, 15, 16)) {
       assertTrue(contains(pages.get(0), ClickEvent.changePage(target)));
     }
     for (int i = 0; i < pages.size(); i++) {
@@ -177,7 +177,7 @@ class PassportBookTest {
             Map.of("first", car),
             Map.of("one", car, "two", unknown),
             Set.of(),
-            new CareerProgress(1, 1, 1, 0, 2, 1, 3, 1),
+            new CareerProgress(1, 1, 1, 0, 2, 1, 3, 1, 10, 30),
             Map.of());
     var pages =
         List.copyOf(
@@ -189,7 +189,7 @@ class PassportBookTest {
                     StationDirectory.detachedSnapshot())
                 .render("Test")
                 .pages());
-    assertTrue(plain(pages.get(0)).contains("4/4"));
+    assertTrue(plain(pages.get(0)).contains("5/5"));
     assertTrue(plain(pages.get(1)).contains("缺 1 段里程"));
     assertTrue(contains(pages.get(10), ClickEvent.runCommand("/fta passport stations 8")));
     assertTrue(contains(pages.get(0), ClickEvent.changePage(12)));
