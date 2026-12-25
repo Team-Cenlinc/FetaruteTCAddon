@@ -20,7 +20,26 @@ public record AchievementBook(
     Map<String, String> families,
     Optional<ConsistPlanService> plans,
     StationDirectory.Snapshot directory) {
-  static final int VERSION = 5;
+  static final int VERSION = 6;
+
+  /** 仅替换旧版内置的岗位门槛、说明和称号。保留自定义条件、显示开关与永久解锁 ID。 */
+  static void migrateRoles(ConfigurationSection entries, ConfigurationSection defaults) {
+    var generalist = entries.getConfigurationSection("all-roles");
+    if (generalist != null
+        && "CAREER_ROLES".equals(generalist.getString("condition.type"))
+        && Integer.valueOf(4).equals(generalist.get("condition.target"))
+        && ("司机、车掌、信号员和站长各完成至少一次有效作业".equals(generalist.getString("description"))
+            || "在任意四个岗位各完成至少一次有效作业".equals(generalist.getString("description")))) {
+      generalist.set("condition.target", defaults.get("all-roles.condition.target"));
+      generalist.set("description", defaults.get("all-roles.description"));
+    }
+    if ("全岗通".equals(entries.getString("five-roles.name"))
+        && "CAREER_ROLES".equals(entries.getString("five-roles.condition.type"))
+        && Integer.valueOf(5).equals(entries.get("five-roles.condition.target"))) {
+      entries.set("five-roles.name", defaults.get("five-roles.name"));
+    }
+  }
+
   private static final StationDirectory.Snapshot NO_DIRECTORY = StationDirectory.detachedSnapshot();
 
   public AchievementBook(List<Rule> rules, Map<String, String> families) {

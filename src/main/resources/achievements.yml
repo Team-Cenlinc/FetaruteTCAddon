@@ -1,4 +1,4 @@
-config-version: 5
+config-version: 6
 # 车系以代表车型的编组键命名。例：SH_A8: [SH_A8, SH_A8_RED]
 # 图鉴只展示编组方案中 name= 指定的公开名称。同名编组自动合并为一种车型，具体编组乘次仍单独保留。
 families: {}
@@ -143,8 +143,8 @@ achievements:
     condition: {type: STATION_MASTER_WATCHES, target: 30}
   all-roles:
     name: 铁路多面手
-    description: 在任意四个岗位各完成至少一次有效作业
-    condition: {type: CAREER_ROLES, target: 4}
+    description: 在任意三个岗位各完成至少一次有效作业
+    condition: {type: CAREER_ROLES, target: 3}
   inspector-first:
     name: 第一锤
     description: 完整检车并手动撤防 1 列
@@ -162,6 +162,6 @@ achievements:
     description: 列检听音答对 30 次
     condition: {type: INSPECTOR_QUIZ_RIGHT, target: 30}
   five-roles:
-    name: 全岗通
+    name: 全岗专家
     description: 在五个岗位各完成至少一次有效作业
     condition: {type: CAREER_ROLES, target: 5}

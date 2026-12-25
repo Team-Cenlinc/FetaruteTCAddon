@@ -62,7 +62,11 @@ class LineAchievementTest {
                 "achievements.yml",
                 () -> getClass().getResourceAsStream("/achievements.yml"),
                 new LoggerManager(Logger.getAnonymousLogger()))
-            .loadCatalog("achievements", AchievementBook.VERSION, AchievementBook::parse);
+            .loadCatalog(
+                "achievements",
+                AchievementBook.VERSION,
+                AchievementBook::migrateRoles,
+                AchievementBook::parse);
     assertEquals(40, book.rules().size());
     assertTrue(book.rules().stream().allMatch(r -> r.lines().isEmpty()));
     assertEquals(original, Files.readString(dir.resolve("achievements.yml.bak")));
@@ -112,7 +116,7 @@ class LineAchievementTest {
   private AchievementBook condition(String config) throws Exception {
     var yaml = new YamlConfiguration();
     yaml.loadFromString(
-        "config-version: 5\nachievements:\n  badge:\n    name: 线路联章\n    condition: {"
+        "config-version: 6\nachievements:\n  badge:\n    name: 线路联章\n    condition: {"
             + config
             + "}\n");
     return AchievementBook.parse(yaml);

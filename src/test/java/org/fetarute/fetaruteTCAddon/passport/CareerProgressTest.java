@@ -49,7 +49,7 @@ class CareerProgressTest {
     Files.writeString(
         file,
         yaml.substring(0, yaml.indexOf("  driver-first:"))
-                .replace("config-version: 5", "config-version: 1")
+                .replace("config-version: 6", "config-version: 1")
                 .replace("初次启程", "我的首程")
             + """
           local:
@@ -66,13 +66,52 @@ class CareerProgressTest {
     assertEquals(41, book.rules().size());
   }
 
+  @ParameterizedTest
+  @ValueSource(ints = {4, 5})
+  void migrateBuiltInRolesWithoutResettingCustomSettings(int version, @TempDir Path dir)
+      throws Exception {
+    var file = dir.resolve("achievements.yml");
+    var yaml = new YamlConfiguration();
+    yaml.load(TEMPLATE.toFile());
+    yaml.set("config-version", version);
+    yaml.set("achievements.all-roles.condition.target", 4);
+    yaml.set("achievements.all-roles.hidden", true);
+    yaml.set(
+        "achievements.all-roles.description",
+        version == 4 ? "司机、车掌、信号员和站长各完成至少一次有效作业" : "在任意四个岗位各完成至少一次有效作业");
+    if (version == 4) {
+      yaml.set("achievements.five-roles", null);
+    } else {
+      yaml.set("achievements.five-roles.name", "全岗通");
+    }
+    yaml.save(file.toFile());
+    loadCatalog(dir);
+    yaml.load(file.toFile());
+    assertTrue(yaml.getBoolean("achievements.all-roles.hidden"));
+    assertEquals(3, yaml.getInt("achievements.all-roles.condition.target"));
+    assertEquals("全岗专家", yaml.getString("achievements.five-roles.name"));
+    assertEquals(5, yaml.getInt("achievements.five-roles.condition.target"));
+    yaml.set("config-version", version);
+    yaml.set("achievements.all-roles.condition.target", 2);
+    yaml.set("achievements.five-roles.name", "自定义称号");
+    yaml.save(file.toFile());
+    loadCatalog(dir);
+    yaml.load(file.toFile());
+    assertEquals(2, yaml.getInt("achievements.all-roles.condition.target"));
+    assertEquals("自定义称号", yaml.getString("achievements.five-roles.name"));
+  }
+
   private AchievementBook loadCatalog(Path dir) throws Exception {
     return ConfigUpdater.forFile(
             dir.toFile(),
             "achievements.yml",
             () -> CareerProgressTest.class.getResourceAsStream("/achievements.yml"),
             new LoggerManager(Logger.getAnonymousLogger()))
-        .loadCatalog("achievements", AchievementBook.VERSION, AchievementBook::parse);
+        .loadCatalog(
+            "achievements",
+            AchievementBook.VERSION,
+            AchievementBook::migrateRoles,
+            AchievementBook::parse);
   }
 
   @Test
@@ -165,7 +204,7 @@ class CareerProgressTest {
   void malformedTypesAreRejected(String input) throws Exception {
     var yaml = new YamlConfiguration();
     yaml.loadFromString(
-        "config-version: 5\nachievements: {fan: {name: A, condition: {type: RIDES, target: 1}}}");
+        "config-version: 6\nachievements: {fan: {name: A, condition: {type: RIDES, target: 1}}}");
     var patch = new YamlConfiguration();
     patch.loadFromString(input);
     String key = input.substring(0, input.indexOf(':'));
@@ -178,7 +217,7 @@ class CareerProgressTest {
     assertEquals(40, loadCatalog(dir).rules().size());
     var file = dir.resolve("achievements.yml");
     assertEquals(Files.readString(TEMPLATE), Files.readString(file));
-    String custom = "config-version: 5\nachievements: {}\n";
+    String custom = "config-version: 6\nachievements: {}\n";
     Files.writeString(file, custom);
     assertTrue(loadCatalog(dir).rules().isEmpty());
     assertEquals(custom, Files.readString(file));
@@ -247,6 +286,9 @@ class CareerProgressTest {
       records.save(trip("MANUAL", "FAILED", "S"));
       records.save(trip("GUARD", "COMPLETED", "S"));
       records.save(trip("GUARD", "INTERRUPTED", "S"));
+      var repo = provider.passports();
+      var two = repo.settle(identity, Optional.empty(), book);
+      assertFalse(two.passport().unlocked().contains("all-roles"));
       var signals =
           new SignallerShift(
               player,
@@ -269,6 +311,9 @@ class CareerProgressTest {
               signals,
               SignallerScore.evaluate(signals),
               ZoneOffset.UTC));
+      var three = repo.settle(identity, Optional.empty(), book);
+      assertTrue(three.passport().unlocked().contains("all-roles"));
+      assertFalse(three.passport().unlocked().contains("five-roles"));
       var station =
           new StationMasterShift(
               player,
@@ -288,6 +333,8 @@ class CareerProgressTest {
               station,
               StationMasterScore.evaluate(station),
               ZoneOffset.UTC));
+      var four = repo.settle(identity, Optional.empty(), book);
+      assertFalse(four.passport().unlocked().contains("five-roles"));
       var inspector =
           new InspectorShift(
               player,
@@ -304,10 +351,10 @@ class CareerProgressTest {
               inspector,
               InspectorScore.evaluate(inspector),
               ZoneOffset.UTC));
-      var repo = provider.passports();
       var result = repo.settle(identity, Optional.empty(), book);
       assertEquals(new CareerProgress(2, 1, 1, 1, 3, 2, 4, 2, 10, 30), result.passport().career());
-      assertEquals(9, result.earned().size());
+      assertEquals(4, result.earned().size());
+      assertEquals(9, result.passport().unlocked().size());
       assertTrue(
           result
               .passport()

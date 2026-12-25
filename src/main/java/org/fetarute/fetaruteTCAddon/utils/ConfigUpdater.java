@@ -21,8 +21,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 
@@ -66,14 +68,19 @@ public final class ConfigUpdater {
   }
 
   /**
-   * 加载由用户维护的条目目录。仅升级时按 ID 补入缺失的整项，已有条目的内容、开关和顺序由用户决定。 使用 YAML
-   * 的结构合并，避免把模板缩进或未转义的标量拼到用户文件中。先复读并校验待写文本， 再备份原件并用同目录临时文件替换。任何解析或校验失败都不写盘。
+   * 加载由用户维护的条目目录。仅升级时先迁移旧版默认值，再按 ID 补入缺失的整项。 使用 YAML 的结构合并，避免把模板缩进或未转义的标量拼到用户文件中。先复读并校验待写文本，
+   * 再备份原件并用同目录临时文件替换。任何解析或校验失败都不写盘。
    *
    * @param section 目录所在的配置段
    * @param version 当前支持的版本，未来版本交给解析器拒绝
+   * @param migrate 升级时接收旧目录与内置目录，保留用户自定义条目
    * @param parser 完整配置校验与解析函数
    */
-  public <T> T loadCatalog(String section, int version, Function<YamlConfiguration, T> parser)
+  public <T> T loadCatalog(
+      String section,
+      int version,
+      BiConsumer<ConfigurationSection, ConfigurationSection> migrate,
+      Function<YamlConfiguration, T> parser)
       throws IOException, InvalidConfigurationException {
     boolean exists = configFile.exists();
     var config = new YamlConfiguration();
@@ -98,6 +105,7 @@ public final class ConfigUpdater {
       template.loadFromString(text);
       var entries = Objects.requireNonNull(config.getConfigurationSection(section), section);
       var defaults = Objects.requireNonNull(template.getConfigurationSection(section), section);
+      migrate.accept(entries, defaults);
       for (String id : defaults.getKeys(false)) {
         if (!entries.contains(id)) {
           var entry = Objects.requireNonNull(defaults.getConfigurationSection(id), id);
