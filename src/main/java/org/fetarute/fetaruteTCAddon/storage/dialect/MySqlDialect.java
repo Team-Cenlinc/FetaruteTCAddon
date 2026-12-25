@@ -38,6 +38,12 @@ public final class MySqlDialect implements SqlDialect {
     return "VARCHAR(255)";
   }
 
+  /** 重音不同的代码仍可区分，大小写由 Java 统一处理。 */
+  @Override
+  public String codeKeyType() {
+    return "VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin";
+  }
+
   @Override
   public String jsonType() {
     return "JSON";

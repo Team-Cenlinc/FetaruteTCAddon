@@ -9,12 +9,14 @@ import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
@@ -22,6 +24,7 @@ import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.DutyCoupling;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.PlatformPlan;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableNodes;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableRoutePlan;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableStatus;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableStop;
@@ -64,6 +67,144 @@ public final class JdbcTimetableRepository extends JdbcRepositorySupport
       String tablePrefix,
       java.util.function.Consumer<String> debugLogger) {
     super(dataSource, dialect, tablePrefix, debugLogger);
+  }
+
+  @Override
+  public List<TimetableNodes> listNodes() {
+    Map<UUID, Map<UUID, TimetableNodes.Depots>> duties = new LinkedHashMap<>();
+    Map<UUID, Set<PlatformPlan>> platforms = new LinkedHashMap<>();
+    Map<UUID, Map<UUID, String>> neighbors = new LinkedHashMap<>();
+    List<TimetableNodes> result = new ArrayList<>();
+    try (var connection = openConnection()) {
+      try (var statement =
+              connection.prepareStatement(
+                  "SELECT timetable_id,neighbor_timetable_id,neighbor_code FROM "
+                      + table("timetable_baselines"));
+          var rs = statement.executeQuery()) {
+        while (rs.next()) {
+          neighbors
+              .computeIfAbsent(requireUuid(rs, "timetable_id"), k -> new LinkedHashMap<>())
+              .put(requireUuid(rs, "neighbor_timetable_id"), rs.getString(3));
+        }
+      }
+      try (var statement =
+              connection.prepareStatement(
+                  "SELECT timetable_id,id,start_depot_node_id,end_depot_node_id FROM "
+                      + table("timetable_duties"));
+          var rs = statement.executeQuery()) {
+        while (rs.next()) {
+          duties
+              .computeIfAbsent(requireUuid(rs, "timetable_id"), k -> new LinkedHashMap<>())
+              .put(
+                  requireUuid(rs, "id"),
+                  new TimetableNodes.Depots(rs.getString(3), rs.getString(4)));
+        }
+      }
+      try (var statement =
+              connection.prepareStatement(
+                  "SELECT timetable_id,trip_id,stop_sequence,node_id FROM "
+                      + table("timetable_platform_plans"));
+          var rs = statement.executeQuery()) {
+        while (rs.next()) {
+          platforms
+              .computeIfAbsent(requireUuid(rs, "timetable_id"), k -> new HashSet<>())
+              .add(new PlatformPlan(requireUuid(rs, "trip_id"), rs.getInt(3), rs.getString(4)));
+        }
+      }
+      try (var statement =
+              connection.prepareStatement(
+                  "SELECT id,operator_id,status,route_plans FROM " + table("timetables"));
+          var rs = statement.executeQuery()) {
+        while (rs.next()) {
+          var id = requireUuid(rs, "id");
+          result.add(
+              new TimetableNodes(
+                  id,
+                  requireUuid(rs, "operator_id"),
+                  TimetableStatus.parse(rs.getString("status")).orElseThrow(),
+                  decodeRoutePlans(rs.getString("route_plans")),
+                  duties.getOrDefault(id, Map.of()),
+                  platforms.getOrDefault(id, Set.of()),
+                  neighbors.getOrDefault(id, Map.of())));
+        }
+      }
+      return List.copyOf(result);
+    } catch (SQLException ex) {
+      throw new StorageException("读取时刻表节点失败", ex);
+    }
+  }
+
+  @Override
+  public void renameNodes(Map<TimetableNodes, TimetableNodes> changes) {
+    if (changes.isEmpty()) {
+      return;
+    }
+    try {
+      inTransaction(
+          connection -> {
+            try (var neighbors =
+                    connection.prepareStatement(
+                        "UPDATE "
+                            + table("timetable_baselines")
+                            + " SET neighbor_code=? WHERE timetable_id=? AND neighbor_timetable_id=?");
+                var routes =
+                    connection.prepareStatement(
+                        "UPDATE " + table("timetables") + " SET route_plans=? WHERE id=?");
+                var duties =
+                    connection.prepareStatement(
+                        "UPDATE "
+                            + table("timetable_duties")
+                            + " SET start_depot_node_id=?,end_depot_node_id=? WHERE timetable_id=? AND id=?");
+                var platforms =
+                    connection.prepareStatement(
+                        "UPDATE "
+                            + table("timetable_platform_plans")
+                            + " SET node_id=? WHERE timetable_id=? AND trip_id=? AND stop_sequence=?")) {
+              for (var change : changes.entrySet()) {
+                var before = change.getKey();
+                var after = change.getValue();
+                if (!before.routes().equals(after.routes())) {
+                  routes.setString(1, encodeRoutePlans(after.routes()));
+                  setUuid(routes, 2, before.id());
+                  routes.addBatch();
+                }
+                for (var entry : after.duties().entrySet()) {
+                  if (!entry.getValue().equals(before.duties().get(entry.getKey()))) {
+                    duties.setString(1, entry.getValue().start());
+                    duties.setString(2, entry.getValue().end());
+                    setUuid(duties, 3, before.id());
+                    setUuid(duties, 4, entry.getKey());
+                    duties.addBatch();
+                  }
+                }
+                for (var entry : after.neighbors().entrySet()) {
+                  if (!entry.getValue().equals(before.neighbors().get(entry.getKey()))) {
+                    neighbors.setString(1, entry.getValue());
+                    setUuid(neighbors, 2, before.id());
+                    setUuid(neighbors, 3, entry.getKey());
+                    neighbors.addBatch();
+                  }
+                }
+                for (var plan : after.platforms()) {
+                  if (!before.platforms().contains(plan)) {
+                    platforms.setString(1, plan.nodeId());
+                    setUuid(platforms, 2, before.id());
+                    setUuid(platforms, 3, plan.tripId());
+                    platforms.setInt(4, plan.stopSequence());
+                    platforms.addBatch();
+                  }
+                }
+              }
+              neighbors.executeBatch();
+              routes.executeBatch();
+              duties.executeBatch();
+              platforms.executeBatch();
+            }
+            return null;
+          });
+    } catch (SQLException ex) {
+      throw new StorageException("迁移时刻表节点失败", ex);
+    }
   }
 
   @Override

@@ -3,10 +3,13 @@ package org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import org.fetarute.fetaruteTCAddon.company.api.OperatorDispatchRename;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 
 /** 生成 SpawnTicket 的管理器：只负责“产生需求”，不负责实际出车。 */
 public interface SpawnManager {
+  /** 持有计划与待派队列的实现须同步更新票面，避免玩家取消后重叫。 */
+  default void afterOperatorRename(OperatorDispatchRename rename) {}
 
   /** 重载时需要原样迁移的队列与服务生成游标。 */
   record ReplacementSnapshot(

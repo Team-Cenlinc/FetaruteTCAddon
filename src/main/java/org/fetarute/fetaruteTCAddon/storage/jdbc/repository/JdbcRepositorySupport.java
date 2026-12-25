@@ -47,6 +47,15 @@ abstract class JdbcRepositorySupport {
     this.debugLogger = debugLogger == null ? msg -> {} : debugLogger;
   }
 
+  /** 逐条核对改码写入结果，防止并发删除或未命中的主键被当成改码成功。 */
+  protected static void executeCheckedBatch(PreparedStatement statement, int expected)
+      throws SQLException {
+    int[] counts = statement.executeBatch();
+    if (counts.length != expected || java.util.Arrays.stream(counts).anyMatch(n -> n != 1)) {
+      throw new StorageException("批量改码行数不符，请重新预览");
+    }
+  }
+
   protected final ConnectionResource openConnection() throws SQLException {
     Connection txConnection = JdbcConnectionContext.current();
     if (txConnection != null) {

@@ -278,7 +278,8 @@ public final class DispatchPriorityResolver {
   }
 
   private Optional<RouteLookup> loadRouteByCode(RouteCode routeCode) {
-    if (routeCode == null) {
+    if (routeCode == null
+        || (routeDefinitions != null && routeDefinitions.ambiguousOperator(routeCode.operator()))) {
       return Optional.empty();
     }
     if (routeDefinitions != null) {
@@ -426,7 +427,8 @@ public final class DispatchPriorityResolver {
 
   private Optional<Integer> loadOperatorPriority(String operatorCode) {
     String operator = normalize(operatorCode);
-    if (operator == null) {
+    if (operator == null
+        || (routeDefinitions != null && routeDefinitions.ambiguousOperator(operator))) {
       return Optional.empty();
     }
     String key = operator.toLowerCase(Locale.ROOT);

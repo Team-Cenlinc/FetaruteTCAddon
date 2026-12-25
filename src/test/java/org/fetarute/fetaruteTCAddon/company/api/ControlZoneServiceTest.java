@@ -32,7 +32,7 @@ class ControlZoneServiceTest {
 
   @BeforeEach
   void setUp() throws Exception {
-    storage = TransitTestStorage.open(dir);
+    storage = TransitTestStorage.openLegacy(dir);
     service = new ControlZoneService(storage.provider());
     Company surc = storage.company("SURC");
     operator = storage.operator(surc, "SURC", null);
@@ -130,12 +130,12 @@ class ControlZoneServiceTest {
     assertEquals(3, storage.provider().controlZones().listMembers(big.id()).size(), "被拒的改动没写库");
   }
 
-  /** 两家公司有同代码的运营商：按代码只认先到的那家（与车站目录同一规则），按运营商 ID 各查各的。 */
+  /** 旧库同码时裸代码不选择任何一家，按运营商 ID 各查各的。 */
   @Test
   void directoryResolvesSharedOperatorCodesLikeTheStationDirectory() {
     ControlZone mine = create("NORTH");
     Company other = storage.company("ZZZ");
-    Operator twin = storage.operator(other, "SURC", null);
+    Operator twin = storage.legacyOperator(other, "SURC");
     ControlZone theirs =
         new ControlZoneService(storage.provider())
             .create(twin, "NORTH", "别家北区", Optional.empty(), ANYONE)
@@ -144,32 +144,14 @@ class ControlZoneServiceTest {
     ControlZoneDirectory directory = new ControlZoneDirectory();
     directory.reload(storage.provider());
 
-    UUID canonical = new StationDirectoryProbe(storage).canonicalOperatorId("SURC").orElseThrow();
-    ControlZone expected = canonical.equals(operator.id()) ? mine : theirs;
-    assertEquals(expected.id(), directory.find("SURC", "NORTH").orElseThrow().zone().id());
-    assertEquals(
-        List.of(expected.id()),
-        directory.listByOperator("SURC").stream().map(zone -> zone.zone().id()).toList());
+    assertTrue(directory.find("SURC", "NORTH").isEmpty());
+    assertTrue(directory.listByOperator("surc").isEmpty());
     assertEquals(
         List.of(mine.id()),
         directory.listByOperator(operator.id()).stream().map(zone -> zone.zone().id()).toList());
     assertEquals(
         List.of(theirs.id()),
         directory.listByOperator(twin.id()).stream().map(zone -> zone.zone().id()).toList());
-  }
-
-  /** 按车站目录的规则找代码对应的运营商：公司、运营商按库里的先后，先到先得。 */
-  private record StationDirectoryProbe(TransitTestStorage storage) {
-    Optional<UUID> canonicalOperatorId(String code) {
-      for (Company company : storage.provider().companies().listAll()) {
-        for (Operator candidate : storage.provider().operators().listByCompany(company.id())) {
-          if (candidate.code().equalsIgnoreCase(code)) {
-            return Optional.of(candidate.id());
-          }
-        }
-      }
-      return Optional.empty();
-    }
   }
 
   @Test

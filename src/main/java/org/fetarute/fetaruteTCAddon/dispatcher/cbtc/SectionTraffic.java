@@ -142,6 +142,10 @@ final class SectionTraffic {
     }
   }
 
+  boolean usesNodes(java.util.function.Predicate<String> affected) {
+    return section.stream().flatMap(s -> s.roster().nodes().stream()).anyMatch(affected);
+  }
+
   boolean occupied() {
     return section.isPresent();
   }

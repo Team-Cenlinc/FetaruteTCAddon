@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import org.fetarute.fetaruteTCAddon.company.api.OperatorDispatchRename;
 import org.fetarute.fetaruteTCAddon.company.model.Company;
 import org.fetarute.fetaruteTCAddon.company.model.Line;
 import org.fetarute.fetaruteTCAddon.company.model.LineStatus;
@@ -229,6 +230,19 @@ public final class StorageSpawnManager
       }
     }
     globalSequence = Math.max(globalSequence, safeSnapshot.nextSequence());
+  }
+
+  /** 运营商改码后下一次出票重新读取车库和代码，保留其他交路的队列与游标。 */
+  @Override
+  public synchronized void afterOperatorRename(OperatorDispatchRename rename) {
+    var tickets = queue.stream().map(rename::ticket).toList();
+    plan = new SpawnPlan(plan.builtAt(), plan.services().stream().map(rename::service).toList());
+    forecastPlan =
+        new SpawnPlan(
+            forecastPlan.builtAt(), forecastPlan.services().stream().map(rename::service).toList());
+    queue.clear();
+    queue.addAll(tickets);
+    lastPlanRefresh = Instant.EPOCH;
   }
 
   @Override

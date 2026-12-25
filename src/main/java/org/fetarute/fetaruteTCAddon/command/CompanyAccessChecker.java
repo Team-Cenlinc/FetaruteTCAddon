@@ -26,6 +26,17 @@ public final class CompanyAccessChecker {
 
   private CompanyAccessChecker() {}
 
+  /** 改码改变全服寻路标识，仅允许公司所有者或全服管理员发起。预览不创建身份。 */
+  public static boolean canRenameOperator(Player player, StorageProvider provider, UUID companyId) {
+    return player.hasPermission("fetarute.admin")
+        || provider
+            .playerIdentities()
+            .findByPlayerUuid(player.getUniqueId())
+            .flatMap(id -> provider.companyMembers().findMembership(companyId, id.id()))
+            .map(member -> member.roles().contains(MemberRole.OWNER))
+            .orElse(false);
+  }
+
   /** 判断 sender 是否具备读取指定公司的权限（公司成员或管理员）。 */
   public static boolean canReadCompany(
       CommandSender sender, StorageProvider provider, UUID companyId) {

@@ -43,7 +43,7 @@ import org.fetarute.fetaruteTCAddon.utils.ConfigUpdater;
 
 /** 旅行护照的主线程入口。停靠时只读取当前列车、交路与图快照； 同一后台队列按事件先后计算里程、结算、查询，事务提交后再回主线程通知在线玩家。 */
 public final class PassportService implements Listener, StationStopObserver, AutoCloseable {
-  private static final String FILE = "achievements.yml";
+  static final String FILE = "achievements.yml";
   private final FetaruteTCAddon plugin;
   private final PassportItem item;
   private final PassportView.Queries queries = new PassportView.Queries();
@@ -51,11 +51,23 @@ public final class PassportService implements Listener, StationStopObserver, Aut
   private AchievementBook book = new AchievementBook(List.of(), Map.of());
   private ExecutorService writer;
   private PassportWrites writes;
+  private java.util.concurrent.CompletableFuture<Void> lastRide =
+      java.util.concurrent.CompletableFuture.completedFuture(null);
+
+  /** 所有区间由单线程按提交顺序结算，最后一批完成后再核对待补记区间。 */
+  public boolean savingRides() {
+    return !lastRide.isDone() || writes.hasPending();
+  }
 
   public PassportService(FetaruteTCAddon plugin) {
     this.plugin = plugin;
     this.item = new PassportItem(plugin);
     reload();
+  }
+
+  /** 只换后续结算使用的规则，不中断其他线路的旅行会话。 */
+  public void afterOperatorRename(AchievementLineRename change) {
+    book = change.rules();
   }
 
   /** 换连接池前排空旧写队列。配置不合法时继续使用最近一次成功读取的规则。 */
@@ -228,41 +240,43 @@ public final class PassportService implements Listener, StationStopObserver, Aut
             routeStops.get(event.stopIndex()).stationId(),
             rules.directory());
     var target = writes;
-    writer.execute(
-        () -> {
-          OptionalLong distance;
-          try {
-            distance = Journey.meters(graph, stops, routeStops, ride, event);
-          } catch (RuntimeException ex) {
-            plugin.getLogger().warning("旅行里程计算失败：" + ex);
-            distance = OptionalLong.empty();
-          }
-          for (var passenger : ride.riders().entrySet()) {
-            UUID id = passenger.getKey();
-            var leg =
-                new Passport.Leg(
-                    origin,
-                    destination,
-                    route.get().operator().code(),
-                    line,
-                    route.get().route().patternType(),
-                    route.get().operator().companyId(),
-                    ride.variant(),
-                    server,
-                    passenger.getValue(),
-                    event.stopIndex(),
-                    ride.seconds(),
-                    distance);
-            settle(
-                target,
-                provider,
-                rules,
-                id,
-                passengers.get(id),
-                Optional.of(leg),
-                Optional.empty());
-          }
-        });
+    lastRide =
+        java.util.concurrent.CompletableFuture.runAsync(
+            () -> {
+              OptionalLong distance;
+              try {
+                distance = Journey.meters(graph, stops, routeStops, ride, event);
+              } catch (RuntimeException ex) {
+                plugin.getLogger().warning("旅行里程计算失败：" + ex);
+                distance = OptionalLong.empty();
+              }
+              for (var passenger : ride.riders().entrySet()) {
+                UUID id = passenger.getKey();
+                var leg =
+                    new Passport.Leg(
+                        origin,
+                        destination,
+                        route.get().operator().code(),
+                        line,
+                        route.get().route().patternType(),
+                        route.get().operator().companyId(),
+                        ride.variant(),
+                        server,
+                        passenger.getValue(),
+                        event.stopIndex(),
+                        ride.seconds(),
+                        distance);
+                settle(
+                    target,
+                    provider,
+                    rules,
+                    id,
+                    passengers.get(id),
+                    Optional.of(leg),
+                    Optional.empty());
+              }
+            },
+            writer);
   }
 
   /** 只响应已经持久化的成绩。数据库统一补算所有未入账的班次，无需假设异步通知有序。 */

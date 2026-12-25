@@ -43,6 +43,11 @@ public final class SectionDiagnostics {
   private long scans;
   private long surveys;
 
+  /** 共享区间有实占或待恢复封锁时，禁止改写相应的节点身份。 */
+  public boolean usesNodes(java.util.function.Predicate<String> affected) {
+    return traffic.filter(t -> t.usesNodes(affected)).isPresent();
+  }
+
   private void discover() {
     if (discovery.isEmpty()
         || current != null

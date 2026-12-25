@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
+import org.fetarute.fetaruteTCAddon.company.api.OperatorCodeIndex;
 import org.fetarute.fetaruteTCAddon.company.model.Company;
 import org.fetarute.fetaruteTCAddon.company.model.Line;
 import org.fetarute.fetaruteTCAddon.company.model.Operator;
@@ -157,28 +158,20 @@ public final class HudTemplateService {
     private final Map<LineBindingKey, UUID> lineBindings = new HashMap<>();
 
     private void loadLines(StorageProvider provider) {
-      for (Company company : provider.companies().listAll()) {
-        if (company == null) {
-          continue;
-        }
-        for (Operator operator : provider.operators().listByCompany(company.id())) {
-          if (operator == null) {
+      for (Operator operator : OperatorCodeIndex.load(provider).unique().values()) {
+        for (Line line : provider.lines().listByOperator(operator.id())) {
+          if (line == null) {
             continue;
           }
-          for (Line line : provider.lines().listByOperator(operator.id())) {
-            if (line == null) {
-              continue;
-            }
-            LineKey key = new LineKey(operator.code(), line.code());
-            lineByCode.put(key, line.id());
-            lineInfoByCode.put(
-                key,
-                new LineInfo(
-                    line.code(),
-                    line.name(),
-                    line.secondaryName().orElse(""),
-                    line.color().orElse("")));
-          }
+          LineKey key = new LineKey(operator.code(), line.code());
+          lineByCode.put(key, line.id());
+          lineInfoByCode.put(
+              key,
+              new LineInfo(
+                  line.code(),
+                  line.name(),
+                  line.secondaryName().orElse(""),
+                  line.color().orElse("")));
         }
       }
     }

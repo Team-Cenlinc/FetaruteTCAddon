@@ -361,6 +361,41 @@ public record PidsScreen(
     return facing.offset(anchor, row, col);
   }
 
+  /** 运营商本身改码，保留同一个控制区、站台、工位与地图编号。只替换限定线路的运营商段， 裸线路代码即使与原运营商同名也保持原样。传入的代码沿用 PIDS 的大写约定。 */
+  public PidsScreen renameOperator(String oldCode, String newCode) {
+    Set<String> filters = new TreeSet<>();
+    for (String entry : lines) {
+      int colon = entry.indexOf(':');
+      filters.add(
+          colon > 0 && entry.substring(0, colon).trim().equalsIgnoreCase(oldCode)
+              ? newCode + entry.substring(colon)
+              : entry);
+    }
+    return new PidsScreen(
+        id,
+        worldId,
+        anchor,
+        facing,
+        tileRows,
+        tileCols,
+        layoutIds,
+        station.map(
+            key ->
+                key.operatorCode().equals(oldCode)
+                    ? new PidsStationKey(newCode, key.stationCode())
+                    : key),
+        operator.map(code -> code.equals(oldCode) ? newCode : code),
+        platforms,
+        filters,
+        rotation.stream().map(code -> code.equals(oldCode) ? newCode : code).toList(),
+        zone,
+        appearance,
+        mode,
+        createdAt,
+        updatedAt,
+        workstation);
+  }
+
   /** 改绑车站与过滤；绑了车站就不再单独记运营商。运营商变了时控制区一并解绑。 */
   public PidsScreen withBinding(
       Optional<PidsStationKey> station, Set<String> platforms, Set<String> lines, Instant now) {

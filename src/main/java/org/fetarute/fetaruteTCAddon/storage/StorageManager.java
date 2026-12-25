@@ -43,7 +43,14 @@ public final class StorageManager {
   public void apply(ConfigManager.ConfigView configView) {
     this.storageSettings = configView.storageSettings();
     this.dialect = resolveDialect(storageSettings.backend());
-    this.storageSchema = resolveSchema(storageSettings);
+    try {
+      this.storageSchema = resolveSchema(storageSettings);
+    } catch (IllegalArgumentException ex) {
+      closeProviderQuietly();
+      logger.warn("存储表前缀无效: " + ex.getMessage());
+      storageProvider = new UnavailableStorageProvider(ex.getMessage());
+      return;
+    }
     bootstrapProvider();
     applySchemaIfReady();
     logCurrentBackend();
@@ -161,6 +168,7 @@ public final class StorageManager {
       }
     } catch (SQLException | RuntimeException ex) {
       logger.warn("初始化数据库表失败: " + ex.getMessage());
+      closeProviderQuietly();
       storageProvider =
           new UnavailableStorageProvider("Schema initialization failed: " + ex.getMessage());
     }
@@ -182,6 +190,7 @@ public final class StorageManager {
    * </ul>
    */
   private void applyCompatibilityMigrations(Connection connection) throws SQLException {
+    OperatorCodeMigration.apply(connection, storageSchema, dialect, logger::warn);
     ensureRailGraphSnapshotSignatureColumn(connection);
     ensureRailEdgeFootprintColumn(connection);
     ensureRailNodeDoorDirectionColumn(connection);

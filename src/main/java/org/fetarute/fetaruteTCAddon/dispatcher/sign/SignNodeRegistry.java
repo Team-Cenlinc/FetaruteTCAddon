@@ -28,6 +28,25 @@ public final class SignNodeRegistry {
   private final Consumer<String> debugLogger;
   private volatile Runnable changeListener = () -> {};
 
+  private Optional<BlockKey> renaming = Optional.empty();
+
+  /** 主线程改码已经统一管理 SQL 与注册表，改牌事件里只走保护检查，避免嵌套建牌事务。 */
+  public void duringRename(Block block, Runnable write) {
+    if (renaming.isPresent()) {
+      throw new IllegalStateException("改牌事件重入");
+    }
+    renaming = Optional.of(key(block));
+    try {
+      write.run();
+    } finally {
+      renaming = Optional.empty();
+    }
+  }
+
+  public boolean isRenaming(Block block) {
+    return renaming.isPresent() && block != null && renaming.get().equals(key(block));
+  }
+
   public SignNodeRegistry() {
     this(message -> {});
   }

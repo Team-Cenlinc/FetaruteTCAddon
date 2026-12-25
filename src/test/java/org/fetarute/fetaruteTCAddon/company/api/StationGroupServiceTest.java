@@ -38,7 +38,7 @@ class StationGroupServiceTest {
 
   @BeforeEach
   void setUp() throws Exception {
-    storage = TransitTestStorage.open(dir);
+    storage = TransitTestStorage.openLegacy(dir);
     service = new StationGroupService(storage.provider());
     surc = storage.company("SURC");
     fta = storage.company("FTA");
@@ -206,7 +206,7 @@ class StationGroupServiceTest {
     assertTrue(service.findGroup("NONE").unique().isEmpty());
 
     // 运营商：优先组所属公司，其次全局唯一
-    storage.operator(fta, "SURC", null);
+    storage.legacyOperator(fta, "SURC");
     assertEquals(
         surcOp.id(),
         service.findOperator("surc", Optional.of(surc.id())).unique().orElseThrow().id());

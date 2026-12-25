@@ -4,6 +4,7 @@ import com.bergerkiller.bukkit.coasters.TCCoasters;
 import com.bergerkiller.bukkit.coasters.editor.PlayerEditState;
 import com.bergerkiller.bukkit.coasters.editor.history.ChangeCancelledException;
 import com.bergerkiller.bukkit.coasters.editor.history.HistoryChange;
+import com.bergerkiller.bukkit.coasters.editor.history.HistoryChangeGroup;
 import com.bergerkiller.bukkit.coasters.signs.power.NamedPowerChannel;
 import com.bergerkiller.bukkit.coasters.tracks.TrackNode;
 import com.bergerkiller.bukkit.coasters.tracks.TrackNodeSign;
@@ -11,11 +12,17 @@ import com.bergerkiller.bukkit.common.bases.IntVector3;
 import com.bergerkiller.bukkit.common.utils.LogicUtil;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiPredicate;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignLines;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.NodeSignRename;
 
 /**
  * 给 TCC 编辑器里选中的节点写牌子：只经 TCC 公开的改牌流程，权限、粒子与撤销记录都和手动加牌一样。只改牌子不算改轨，见 {@link TccTrackEditListener}。
@@ -249,6 +256,66 @@ public final class TccNodeSignEditor {
   private static boolean hasOurSign(TrackNode node) {
     return Arrays.stream(node.getSigns())
         .anyMatch(sign -> NodeSignLines.isFtaSign(sign.getLines()));
+  }
+
+  /** 逐世界扫描一次，在登记的轨道格上按完整 ID 核对虚拟牌。独立历史组避免玩家只撤销牌子、没有撤销数据库。 */
+  public static Map<RailNodeRecord, NodeSignRename> prepareRename(
+      Plugin plugin, World world, Player player, Map<RailNodeRecord, RailNodeRecord> changes) {
+    Map<RailBlockPos, RailNodeRecord> positions = new HashMap<>();
+    changes.keySet().stream()
+        .filter(n -> n.worldId().equals(world.getUID()))
+        .forEach(
+            n -> {
+              if (positions.put(new RailBlockPos(n.x(), n.y(), n.z()), n) != null) {
+                throw NodeSignRename.invalid(n);
+              }
+            });
+    Map<RailNodeRecord, NodeSignRename> result = new HashMap<>();
+    if (!(plugin instanceof TCCoasters coasters)) {
+      throw new IllegalArgumentException("轨道来源不是 TCCoasters");
+    }
+    for (var coaster : coasters.getCoasterWorld(world).getTracks().getCoasters()) {
+      for (var node : coaster.getNodes()) {
+        TrackNodeSign[] signs = node.getSigns();
+        if (signs.length == 0) {
+          continue;
+        }
+        IntVector3 rail = node.getRailBlock(true);
+        var old = positions.get(new RailBlockPos(rail.x, rail.y, rail.z));
+        if (old == null) {
+          continue;
+        }
+        for (int i = 0; i < signs.length; i++) {
+          var lines = NodeSignRename.replace(signs[i].getLines(), old, changes.get(old));
+          if (lines.isEmpty()) {
+            continue;
+          }
+          if (result.containsKey(old) || node.isLocked() || node.hasAnimationStates()) {
+            throw NodeSignRename.invalid(old);
+          }
+          TrackNodeSign[] next = signs.clone();
+          next[i] = signs[i].clone();
+          next[i].setLines(lines.get());
+          result.put(
+              old,
+              new NodeSignRename(
+                  () -> {
+                    if (node.isRemoved()
+                        || !Arrays.equals(node.getSigns(), signs)
+                        || !setSigns(new HistoryChangeGroup(), player, node, next)
+                        || !Arrays.equals(node.getSigns(), next)) {
+                      throw NodeSignRename.invalid(old);
+                    }
+                  },
+                  () -> {
+                    if (!Arrays.equals(node.getSigns(), signs)) {
+                      node.setSigns(signs);
+                    }
+                  }));
+        }
+      }
+    }
+    return result;
   }
 
   private static boolean setSigns(

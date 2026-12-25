@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.storage.jdbc.repository;
 
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -52,16 +53,22 @@ public final class JdbcOperatorRepository extends JdbcRepositorySupport
     String sql =
         "SELECT id, code, company_id, name, secondary_name, color_theme, priority, description, metadata, created_at, updated_at FROM "
             + table("operators")
-            + " WHERE company_id = ? AND code = ?";
+            + " WHERE company_id = ?";
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
       setUuid(statement, 1, companyId);
-      statement.setString(2, code);
+      String key = Operator.codeKey(code);
       try (var rs = statement.executeQuery()) {
-        if (rs.next()) {
-          return Optional.of(mapRow(rs));
+        Optional<Operator> match = Optional.empty();
+        while (rs.next()) {
+          if (key.equals(Operator.codeKey(rs.getString("code")))) {
+            if (match.isPresent()) {
+              return Optional.empty();
+            }
+            match = Optional.of(mapRow(rs));
+          }
         }
-        return Optional.empty();
+        return match;
       }
     } catch (SQLException ex) {
       throw new StorageException("按 company+code 查询运营商失败", ex);
@@ -90,37 +97,82 @@ public final class JdbcOperatorRepository extends JdbcRepositorySupport
     }
   }
 
+  /**
+   * 只按 UUID 更新，避免 MySQL 的 ON DUPLICATE KEY UPDATE 在撞码时覆盖另一家公司的运营商。
+   *
+   * <p>先检查旧库中尚未补键的代码，再由数据库唯一键裁决并发写入。创建和更新共用相同的校验。
+   */
   @Override
   public Operator save(Operator operator) {
     Objects.requireNonNull(operator, "operator");
+    String table = table("operators");
+    String update =
+        "UPDATE "
+            + table
+            + " SET name=?, secondary_name=?, color_theme=?, priority=?, description=?, metadata=?, updated_at=?, company_id=?, code=?, code_key=? WHERE id=?";
     String insert =
         "INSERT INTO "
-            + table("operators")
-            + " (id, code, company_id, name, secondary_name, color_theme, priority, description, metadata, created_at, updated_at)"
-            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-    String sql =
-        dialect.applyUpsert(
-            insert,
-            List.of("id"),
-            List.of(
-                "code",
-                "company_id",
-                "name",
-                "secondary_name",
-                "color_theme",
-                "priority",
-                "description",
-                "metadata",
-                "updated_at"));
-    try (var connection = openConnection();
-        var statement = connection.prepareStatement(sql)) {
-      writeOperator(statement, operator);
-      statement.executeUpdate();
-      connection.commitIfNecessary();
-      return operator;
+            + table
+            + " (name, secondary_name, color_theme, priority, description, metadata, updated_at, company_id, code, code_key, id, created_at)"
+            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    try {
+      return inTransaction(
+          connection -> {
+            Optional<String> key = resolveCodeKey(connection, operator);
+            try (var statement = connection.prepareStatement(update)) {
+              bindOperator(statement, operator, key);
+              if (statement.executeUpdate() > 0) {
+                return operator;
+              }
+            }
+            try (var statement = connection.prepareStatement(insert)) {
+              bindOperator(statement, operator, key);
+              setInstant(statement, 12, operator.createdAt());
+              statement.executeUpdate();
+            }
+            return operator;
+          });
     } catch (SQLException ex) {
+      if (ex.getErrorCode() == 1062
+          || (ex.getErrorCode() == 19
+              && String.valueOf(ex.getMessage()).contains("UNIQUE constraint failed"))) {
+        throw new DuplicateCodeException(operator.code());
+      }
       throw new StorageException("保存运营商失败", ex);
     }
+  }
+
+  /** 旧库冲突组可以维护自己的资料，但不能由其他记录占用同码，也不能抢先成为唯一归属。 */
+  private Optional<String> resolveCodeKey(ConnectionResource connection, Operator operator)
+      throws SQLException {
+    String key = Operator.codeKey(operator.code());
+    // 旧库中既可能有空键，也可能留有旧版大小写规则生成的键。按当前规则复核，唯一索引仍负责并发裁决。
+    String sql = "SELECT id, code, code_key FROM " + table("operators");
+    boolean occupied = false;
+    boolean unchanged = false;
+    Optional<String> savedKey = Optional.empty();
+    try (var statement = connection.prepareStatement(sql);
+        var rows = statement.executeQuery()) {
+      while (rows.next()) {
+        String existing = rows.getString("code");
+        if (operator.id().equals(requireUuid(rows, "id"))) {
+          unchanged = operator.code().equals(existing);
+          savedKey = Optional.ofNullable(rows.getString("code_key"));
+        } else if (key.equals(Operator.codeKey(existing))) {
+          occupied = true;
+        }
+      }
+    }
+    if (unchanged) {
+      return savedKey;
+    }
+    if (occupied) {
+      throw new DuplicateCodeException(operator.code());
+    }
+    if (!Operator.validCode(operator.code())) {
+      throw new IllegalArgumentException("无效的运营商代码");
+    }
+    return Optional.of(key);
   }
 
   @Override
@@ -156,19 +208,19 @@ public final class JdbcOperatorRepository extends JdbcRepositorySupport
     }
   }
 
-  private void writeOperator(java.sql.PreparedStatement statement, Operator operator)
+  private void bindOperator(PreparedStatement statement, Operator operator, Optional<String> key)
       throws SQLException {
-    setUuid(statement, 1, operator.id());
-    statement.setString(2, operator.code());
-    setUuid(statement, 3, operator.companyId());
-    statement.setString(4, operator.name());
-    statement.setString(5, operator.secondaryName().orElse(null));
-    statement.setString(6, operator.colorTheme().orElse(null));
-    statement.setInt(7, operator.priority());
-    statement.setString(8, operator.description().orElse(null));
-    statement.setString(9, toJson(operator.metadata()));
-    setInstant(statement, 10, operator.createdAt());
-    setInstant(statement, 11, operator.updatedAt());
+    statement.setString(1, operator.name());
+    statement.setString(2, operator.secondaryName().orElse(null));
+    statement.setString(3, operator.colorTheme().orElse(null));
+    statement.setInt(4, operator.priority());
+    statement.setString(5, operator.description().orElse(null));
+    statement.setString(6, toJson(operator.metadata()));
+    setInstant(statement, 7, operator.updatedAt());
+    setUuid(statement, 8, operator.companyId());
+    statement.setString(9, operator.code());
+    statement.setString(10, key.orElse(null));
+    setUuid(statement, 11, operator.id());
   }
 
   private Operator mapRow(ResultSet rs) throws SQLException {

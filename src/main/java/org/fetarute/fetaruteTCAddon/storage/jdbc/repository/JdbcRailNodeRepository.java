@@ -6,6 +6,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -58,16 +59,26 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
 
   @Override
   public List<RailNodeRecord> listByWorld(UUID worldId) {
-    Objects.requireNonNull(worldId, "worldId");
+    return list(Optional.of(worldId));
+  }
+
+  @Override
+  public List<RailNodeRecord> listAll() {
+    return list(Optional.empty());
+  }
+
+  private List<RailNodeRecord> list(Optional<UUID> worldId) {
     String sql =
         "SELECT world_id, node_id, node_type, x, y, z, tc_destination, waypoint_operator, waypoint_origin, waypoint_destination, waypoint_track, waypoint_sequence, waypoint_kind, door_direction FROM "
             + table(baseTable)
-            + " WHERE world_id = ?"
+            + (worldId.isPresent() ? " WHERE world_id = ?" : "")
             + " ORDER BY node_id ASC";
     List<RailNodeRecord> results = new ArrayList<>();
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
-      setUuid(statement, 1, worldId);
+      if (worldId.isPresent()) {
+        setUuid(statement, 1, worldId.get());
+      }
       try (var rs = statement.executeQuery()) {
         while (rs.next()) {
           results.add(mapRow(rs));
@@ -76,6 +87,38 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       return results;
     } catch (SQLException ex) {
       throw new StorageException("读取 " + baseTable + " 失败", ex);
+    }
+  }
+
+  @Override
+  public void renameNodes(Map<RailNodeRecord, RailNodeRecord> changes) {
+    if (changes.isEmpty()) {
+      return;
+    }
+    String sql =
+        "UPDATE "
+            + table(baseTable)
+            + " SET node_id=?, tc_destination=?, waypoint_operator=? WHERE world_id=? AND node_id=?";
+    try {
+      inTransaction(
+          connection -> {
+            try (var statement = connection.prepareStatement(sql)) {
+              for (var entry : changes.entrySet()) {
+                var old = entry.getKey();
+                var next = entry.getValue();
+                statement.setString(1, next.nodeId().value());
+                statement.setString(2, next.trainCartsDestination().orElse(null));
+                statement.setString(3, next.waypointMetadata().orElseThrow().operator());
+                setUuid(statement, 4, old.worldId());
+                statement.setString(5, old.nodeId().value());
+                statement.addBatch();
+              }
+              executeCheckedBatch(statement, changes.size());
+            }
+            return true;
+          });
+    } catch (SQLException ex) {
+      throw new StorageException("批量更新节点代码失败", ex);
     }
   }
 

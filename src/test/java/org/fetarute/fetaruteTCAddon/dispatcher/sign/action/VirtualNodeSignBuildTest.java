@@ -88,6 +88,25 @@ class VirtualNodeSignBuildTest {
     return event;
   }
 
+  /** 代建实体牌和虚拟牌都只登记牌面节点，建牌人不必提供公司身份，运营商也无需预先建档。 */
+  @Test
+  void registeringNodeTextDoesNotRequireBuilderIdentity() {
+    var action = new Action();
+    var player = mock(Player.class);
+    var world = world();
+    for (boolean real : new boolean[] {true, false}) {
+      var rail = block(world, real ? 1 : 2, 64, 2);
+      String id = real ? "UNREGISTERED:X:Y:1:01" : "UNREGISTERED:X:Y:1:02";
+      var sign = event(rail, id, real);
+      when(sign.getPlayer()).thenReturn(player);
+      assertTrue(action.build(sign));
+      verify(sign, never()).setCancelled(true);
+      assertEquals(definition(id), registry.get(rail).orElseThrow());
+      verify(storage).upsert(rail, definition(id));
+    }
+    verify(player, never()).getUniqueId();
+  }
+
   /** 节点牌子换了 ID：旧记录清掉，新 ID 注册上，不能悄悄跳过。 */
   @Test
   void replacedVirtualSignRegistersTheNewId() {

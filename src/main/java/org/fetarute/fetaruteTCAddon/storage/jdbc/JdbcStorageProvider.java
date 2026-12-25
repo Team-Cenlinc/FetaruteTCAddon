@@ -7,6 +7,7 @@ import org.fetarute.fetaruteTCAddon.company.repository.CompanyMemberRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.CompanyRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.ControlZoneRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.LineRepository;
+import org.fetarute.fetaruteTCAddon.company.repository.OperatorHistoryRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.OperatorRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.PlayerIdentityRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.RouteRepository;
@@ -96,6 +97,7 @@ public final class JdbcStorageProvider implements StorageProvider {
   private final RailComponentCautionRepository railComponentCautionRepository;
   private final RailGraphSnapshotRepository railGraphSnapshotRepository;
   private final RailInterlockingSnapshotRepository railInterlockingSnapshotRepository;
+  private final OperatorHistoryRepository history;
   private final PassportRepository passports;
   private final DriveTaskRecordRepository driveTaskRecordRepository;
   private final LicenseRepository licenseRepository;
@@ -155,6 +157,9 @@ public final class JdbcStorageProvider implements StorageProvider {
         new JdbcRailGraphSnapshotRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.railInterlockingSnapshotRepository =
         new JdbcRailInterlockingSnapshotRepository(dataSource, dialect, tablePrefix, logger::warn);
+    this.history =
+        new org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcOperatorHistoryRepository(
+            dataSource, dialect, tablePrefix, logger::debug);
     this.passports = new JdbcPassportRepository(dataSource, dialect, tablePrefix, logger::debug);
     this.driveTaskRecordRepository =
         new JdbcDriveTaskRecordRepository(dataSource, dialect, tablePrefix, logger::debug);
@@ -281,6 +286,11 @@ public final class JdbcStorageProvider implements StorageProvider {
   @Override
   public RailInterlockingSnapshotRepository railInterlockingSnapshots() {
     return railInterlockingSnapshotRepository;
+  }
+
+  @Override
+  public OperatorHistoryRepository operatorHistory() {
+    return history;
   }
 
   @Override

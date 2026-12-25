@@ -340,7 +340,7 @@ routeApi.getRoute(routeId).ifPresent(detail -> {
 - 停靠点绑定了车站记录（`station_id`）时以绑定为准。
 - 站码查不到车站记录时，`stationCode` 与 `stationName` 都是站码，`stationId` 为空。
 - 节点无法按上表解析、但被某个车站绑定为图节点（`graph_node_id`）时，归到该车站。
-- 运营商代码不区分大小写，跨公司重名时先到先得；解析交路停靠点时优先取交路自身的运营商。HUD 按站码查车站使用同一个索引，二者不会给出不同的车站；同一站码在不同运营商下不会串站。
+- 运营商代码全服唯一且不区分大小写。旧库重码时，按裸代码查询公司、车站或线路返回空。交路停靠点仍可按已绑定的车站或交路自身的运营商解析。HUD 按站码查车站使用同一个索引，二者不会给出不同的车站；同一站码在不同运营商下不会串站。
 - `TerminalInfo#endOfOperationName`、`endOfRouteName` 使用同一套规则；线路终点为车库时 `endOfRouteName` 仍为 `LWN Depot`（停靠表里车库停靠点的 `stationName` 为空）。
 - 解析结果在路线缓存或车站数据变化时预先算好，`getRoute()` 不访问存储。
 
@@ -382,6 +382,8 @@ EOP 是 `SURC:S:HHU:3`，EOR 是车库 `SURC:D:LWN:1`。
 方向牌/信息屏通常显示 **EOP**。
 
 ### 按代码查找
+
+历史重码的运营商暂不支持按三段代码查交路。`getRoute(UUID)` 仍可使用，这些交路的运行时 `RouteId` 使用交路 UUID 字符串，以免停靠表和反查索引互相覆盖。
 
 ```java
 // operator:line:route 格式

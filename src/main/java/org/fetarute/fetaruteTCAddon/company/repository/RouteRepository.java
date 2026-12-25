@@ -12,6 +12,9 @@ public interface RouteRepository {
 
   Optional<Route> findByLineAndCode(UUID lineId, String code);
 
+  /** 含一次性交路，用于全服范围的引用检查。 */
+  List<Route> listAll();
+
   List<Route> listByLine(UUID lineId);
 
   /** 一次性交路只在运行时预热，不加入线路的常规交路目录。 */

@@ -2,10 +2,12 @@ package org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.repository;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.PlatformPlan;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableNodes;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableStatus;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.scope.TimetableBaseline;
 
@@ -16,6 +18,12 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.scope.Timetabl
  * 半份时刻表对运行时是有害的——有表头没车次会让一条线进入"按表运行"却一趟车都发不出来； 有车次没 duty 会让"每辆车最终都会回库"这条不变量失去执行依据。
  */
 public interface TimetableRepository {
+
+  /** 全网各状态的节点引用，不加载车次和邻表基线。 */
+  List<TimetableNodes> listNodes();
+
+  /** 仅更新改名涉及的列，保持发布状态、版本、车次与车底绑定。 */
+  void renameNodes(Map<TimetableNodes, TimetableNodes> changes);
 
   /** 按 ID 查询（含 trips 与 duties）。 */
   Optional<Timetable> findById(UUID id);

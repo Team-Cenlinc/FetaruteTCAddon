@@ -418,8 +418,32 @@ public final class PidsService {
     HandlerList.unregisterAll(cancellationListener);
   }
 
+  /** 改码事务提交后在主线程接收已落库的屏幕与公告，不重复写库、不重新安装地图。 名称目录会读取全服线路，在后台与周期刷新串行执行，防止改码前的旧目录后完成并覆盖新目录。 */
+  public void afterOperatorRename(
+      Collection<PidsScreen> screens, Collection<PidsBulletin> notices) {
+    notices.forEach(bulletins::put);
+    screens.forEach(registry::put);
+    operatorSuggestions.clear();
+    invalidateOperatorData();
+    plugin
+        .getServer()
+        .getScheduler()
+        .runTaskAsynchronously(
+            plugin,
+            () -> {
+              refreshDirectory();
+              invalidateOperatorData();
+            });
+  }
+
+  private void invalidateOperatorData() {
+    snapshots.invalidateSnapshots();
+    snapshots.invalidateCancellations();
+    lineStatuses.invalidateOperatorCodes();
+  }
+
   /** 重建名称目录；连续失败只在第一次告警，恢复后再失败会再次告警。 */
-  private void refreshDirectory() {
+  private synchronized void refreshDirectory() {
     try {
       directory.refresh();
       directoryFailing = false;

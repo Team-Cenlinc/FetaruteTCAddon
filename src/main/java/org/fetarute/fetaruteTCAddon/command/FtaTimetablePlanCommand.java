@@ -647,7 +647,8 @@ public final class FtaTimetablePlanCommand {
       PersistentDataContainer container = meta.getPersistentDataContainer();
       container.set(bookMarkerKey, PersistentDataType.BYTE, (byte) 1);
       container.set(bookCompanyKey, PersistentDataType.STRING, scope.company().code());
-      container.set(bookOperatorKey, PersistentDataType.STRING, scope.operator().code());
+      // 编辑书可能跨越改码。新书按 UUID 定位，旧书仍由查询门面按原代码解析。
+      container.set(bookOperatorKey, PersistentDataType.STRING, scope.operator().id().toString());
       container.set(bookCodeKey, PersistentDataType.STRING, code);
       container.set(bookNameKey, PersistentDataType.STRING, name.isBlank() ? code : name);
       meta.displayName(

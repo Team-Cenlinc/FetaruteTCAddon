@@ -51,6 +51,16 @@ public final class TrainCartsPathNodes {
 
   private TrainCartsPathNodes() {}
 
+  /** 批量改牌成功后，从原轨道清掉旧名并让 TC 重新发现新名。 */
+  public static void afterRename(Block rail, Optional<String> oldName) {
+    announce(
+        TrainCarts.plugin.getPathProvider(),
+        rail.getWorld(),
+        rail,
+        oldName,
+        TrainCartsPathNodes::declaredOnRail);
+  }
+
   /**
    * 建牌通过后调用，TC 接下来要查重名。
    *

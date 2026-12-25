@@ -49,7 +49,8 @@ public final class CompanyQueryService {
     Optional<UUID> uuid = tryParseUuid(codeOrId);
     OperatorRepository repo = storageProvider.operators();
     if (uuid.isPresent()) {
-      Optional<Operator> byId = repo.findById(uuid.get());
+      Optional<Operator> byId =
+          repo.findById(uuid.get()).filter(op -> companyId.equals(op.companyId()));
       if (byId.isPresent()) {
         return byId;
       }

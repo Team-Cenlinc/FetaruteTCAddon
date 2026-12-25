@@ -16,6 +16,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import org.fetarute.fetaruteTCAddon.company.api.OperatorDispatchRename;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TerminalKeyResolver;
@@ -990,6 +991,12 @@ public final class TimetableSpawnManager
     } catch (RuntimeException ex) {
       return Optional.empty();
     }
+  }
+
+  /** 按需票在底层队列。涉及本层的时刻表重试票已在提交前拦截。 */
+  @Override
+  public void afterOperatorRename(OperatorDispatchRename rename) {
+    delegate.afterOperatorRename(rename);
   }
 
   @Override

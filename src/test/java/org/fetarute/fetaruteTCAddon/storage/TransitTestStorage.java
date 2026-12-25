@@ -59,6 +59,15 @@ public final class TransitTestStorage implements AutoCloseable {
 
   /** 在目录下新建数据库并建表（生产同款数据源，外键开启）。 */
   public static TransitTestStorage open(Path directory) throws SQLException {
+    return open(directory, false);
+  }
+
+  /** 复现旧版只在公司内限制代码的数据库，走生产迁移后可填充存量冲突样本。 */
+  public static TransitTestStorage openLegacy(Path directory) throws SQLException {
+    return open(directory, true);
+  }
+
+  private static TransitTestStorage open(Path directory, boolean legacy) throws SQLException {
     ConfigManager.StorageSettings settings =
         new ConfigManager.StorageSettings(
             ConfigManager.StorageBackend.SQLITE,
@@ -68,22 +77,31 @@ public final class TransitTestStorage implements AutoCloseable {
     HikariDataSource dataSource =
         HikariDataSourceFactory.create(
             settings, directory.toFile(), new LoggerManager(Logger.getAnonymousLogger()));
-    return init(dataSource, dataSource);
+    return init(dataSource, dataSource, legacy);
   }
 
   /** 同上，但数据源<b>不开外键</b>（SQLite 默认）：用来证明删除时显式清理了子表，而不是靠外键级联。 */
   public static TransitTestStorage openWithoutForeignKeys(Path directory) throws SQLException {
     SQLiteDataSource dataSource = new SQLiteDataSource();
     dataSource.setUrl("jdbc:sqlite:" + directory.resolve("transit-nofk.sqlite").toAbsolutePath());
-    return init(dataSource, () -> {});
+    return init(dataSource, () -> {}, false);
   }
 
-  private static TransitTestStorage init(DataSource dataSource, AutoCloseable closer)
-      throws SQLException {
+  private static TransitTestStorage init(
+      DataSource dataSource, AutoCloseable closer, boolean legacy) throws SQLException {
     try (var connection = dataSource.getConnection();
         var statement = connection.createStatement()) {
       for (String sql : new StorageSchema("fta_").statements(new SqliteDialect())) {
+        if (legacy && sql.contains("CREATE TABLE IF NOT EXISTS fta_operators (")) {
+          sql = sql.replace("code_key TEXT NOT NULL UNIQUE,", "");
+        }
         statement.execute(sql);
+      }
+      if (legacy) {
+        statement.execute(
+            "CREATE UNIQUE INDEX fta_operators_code ON fta_operators (company_id, code)");
+        OperatorCodeMigration.apply(
+            connection, new StorageSchema(), new SqliteDialect(), ignored -> {});
       }
     }
     TransitTestStorage storage = new TransitTestStorage(dataSource, closer);
@@ -156,6 +174,24 @@ public final class TransitTestStorage implements AutoCloseable {
             now);
     provider.operators().save(operator);
     return operator;
+  }
+
+  /** 只用于旧库回归测试。模拟升级前已存在的行，不能通过现在的注册入口创建。 */
+  public Operator legacyOperator(Company company, String code) {
+    UUID id = UUID.randomUUID();
+    try (var connection = provider.dataSource().getConnection();
+        var insert =
+            connection.prepareStatement(
+                "INSERT INTO fta_operators (id, company_id, code, name, priority, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0, 0)")) {
+      insert.setString(1, id.toString());
+      insert.setString(2, company.id().toString());
+      insert.setString(3, code);
+      insert.setString(4, code + " Operator");
+      insert.executeUpdate();
+    } catch (SQLException ex) {
+      throw new AssertionError(ex);
+    }
+    return provider.operators().findById(id).orElseThrow();
   }
 
   public Station station(Operator operator, String code, String name) {

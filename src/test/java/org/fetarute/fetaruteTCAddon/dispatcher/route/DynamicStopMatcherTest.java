@@ -12,6 +12,19 @@ import org.junit.jupiter.api.Test;
 
 /** DynamicStopMatcher 单元测试。 */
 class DynamicStopMatcherTest {
+  @Test
+  void keywordIsRemovedOnlyOnce() {
+    for (String code : java.util.List.of("DYNAMIC", "DYNAMIC1")) {
+      String notes = "DYNAMIC:" + code + ":S:X:[1:2]";
+      assertEquals(
+          code,
+          DynamicStopMatcher.parseDynamicSpec(createStop(notes)).orElseThrow().operatorCode());
+      assertEquals(code, DynamicStopMatcher.parseDynamicSpec(notes).orElseThrow().operatorCode());
+    }
+    assertEquals(
+        "DYNAMIC1",
+        DynamicStopMatcher.parseDynamicSpec("DYNAMIC1:S:X:[1:2]").orElseThrow().operatorCode());
+  }
 
   /** 离散允许集合必须保留空洞，不能用最小/最大股道替代集合成员判断。 */
   @Test

@@ -18,6 +18,7 @@ import org.fetarute.fetaruteTCAddon.company.model.Company;
 import org.fetarute.fetaruteTCAddon.company.model.CompanyMember;
 import org.fetarute.fetaruteTCAddon.company.model.Operator;
 import org.fetarute.fetaruteTCAddon.company.model.PlayerIdentity;
+import org.fetarute.fetaruteTCAddon.company.repository.OperatorRepository.DuplicateCodeException;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.incendo.cloud.CommandManager;
@@ -30,7 +31,7 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
 /**
  * 运营商管理命令入口：/fta operator ...
  *
- * <p>覆盖 create/list/set/delete 子命令，用于维护运营商编号、名称与显示信息。
+ * <p>使用 {@code set --name} 修改展示名，使用 {@code recode} 预览并确认全服唯一代码的变更。
  */
 public final class FtaOperatorCommand {
 
@@ -101,16 +102,13 @@ public final class FtaOperatorCommand {
                   }
 
                   String code = ((String) ctx.get("code")).trim();
+                  if (!Operator.validCode(code)) {
+                    sender.sendMessage(locale.component("command.operator.recode.invalid"));
+                    return;
+                  }
                   String name = ((String) ctx.get("name")).trim();
                   String secondaryName =
                       ctx.optional("secondaryName").map(String.class::cast).orElse(null);
-
-                  // 校验公司内 code 唯一后再创建运营商记录。
-                  if (provider.operators().findByCompanyAndCode(company.id(), code).isPresent()) {
-                    sender.sendMessage(
-                        locale.component("command.operator.create.exists", Map.of("code", code)));
-                    return;
-                  }
 
                   Instant now = Instant.now();
                   Operator operator =
@@ -126,7 +124,13 @@ public final class FtaOperatorCommand {
                           Map.of(),
                           now,
                           now);
-                  provider.operators().save(operator);
+                  try {
+                    provider.operators().save(operator);
+                  } catch (DuplicateCodeException taken) {
+                    sender.sendMessage(
+                        locale.component("command.operator.create.exists", Map.of("code", code)));
+                    return;
+                  }
                   plugin.refreshStationDirectory();
                   plugin.refreshControlZones();
                   sender.sendMessage(
@@ -319,6 +323,32 @@ public final class FtaOperatorCommand {
                   sender.sendMessage(
                       locale.component(
                           "command.operator.set.success", Map.of("code", operator.code())));
+                }));
+
+    var recode = new OperatorRecodeCommand(plugin);
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("operator")
+            .literal(OperatorRecodeCommand.SUBCOMMAND)
+            .senderType(Player.class)
+            .required("company", StringParser.quotedStringParser(), companySuggestions)
+            .required("operator", StringParser.stringParser(), operatorSuggestions)
+            .required("newCode", StringParser.stringParser(), placeholderSuggestion("<newCode>"))
+            .flag(confirmFlag)
+            .handler(
+                ctx -> {
+                  Player player = (Player) ctx.sender();
+                  readyProvider(player)
+                      .ifPresent(
+                          db ->
+                              recode.run(
+                                  player,
+                                  db,
+                                  ctx.get("company"),
+                                  ctx.get("operator"),
+                                  ctx.get("newCode"),
+                                  ctx.flags().isPresent(confirmFlag)));
                 }));
 
     manager.command(

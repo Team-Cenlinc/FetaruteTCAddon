@@ -8,19 +8,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+import org.fetarute.fetaruteTCAddon.company.api.OperatorCodeIndex;
 import org.fetarute.fetaruteTCAddon.company.model.Line;
 import org.fetarute.fetaruteTCAddon.company.model.Operator;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.company.model.Station;
-import org.fetarute.fetaruteTCAddon.company.repository.CompanyRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.LineRepository;
-import org.fetarute.fetaruteTCAddon.company.repository.OperatorRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.RouteRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.RouteStopRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.StationRepository;
@@ -42,6 +42,7 @@ public final class RouteDefinitionCache {
   private final ConcurrentMap<String, List<RouteStop>> stopCache = new ConcurrentHashMap<>();
   private final ConcurrentMap<UUID, RouteEntry> entryCache = new ConcurrentHashMap<>();
   private final ConcurrentMap<String, UUID> uuidByRouteKey = new ConcurrentHashMap<>();
+  private volatile Set<String> ambiguousOperators = Set.of();
   private final List<Runnable> changeListeners = new CopyOnWriteArrayList<>();
 
   public RouteDefinitionCache(Consumer<String> debugLogger) {
@@ -63,6 +64,11 @@ public final class RouteDefinitionCache {
   public Optional<RouteDefinition> findById(UUID routeId) {
     Objects.requireNonNull(routeId, "routeId");
     return Optional.ofNullable(cache.get(routeId));
+  }
+
+  /** 旧库同码时禁止按裸代码反查，优先级回退也不能绕过此检查。 */
+  public boolean ambiguousOperator(String code) {
+    return code != null && ambiguousOperators.contains(Operator.codeKey(code));
   }
 
   /** 根据 operator/line/route code 获取缓存定义。 */
@@ -162,6 +168,7 @@ public final class RouteDefinitionCache {
 
   /** 清空所有缓存。 */
   public void clear() {
+    ambiguousOperators = Set.of();
     cache.clear();
     codeCache.clear();
     stopCache.clear();
@@ -175,16 +182,10 @@ public final class RouteDefinitionCache {
    *
    * <p>仅保留节点数量不少于 2 的线路。
    */
-  /**
-   * 从数据库加载所有 Route 与 RouteStop，构建节点序列缓存。
-   *
-   * <p>仅保留节点数量不少于 2 的线路。
-   */
   public void reload(StorageProvider provider) {
     Objects.requireNonNull(provider, "provider");
 
-    CompanyRepository companies = provider.companies();
-    OperatorRepository operators = provider.operators();
+    OperatorCodeIndex operators = OperatorCodeIndex.load(provider);
     LineRepository lines = provider.lines();
     RouteRepository routes = provider.routes();
     RouteStopRepository routeStops = provider.routeStops();
@@ -197,40 +198,34 @@ public final class RouteDefinitionCache {
     Staging staging = new Staging();
     List<String> disabled = new ArrayList<>();
     int loaded = 0;
-    for (var company : companies.listAll()) {
-      if (company == null) {
-        continue;
-      }
-      for (Operator operator : operators.listByCompany(company.id())) {
-        if (operator == null) {
+    for (Operator operator : operators.all()) {
+      boolean ambiguous = operators.ambiguous().contains(Operator.codeKey(operator.code()));
+      for (Line line : lines.listByOperator(operator.id())) {
+        if (line == null) {
           continue;
         }
-        for (Line line : lines.listByOperator(operator.id())) {
-          if (line == null) {
+        List<Route> byLine = new ArrayList<>(routes.listByLine(line.id()));
+        byLine.addAll(books.getOrDefault(line.id(), List.of()));
+        for (Route route : byLine) {
+          if (route == null) {
             continue;
           }
-          List<Route> byLine = new ArrayList<>(routes.listByLine(line.id()));
-          byLine.addAll(books.getOrDefault(line.id(), List.of()));
-          for (Route route : byLine) {
-            if (route == null) {
-              continue;
-            }
-            List<RouteStop> stops = routeStops.listByRoute(route.id());
-            Optional<RouteDefinition> definitionOpt =
-                buildDefinition(operator, line, route, stops, stations, disabled::add);
-            if (definitionOpt.isEmpty()) {
-              continue;
-            }
-            RouteDefinition definition = definitionOpt.get();
-            // 使用 filterStopsWithNodeId 保持 stopCache 索引与 waypoints 对齐
-            List<RouteStop> aligned =
-                List.copyOf(filterStopsWithNodeId(sortedStops(stops), stations));
-            staging.put(definition, operator, line, route, aligned);
-            loaded++;
+          List<RouteStop> stops = routeStops.listByRoute(route.id());
+          Optional<RouteDefinition> definitionOpt =
+              buildDefinition(operator, line, route, stops, stations, ambiguous, disabled::add);
+          if (definitionOpt.isEmpty()) {
+            continue;
           }
+          RouteDefinition definition = definitionOpt.get();
+          // 使用 filterStopsWithNodeId 保持 stopCache 索引与 waypoints 对齐
+          List<RouteStop> aligned =
+              List.copyOf(filterStopsWithNodeId(sortedStops(stops), stations));
+          staging.put(definition, operator, line, route, aligned, ambiguous);
+          loaded++;
         }
       }
     }
+    ambiguousOperators = operators.ambiguous();
     replaceContents(stopCache, staging.stops);
     replaceContents(cache, staging.definitions);
     replaceContents(codeCache, staging.codes);
@@ -249,17 +244,13 @@ public final class RouteDefinitionCache {
    *
    * <p>若节点数量不足，会移除已有缓存。
    */
-  /**
-   * 按指定 Route 增量刷新缓存。
-   *
-   * <p>若节点数量不足，会移除已有缓存。
-   */
   public Optional<RouteDefinition> refresh(
       StorageProvider provider, Operator operator, Line line, Route route) {
     Objects.requireNonNull(provider, "provider");
     Objects.requireNonNull(operator, "operator");
     Objects.requireNonNull(line, "line");
     Objects.requireNonNull(route, "route");
+    boolean ambiguous = ambiguousOperator(operator.code());
     List<RouteStop> stops = provider.routeStops().listByRoute(route.id());
     StationRepository stations = provider.stations();
     Optional<RouteDefinition> definitionOpt =
@@ -269,12 +260,13 @@ public final class RouteDefinitionCache {
             route,
             stops,
             stations,
+            ambiguous,
             reason -> invalidDefinitionLogger.accept("交路因停靠点写法无效已停用: " + reason));
     RouteCodeKey codeKey = RouteCodeKey.of(operator.code(), line.code(), route.code());
     if (definitionOpt.isPresent()) {
       RouteDefinition definition = definitionOpt.get();
       cache.put(route.id(), definition);
-      if (codeKey != null) {
+      if (codeKey != null && !ambiguous) {
         codeCache.put(codeKey, definition);
       }
       // 使用 filterStopsWithNodeId 保持 stopCache 索引与 waypoints 对齐
@@ -290,9 +282,7 @@ public final class RouteDefinitionCache {
       if (codeKey != null) {
         codeCache.remove(codeKey);
       }
-      String routeKey =
-          normalizeRouteId(
-              RouteCodeKey.formatRouteId(operator.code(), line.code(), route.code(), route.id()));
+      String routeKey = normalizeRouteId(routeKey(operator, line, route, ambiguous));
       stopCache.remove(routeKey);
       entryCache.remove(route.id());
       uuidByRouteKey.remove(routeKey);
@@ -301,7 +291,6 @@ public final class RouteDefinitionCache {
     return definitionOpt;
   }
 
-  /** 从缓存中移除指定 Route 定义。 */
   /** 从缓存中移除指定 Route 定义。 */
   public void remove(Operator operator, Line line, Route route) {
     if (operator == null || line == null || route == null) {
@@ -313,8 +302,7 @@ public final class RouteDefinitionCache {
       codeCache.remove(codeKey);
     }
     String routeKey =
-        normalizeRouteId(
-            RouteCodeKey.formatRouteId(operator.code(), line.code(), route.code(), route.id()));
+        normalizeRouteId(routeKey(operator, line, route, ambiguousOperator(operator.code())));
     stopCache.remove(routeKey);
     entryCache.remove(route.id());
     uuidByRouteKey.remove(routeKey);
@@ -339,10 +327,11 @@ public final class RouteDefinitionCache {
         Operator operator,
         Line line,
         Route route,
-        List<RouteStop> aligned) {
+        List<RouteStop> aligned,
+        boolean ambiguous) {
       definitions.put(route.id(), definition);
       RouteCodeKey codeKey = RouteCodeKey.of(operator.code(), line.code(), route.code());
-      if (codeKey != null) {
+      if (codeKey != null && !ambiguous) {
         codes.put(codeKey, definition);
       }
       String routeKey = normalizeRouteId(definition.id().value());
@@ -410,6 +399,7 @@ public final class RouteDefinitionCache {
       Route route,
       List<RouteStop> stops,
       StationRepository stations,
+      boolean ambiguous,
       Consumer<String> disabled) {
     if (operator == null || line == null || route == null) {
       return Optional.empty();
@@ -507,9 +497,8 @@ public final class RouteDefinitionCache {
               + missingStationGraph);
       return Optional.empty();
     }
-    RouteId routeKey =
-        RouteId.of(
-            RouteCodeKey.formatRouteId(operator.code(), line.code(), route.code(), route.id()));
+    // 停靠表和 UUID 反查都用 RouteId 作键，旧库同码运营商必须连这两张表一起隔离。
+    RouteId routeKey = RouteId.of(routeKey(operator, line, route, ambiguous));
     RouteLifecycleMode lifecycleMode = RouteDefinition.resolveMode(sorted);
     RouteMetadata metadata =
         RouteMetadata.of(operator.code(), line.code(), route.code(), route.name());
@@ -577,6 +566,12 @@ public final class RouteDefinitionCache {
       return Optional.of(NodeId.of(spec.toPlaceholderNodeId()));
     }
     return Optional.empty();
+  }
+
+  private static String routeKey(Operator operator, Line line, Route route, boolean ambiguous) {
+    return ambiguous
+        ? route.id().toString()
+        : RouteCodeKey.formatRouteId(operator.code(), line.code(), route.code(), route.id());
   }
 
   private record RouteCodeKey(String operatorCode, String lineCode, String routeCode) {

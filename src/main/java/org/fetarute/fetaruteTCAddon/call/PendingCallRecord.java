@@ -5,6 +5,7 @@ import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
 
 /**
@@ -40,5 +41,40 @@ public record PendingCallRecord(
     Objects.requireNonNull(createdAt, "createdAt");
     screenPlatforms = screenPlatforms == null ? Set.of() : Set.copyOf(screenPlatforms);
     etaSeconds = etaSeconds == null ? OptionalInt.empty() : etaSeconds;
+  }
+
+  /** 方向键的第三段是独立的终点，直通车可能只需改这一段。加开只动库名，原样保留车型等选项。 */
+  public PendingCallRecord mapReferences(
+      UnaryOperator<PidsStationKey> stationMapper, UnaryOperator<String> nodeMapper) {
+    String key = directionKey;
+    var extra = ExtraTrips.Key.parse(key);
+    if (extra.isPresent()) {
+      String depot = extra.get().depotNode();
+      int start = key.indexOf(':', key.indexOf(':') + 1) + 1;
+      key =
+          key.substring(0, start) + nodeMapper.apply(depot) + key.substring(start + depot.length());
+    } else {
+      String[] parts = key.split("\\|", -1);
+      if (parts.length == 4 && parts[0].equalsIgnoreCase(lineId.toString())) {
+        String[] destination = parts[2].split(":", -1);
+        if (destination.length == 2 && !destination[0].isBlank() && !destination[1].isBlank()) {
+          var before = new PidsStationKey(destination[0], destination[1]);
+          var after = stationMapper.apply(before);
+          if (!before.equals(after)) {
+            parts[2] = after.toString();
+            key = String.join("|", parts);
+          }
+        }
+      }
+    }
+    return new PendingCallRecord(
+        id,
+        playerId,
+        stationMapper.apply(station),
+        screenPlatforms,
+        key,
+        lineId,
+        createdAt,
+        etaSeconds);
   }
 }
