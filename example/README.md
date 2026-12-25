@@ -6,9 +6,10 @@
 
 ## 在服务器上试用
 
-1. 启动插件，在 `plugins/FetaruteTCAddon/pids/example/` 找到 `retro.zip` 和 `README.txt`。
-2. 将 ZIP 原样复制到 `plugins/FetaruteTCAddon/pids/style/`，执行 `/fta reload`。
-3. 用配置棍选择同尺寸的「复古点阵 LED」，或执行 `/fta pids give retro--platform-1x3` 领取安装纸。
+1. 首次启动插件时，空的 `plugins/FetaruteTCAddon/pids/style/` 目录会自动安装 `retro.zip`，同目录有安装说明。
+2. 用配置棍选择同尺寸的「复古点阵 LED」，或执行 `/fta pids give retro--platform-1x3` 领取安装纸。
+
+如果目录里已有其他包，插件会保留你的选择。要手动添加 Retro，把构建出的 `retro.zip` 原样放入 `pids/style/` 并执行 `/fta reload`。
 
 ## 制作自己的样式
 

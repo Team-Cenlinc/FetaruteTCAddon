@@ -93,63 +93,74 @@ class PidsLayoutRegistryTest {
   }
 
   @Test
-  void retroIsOnlyLoadedAfterCopyingTheExampleToStyle() throws Exception {
-    registry.exportExample();
+  void startupInstallsRetroAsAnExternalStyle() throws Exception {
+    registry.initializeStyles();
     registry.reload();
 
-    Path example = directory.resolveSibling("example");
-    Path zip = example.resolve("retro.zip");
-    try (var bundled = getClass().getResourceAsStream("/pids/example/retro.zip")) {
+    Path style = directory.resolveSibling("style");
+    Path zip = style.resolve("retro.zip");
+    try (var bundled = getClass().getResourceAsStream("/pids/style/retro.zip")) {
       assertArrayEquals(bundled.readAllBytes(), Files.readAllBytes(zip));
     }
-    String guide = Files.readString(example.resolve("README.txt"));
+    String guide = Files.readString(style.resolve("README.txt"));
     assertTrue(guide.contains("pids/style/retro.zip"));
     assertTrue(guide.contains("/fta reload"));
-    assertTrue(registry.find("retro--platform-1x3").isEmpty());
-    assertTrue(registry.find("retro--platform-1x4").isEmpty());
-
-    Path installed = Files.copy(zip, directory.resolveSibling("style").resolve("retro.zip"));
-    registry.reload();
+    assertTrue(Files.notExists(directory.resolveSibling("example")));
     for (int cols : List.of(3, 4)) {
       var page = registry.find("retro--platform-1x" + cols).orElseThrow();
       assertEquals(cols, page.tileCols());
       assertEquals(2, page.dotPitch());
     }
-    Files.delete(installed);
+
+    Files.delete(zip);
     registry.reload();
     assertTrue(registry.find("retro--platform-1x3").isEmpty());
+    registry.initializeStyles();
+    registry.reload();
+    assertTrue(Files.notExists(zip));
+    assertTrue(registry.find("retro--platform-1x4").isEmpty());
     assertTrue(warnings.isEmpty(), warnings::toString);
   }
 
   @Test
-  void startupOnlyRestoresMissingExampleFiles() throws Exception {
-    Path example = directory.resolveSibling("example");
-    Path guide = example.resolve("README.txt");
-    Path zip = example.resolve("retro.zip");
-    registry.exportExample();
-    Files.writeString(guide, "本服说明");
-    Files.writeString(zip, "自定义样例");
-    registry.exportExample();
-    assertEquals("本服说明", Files.readString(guide));
-    assertEquals("自定义样例", Files.readString(zip));
-
-    Files.delete(guide);
-    registry.exportExample();
+  void startupKeepsExistingPacksAndLocalInstructions() throws Exception {
+    Path style = Files.createDirectories(directory.resolveSibling("style"));
+    Path guide = style.resolve("README.txt");
+    Path zip = Files.writeString(style.resolve("retro.zip"), "自定义样式");
+    registry.initializeStyles();
     assertTrue(Files.readString(guide).contains("/fta reload"));
-    assertEquals("自定义样例", Files.readString(zip));
+    assertEquals("自定义样式", Files.readString(zip));
+
+    Files.writeString(guide, "本服说明");
+    registry.initializeStyles();
+    assertEquals("本服说明", Files.readString(guide));
+    assertEquals("自定义样式", Files.readString(zip));
     assertTrue(warnings.isEmpty(), warnings::toString);
   }
 
   @Test
-  void blockedExampleDirectoryDoesNotPreventLayoutLoading() throws Exception {
+  void renamedRetroDoesNotGetASecondCopyAtStartup() throws Exception {
+    Path style = Files.createDirectories(directory.resolveSibling("style"));
+    try (var bundled = getClass().getResourceAsStream("/pids/style/retro.zip")) {
+      Files.copy(bundled, style.resolve("local.zip"));
+    }
+    registry.initializeStyles();
+    registry.reload();
+    assertTrue(Files.notExists(style.resolve("retro.zip")));
+    assertTrue(registry.find("retro--platform-1x3").isPresent());
+    assertTrue(warnings.isEmpty(), warnings::toString);
+  }
+
+  @Test
+  void blockedStyleDirectoryDoesNotPreventLayoutLoading() throws Exception {
     Files.createDirectories(directory);
-    Path blocked = Files.writeString(directory.resolveSibling("example"), "保留");
-    registry.exportExample();
+    Path blocked = Files.writeString(directory.resolveSibling("style"), "保留");
+    registry.initializeStyles();
     registry.reload();
 
     assertEquals("保留", Files.readString(blocked));
     assertTrue(registry.find("platform-1x3").isPresent());
-    assertTrue(warnings.stream().anyMatch(message -> message.contains("样式示例写入失败")));
+    assertTrue(warnings.stream().anyMatch(message -> message.contains("样式目录初始化失败")));
   }
 
   @Test

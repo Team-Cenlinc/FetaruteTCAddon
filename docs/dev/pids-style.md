@@ -2,9 +2,13 @@
 
 [Classic 源文件](../../src/main/pids-style/classic/)随插件编译。执行 `./gradlew classicStyle` 得到 `build/pids/classic.zip`，插件资源路径为 `pids/style/classic.zip`。默认屏幕直接使用内置包，原有布局 ID 不变，无须安装或迁移。
 
-## 试装外部样式
+## 安装外部样式
 
-插件启动时会在 `plugins/FetaruteTCAddon/pids/example/` 补齐 `retro.zip` 和 `README.txt`，保留已有文件。将 ZIP 原样复制到同级的 `style/` 目录，执行 `/fta reload`，即可在同尺寸单站台屏上选择「复古点阵 LED」。只存放在 `example/` 的包不会进入布局菜单。移除 `style/retro.zip` 后再重载即可卸载。
+服务器使用 `plugins/FetaruteTCAddon/pids/style/` 目录。首次初始化时，如果这里还没有 ZIP，插件会安装 `retro.zip` 并写入 `README.txt`。首次启动完成后就能在单站台屏的布局菜单里选择 1×3 或 1×4 的「复古点阵 LED」。已有屏幕保持原布局。
+
+- **已有样式包**。初始化时只补说明，保留原包，避免与改过文件名的 Retro 重复。旧版本留下的 `pids/example/` 不参与加载。
+- **安装或更新**。将 ZIP 原样放进 `pids/style/`，每个样式 ID 只保留一份，执行 `/fta reload`。可以从插件 JAR 的 `pids/style/retro.zip` 取出随附版本。
+- **卸载**。移走对应 ZIP，执行 `/fta reload`。保留 `pids/style/README.txt`，插件重启时就不会重新安装 Retro。
 
 示例包直接从 [Retro 源码](../../example/pids/retro/) 构建。[示例目录](../../example/README.md) 介绍文件结构和制作步骤。
 

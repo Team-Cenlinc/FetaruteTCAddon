@@ -104,36 +104,48 @@ public final class PidsLayoutRegistry {
             plugin.getDataFolder().toPath().resolve(DIRECTORY),
             plugin::getResource,
             plugin.getLogger());
-    registry.exportExample();
+    registry.initializeStyles();
     return registry;
   }
 
   /**
-   * 将安装说明和 Retro 原包放在 {@code pids/example/}，只有管理员复制到 {@code pids/style/} 后才会加载。
-   * 启动时逐个补缺，保留管理员编辑过的示例。示例目录不可写时仍允许使用已有布局。
+   * 只在首次准备空样式目录时安装 Retro。它与管理员安装的 ZIP 共用外部加载路径， 可以直接替换或移除。保留目录中的说明文件时，卸载后重启也不会重新安装。
+   *
+   * <p>已有其他样式的目录只补说明，避免与管理员改过文件名的同 ID 包冲突。初始化失败不妨碍内置布局加载。
    */
-  void exportExample() {
-    Path folder = pidsDirectory("example");
-    for (String name : List.of("README.txt", "retro.zip")) {
-      Path target = folder.resolve(name);
-      if (Files.exists(target)) {
-        continue;
-      }
-      try (InputStream input = resources.apply("pids/example/" + name)) {
-        if (input == null) {
-          throw new IOException("插件缺少示例资源 " + name);
+  void initializeStyles() {
+    Path folder = styleDirectory();
+    Path guide = folder.resolve("README.txt");
+    if (Files.exists(guide)) {
+      return;
+    }
+    try {
+      Files.createDirectories(folder);
+      try (Stream<Path> files = Files.list(folder)) {
+        if (files.noneMatch(path -> fileName(path).endsWith(".zip"))) {
+          copyStyleResource(folder, "retro.zip");
         }
-        Files.createDirectories(folder);
-        Files.copy(input, target);
-      } catch (IOException ex) {
-        logger.warning("站台屏样式示例写入失败 " + target + " " + ex);
       }
+      copyStyleResource(folder, "README.txt");
+    } catch (IOException ex) {
+      logger.warning("站台屏样式目录初始化失败 " + folder + " " + ex);
+    }
+  }
+
+  private void copyStyleResource(Path folder, String name) throws IOException {
+    try (InputStream input = resources.apply("pids/style/" + name)) {
+      if (input == null) {
+        throw new IOException("插件缺少样式资源 " + name);
+      }
+      Files.copy(input, folder.resolve(name));
     }
   }
 
   /** 标准目录与 layouts 同级，单独指定布局根目录时沿用其子目录。 */
-  private Path pidsDirectory(String name) {
-    return directory.endsWith("layouts") ? directory.resolveSibling(name) : directory.resolve(name);
+  private Path styleDirectory() {
+    return directory.endsWith("layouts")
+        ? directory.resolveSibling("style")
+        : directory.resolve("style");
   }
 
   /** 重新加载内置布局与目录中的全部布局。 */
@@ -231,7 +243,7 @@ public final class PidsLayoutRegistry {
 
   /** 同路径热更新失败保留上次有效包。删除文件则卸载，旧屏按已有尺寸回退规则继续工作。 */
   private Collection<PidsStylePack> externalPacks() {
-    Path folder = pidsDirectory("style");
+    Path folder = styleDirectory();
     Map<Path, PidsStylePack> loaded = new LinkedHashMap<>();
     var ids = new HashSet<String>();
     try {

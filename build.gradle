@@ -222,8 +222,7 @@ processTestResources {
 }
 
 processResources {
-    from(bundledStyles) { into 'pids/style' }
-    from(retroStyle) { into 'pids/example' }
+    from(bundledStyles + [retroStyle]) { into 'pids/style' }
     def props = [
             version: version,
             gitCommit: gitCommit,

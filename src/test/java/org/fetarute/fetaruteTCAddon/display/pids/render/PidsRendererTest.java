@@ -211,7 +211,7 @@ class PidsRendererTest {
         new PidsLayoutRegistry(
             dir, getClass().getClassLoader()::getResourceAsStream, Logger.getAnonymousLogger());
     var style = Files.createDirectories(dir.resolve("style"));
-    try (var in = getClass().getResourceAsStream("/pids/example/retro.zip")) {
+    try (var in = getClass().getResourceAsStream("/pids/style/retro.zip")) {
       Files.copy(java.util.Objects.requireNonNull(in), style.resolve("retro.zip"));
     }
     registry.reload();
