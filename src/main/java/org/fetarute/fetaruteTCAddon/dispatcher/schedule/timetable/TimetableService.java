@@ -1250,44 +1250,82 @@ public final class TimetableService implements ScheduledDeparturePlan {
     return unboundRecoveryPending && !dutyRecoveryPending;
   }
 
+  /** 只提供无周期出库服务时，不能假定其他线路也有可用的发车服务。 */
+  public void recoverUnboundDuties(Set<UUID> createRoutes, Instant now) {
+    recoverUnboundDuties(createRoutes, createRoutes, now);
+  }
+
   /**
-   * 恢复已开始但尚无车辆的按运营调度交路，随后由既有替补算法挑选还能赶上的班次。
+   * 恢复车辆归属后，仅在开服或换表时登记一次在途空缺。没有完整发车计划时保留待恢复状态。
    *
-   * <p>必须先恢复真实车辆绑定再调用：恢复还没做时不登记。开服或重载表后只登记一次，之后交路提前跑完、车被回收都不再当作缺车。原出库票仍在队列时不登记； 未来交路与已经结束的交路不补车。
-   * 服务日使用本表时区并覆盖跨午夜窗口，不把已错过的首班重新出票。
+   * <p>独立出库仍只认按运营调度的 CREATE。首班兼出库的交路则只接后续班次，要求现场确认 CRET 且原首班没有待发票。
+   * 先按服务日排除不在途的交路，避免对全日车次逐个查线路或分配时间对象。
    *
-   * @param createRoutes 没有周期 headway 的本线出库服务
+   * @param createRoutes 无周期出库服务
+   * @param spawnRoutes 本次发车计划中的全部服务
    * @param now 当前时间
    */
-  public void recoverUnboundDuties(Set<UUID> createRoutes, Instant now) {
-    if (!settings.enabled() || !settings.spawnEnabled() || createRoutes.isEmpty() || now == null) {
-      return;
-    }
-    if (!needsUnboundRecovery()) {
+  public void recoverUnboundDuties(Set<UUID> createRoutes, Set<UUID> spawnRoutes, Instant now) {
+    if (!settings.enabled()
+        || !settings.spawnEnabled()
+        || spawnRoutes.isEmpty()
+        || now == null
+        || !needsUnboundRecovery()) {
       return;
     }
     unboundRecoveryPending = false;
     for (Timetable timetable : snapshot.timetables()) {
       LocalDate today = LocalDate.ofInstant(now, timetable.zoneId());
-      for (VehicleDuty duty : timetable.duties()) {
-        if (duty.createRouteId().filter(createRoutes::contains).isEmpty()) {
-          continue;
-        }
-        for (int offset : SERVICE_DATE_OFFSETS) {
-          LocalDate day = today.plusDays(offset);
-          Instant start = day.atStartOfDay(timetable.zoneId()).toInstant();
-          if (start.plusSeconds(duty.plannedStartSecondOfDay()).isAfter(now)
-              || !start.plusSeconds(duty.plannedEndSecondOfDay()).isAfter(now)) {
+      for (int offset : SERVICE_DATE_OFFSETS) {
+        LocalDate day = today.plusDays(offset);
+        long elapsed = now.getEpochSecond() - day.atStartOfDay(timetable.zoneId()).toEpochSecond();
+        for (VehicleDuty duty : timetable.duties()) {
+          if (duty.plannedStartSecondOfDay() > elapsed || elapsed >= duty.plannedEndSecondOfDay()) {
             continue;
           }
           DutyKey key = new DutyKey(timetable.id(), duty.id(), day);
-          if (!pendingTicket.test(
-              new TicketIntent(timetable.id(), duty.id(), day, RouteOperationType.CREATE, 0))) {
-            ledger.registerUnbound(key, duty, now);
+          if (ledger.isVacant(key)
+              || ledger.holderOf(key).isPresent()
+              || pendingTicket.test(
+                  new TicketIntent(timetable.id(), duty.id(), day, RouteOperationType.CREATE, 0))) {
+            continue;
+          }
+          if (duty.createRouteId().isPresent()) {
+            if (createRoutes.contains(duty.createRouteId().get())) {
+              ledger.registerUnbound(key, duty, 0, now);
+            }
+          } else if (canRecoverFirstCret(timetable, duty, key, spawnRoutes, now)) {
+            ledger.registerUnbound(key, duty, 1, now);
           }
         }
       }
     }
+  }
+
+  /** 首班在出票层统一按运营票跟踪（包括带客 CREATE）。无可接续班时不建空缺，也不借补车改变站牌取消状态。 */
+  private boolean canRecoverFirstCret(
+      Timetable table, VehicleDuty duty, DutyKey key, Set<UUID> spawnRoutes, Instant now) {
+    if (duty.tripIds().size() < 2
+        || !DutyCoupling.NONE.equals(duty.coupling())
+        || pendingTicket.test(
+            new TicketIntent(
+                table.id(), duty.id(), key.serviceDate(), RouteOperationType.OPERATION, 0))) {
+      return false;
+    }
+    var first = table.trip(duty.tripIds().getFirst());
+    if (first.isEmpty()
+        || !spawnRoutes.contains(first.get().routeId())
+        || !table.departureOnServiceDay(first.get(), key.serviceDate()).isBefore(now)) {
+      return false;
+    }
+    return table
+            .tripPlan(first.get())
+            .filter(plan -> !plan.external() && plan.kind() != RouteOperationType.RETURN)
+            .filter(plan -> startsWithCret(plan).orElse(false))
+            .isPresent()
+        && replacementFor(key, 1, now, settings)
+            .filter(replacement -> spawnRoutes.contains(replacement.createRouteId()))
+            .isPresent();
   }
 
   /**
@@ -1303,6 +1341,15 @@ public final class TimetableService implements ScheduledDeparturePlan {
    * @return 这一轮要发出的替补出库票
    */
   public List<Replacement> replacementsDue(Instant now) {
+    return replacementsDue(now, route -> true);
+  }
+
+  /**
+   * 每轮只登记一张最早到期且仍能出库的替补票。常规出库或替补重试已占用本轮时，仍更新晚点、空缺和取消状态。
+   *
+   * @param canIssue 该线路本轮有发车服务和可用名额，缺少服务的交路不阻塞其他候选
+   */
+  public List<Replacement> replacementsDue(Instant now, Predicate<UUID> canIssue) {
     Settings current = settings;
     if (!current.enabled() || !current.spawnEnabled() || now == null) {
       return List.of();
@@ -1310,12 +1357,13 @@ public final class TimetableService implements ScheduledDeparturePlan {
     if (dutyRecoveryPending) {
       return List.of();
     }
-    List<Replacement> out = replacementsDueAt(now, current);
+    List<Replacement> out = replacementsDueAt(now, current, canIssue);
     lastReplacementCheck = now;
     return out;
   }
 
-  private List<Replacement> replacementsDueAt(Instant now, Settings current) {
+  private List<Replacement> replacementsDueAt(
+      Instant now, Settings current, Predicate<UUID> canIssue) {
     // 这一轮因晚点超限换下、解下时已经取消过的交路：下面的空缺循环不再走一遍。
     Set<DutyKey> cancelledNow = new HashSet<>();
     for (Map.Entry<String, DutyKey> bound : ledger.bindings().entrySet()) {
@@ -1342,7 +1390,8 @@ public final class TimetableService implements ScheduledDeparturePlan {
         ledger.vacate(key, ledger.displayName(key), "next-trip-missed", now);
       }
     }
-    List<Replacement> out = new ArrayList<>();
+    Optional<Replacement> next = Optional.empty();
+    String replaced = "";
     for (DutyLedger.Vacancy vacancy : ledger.vacancies()) {
       if (vacancy.replacementIndex() >= 0) {
         // 在途的替补：它要接的那一班过了容差还没绑上，出库票多半已经丢了（票据追踪重置、发车复位），退回待派。
@@ -1372,28 +1421,39 @@ public final class TimetableService implements ScheduledDeparturePlan {
             unbound ? Optional.empty() : Optional.of(vacancy.retiredTrain()),
             "duty-vacant:" + vacancy.reason());
       }
-      if (planned.isEmpty() || planned.get().issueAt().isAfter(now)) {
-        continue;
+      if (planned.isPresent()
+          && !planned.get().issueAt().isAfter(now)
+          && (next.isEmpty() || ISSUE_ORDER.compare(planned.get(), next.get()) < 0)
+          && canIssue.test(planned.get().createRouteId())) {
+        next = planned;
+        replaced = vacancy.retiredTrain();
       }
-      Replacement replacement = planned.get();
-      ledger.markReplacement(vacancy.key(), replacement.tripIndex());
-      debugLogger.accept(
-          "TIMETABLE_DUTY_REPLACEMENT duty="
-              + vacancy.dutyCode()
-              + " trip="
-              + replacement.trip().tripCode()
-              + " tripIndex="
-              + replacement.tripIndex()
-              + " createRoute="
-              + replacement.createRouteId()
-              + " plannedDeparture="
-              + replacement.departure()
-              + " replaced="
-              + vacancy.retiredTrain());
-      out.add(replacement);
     }
-    return List.copyOf(out);
+    if (next.isEmpty()) {
+      return List.of();
+    }
+    Replacement replacement = next.get();
+    ledger.markReplacement(replacement.key(), replacement.tripIndex());
+    debugLogger.accept(
+        "TIMETABLE_DUTY_REPLACEMENT duty="
+            + replacement.duty().dutyCode()
+            + " trip="
+            + replacement.trip().tripCode()
+            + " tripIndex="
+            + replacement.tripIndex()
+            + " createRoute="
+            + replacement.createRouteId()
+            + " plannedDeparture="
+            + replacement.departure()
+            + " replaced="
+            + replaced);
+    return List.of(replacement);
   }
+
+  private static final Comparator<Replacement> ISSUE_ORDER =
+      Comparator.comparing(Replacement::latestIssue)
+          .thenComparing(Replacement::departure)
+          .thenComparing(r -> r.key().dutyId());
 
   /**
    * 替补车的出库票作废了（没派出车就过了容差）：那一班不再有车在路上，空缺退回待派，下一轮再为后面的班次试。
@@ -1523,7 +1583,7 @@ public final class TimetableService implements ScheduledDeparturePlan {
         long lead = relief.leadSeconds(create);
         Instant issueAt = departure.minusSeconds(lead);
         // 最晚出库：计划出库时刻再宽限几秒（出票检查的间隔），晚过这一刻出库就赶不上准点。
-        Instant latestIssue = issueAt.plus(replacementGrace(now));
+        Instant latestIssue = issueAt.plus(replacementGrace(issueAt, now));
         if (latestIssue.isBefore(now)) {
           continue;
         }
@@ -1571,12 +1631,12 @@ public final class TimetableService implements ScheduledDeparturePlan {
   }
 
   /**
-   * 替补准点宽限：{@link #REPLACEMENT_ISSUE_GRACE}，两次出票检查相隔更久时按实际相隔，至多 {@link
-   * #REPLACEMENT_CHECK_GAP_LIMIT}。
+   * 只有计划出库时刻落在两次检查之间，才按实际检查间隔补偿，最多 {@link #REPLACEMENT_CHECK_GAP_LIMIT}。 上轮已到点的班次继续使用 {@link
+   * #REPLACEMENT_ISSUE_GRACE}，避免卡顿后给已过期的重试票重新出票。
    */
-  private Duration replacementGrace(Instant now) {
+  private Duration replacementGrace(Instant issueAt, Instant now) {
     Instant last = lastReplacementCheck;
-    if (last == null || !last.isBefore(now)) {
+    if (last == null || !issueAt.isAfter(last) || issueAt.isAfter(now)) {
       return REPLACEMENT_ISSUE_GRACE;
     }
     Duration gap = Duration.between(last, now);
@@ -2295,7 +2355,8 @@ public final class TimetableService implements ScheduledDeparturePlan {
     return ledger.holderOf(intent.key());
   }
 
-  private boolean materializesVehicle(TicketIntent intent) {
+  /** 出库走行和自带出库的首班需要预留出车名额，续班与回库复用既有车辆。 */
+  public boolean materializesVehicle(TicketIntent intent) {
     if (intent.kind() == RouteOperationType.CREATE) {
       return true;
     }
