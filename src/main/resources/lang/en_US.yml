@@ -1235,6 +1235,7 @@ drive:
     buttons:
       skip: "<click:run_command:'/fta drive tutorial skip'><hover:show_text:'<gray>Skip this step</gray>'><yellow>[Skip step]</yellow></hover></click> <click:run_command:'/fta drive tutorial stop'><hover:show_text:'<gray>Quit the tutorial and stop asking</gray>'><gray>[Quit tutorial]</gray></hover></click>"
       continue: "<click:run_command:'/fta drive tutorial skip'><hover:show_text:'<gray>Next step (it also continues by itself shortly)</gray>'><green>[Continue]</green></hover></click> <click:run_command:'/fta drive tutorial stop'><hover:show_text:'<gray>Quit the tutorial and stop asking</gray>'><gray>[Quit tutorial]</gray></hover></click>"
+      finish-training: "<click:run_command:'/fta drive tutorial skip'><green>[Finish and return train]</green></click>"
       finish: "<click:run_command:'/fta drive tutorial skip'><hover:show_text:'<gray>Finish the tutorial without ending the drive</gray>'><green>[Finish tutorial]</green></hover></click>"
     steps:
       start-button:
@@ -1285,6 +1286,9 @@ drive:
       finish:
         chat: "<white>End the drive:</white> <gray>Once stopped, press</gray> <yellow>Shift</yellow> <gray>to leave the seat, or run /fta drive off. You cannot leave the seat while the train is moving. Ending the drive completes the tutorial.</gray>"
         subtitle: "<yellow>Stop, then press Shift to leave the seat</yellow>"
+      finish-training:
+        chat: "<gray>Select the button below or run <aqua>/fta drive off</aqua> to finish the tutorial and return the train. At the terminal this happens automatically.</gray>"
+        subtitle: "<yellow>Finish the tutorial and return the train</yellow>"
       finish-dispatch:
         chat: "<white>Finish the trip:</white> <gray>Follow the signals to the terminus; once stopped, the train returns to automatic operation and finishing the task completes the tutorial. Leaving the seat or running /fta drive off on the way counts as abandoning the task.</gray>"
         subtitle: "<yellow>Follow the signals to the terminus</yellow>"
@@ -1336,12 +1340,25 @@ drive:
     next-endorsement: "<prefix> <white>You can also earn the <aqua><name></aqua></white> <click:run_command:'/fta license'><hover:show_text:'<gray>See how to practise and sign up</gray>'><aqua>[Details]</aqua></hover></click>"
     top: "<prefix> <gold>You hold every qualification on the operating licence</gold>"
     abandon:
+      tutorial: "<prefix> <yellow>Learner practice ended. Your request is being cancelled or the train returned.</yellow>"
       station-master-on-duty: "<prefix> <yellow>You are on duty as station master; /fta stationmaster off ends this <white><name></white> exam or practice (an exam then does not count)</yellow>"
       inspector-on-duty: "<prefix> <yellow>Going off duty ends this <name> exam or practice without credit.</yellow> <click:suggest_command:'/fta inspector off'><hover:show_text:'<gray>Click to fill in, then press Enter · /fta inspector off</gray>'><yellow>[Go off duty]</yellow></hover></click>"
       none: "<prefix> <gray>No exam or practice in progress</gray>"
       exam: "<prefix> <yellow>Abandoned the <white><name></white> exam; it does not count</yellow>"
       practice: "<prefix> <yellow>Abandoned the <white><name></white> practice; it does not count</yellow>"
       signaller-on-duty: "<prefix> <yellow>You are on duty: go off duty with <white>/fta signal off</white> to end this <white><name></white> exam or practice (an exam then does not count)</yellow>"
+    train:
+      list: "<prefix> <gray>Learner training routes</gray> <aqua><routes></aqua>"
+      empty: "<prefix> <gray>No training routes are available. Use a non-dispatched train for the learner tutorial.</gray>"
+      need-tutorial: "<prefix> <yellow>Sign up for the learner exam or use /fta drive tutorial with a learner licence. Finish any other duty first.</yellow>"
+      unavailable: "<prefix> <yellow>Training trains are unavailable right now. Try again later.</yellow>"
+      invalid: "<prefix> <yellow>Training routes must be enabled, start at a CRET depot and have no coupling or splitting.</yellow>"
+      exists: "<prefix> <yellow>You already have a training train or a pending request.</yellow>"
+      cooldown: "<prefix> <yellow>Please wait before requesting another training train.</yellow>"
+      busy: "<prefix> <yellow>The training yard is busy. Try again later.</yellow>"
+      queued: "<prefix> <green>Queued a train on <route> from <depot>. Head to the yard. The request expires in <seconds> seconds.</green>"
+      ready: "<prefix> <green>Train <train> is waiting at <world> (<x>, <y>, <z>). Approach the front within <seconds> seconds and click <click:run_command:'/fta drive on cab'><aqua>[Enter cab]</aqua></click>.</green>"
+      closed: "<prefix> <yellow>Your training train reservation has ended.</yellow>"
     exam:
       station-master-unavailable: "<prefix> <red>Station master is not available; cannot sign up for <white><name></white></red>"
       inspector-unavailable: "<prefix> <red>Inspector is not available; cannot sign up for <white><name></white></red>"
@@ -1476,6 +1493,9 @@ drive:
           how: "<prefix> <white>How to start:</white><gray> once the train has stopped, sit in the rear cab and you are on duty (you will be told which car); you have guard permission until the exam ends or is cancelled.</gray> <click:run_command:'/fta guard task goto'><hover:show_text:'<gray>Once the train is in, click to take the guard seat</gray>'><green>[Go on duty]</green></hover></click>"
           handbook: "<prefix> <white>Study:</white><gray> the FTCA Guard Handbook is in your inventory; read it before you start.</gray> <click:run_command:'/fta handbook guard'><hover:show_text:'<gray>Get another copy</gray>'><aqua>[Guard Handbook]</aqua></hover></click>"
         tutorial:
+          training: "<prefix> <gray>Start within <minutes> minutes. Board a non-dispatched train and run <aqua>/fta drive on</aqua> or select a route at the training yard to practise starting, coasting and braking under signals.</gray>"
+          routes: "<prefix> <gray><aqua>[Request training train]</aqua> <yellow><route></yellow></gray>"
+          access: "<prefix> <gray>Only you can drive this train. Board before the pickup deadline. Once aboard, practise as long as you need. The train is collected when you finish. Once licensed, use <aqua>/fta drive tutorial</aqua> to practise again.</gray>"
           header: "<prefix> <gold><bold>Level <level> · <name> exam</bold></gold>"
           content: "<prefix> <white>What: </white><gray>complete the driving tutorial. It teaches starting the train, the reverser, setting off, coasting, braking to a stop, the doors and the emergency brake.</gray>"
           how: "<prefix> <white>How: </white><gray>within <minutes> min, sit on any non-dispatched train and run <aqua>/fta drive on</aqua>; the tutorial starts with driving (immediately if you are already driving).</gray>"
@@ -1926,6 +1946,7 @@ drive:
       cab-seat-confirmed: "<prefix> <green>Driver seat confirmed</green>"
       not-seated: "<prefix> <red>Sit in a train seat first</red>"
       managed-train: "<prefix> <red>This train is run by the dispatcher and driver takeover is not enabled</red>"
+      tutorial-unavailable: "<prefix> <gray>Only the trainee who requested this train can take it over during the boarding window.</gray>"
       no-task: "<prefix> <red>This train is run by the dispatcher; take a driving task to drive it</red>"
       not-stopped-at-station: "<prefix> <red>A dispatched train can only be taken over while it is stopped at a station or laying over</red>"
       not-head-cab: "<prefix> <red>Sit in the cab at the departure end to take over</red>"
@@ -2154,11 +2175,14 @@ signaller:
       chat: "<prefix> <gold>Announcement:</gold> <white>Due to a service change this train terminates at <station>. All passengers please leave the train and take a following service.</white>"
   skip:
     cabin:
+      manual-chat: "<prefix> <gold>Announcement</gold> <white>This train will not stop at <station>.</white>"
       ordered-chat: "<prefix> <gold>Announcement:</gold> <white>Due to a delay this train will not stop at <station>. Passengers for <station> please take a following service.</white>"
       ordered-subtitle: "<yellow>Not stopping at <station></yellow>"
       restored-chat: "<prefix> <gold>Announcement:</gold> <white>This train will now stop at <station> as normal.</white>"
       restored-subtitle: "<white>Stopping at <station> again</white>"
     driver:
+      manual-ordered: "<aqua>Dispatch</aqua> <white>Skip <station>, do not stop</white>"
+      manual-restored: "<aqua>Dispatch</aqua> <white>Skip revoked, stop at <station></white>"
       ordered: "<aqua>Signal box:</aqua> <white>skip <station>, do not stop</white>"
       restored: "<aqua>Signal box:</aqua> <white>skip revoked, stop at <station></white>"
 stationmaster:
@@ -2655,6 +2679,9 @@ graph:
   tcc-command-denied-persistence: "<prefix> <red>The rail graph invalidation mark could not be written to storage, so this TCC operation was cancelled. Restore storage and retry, then rebuild the rail graph.</red>"
 
 command:
+  route:
+    info:
+      training: "<gray>Learner training</gray> <dark_aqua><enabled></dark_aqua> <gray>(click to change)</gray>"
   operator:
     recode:
       pids: "<prefix> <gray>PIDS will update <white><screens></white> screens and <white><bulletins></white> bulletins, keeping layouts, zones and workstations.</gray>"
@@ -2718,6 +2745,20 @@ command:
     entry-passport: "<gray>/fta passport</gray> <white>-</white> <dark_aqua>Railway passport</dark_aqua>"
     hover-passport: "<gray>View your travel statistics, collections and achievements</gray>"
   train:
+    skip:
+      single: "<prefix> <yellow>Enter one train name. Selectors are not supported.</yellow>"
+      not-found: "<prefix> <red>No active train named <white><train></white></red>"
+      ordered: "<prefix> <green>Ordered <white><train></white> to skip <white><station></white></green>"
+      revoked: "<prefix> <green>Skip revoked. <white><train></white> will stop at <white><station></white></green>"
+      already: "<prefix> <yellow><white><train></white> is already set to skip <white><station></white></yellow>"
+      none: "<prefix> <yellow>No active skip order for <white><train></white></yellow>"
+      refused: "<prefix> <red>Cannot change the skip order for <white><train></white>. <reason></red>"
+    help:
+      header: "<prefix> <dark_aqua>Train commands</dark_aqua>"
+      entry-skip: "  <gray>•</gray> <white>/fta train skip train</white> <gray>- Skip the next stop</gray>"
+      hover-skip: "<gray>Choose one active train. No delay required. Terminals and reversing stops are protected.</gray>"
+      entry-unskip: "  <gray>•</gray> <white>/fta train unskip train</white> <gray>- Revoke a skip order</gray>"
+      hover-unskip: "<gray>Restore the stop before braking begins.</gray>"
     attachment:
       player-only: "<prefix> <red>Only a player can mark a driver's seat: sit in the seat and run it</red>"
       no-cab-names: "<prefix> <red>driver.cab-seat-names in drive.yml is empty, so driver's seat marks are disabled</red>"

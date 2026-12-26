@@ -1,9 +1,12 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
+import com.bergerkiller.bukkit.tc.properties.TrainPropertiesStore;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
 
 /**
  * 初始化由 spawn pattern 生成列车的 FTA 身份与生命周期标签。
@@ -25,6 +28,9 @@ public final class TrainSpawnTagInitializer {
 
   /** 列车全局 ID：跨服后车名可能重复，跨边界的引用都用它。取值与本次运行 ID 相同。 */
   public static final String TAG_TRAIN_UID = "FTA_TRAIN_UID";
+
+  /** 训练专车的票号与交路，模板复制、解编时不得带给另一列车。 */
+  public static final String TAG_TUTORIAL = "FTA_TUTORIAL";
 
   private static final List<String> LIFECYCLE_TAG_KEYS =
       List.of(
@@ -63,6 +69,7 @@ public final class TrainSpawnTagInitializer {
           "FTA_HAS_PASSENGERS",
           "FTA_MANUAL_HOLD",
           "FTA_MAINTENANCE_HOLD",
+          TAG_TUTORIAL,
           "FTA_CALL",
           "FTA_OPERATOR",
           "FTA_LINE",
@@ -72,6 +79,39 @@ public final class TrainSpawnTagInitializer {
           "FTA_DRIVE_SPEEDLIMIT_ORIG");
 
   private TrainSpawnTagInitializer() {}
+
+  /** 只标记本次出票生成的编组，写入后回读失败则由出车事务回滚。 */
+  public static void markTutorial(TrainProperties train, UUID ticket, UUID route) {
+    TrainTagHelper.writeTag(train, TAG_TUTORIAL, ticket + "/" + route);
+    if (tutorialTicket(train).filter(ticket::equals).isEmpty()) {
+      throw new IllegalStateException("训练车身份写入失败 " + ticket);
+    }
+  }
+
+  /** 调度隔离只要求存在训练标记。即使运行身份不完整也不能拿来接运营班次。 */
+  public static boolean hasTutorialTag(TrainProperties train) {
+    return TrainTagHelper.readTagValue(train, TAG_TUTORIAL).isPresent();
+  }
+
+  /** 时刻表按列车名查询，不能为不存在的车新建属性。 */
+  public static boolean isTutorialTrain(String name) {
+    return name != null
+        && TrainPropertiesStore.exists(name)
+        && hasTutorialTag(TrainPropertiesStore.get(name));
+  }
+
+  /** 不凭车名清车：训练标记、生成票号、原交路必须三者一致。 */
+  public static Optional<UUID> tutorialTicket(TrainProperties train) {
+    return TrainTagHelper.readTagValue(train, TAG_TUTORIAL)
+        .flatMap(
+            tag ->
+                TrainTagHelper.readUuidTag(train, TAG_TRAIN_UID)
+                    .filter(
+                        id ->
+                            TrainTagHelper.readUuidTag(train, RouteProgressRegistry.TAG_ROUTE_ID)
+                                .filter(route -> tag.equals(id + "/" + route))
+                                .isPresent()));
+  }
 
   /** 发车控制类瞬时标签：每次出车清掉，换了身份的列车（如拆下的半列车）也要清掉。 */
   public static List<String> transientControlTagKeys() {

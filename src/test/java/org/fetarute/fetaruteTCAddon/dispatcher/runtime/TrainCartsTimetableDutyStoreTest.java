@@ -67,6 +67,21 @@ class TrainCartsTimetableDutyStoreTest {
   }
 
   @Test
+  void tutorialCannotRestoreOrInheritScheduledDuty() {
+    TrainProperties train = scheduled("yard", true);
+    train.addTags("FTA_TUTORIAL=test");
+    assertFalse(TrainCartsTimetableDutyStore.isPreviousTimetableTrain(train));
+    try (var store = mockStatic(TrainPropertiesStore.class)) {
+      store.when(TrainPropertiesStore::getAll).thenReturn(List.of(train));
+      store.when(() -> TrainPropertiesStore.exists("yard")).thenReturn(true);
+      store.when(() -> TrainPropertiesStore.get("yard")).thenReturn(train);
+      assertTrue(TrainSpawnTagInitializer.isTutorialTrain("yard"));
+      assertFalse(TrainSpawnTagInitializer.isTutorialTrain("ordinary"));
+      assertTrue(new TrainCartsTimetableDutyStore(ignored -> {}).read().isEmpty());
+    }
+  }
+
+  @Test
   void previousTimetableStockUsesPhysicalRemovalBeforeReopening() {
     var world = UUID.randomUUID();
     var service =

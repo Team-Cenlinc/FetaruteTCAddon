@@ -9,6 +9,7 @@ import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -21,6 +22,27 @@ class AutoStationStopSessionTest {
 
   private static final UUID ARRIVED_ROUTE = UUID.fromString("7adaffd5-d49b-4b5d-8427-c3479c02efe1");
   private static final UUID NEXT_ROUTE = UUID.fromString("49888919-0000-4000-8000-000000000000");
+
+  @Test
+  void learnerCanStopShortAndFinishAligningAfterTheNormalTimeout() {
+    var settle = new AutoStopAligner.Settle(null, 2400);
+    var probe = mock(AutoStopAligner.Settle.Probe.class);
+    for (int tick = 0; tick < 2500; tick++) {
+      var step = settle.tick(probe, true, false);
+      assertTrue(AutoStationSignAction.waitingForStop(step, true));
+    }
+    assertFalse(AutoStationSignAction.waitingForStop(settle.tick(probe, true, false), false));
+    assertFalse(AutoStationSignAction.waitingForStop(settle.tick(probe, true, true), true));
+  }
+
+  @Test
+  void noAutomaticDoorOpeningDuringALesson() {
+    assertFalse(AutoStationSignAction.takeOverDoors(36000, false, true));
+    assertFalse(AutoStationSignAction.takeOverDoors(599, false, false));
+    assertTrue(AutoStationSignAction.takeOverDoors(600, false, false));
+    assertFalse(AutoStationSignAction.takeOverDoors(600, true, false));
+    assertTrue(AutoStationSignAction.takeOverDoors(2400, true, false));
+  }
 
   @Test
   void layoverReuseRenameEndsTheStopSession() {

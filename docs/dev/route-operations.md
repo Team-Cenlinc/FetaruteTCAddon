@@ -2,6 +2,8 @@
 
 本文描述 Route 的运营属性（Create/Operation/Return）以及 CRET/TERM/DSTY 的停靠标记约定，供调度与运维参考。
 
+以 `CRET` 出库的交路还可用作[见习驾驶训练场](training-route.md)。训练车由学员按需申请，不需要周期发车计划。
+
 ## Route 运营属性
 - `CREATE`：补车班次（通常用于从 Depot 注入运力）。
 - `OPERATION`：运营班次（客运/正线运行）。

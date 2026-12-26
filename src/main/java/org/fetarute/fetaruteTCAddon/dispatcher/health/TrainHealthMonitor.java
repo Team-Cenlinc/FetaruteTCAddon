@@ -31,6 +31,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.BlockerRelatio
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.CorridorDirection;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SimpleTicketAssigner;
 import org.fetarute.fetaruteTCAddon.dispatcher.signal.SignalComputationTrace;
 import org.fetarute.fetaruteTCAddon.utils.StableCollections;
 
@@ -536,8 +537,9 @@ public final class TrainHealthMonitor {
     if (controlAuthority.isDriverControlledName(trainName)) {
       return true;
     }
-    // 停着等驾驶员上车接班：有时限，到时限由驾驶侧放行，期间不派恢复动作。
-    if (controlAuthority.awaitingDriver(trainName)) {
+    // 训练专车没有接班任务，出库后凭接车锁等学员。只认有效的接车锁，其他停因仍按原规则检查。
+    if (controlAuthority.awaitingDriver(trainName)
+        || dispatchService.hasDepartureGate(trainName, SimpleTicketAssigner.DRIVER_PICKUP_GATE)) {
       return true;
     }
     // 停在控制区入口等信号员：有超时自动排列兜底，期间重发或清车都会绕过人工闸。

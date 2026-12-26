@@ -14,6 +14,12 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.bergerkiller.bukkit.coasters.CoasterRailType;
+import com.bergerkiller.bukkit.coasters.tracks.TrackConnection;
+import com.bergerkiller.bukkit.coasters.tracks.TrackNode;
+import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
+import com.bergerkiller.bukkit.tc.controller.components.RailState;
+import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup;
 import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup.SpawnMode;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
@@ -22,9 +28,13 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import org.bukkit.Location;
+import org.bukkit.block.Block;
+import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
+import org.fetarute.fetaruteTCAddon.integration.tcc.TccNodePositions;
 import org.junit.jupiter.api.Test;
 
 class TrainCartsDepotSpawnerTest {
@@ -44,7 +54,40 @@ class TrainCartsDepotSpawnerTest {
     verify(terminal).move(4.8);
     terminal.failReason = TrackWalkingPoint.FailReason.LOOP_DETECTED;
     assertTrue(TrainCartsDepotSpawner.depotSpawnMode(terminal, 10).isEmpty());
-    assertTrue(TrainCartsDepotSpawner.depotSpawnMode(terminal, Double.NaN).isEmpty());
+    terminal.failReason = TrackWalkingPoint.FailReason.CYCLIC_PATH;
+    assertTrue(TrainCartsDepotSpawner.depotSpawnMode(terminal, 10).isEmpty());
+  }
+
+  /** 真实 TCC 轨端向外试走会原地报 CYCLIC_PATH。端点必须按车尾边缘寻位，放不下时不能退回中心。 */
+  @Test
+  void tccDepotEdgeUsesVerifiedEndpointOnly() {
+    RailPiece piece = mock(RailPiece.class);
+    Block block = mock(Block.class);
+    CoasterRailType type = mock(CoasterRailType.class);
+    TrackNode node = mock(TrackNode.class);
+    TrackConnection connection = mock(TrackConnection.class);
+    when(piece.type()).thenReturn(type);
+    when(piece.block()).thenReturn(block);
+    when(type.getNodes(block)).thenReturn(List.of(node));
+    Vector anchor = new Vector(144.5, 88.0625, 117.5);
+    when(node.getPosition()).thenReturn(anchor);
+    when(node.getConnections()).thenReturn(List.of(connection));
+    RailState state = mock(RailState.class);
+    when(state.railPiece()).thenReturn(piece);
+    when(state.positionLocation())
+        .thenReturn(new Location(null, anchor.getX(), anchor.getY(), anchor.getZ()));
+    SpawnableGroup group = mock(SpawnableGroup.class);
+    assertTrue(TrainCartsDepotSpawner.depotLocations(group, state, Double.NaN).isEmpty());
+    assertTrue(TrainCartsDepotSpawner.depotLocations(group, state, 9.95).isEmpty());
+    verify(group).findSpawnLocations(state, SpawnMode.DEFAULT_EDGE);
+    verify(group, never()).findSpawnLocations(state, SpawnMode.DEFAULT);
+    verify(state, never()).cloneAndInvertMotion();
+    assertFalse(TccNodePositions.isEndpoint(piece, anchor.clone().add(new Vector(0, 0, 1))));
+    when(type.getNodes(block)).thenReturn(List.of(node, node));
+    assertFalse(TccNodePositions.isEndpoint(piece, anchor));
+    when(type.getNodes(block)).thenReturn(List.of(node));
+    when(node.getConnections()).thenReturn(List.of(connection, connection));
+    assertFalse(TccNodePositions.isEndpoint(piece, anchor));
   }
 
   /** 已选出库节点也必须符合原始 DYNAMIC；不能借票据字段绕过空集合或受限选择器。 */

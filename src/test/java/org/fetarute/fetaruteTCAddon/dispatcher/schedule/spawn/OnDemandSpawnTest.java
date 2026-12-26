@@ -21,6 +21,7 @@ import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +29,22 @@ import org.junit.jupiter.api.Test;
 class OnDemandSpawnTest {
 
   private static final Instant NOW = Instant.parse("2026-10-08T00:00:00Z");
+
+  @Test
+  void tutorialTrainIsNeverATurnbackSource() {
+    var yard = candidate("yard", Map.of(TrainSpawnTagInitializer.TAG_TUTORIAL, "ticket/route"));
+    var ordinary = candidate("ordinary", Map.of());
+    for (TripSource source :
+        List.of(TripSource.SCHEDULED, TripSource.ON_DEMAND, TripSource.MANUAL)) {
+      assertEquals(
+          List.of(ordinary),
+          SimpleTicketAssigner.filterCalledTrains(
+              ticket(source), List.of(yard, ordinary), name -> false, route -> false, id -> true));
+    }
+    assertFalse(
+        SimpleTicketAssigner.callMayTake(
+            yard, false, name -> false, Optional.empty(), id -> false));
+  }
 
   /** 叫车票接叫来的车或没绑交路的车；按表运行的交路上只接叫来的车；别的票不接叫来的车。 */
   @Test

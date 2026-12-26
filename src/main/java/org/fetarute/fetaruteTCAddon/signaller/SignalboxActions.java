@@ -573,7 +573,8 @@ final class SignalboxActions {
         service.notice(box, SignalboxState.NoticeKind.SKIP_OUT_OF_ZONE, train);
         return;
       }
-      Optional<SignallerTrainDesk.SkipRefusal> refusal = desk.revokeSkip(train.get());
+      Optional<SignallerTrainDesk.SkipRefusal> refusal =
+          desk.revokeSkip(train.get(), SignallerTrainDesk.SkipSource.SIGNAL_BOX);
       if (refusal.isPresent()) {
         service.notice(box, skipNotice(refusal.get()), train);
         return;
@@ -604,7 +605,9 @@ final class SignalboxActions {
       return;
     }
     Optional<SignallerTrainDesk.SkipRefusal> refusal =
-        skip.get().refusal().or(() -> desk.orderSkip(train.get()));
+        skip.get()
+            .refusal()
+            .or(() -> desk.orderSkip(train.get(), SignallerTrainDesk.SkipSource.SIGNAL_BOX));
     if (refusal.isPresent()) {
       service.notice(box, skipNotice(refusal.get()), train);
       return;

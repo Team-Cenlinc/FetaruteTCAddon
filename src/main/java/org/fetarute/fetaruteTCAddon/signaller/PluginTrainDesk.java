@@ -52,6 +52,11 @@ final class PluginTrainDesk implements SignallerTrainDesk {
   // ─── 越站 ──────────────────────────────────────────────────────────────────
 
   @Override
+  public Optional<String> activeTrainName(String name) {
+    return find(name).map(Found::logicalName);
+  }
+
+  @Override
   public Optional<Skip> skip(String trainName) {
     return stopSkips()
         .flatMap(skips -> skips.candidate(trainName))
@@ -69,36 +74,33 @@ final class PluginTrainDesk implements SignallerTrainDesk {
   }
 
   @Override
-  public Optional<SkipRefusal> orderSkip(String trainName) {
-    Optional<StopSkips> skips = stopSkips();
-    if (skips.isEmpty()) {
-      return Optional.of(SkipRefusal.NO_STOP);
-    }
-    Optional<NodeId> station = skips.get().candidate(trainName).map(StopSkips.Candidate::node);
-    StopSkips.Result result = skips.get().order(trainName);
-    if (result.outcome() != StopSkips.Outcome.ORDERED) {
-      // 没给原因的拒绝：找不到下一个停车站
-      return Optional.of(
-          result.refusal().map(PluginTrainDesk::refusal).orElse(SkipRefusal.NO_STOP));
-    }
-    changed(trainName);
-    station.ifPresent(node -> announceSkip(trainName, node, false));
-    return Optional.empty();
+  public Optional<SkipRefusal> orderSkip(String trainName, SkipSource source) {
+    return changeSkip(trainName, false, source);
   }
 
   @Override
-  public Optional<SkipRefusal> revokeSkip(String trainName) {
-    Optional<StopSkips> skips = stopSkips();
-    if (skips.isEmpty()) {
-      return Optional.empty();
+  public Optional<SkipRefusal> revokeSkip(String trainName, SkipSource source) {
+    return changeSkip(trainName, true, source);
+  }
+
+  /** 下令后或撤销前从有效命令读取广播站点，避免为广播重复检查进路。仅在调度确认变更时刷新和通知。 */
+  private Optional<SkipRefusal> changeSkip(String trainName, boolean revoke, SkipSource source) {
+    Optional<StopSkips> available = stopSkips();
+    if (available.isEmpty()) {
+      return Optional.of(SkipRefusal.NO_STOP);
     }
-    Optional<NodeId> station = skips.get().candidate(trainName).map(StopSkips.Candidate::node);
-    StopSkips.Result result = skips.get().revoke(trainName);
-    if (result.outcome() == StopSkips.Outcome.REVOKED) {
-      changed(trainName);
-      station.ifPresent(node -> announceSkip(trainName, node, true));
+    StopSkips skips = available.get();
+    Optional<NodeId> previous = revoke ? skips.orderedStation(trainName) : Optional.empty();
+    StopSkips.Result result = revoke ? skips.revoke(trainName) : skips.order(trainName);
+    StopSkips.Outcome expected = revoke ? StopSkips.Outcome.REVOKED : StopSkips.Outcome.ORDERED;
+    if (result.outcome() != expected) {
+      return Optional.of(
+          result.refusal().map(PluginTrainDesk::refusal).orElse(SkipRefusal.NO_STOP));
     }
-    return result.refusal().map(PluginTrainDesk::refusal);
+    Optional<NodeId> station = revoke ? previous : skips.orderedStation(trainName);
+    changed(trainName);
+    station.ifPresent(node -> announceSkip(trainName, node, revoke, source));
+    return Optional.empty();
   }
 
   /**
@@ -106,7 +108,7 @@ final class PluginTrainDesk implements SignallerTrainDesk {
    *
    * @param revoked 撤销越站（恢复停车）
    */
-  private void announceSkip(String trainName, NodeId station, boolean revoked) {
+  private void announceSkip(String trainName, NodeId station, boolean revoked, SkipSource source) {
     Optional<Found> found = find(trainName);
     if (found.isEmpty()) {
       return;
@@ -120,8 +122,9 @@ final class PluginTrainDesk implements SignallerTrainDesk {
     Map<String, String> values = Map.of("station", name, "train", found.get().logicalName());
     String key = revoked ? "signaller.skip.cabin.restored" : "signaller.skip.cabin.ordered";
     var locale = plugin.getLocaleManager();
+    String chat = cabinChatKey(source, revoked);
     for (Player rider : riders(found.get().tcName())) {
-      rider.sendMessage(locale.component(key + "-chat", values));
+      rider.sendMessage(locale.component(chat, values));
       rider.showTitle(
           Title.title(
               net.kyori.adventure.text.Component.empty(),
@@ -137,10 +140,26 @@ final class PluginTrainDesk implements SignallerTrainDesk {
               driver ->
                   side.notifyDriver(
                       driver,
-                      revoked ? "signaller.skip.driver.restored" : "signaller.skip.driver.ordered",
+                      driverNoticeKey(source, revoked),
                       values,
                       org.fetarute.fetaruteTCAddon.drive.sound.DriveCue.SIGNAL_RESTRICTIVE));
     }
+  }
+
+  /** 管理员演示没有晚点前提，撤令和副标题均可复用通用文案。 */
+  static String cabinChatKey(SkipSource source, boolean revoked) {
+    if (revoked) {
+      return "signaller.skip.cabin.restored-chat";
+    }
+    return source == SkipSource.ADMIN
+        ? "signaller.skip.cabin.manual-chat"
+        : "signaller.skip.cabin.ordered-chat";
+  }
+
+  static String driverNoticeKey(SkipSource source, boolean revoked) {
+    String prefix =
+        source == SkipSource.ADMIN ? "signaller.skip.driver.manual-" : "signaller.skip.driver.";
+    return prefix + (revoked ? "restored" : "ordered");
   }
 
   /** 越站令变了：这列车立即按新的停车点重评，站牌与 ETA 重算。 */

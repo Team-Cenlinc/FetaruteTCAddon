@@ -109,6 +109,19 @@ public final class DriveTutorials {
     this.forfeitListener = listener == null ? (player, reason) -> {} : listener;
   }
 
+  /** 玩家主动预约或正在做教程（包括入座后等待首拍）。首次驾驶的被动邀请不算，退出、重置或完成后立即失效。 */
+  public boolean requested(UUID playerId) {
+    return armed.contains(playerId)
+        || startPending.contains(playerId)
+        || running.containsKey(playerId);
+  }
+
+  /** 终点站已经停车，是否还有可原地完成的见习教程步骤。 */
+  public boolean awaitingTerminalBriefing(UUID playerId) {
+    TutorialEngine engine = running.get(playerId);
+    return engine != null && engine.awaitingTerminalBriefing();
+  }
+
   // ---- 驾驶会话管理器喂数据 ----
 
   /** 驾驶会话开始：之前要求过开始教程就开始；否则第一次驾驶（没有完成标记）时提示要不要做教程。 */
@@ -148,7 +161,7 @@ public final class DriveTutorials {
       player.sendMessage(locale.get().component("drive.tutorial.offer"));
     }
     if (startPending.remove(id)) {
-      begin(player);
+      begin(player, session);
     }
     TutorialEngine engine = running.get(id);
     Set<DriveTip> shown = tipsShown.get(id);
@@ -227,7 +240,7 @@ public final class DriveTutorials {
     offerPending.remove(id);
     startPending.remove(id);
     tipsShown.computeIfAbsent(id, ignored -> shownTips(player));
-    begin(player);
+    begin(player, session);
     render(player, running.get(id).tick(TutorialSnapshots.of(session, nowTick), nowTick));
     return null;
   }
@@ -245,6 +258,15 @@ public final class DriveTutorials {
     return start(player, session, nowTick);
   }
 
+  /** 撤销预约和本轮教程。放弃考试不算完成，也不能触发“考试仍有效”的教程退出通知。 */
+  public void cancel(UUID id) {
+    running.remove(id);
+    armed.remove(id);
+    startPending.remove(id);
+    offerPending.remove(id);
+    skippedPractice.remove(id);
+  }
+
   /**
    * 退出教程（或不做教程）：记为已完成，此后不再自动提示，可随时重新开始。
    *
@@ -252,12 +274,11 @@ public final class DriveTutorials {
    */
   public String stop(Player player) {
     UUID id = player.getUniqueId();
-    boolean wasRunning = running.remove(id) != null;
-    // 报了教程考试、还没上车时教程只是“下次开车时开始”：取消它同样要告诉考试一方，否则考试悄悄挂到超时。
-    boolean wasPending = armed.remove(id) | startPending.remove(id);
-    offerPending.remove(id);
+    boolean wasRunning = running.containsKey(id);
+    boolean forfeit = requested(id) && !skippedPractice.contains(id);
+    cancel(id);
     markCompleted(player);
-    if ((wasRunning || wasPending) && !skippedPractice.remove(id)) {
+    if (forfeit) {
       guard("作废通知", () -> forfeitListener.accept(player, Forfeit.EXITED));
     }
     return wasRunning ? "drive.tutorial.command.stopped" : "drive.tutorial.command.dismissed";
@@ -270,10 +291,7 @@ public final class DriveTutorials {
    */
   public String reset(Player player) {
     UUID id = player.getUniqueId();
-    running.remove(id);
-    armed.remove(id);
-    startPending.remove(id);
-    offerPending.remove(id);
+    cancel(id);
     offered.remove(id);
     PersistentDataContainer data = player.getPersistentDataContainer();
     data.remove(doneKey);
@@ -301,8 +319,8 @@ public final class DriveTutorials {
 
   // ---- 呈现 ----
 
-  private void begin(Player player) {
-    running.put(player.getUniqueId(), new TutorialEngine());
+  private void begin(Player player, DriveSession session) {
+    running.put(player.getUniqueId(), new TutorialEngine(session.tutorialDrive().isPresent()));
     skippedPractice.remove(player.getUniqueId());
     player.sendMessage(locale.get().component("drive.tutorial.started"));
   }
@@ -343,11 +361,13 @@ public final class DriveTutorials {
   private void announce(Player player, LocaleManager messages, TutorialEvent.StepStarted started) {
     String base = "drive.tutorial.steps." + started.key();
     String buttons =
-        started.step() == TutorialStep.FINISH
-            ? "drive.tutorial.buttons.finish"
-            : started.step().info()
-                ? "drive.tutorial.buttons.continue"
-                : "drive.tutorial.buttons.skip";
+        started.key().equals("finish-training")
+            ? "drive.tutorial.buttons.finish-training"
+            : started.step() == TutorialStep.FINISH
+                ? "drive.tutorial.buttons.finish"
+                : started.step().info()
+                    ? "drive.tutorial.buttons.continue"
+                    : "drive.tutorial.buttons.skip";
     player.sendMessage(
         messages.component(
             "drive.tutorial.step",

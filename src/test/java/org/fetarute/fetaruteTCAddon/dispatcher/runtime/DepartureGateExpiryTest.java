@@ -206,20 +206,23 @@ class DepartureGateExpiryTest {
     RuntimeDispatchService service = TestServices.minimal(new ArrayList<>(), now::get);
 
     service.acquireDepartureGate("train-A", "session-1", "autostation_dwell");
+    assertTrue(service.hasDepartureGate("train-A", "session-1"));
+    assertFalse(service.hasDepartureGate("train-A", "session-other"));
     for (long second = 60; second <= 600; second += 60) {
       now.set(T0.plus(Duration.ofSeconds(second)));
-      service.renewDepartureGate("train-A", "session-1");
+      assertTrue(service.renewDepartureGate("train-A", "session-1"));
     }
     now.set(T0.plus(Duration.ofSeconds(600 + 170)));
     assertTrue(service.hasDepartureGate("train-A"), "持锁的停站任务一直在续，锁不得超时");
 
     // 别的会话续不动这把锁：它照旧按上一次真正续上的时刻超时
-    service.renewDepartureGate("train-A", "session-other");
+    assertFalse(service.renewDepartureGate("train-A", "session-other"));
     now.set(T0.plus(Duration.ofSeconds(600 + 181)));
+    assertFalse(service.hasDepartureGate("train-A", "session-1"));
     assertFalse(service.hasDepartureGate("train-A"), "不是持锁会话的续锁不得生效");
 
     // 锁已经不在：续锁不得把它重新挂上
-    service.renewDepartureGate("train-A", "session-1");
+    assertFalse(service.renewDepartureGate("train-A", "session-1"));
     assertFalse(service.hasDepartureGate("train-A"), "续锁只延长还在的锁，不重新取锁");
   }
 

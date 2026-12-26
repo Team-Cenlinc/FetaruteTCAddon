@@ -299,6 +299,11 @@ public final class LayoverRegistry {
       dispatchAttempt = dispatchAttempt == null ? Optional.empty() : dispatchAttempt;
     }
 
+    /** 训练车可在终点扣停等学员结束，但不得派给下一班。 */
+    public boolean training() {
+      return tags.containsKey(TrainSpawnTagInitializer.TAG_TUTORIAL);
+    }
+
     private LayoverCandidate withDispatchAttempt(Optional<DispatchAttempt> attempt) {
       return new LayoverCandidate(trainName, terminalKey, locationNodeId, readyAt, tags, attempt);
     }

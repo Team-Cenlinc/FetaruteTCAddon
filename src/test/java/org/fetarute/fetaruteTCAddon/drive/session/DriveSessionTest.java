@@ -28,6 +28,21 @@ class DriveSessionTest {
 
   private final DriveConfig config = DriveConfig.defaults();
 
+  @Test
+  void onlyStoppedTrainingTrainLatchesTerminalBrake() {
+    DriveSession session = newSession();
+    assertFalse(session.parkTutorialAtTerminal(true));
+    session.bindTutorialDrive(UUID.randomUUID());
+    session.resetSpeed(1.0);
+    assertFalse(session.parkTutorialAtTerminal(true));
+    session.resetSpeed(0);
+    assertFalse(session.parkTutorialAtTerminal(false));
+    assertTrue(session.parkTutorialAtTerminal(true));
+    session.selector().force(Notch.P3);
+    assertTrue(session.parkTutorialAtTerminal(false));
+    assertEquals(Notch.Kind.BRAKE, session.notch().kind());
+  }
+
   private DriveSession newSession() {
     return newSession(new SeatBinding("T1", 0, 0));
   }

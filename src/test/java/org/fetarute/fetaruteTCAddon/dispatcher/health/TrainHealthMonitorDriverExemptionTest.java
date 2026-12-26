@@ -69,6 +69,23 @@ class TrainHealthMonitorDriverExemptionTest {
   }
 
   @Test
+  @DisplayName("车库等学员时不报停滞，接车锁解除后从零开始重新判断")
+  void trainingPickupIsPlannedOnlyWhileTheGateIsHeld() {
+    String train = "learner";
+    when(dispatchService.getTrainState(train))
+        .thenReturn(
+            Optional.of(
+                new RuntimeDispatchService.TrainRuntimeState(train, 0, SignalAspect.STOP, 0.0)));
+    when(dispatchService.hasDepartureGate(train, "driver-pickup")).thenReturn(true);
+    Instant now = Instant.EPOCH;
+    monitor.check(Set.of(train), now);
+    assertEquals(0, monitor.check(Set.of(train), now.plusSeconds(190)).progressStuckCount());
+    when(dispatchService.hasDepartureGate(train, "driver-pickup")).thenReturn(false);
+    assertEquals(0, monitor.check(Set.of(train), now.plusSeconds(195)).progressStuckCount());
+    assertEquals(1, monitor.check(Set.of(train), now.plusSeconds(270)).progressStuckCount());
+  }
+
+  @Test
   @DisplayName("驾驶员车 PROCEED 下静止：不算停滞，不重发车")
   void driverTrainIsNotRecovered() {
     when(dispatchService.getTrainState("drv"))

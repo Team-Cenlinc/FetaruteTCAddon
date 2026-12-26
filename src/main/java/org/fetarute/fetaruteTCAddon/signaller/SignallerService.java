@@ -232,6 +232,11 @@ public final class SignallerService implements SignallerGate, SignalboxConsole, 
     }
   }
 
+  /** 控制台和管理员命令共用的列车操作入口。只在主线程使用，调用方负责权限与操作范围。 */
+  public SignallerTrainDesk trainDesk() {
+    return world.trains();
+  }
+
   /** 信号员功能是否开着（{@code signaller.enabled}）。任意线程可调。 */
   public boolean enabled() {
     return config.get().enabled();

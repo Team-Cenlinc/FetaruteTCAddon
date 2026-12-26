@@ -11,6 +11,12 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
  */
 public interface SignallerTrainDesk {
 
+  /** 越站请求的来源只决定广播措辞，不能用来绕过调度侧校验。 */
+  enum SkipSource {
+    SIGNAL_BOX,
+    ADMIN
+  }
+
   /** 没有接上调度：车不在，什么也不做。 */
   SignallerTrainDesk NONE =
       new SignallerTrainDesk() {
@@ -20,12 +26,12 @@ public interface SignallerTrainDesk {
         }
 
         @Override
-        public Optional<SkipRefusal> orderSkip(String trainName) {
+        public Optional<SkipRefusal> orderSkip(String trainName, SkipSource source) {
           return Optional.empty();
         }
 
         @Override
-        public Optional<SkipRefusal> revokeSkip(String trainName) {
+        public Optional<SkipRefusal> revokeSkip(String trainName, SkipSource source) {
           return Optional.empty();
         }
 
@@ -40,6 +46,11 @@ public interface SignallerTrainDesk {
         @Override
         public void cancel(String trainName) {}
       };
+
+  /** 按管理员输入的车名查找在线车组，返回调度进度使用的逻辑名。未接入或车组已卸载时不接受命令。 */
+  default Optional<String> activeTrainName(String name) {
+    return Optional.empty();
+  }
 
   /**
    * 这列车的下一个停车站，以及能不能越。
@@ -63,17 +74,19 @@ public interface SignallerTrainDesk {
    * 令这列车越过下一个停车站。
    *
    * @param trainName 列车名
+   * @param source 下令方，决定车内广播和司机提示
    * @return 不能越的原因；下了令时为空
    */
-  Optional<SkipRefusal> orderSkip(String trainName);
+  Optional<SkipRefusal> orderSkip(String trainName, SkipSource source);
 
   /**
    * 撤销这列车的越站令。
    *
    * @param trainName 列车名
+   * @param source 下令方，决定车内广播和司机提示
    * @return 不能撤的原因（已开始为那一站刹车）；撤了时为空
    */
-  Optional<SkipRefusal> revokeSkip(String trainName);
+  Optional<SkipRefusal> revokeSkip(String trainName, SkipSource source);
 
   /**
    * 这列车此刻的现场。

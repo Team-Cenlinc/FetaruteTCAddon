@@ -283,6 +283,7 @@ public final class RuntimeDispatchService {
 
   private volatile SpawnTicketCounts spawnCounts = SpawnTicketCounts.EMPTY;
   private Consumer<LayoverRegistry.LayoverCandidate> layoverListener = candidate -> {};
+  private Optional<Consumer<UUID>> tutorialReturn = Optional.empty();
   private RouteNodeListener routeNodeListener = RouteNodeListener.NONE;
   private Runnable startupRecoveryRequestedListener = () -> {};
 
@@ -1811,6 +1812,11 @@ public final class RuntimeDispatchService {
     return SmartDispatcherMode.OBSERVE_ONLY;
   }
 
+  /** 训练车到达 DSTY 时只通知票据管理器。送客和销毁由训练场在物理回调外统一执行。 */
+  public void setTutorialReturnListener(Consumer<UUID> listener) {
+    tutorialReturn = Optional.of(listener);
+  }
+
   /** 注册 Layover 事件监听器（在列车进入 Layover 时触发）。 */
   public void setLayoverListener(Consumer<LayoverRegistry.LayoverCandidate> listener) {
     this.layoverListener = listener != null ? listener : candidate -> {};
@@ -1920,6 +1926,15 @@ public final class RuntimeDispatchService {
       return false;
     }
     return !expireStaleDepartureGate(key);
+  }
+
+  /** 指定会话是否仍持有有效的发车锁。健康巡检只读锁，不替已经结束的接车流程续期。 */
+  public boolean hasDepartureGate(String trainName, String sessionId) {
+    if (!hasDepartureGate(trainName)) {
+      return false;
+    }
+    DepartureGate gate = departureGates.get(normalizeTrainKey(trainName));
+    return gate != null && gate.sessionId().equals(sessionId);
   }
 
   /**
@@ -2081,17 +2096,19 @@ public final class RuntimeDispatchService {
    *
    * @param trainName 列车名
    * @param sessionId 持锁时的会话 ID
+   * @return 仅在仍持有同一把锁并成功续期时返回 true
    */
-  public void renewDepartureGate(String trainName, String sessionId) {
+  public boolean renewDepartureGate(String trainName, String sessionId) {
     String key = normalizeTrainKey(trainName);
     if (key.isEmpty() || sessionId == null || sessionId.isBlank()) {
-      return;
+      return false;
     }
     DepartureGate gate = departureGates.get(key);
     if (gate != null && gate.sessionId().equals(sessionId.trim())) {
-      departureGates.replace(
+      return departureGates.replace(
           key, gate, new DepartureGate(gate.sessionId(), clockNow(), gate.reason()));
     }
+    return false;
   }
 
   /**
@@ -6074,7 +6091,7 @@ public final class RuntimeDispatchService {
     Optional<RouteStop> stopOpt = routeDefinitions.findStop(route.id(), currentIndex);
     if (stopOpt.isPresent()) {
       RouteStop stop = stopOpt.get();
-      if (shouldDestroyAt(stop, currentNode)) {
+      if (routeStopActionResolver.shouldDestroyAt(stop, currentNode)) {
         handleDestroy(train, properties, trainName, "DSTY");
         return;
       }
@@ -6664,8 +6681,10 @@ public final class RuntimeDispatchService {
     int waypointDwellSeconds = 0;
     if (stopOpt.isPresent()) {
       RouteStop stop = stopOpt.get();
-      boolean destroy = shouldDestroyAt(stop, currentNode);
-      if (destroy || shouldDestroyAtFallback(stop, currentIndex, route, definition)) {
+      boolean destroy = routeStopActionResolver.shouldDestroyAt(stop, currentNode);
+      if (destroy
+          || routeStopActionResolver.shouldDestroyAtFallback(
+              stop, currentIndex, route, definition)) {
         if (destroy
             && definition.nodeType() == NodeType.DEPOT
             && currentIndex > 0
@@ -7356,6 +7375,11 @@ public final class RuntimeDispatchService {
         graph,
         true,
         OptionalLong.empty());
+  }
+
+  /** 司机按 TrainCarts 当前车名登记。静止等候起步时也要给车载防护更新许可。 */
+  boolean hasDriver(String currentTrainName) {
+    return runtimeTrainController.hasDriver(currentTrainName);
   }
 
   /** 周期性信号检查：信号等级变化时调整速度/刹车。 */
@@ -15465,7 +15489,7 @@ public final class RuntimeDispatchService {
             RuntimeStopState.plannedStop(
                 trainName,
                 "DEPARTURE_GATE_HOLD",
-                formatDepartureGate(departureGates.get(normalizeTrainKey(trainName))),
+                DepartureGate.describe(departureGates.get(normalizeTrainKey(trainName))),
                 RuntimeStopState.ReleaseCondition.PLANNED_STOP_COMPLETED,
                 RuntimeStopState.RetryTrigger.DWELL_OR_DOOR_EVENT,
                 now));
@@ -15477,7 +15501,8 @@ public final class RuntimeDispatchService {
     // 若当前节点为 DSTY（销毁目标），立即销毁列车并返回，避免后续逻辑干扰。
     // 详见：终点停车与 DSTY 互斥处理说明。
     Optional<RouteStop> stopOpt = routeDefinitions.findStop(route.id(), currentIndex);
-    if (stopOpt.isPresent() && shouldDestroyAt(stopOpt.get(), currentNode)) {
+    if (stopOpt.isPresent()
+        && routeStopActionResolver.shouldDestroyAt(stopOpt.get(), currentNode)) {
       if (currentIndex == route.waypoints().size() - 1
           && returnInspection.hold(
               train,
@@ -17546,6 +17571,9 @@ public final class RuntimeDispatchService {
       return LayoverDispatchResult.failed("missing-dispatch-context");
     }
     String trainName = candidate.trainName();
+    if (candidate.training() || TrainSpawnTagInitializer.hasTutorialTag(properties)) {
+      return LayoverDispatchResult.failed(trainName, "tutorial-train");
+    }
     if (!trainHandle.isValid()) {
       debugLogger.accept("Layover 发车失败: 列车无效 " + trainName);
       layoverRegistry.unregister(trainName);
@@ -19090,13 +19118,6 @@ public final class RuntimeDispatchService {
     }
   }
 
-  private static String formatDepartureGate(DepartureGate gate) {
-    if (gate == null) {
-      return "none";
-    }
-    return gate.reason() + "@" + gate.sessionId();
-  }
-
   private static String resolveSignalReason(
       SignalAspect aspect,
       boolean allowLaunch,
@@ -19278,7 +19299,7 @@ public final class RuntimeDispatchService {
           || isDeclaredDynamicStop(route, index)
           || routeDefinitions
               .findStop(route.id(), index)
-              .filter(stop -> shouldDestroyAt(stop, node))
+              .filter(stop -> routeStopActionResolver.shouldDestroyAt(stop, node))
               .isEmpty()) {
         return Optional.empty();
       }
@@ -20936,7 +20957,7 @@ public final class RuntimeDispatchService {
             .currentNode(currentNode)
             .nextNode(nextNode)
             .currentIndex(progressIndex)
-            .departureGate(formatDepartureGate(departureGate))
+            .departureGate(DepartureGate.describe(departureGate))
             .signalReason(
                 resolveSignalReason(aspect, allowLaunch, departureGate, overrides.debugResources()))
             .currentSpeedBps(currentSpeedBps)
@@ -21498,6 +21519,18 @@ public final class RuntimeDispatchService {
     if (properties == null || trainName == null || trainName.isBlank()) {
       return;
     }
+    if ("DSTY".equals(reason) && train != null) {
+      Optional<UUID> ticket = TrainSpawnTagInitializer.tutorialTicket(properties);
+      if (ticket.isPresent()) {
+        acquireDepartureGate(trainName, "tutorial-return", "DSTY");
+        train.stopHard();
+        // 装配完成前先扣车并保留身份，遗留车也能由训练场巡检回收。
+        if (tutorialReturn.isPresent()) {
+          tutorialReturn.get().accept(ticket.get());
+        }
+        return;
+      }
+    }
     layoverRegistry.unregister(trainName);
     if (train != null) {
       rememberDispatchDestroyedIdentity(train, trainName);
@@ -21513,27 +21546,6 @@ public final class RuntimeDispatchService {
     TrainTagHelper.removeTagKey(properties, RouteProgressRegistry.TAG_ROUTE_INDEX);
     TrainTagHelper.removeTagKey(properties, RouteProgressRegistry.TAG_ROUTE_UPDATED_AT);
     debugLogger.accept("调度销毁: reason=" + reason + " train=" + trainName);
-  }
-
-  /**
-   * 判断当前节点是否为 DSTY（销毁目标）。
-   *
-   * @param stop 当前 RouteStop
-   * @param currentNode 当前节点
-   * @return 是否应销毁
-   */
-  private boolean shouldDestroyAt(RouteStop stop, NodeId currentNode) {
-    return routeStopActionResolver.shouldDestroyAt(stop, currentNode);
-  }
-
-  /**
-   * DSTY 兜底判定：当 stop 未携带指令 notes 时，允许“最后一站 + depot + PASS”触发销毁。
-   *
-   * <p>用于兼容历史数据中 DSTY notes 缺失的情况，避免 RETURN 线路无法回收。
-   */
-  private boolean shouldDestroyAtFallback(
-      RouteStop stop, int currentIndex, RouteDefinition route, SignNodeDefinition definition) {
-    return routeStopActionResolver.shouldDestroyAtFallback(stop, currentIndex, route, definition);
   }
 
   /**
@@ -22464,6 +22476,11 @@ public final class RuntimeDispatchService {
       Objects.requireNonNull(sessionId, "sessionId");
       Objects.requireNonNull(acquiredAt, "acquiredAt");
       Objects.requireNonNull(reason, "reason");
+    }
+
+    /** 门控诊断与停车原因使用相同的“来源@会话”标识。 */
+    private static String describe(DepartureGate gate) {
+      return gate == null ? "none" : gate.reason() + "@" + gate.sessionId();
     }
   }
 

@@ -87,6 +87,19 @@ class LicenseMessagesTest {
         keys.add("drive.license.practice." + role + "." + item);
       }
     }
+    for (String key :
+        List.of(
+            "need-tutorial",
+            "unavailable",
+            "invalid",
+            "exists",
+            "cooldown",
+            "busy",
+            "queued",
+            "ready",
+            "closed")) {
+      keys.add("drive.license.train." + key);
+    }
     keys.add("drive.guard.result-practice");
     // /fta license 每一行的键按“前缀 + 状态”拼出。
     for (String state :

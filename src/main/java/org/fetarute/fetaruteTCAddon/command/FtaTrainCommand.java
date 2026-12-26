@@ -41,6 +41,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerTrainDesk;
 import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveMode;
 import org.fetarute.fetaruteTCAddon.drive.dynamics.MotorRatio;
 import org.fetarute.fetaruteTCAddon.drive.seat.SeatBinding;
@@ -54,10 +55,14 @@ import org.incendo.cloud.component.CommandComponent;
 import org.incendo.cloud.parser.flag.CommandFlag;
 import org.incendo.cloud.parser.standard.DoubleParser;
 import org.incendo.cloud.parser.standard.StringParser;
+import org.incendo.cloud.permission.Permission;
 import org.incendo.cloud.suggestion.SuggestionProvider;
 
-/** /fta train 命令注册（列车速度/加减速配置）。 */
+/** /fta train 命令注册（列车配置、调度诊断与越站）。 */
 public final class FtaTrainCommand {
+
+  static final String SKIP_PERMISSION = "fetarute.train.skip";
+  private static final List<String> SKIP_ACTIONS = List.of("skip", "unskip");
 
   /** 一列车最多几种受电方式：驾驶台菜单第三排只有这么多个按钮。 */
   private static final int MAX_POWER_SUPPLIES = 3;
@@ -105,7 +110,7 @@ public final class FtaTrainCommand {
     this.plugin = plugin;
   }
 
-  /** 注册 {@code /fta train config} 子命令。 */
+  /** 注册 {@code /fta train} 子命令。 */
   public void register(CommandManager<CommandSender> manager) {
     SuggestionProvider<CommandSender> trainSuggestions = trainSuggestions();
     SuggestionProvider<CommandSender> companySuggestions = companySuggestions();
@@ -179,8 +184,32 @@ public final class FtaTrainCommand {
         manager
             .commandBuilder("fta")
             .literal("train")
-            .permission("fetarute.train.config")
+            .permission(
+                Permission.anyOf(
+                    List.of(
+                        Permission.of("fetarute.train.config"), Permission.of(SKIP_PERMISSION))))
             .handler(ctx -> sendHelp(ctx.sender())));
+
+    for (String action : SKIP_ACTIONS) {
+      manager.command(
+          manager
+              .commandBuilder("fta")
+              .literal("train")
+              .literal(action)
+              .permission(SKIP_PERMISSION)
+              .required(
+                  "train",
+                  StringParser.quotedStringParser(),
+                  SuggestionProvider.blockingStrings(
+                      (ctx, input) -> {
+                        String token = input.lastRemainingToken();
+                        boolean quoted = CommandUx.startsQuoted(token);
+                        return trainNameSuggestions(CommandUx.suggestionPrefix(token)).stream()
+                            .map(name -> CommandUx.suggestion(name, quoted))
+                            .toList();
+                      }))
+              .handler(ctx -> handleSkip(ctx.sender(), ctx.get("train"), action.equals("unskip"))));
+    }
 
     manager.command(
         manager
@@ -474,6 +503,72 @@ public final class FtaTrainCommand {
             .optional("train", StringParser.quotedStringParser(), trainSuggestions)
             .handler(
                 ctx -> handleDebug(ctx.sender(), ctx.optional("train").map(String.class::cast))));
+  }
+
+  /** 管理员可操作没有时刻表的训练专车，不依赖信号楼值守、辖区或晚点门槛，不记信号员业绩。 只认一列在线车，按调度逻辑名办理。下令和撤销分开，重复输入不会反向操作。 */
+  private void handleSkip(CommandSender sender, String raw, boolean revoke) {
+    LocaleManager locale = plugin.getLocaleManager();
+    var service = plugin.getSignallerService();
+    if (service.isEmpty()) {
+      sender.sendMessage(locale.component("signaller.command.unavailable"));
+      return;
+    }
+    SignallerTrainDesk desk = service.get().trainDesk();
+    String name = raw.trim();
+    if (name.isEmpty() || TrainSkipSelectorGuard.hasSelector(name)) {
+      sender.sendMessage(locale.component("command.train.skip.single"));
+      return;
+    }
+    Optional<String> active = desk.activeTrainName(name);
+    if (active.isEmpty()) {
+      sender.sendMessage(locale.component("command.train.skip.not-found", Map.of("train", name)));
+      return;
+    }
+    String train = active.get();
+    Optional<SignallerTrainDesk.Skip> next = desk.skip(train);
+    if (revoke && (next.isEmpty() || !next.get().ordered())) {
+      sender.sendMessage(locale.component("command.train.skip.none", Map.of("train", train)));
+      return;
+    }
+    if (next.isEmpty()) {
+      skipRefused(sender, train, "no-stop");
+      return;
+    }
+    var stop = next.get();
+    var values = Map.of("train", train, "station", stop.station().value());
+    if (!revoke && stop.ordered()) {
+      sender.sendMessage(locale.component("command.train.skip.already", values));
+      return;
+    }
+    if (!revoke && desk.scene(train).coupled()) {
+      skipRefused(sender, train, "coupled");
+      return;
+    }
+    // 撤销只问现有命令是否还来得及撤，不用下令时的作业限制阻止恢复正常停车。
+    var refusal =
+        revoke
+            ? desk.revokeSkip(train, SignallerTrainDesk.SkipSource.ADMIN)
+            : stop.refusal().or(() -> desk.orderSkip(train, SignallerTrainDesk.SkipSource.ADMIN));
+    if (refusal.isPresent()) {
+      skipRefused(sender, train, refusal.get().name().toLowerCase(Locale.ROOT).replace('_', '-'));
+      return;
+    }
+    sender.sendMessage(
+        locale.component(
+            revoke ? "command.train.skip.revoked" : "command.train.skip.ordered", values));
+  }
+
+  /** 沿用信号楼的拒绝原因，聊天栏另标出被操作的列车。 */
+  private void skipRefused(CommandSender sender, String train, String reason) {
+    LocaleManager locale = plugin.getLocaleManager();
+    sender.sendMessage(
+        locale.component(
+            "command.train.skip.refused",
+            Map.of(
+                "train",
+                train,
+                "reason",
+                locale.text("pids.board.signalbox.notice.skip-" + reason))));
   }
 
   private void handleDebug(CommandSender sender, Optional<String> trainArg) {
@@ -1436,6 +1531,18 @@ public final class FtaTrainCommand {
   private void sendHelp(CommandSender sender) {
     LocaleManager locale = plugin.getLocaleManager();
     sender.sendMessage(locale.component("command.train.help.header"));
+    if (sender.hasPermission(SKIP_PERMISSION)) {
+      for (String action : SKIP_ACTIONS) {
+        sendHelpEntry(
+            sender,
+            locale.component("command.train.help.entry-" + action),
+            ClickEvent.suggestCommand("/fta train " + action + " "),
+            locale.component("command.train.help.hover-" + action));
+      }
+    }
+    if (!sender.hasPermission("fetarute.train.config")) {
+      return;
+    }
     sendHelpEntry(
         sender,
         locale.component("command.train.help.entry-config-list"),

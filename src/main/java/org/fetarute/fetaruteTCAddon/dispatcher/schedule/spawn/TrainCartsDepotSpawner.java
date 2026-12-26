@@ -32,6 +32,7 @@ import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.coupler.CarTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.CompositeSpawnPattern;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlockAccess;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
@@ -45,6 +46,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpawnMotionTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.CouplingPlanner;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
+import org.fetarute.fetaruteTCAddon.integration.tcc.TccNodePositions;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 
 /**
@@ -918,17 +920,23 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
   }
 
   /** TC 从尾车向车头布置编组。先反向量出锚点后方能否容纳半节尾车， 再由 TC 沿同一条轨道放置全列。端部对齐失败时不能退回会越界的中心对齐。 */
-  private static Optional<SpawnLocationList> depotLocations(
+  static Optional<SpawnLocationList> depotLocations(
       SpawnableGroup group, RailState state, double tailLength) {
+    if (!Double.isFinite(tailLength) || tailLength <= 0) {
+      return Optional.empty();
+    }
+    // TCC 端点向外走可能原地反复命中自身（CYCLIC_PATH）。先用控制点确认轨端，
+    // 再让 TC 由车尾边缘向前量整列；不能把一般的循环或断轨当成可出车的端点。
+    if (TrainCartsAutoBlockTrackProbe.isTcc(state.railPiece())
+        && TccNodePositions.isEndpoint(state.railPiece(), state.positionLocation().toVector())) {
+      return Optional.ofNullable(group.findSpawnLocations(state, SpawnMode.DEFAULT_EDGE));
+    }
     TrackWalkingPoint behind = new TrackWalkingPoint(state.cloneAndInvertMotion());
     return depotSpawnMode(behind, tailLength).map(mode -> group.findSpawnLocations(state, mode));
   }
 
   /** 仅明确走到轨端时将锚点视作车尾边缘，轨道导航异常时放弃这个方向。 */
   static Optional<SpawnMode> depotSpawnMode(TrackWalkingPoint behind, double tailLength) {
-    if (!Double.isFinite(tailLength) || tailLength <= 0) {
-      return Optional.empty();
-    }
     behind.skipFirst();
     if (behind.move(tailLength / 2.0)) {
       return Optional.of(SpawnMode.DEFAULT);

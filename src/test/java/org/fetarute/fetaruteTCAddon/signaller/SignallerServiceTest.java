@@ -3229,7 +3229,7 @@ class SignallerServiceTest {
     }
 
     @Override
-    public Optional<SkipRefusal> orderSkip(String trainName) {
+    public Optional<SkipRefusal> orderSkip(String trainName, SkipSource source) {
       ordered.add(trainName);
       return Optional.empty();
     }
@@ -3238,7 +3238,7 @@ class SignallerServiceTest {
     Optional<SkipRefusal> revokeRefusal = Optional.empty();
 
     @Override
-    public Optional<SkipRefusal> revokeSkip(String trainName) {
+    public Optional<SkipRefusal> revokeSkip(String trainName, SkipSource source) {
       revoked.add(trainName);
       return revokeRefusal;
     }

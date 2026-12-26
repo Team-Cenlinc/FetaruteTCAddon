@@ -5,6 +5,7 @@ import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroupStore;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
 import com.bergerkiller.bukkit.tc.controller.MinecartMemberStore;
+import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import com.bergerkiller.generated.net.minecraft.network.protocol.game.PacketPlayOutSetSlotHandle;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Duration;
@@ -59,6 +60,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RoutePowerModes;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.DriverControlTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
@@ -184,6 +186,8 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     FAILED,
     /** 调度列车：没有可用的驾驶任务（或权限）。 */
     NO_TASK,
+    /** 训练专车只在待接期内交给申请人。 */
+    TUTORIAL_UNAVAILABLE,
     /** 调度列车：只能在车站停站时接管。 */
     NOT_STOPPED_AT_STATION,
     /** 调度列车：只能坐在车头驾驶室接管。 */
@@ -1565,11 +1569,18 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     if (trainInUse(binding.trainName())) {
       return StartOutcome.TRAIN_IN_USE;
     }
+    Optional<UUID> tutorial = Optional.empty();
     if (dispatchTrain) {
-      StartOutcome refusal = checkDispatchTakeover(player, binding, group, current);
-      if (refusal != null) {
-        return refusal;
+      TakeoverCheck check = checkTakeoverExceptCab(player, group, current);
+      if (check.refusal() != null) {
+        return check.refusal();
       }
+      CabSeats.End end =
+          SeatLocator.cabSeats(group, current.driver().cabSeatNames()).endOf(binding);
+      if (!CabSeats.accepts(end, check.expected())) {
+        return StartOutcome.NOT_HEAD_CAB;
+      }
+      tutorial = check.tutorial();
     } else if (!player.hasPermission(DrivePermissions.startPermission(false))) {
       return StartOutcome.NO_PERMISSION;
     }
@@ -1604,6 +1615,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     if (rolling && !session.travelsTowardHead(group.size())) {
       return StartOutcome.TRAIN_MOVING;
     }
+    tutorial.ifPresent(session::bindTutorialDrive);
     // 拒绝条件都已查过、还没动列车：此时问外部插件；之后万一失败补发结束事件，开始与结束总是成对。
     Optional<DriveApi.TaskView> startTask =
         tasks.claimFor(player.getUniqueId(), binding.trainName()).map(TaskViews::of);
@@ -1677,10 +1689,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     seatPrompts.remove(player.getUniqueId());
     // 开始驾驶就是确认了这个座位（接车时已确认过座位）：之后换端只对新坐的座位要确认。
     CabSeatKey.of(group, binding).ifPresent(session::setConfirmedCabSeat);
-    if (driverLink != null) {
+    if (tutorial.isPresent()) {
+      plugin.getLicenseService().trainingFleet().boarded(tutorial.get(), group.getProperties());
+    } else if (driverLink != null) {
       onPickupBoarded(session, group.getProperties().getTrainName());
-    }
-    if (driverLink != null) {
       tasks.onSessionStarted(
           player.getUniqueId(), group.getProperties().getTrainName(), Bukkit.getCurrentTick());
       adoptTakeover(player, session, group.getProperties().getTrainName());
@@ -1890,7 +1902,11 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
                         .activeTaskOf(playerId)
                         .map(DriverTask::trainName)
                         .filter(train -> train != null && !train.isBlank()));
-    return name.flatMap(SeatLocator::findGroup);
+    return name.or(
+            () ->
+                Optional.ofNullable(plugin.getLicenseService())
+                    .flatMap(service -> service.trainingFleet().waitingTrain(playerId)))
+        .flatMap(SeatLocator::findGroup);
   }
 
   /** {@code /fta drive on} 被拒（没坐在驾驶室）时能否提议直接送进驾驶室：能接管、且离那一端不太远。 */
@@ -3218,6 +3234,20 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   /** 立即结束会话并还原列车属性。 */
   private void endNow(DriveSession session, DriveSession.EndReason reason) {
     session.finish(reason);
+    DriverLink link = session.driverLink();
+    if (session.tutorialDrive().isPresent()) {
+      UUID ticket = session.tutorialDrive().get();
+      // 先扣住本次驾驶的实体，再解除手动控制。不能等下一轮车队巡检，也不能按车名找替代车。
+      if (link != null && link.properties() != null) {
+        TrainingReturn.hold(link.properties(), ticket, plugin.getRuntimeDispatchService());
+      }
+      if (plugin.getLicenseService() != null) {
+        plugin
+            .getLicenseService()
+            .trainingFleet()
+            .ended(ticket, Optional.ofNullable(link).flatMap(DriverLink::lastStop));
+      }
+    }
     continuations.remove(session.playerId());
     takeovers.remove(session.playerId());
     splitChoices.forget(session.playerId());
@@ -3239,24 +3269,30 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       tutorials.onSessionEnded(session.playerId(), player, reason);
     }
     stopping.remove(session);
-    DriverLink link = session.driverLink();
     Optional<DriveApi.TaskScore> score = Optional.empty();
     if (link != null) {
-      // 交还自动运行：解除控制权，下一 tick 让调度层从当前状态重新控车。
+      // 运营列车下一 tick 恢复自动运行，训练专车保持扣车直到回收。
       driverRegistry.unbind(link);
-      traceSession(session, "交还自动运行: " + reason);
-      tasks.onSessionEnded(session.playerId(), taskStateFor(reason), reason.name());
-      score = recordTask(session, link::finalizeScore);
-      // 停在站内结束时，最后一站在评分时才记下。
-      announceStops(session, link, session.trainName(), tasks.taskOf(session.playerId()));
+      traceSession(
+          session, (session.tutorialDrive().isPresent() ? "训练车待回收: " : "交还自动运行: ") + reason);
+      if (session.tutorialDrive().isEmpty()) {
+        tasks.onSessionEnded(session.playerId(), taskStateFor(reason), reason.name());
+        score = recordTask(session, link::finalizeScore);
+        // 停在站内结束时，最后一站在评分时才记下。
+        announceStops(session, link, session.trainName(), tasks.taskOf(session.playerId()));
+      } else {
+        announceStops(session, link, session.trainName(), Optional.empty());
+      }
     }
     // 先定下结束的是哪一趟：结束事件的监听器可能当场给玩家派下一班。
     Optional<DriveApi.TaskView> endedView =
-        tasks
-            .taskOf(session.playerId())
-            .filter(task -> session.trainName().equalsIgnoreCase(task.trainName()))
-            .map(TaskViews::of);
-    if (link != null) {
+        session.tutorialDrive().isPresent()
+            ? Optional.empty()
+            : tasks
+                .taskOf(session.playerId())
+                .filter(task -> session.trainName().equalsIgnoreCase(task.trainName()))
+                .map(TaskViews::of);
+    if (link != null && session.tutorialDrive().isEmpty()) {
       Optional<DriveApi.TaskScore> finalScore = score;
       tasks
           .taskOf(session.playerId())
@@ -3287,7 +3323,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         group ->
             TrainPropertyGuard.restore(group.getProperties(), session.observedSpeedLimitBpt()));
     // 插件停用时不能再排任务：重启后列车标签会被清掉，自动运行从头接手。
-    if (link != null && groupOpt.isPresent() && plugin.isEnabled()) {
+    if (link != null
+        && session.tutorialDrive().isEmpty()
+        && groupOpt.isPresent()
+        && plugin.isEnabled()) {
       MinecartGroup group = groupOpt.get();
       Bukkit.getScheduler()
           .runTask(
@@ -3303,29 +3342,16 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   // ---- 驾驶调度列车 ----
 
   /**
-   * 能否接管这列调度列车：驾驶功能开着、有任务或权限、车停在车站里、坐在下一趟要驾驶的那一端的驾驶室。
-   *
-   * @return 不能接管时的原因；可以接管时为 {@code null}
-   */
-  private StartOutcome checkDispatchTakeover(
-      Player player, SeatBinding binding, MinecartGroup group, DriveConfig current) {
-    TakeoverCheck check = checkTakeoverExceptCab(player, group, current);
-    if (check.refusal() != null) {
-      return check.refusal();
-    }
-    CabSeats.End end = SeatLocator.cabSeats(group, current.driver().cabSeatNames()).endOf(binding);
-    return CabSeats.accepts(end, check.expected()) ? null : StartOutcome.NOT_HEAD_CAB;
-  }
-
-  /**
    * 接管检查的结论。
    *
    * @param refusal 不能接管的原因；可以接管时为 {@code null}
    * @param expected 下一趟由哪一端驾驶（可以接管时才有意义）
+   * @param tutorial 仅因教程获得本次接管权，不能按运营人员直接接管处理
    */
-  private record TakeoverCheck(StartOutcome refusal, CabSeats.Departure expected) {
+  private record TakeoverCheck(
+      StartOutcome refusal, CabSeats.Departure expected, Optional<UUID> tutorial) {
     static TakeoverCheck refused(StartOutcome refusal) {
-      return new TakeoverCheck(refusal, CabSeats.Departure.HEAD);
+      return new TakeoverCheck(refusal, CabSeats.Departure.HEAD, Optional.empty());
     }
   }
 
@@ -3339,11 +3365,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     // 分行后改驾解下的一段、联挂后交还驾驶：原来就在值乘这列车，不另要任务，也不要求停站计时已经开始
     boolean switching = splitChoices.switchTo(player.getUniqueId(), name).isPresent();
     boolean ownClaim = tasks.claimFor(player.getUniqueId(), name).isPresent() || switching;
-    if (!player.hasPermission(PERMISSION_DRIVER_ADMIN) && !switching) {
+    boolean training = TrainSpawnTagInitializer.hasTutorialTag(group.getProperties());
+    if (training || (!player.hasPermission(PERMISSION_DRIVER_ADMIN) && !switching)) {
       if (tasks.congestionProtection().open(Instant.now())) {
         return TakeoverCheck.refused(StartOutcome.PROTECTION_ACTIVE);
       }
-      if (!player.hasPermission(PERMISSION_DRIVER) || !ownClaim) {
+      if (!training && (!player.hasPermission(PERMISSION_DRIVER) || !ownClaim)) {
         return TakeoverCheck.refused(StartOutcome.NO_TASK);
       }
     }
@@ -3354,9 +3381,20 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     if (measureSpeedBps(group) > current.startMaxSpeedBps()) {
       return TakeoverCheck.refused(StartOutcome.NOT_STOPPED_AT_STATION);
     }
-    boolean dwelling =
-        plugin.getDwellRegistry().map(r -> r.remainingSeconds(name).isPresent()).orElse(false)
-            || plugin.getRuntimeDispatchService().map(d -> d.hasDepartureGate(name)).orElse(false);
+    boolean dwelling = tasks.isDwelling(name);
+    if (training) {
+      Optional<UUID> permit =
+          Optional.ofNullable(plugin.getLicenseService())
+              .flatMap(
+                  service -> service.trainingFleet().permit(player, group.getProperties(), false));
+      if (permit.isEmpty()
+          || !dwelling
+          || isLayover(name)
+          || tasks.activeTaskOf(player.getUniqueId()).isPresent()) {
+        return TakeoverCheck.refused(StartOutcome.TUTORIAL_UNAVAILABLE);
+      }
+      return new TakeoverCheck(null, CabSeats.Departure.HEAD, permit);
+    }
     // 始发站、车库接车：列车停着等这名驾驶员，不在停站中也可以接班。
     Optional<DriverPickups.Pickup> pickup =
         pickups
@@ -3377,7 +3415,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         pickup
             .map(DriverPickups.Pickup::departure)
             .orElseGet(() -> terminal ? TerminalCabEnd.of(plugin, group) : CabSeats.Departure.HEAD);
-    return new TakeoverCheck(null, expected);
+    return new TakeoverCheck(null, expected, Optional.empty());
   }
 
   /** 列车绑着的车次已经跑完（停在这一趟的终点站）。 */
@@ -3633,7 +3671,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     } else {
       ensureAction(group, session, now);
     }
-    if (session.driverLink() != null && tickDriverLink(session, group)) {
+    if (session.driverLink() != null && tickDriverLink(player, session, group)) {
       return;
     }
 
@@ -3651,6 +3689,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       }
     }
     if (session.driverLink() != null
+        && !session.tutorialParked()
         && tickCabChange(session, group, player, seat.orElse(null), current)) {
       return;
     }
@@ -3784,7 +3823,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
    *
    * @return 会话是否已经结束
    */
-  private boolean tickDriverLink(DriveSession session, MinecartGroup group) {
+  private boolean tickDriverLink(Player player, DriveSession session, MinecartGroup group) {
     DriverLink link = session.driverLink();
     link.trackDistance(session.isAto());
     link.takeAwayNotice().ifPresent(away -> tellAway(session, away));
@@ -3795,6 +3834,24 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     }
     String trainName = group.getProperties().getTrainName();
     boolean layover = isLayover(trainName);
+    if (session.tutorialDrive().isPresent() && !link.handbackRequested()) {
+      Optional<UUID> permit =
+          Optional.ofNullable(plugin.getLicenseService())
+              .flatMap(
+                  service -> service.trainingFleet().permit(player, group.getProperties(), true));
+      if (!session.tutorialDrive().equals(permit)) {
+        requestHandback(session, "tutorial");
+        return session.phase() == DriveSession.Phase.ENDED;
+      }
+      if (session.parkTutorialAtTerminal(layover || link.atTerminalStop())) {
+        if (tutorials.awaitingTerminalBriefing(session.playerId())) {
+          // 保持会话，让外层的教程采样继续。说明读完或点「继续」后下一拍交还。
+          return false;
+        }
+        handback(session, DriveSession.EndReason.HANDBACK);
+        return true;
+      }
+    }
     if (superviseTask(session, link, group, trainName, layover)) {
       return true;
     }
@@ -3831,17 +3888,16 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         .ifPresent(
             station -> {
               traceSession(session, "越站 " + station);
-              Player player = Bukkit.getPlayer(session.playerId());
-              if (player != null) {
-                notice(player, "drive.hud.station.skipped", Map.of("station", station));
-              }
+              notice(player, "drive.hud.station.skipped", Map.of("station", station));
               handBackIfSkippedTooOften(session, link, player);
             });
     // 停站刚结束时（上一拍还在停站）立刻刷新，否则发车后会把刚停过的站显示成下一站。
     if (tickCounter % NEXT_STOP_REFRESH_TICKS == 0
         || (stop.isEmpty() && session.lastStationPhase() != null)) {
       refreshNextStop(link, group);
-      announceNextTrip(session, link);
+      if (session.tutorialDrive().isEmpty()) {
+        announceNextTrip(session, link);
+      }
     }
     if (stop.isPresent()) {
       DriverStationStop current = stop.get();
@@ -3942,6 +3998,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         && !splitChoices.readyFor(session.playerId(), trainName)
         && !splitChoices.choosing(session.playerId())
         && dividesHere(trainName)) {
+      if (session.tutorialDrive().isPresent()) {
+        handback(session, DriveSession.EndReason.HANDBACK);
+        return true;
+      }
       settleForDivision(session, link, task, trainName);
     }
     Continuation waiting = continuations.get(session.playerId());
@@ -3959,6 +4019,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       tasks.fail(session.playerId(), "max-task-minutes");
       requestHandback(session, "max-task-minutes");
       return session.phase() == DriveSession.Phase.ENDED;
+    }
+    // 学员读教程、做启动检查和练习停车都可能长时间静止。专车随驾驶会话结束回收，不走运营车防晚点的接管阶梯。
+    if (session.tutorialDrive().isPresent()) {
+      return false;
     }
     // 停在终点站待命等派车是计划内的：既不算卡住，也不算被扣；折返换端有自己的时限，期间按被扣计。分行后等选择也有自己的时限。
     if (!layover && !splitChoices.choosing(session.playerId())) {
@@ -4131,13 +4195,14 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       // 转 ATO 会让自动运行立即发车，驾驶员却还在去另一端的路上。
       return "drive.command.mode.cab-change";
     }
-    if (tasks
-        .activeTaskOf(player.getUniqueId())
-        .filter(
-            task ->
-                DriverTask.SOURCE_EXAM.equals(task.source())
-                    || DriverTask.SOURCE_TRAINING.equals(task.source()))
-        .isPresent()) {
+    if (session.tutorialDrive().isPresent()
+        || tasks
+            .activeTaskOf(player.getUniqueId())
+            .filter(
+                task ->
+                    DriverTask.SOURCE_EXAM.equals(task.source())
+                        || DriverTask.SOURCE_TRAINING.equals(task.source()))
+            .isPresent()) {
       // 驾驶证路考与路考练习要全程人工驾驶。
       return "drive.command.mode.exam";
     }
@@ -4316,6 +4381,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         continue;
       }
       DriveSession session = found.get();
+      if (session.tutorialDrive().isPresent()) {
+        handback(session, DriveSession.EndReason.COUPLING);
+        continue;
+      }
       UUID playerId = session.playerId();
       DriverLink link = session.driverLink();
       tasks
@@ -5167,6 +5236,64 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return ended;
   }
 
+  private final TrainingReturn trainingReturn = new TrainingReturn();
+
+  /** 注册到当前驾驶模块生命周期的训练车离座监听器。 */
+  public TrainingReturn trainingReturn() {
+    return trainingReturn;
+  }
+
+  /** 回收训练车只结束同票号的会话。送客前先扣车，传送被拦下或回调改变编组时不得销毁。 训练车没有接班站，也不能把驾驶员上一份运营任务当作返回位置。 */
+  public boolean reclaimTutorial(
+      TrainProperties train,
+      UUID ticket,
+      Optional<Location> depot,
+      Optional<DriverStationStop> lastStop) {
+    Optional<MinecartGroup> held =
+        TrainingReturn.hold(train, ticket, plugin.getRuntimeDispatchService());
+    if (held.isEmpty()) {
+      return false;
+    }
+    MinecartGroup group = held.get();
+    for (DriveSession session : sessions()) {
+      if (session.tutorialDrive().filter(ticket::equals).isEmpty()) {
+        continue;
+      }
+      DriverLink link = session.driverLink();
+      if (link != null) {
+        lastStop = link.lastStop();
+      }
+      endNow(session, DriveSession.EndReason.HANDBACK);
+    }
+    if (!TrainingReturn.matches(group, train, ticket)) {
+      return false;
+    }
+    List<Player> riders = trainingRiders(group);
+    if (!riders.isEmpty()) {
+      Optional<Location> platform = lastStop.flatMap(stop -> tasks.rescueLocation(null, stop));
+      Optional<Location> target = TrainingReturn.target(depot, platform, group.getWorld());
+      for (Player rider : riders) {
+        if (!TrainingReturn.matches(group, train, ticket) || !trainingReturn.move(rider, target)) {
+          return false;
+        }
+      }
+    }
+    if (!TrainingReturn.matches(group, train, ticket) || !trainingRiders(group).isEmpty()) {
+      return false;
+    }
+    traceTask("回收训练专车 " + train.getTrainName());
+    group.destroy();
+    return true;
+  }
+
+  private static List<Player> trainingRiders(MinecartGroup group) {
+    List<Player> riders = new ArrayList<>();
+    for (MinecartMember<?> member : group) {
+      riders.addAll(member.getEntity().getPlayerPassengers());
+    }
+    return riders;
+  }
+
   /** 管理员救援一列车：结束车上的驾驶（驾驶任务判未完成），让车上的玩家下车并送到最近停过的车站站台；{@code destroy} 时随后销毁列车， 交路换车机制会补车。 */
   public RescueResult rescueTrain(String trainName, boolean destroy) {
     Optional<MinecartGroup> groupOpt = SeatLocator.findGroup(trainName);
@@ -5247,6 +5374,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
               || !session.isStopped()
               || group.isEmpty()) {
             link.deferCongestionStage();
+            continue;
+          }
+          if (session.tutorialDrive().isPresent()) {
+            handback(session, DriveSession.EndReason.HANDBACK);
             continue;
           }
           switchToAto(session, group.get(), "congestion");
@@ -6557,6 +6688,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   public DriverTaskManager.ClaimOutcome assignTask(
       Player player, DriverTaskManager.TaskSpec spec, DrivingMode mode, boolean notify) {
     if (continuations.containsKey(player.getUniqueId())
+        || sessionOf(player.getUniqueId()).flatMap(DriveSession::tutorialDrive).isPresent()
         || crewDuty.busyOtherThan(player.getUniqueId(), CrewDuty.Role.DRIVER).isPresent()) {
       return DriverTaskManager.ClaimOutcome.ALREADY_HAS_TASK;
     }
@@ -6708,7 +6840,8 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     if (!DrivePermissions.allowsMode(mode, player::hasPermission)) {
       return "drive.task.claim.no-mode-permission";
     }
-    if (continuations.containsKey(player.getUniqueId())) {
+    if (continuations.containsKey(player.getUniqueId())
+        || sessionOf(player.getUniqueId()).flatMap(DriveSession::tutorialDrive).isPresent()) {
       // 正在等接续本车的下一趟：先结束驾驶再领别的车次，免得开出后这一趟记不成任务。
       return "drive.task.claim.continuing";
     }

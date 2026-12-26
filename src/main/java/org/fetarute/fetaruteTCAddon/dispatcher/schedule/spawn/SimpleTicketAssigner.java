@@ -744,7 +744,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       boolean accepted =
           onDemand
               ? callMayTake(candidate, managed, dutyBound, callId, reservationLive)
-              : !isCalledTrain(candidate);
+              : !candidate.training() && !isCalledTrain(candidate);
       if (accepted) {
         allowed.add(candidate);
       }
@@ -766,7 +766,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       java.util.function.Predicate<String> dutyBound,
       Optional<String> callId,
       java.util.function.Predicate<String> reservationLive) {
-    if (candidate == null) {
+    if (candidate == null || candidate.training()) {
       return false;
     }
     String reservedFor = candidate.tags() == null ? null : candidate.tags().get(TAG_CALL_TURNBACK);
@@ -2100,7 +2100,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     // 叫车的区间生成：在交路中途的区间点生成，从那个下标起跑，不看首站是车库还是待命车（回库交路也一样）
     boolean entrySpawn = OnDemandTrip.entryIndexOf(ticket.serviceTripId()).isPresent();
     // 加开只能从指定车库出发。排队时交路被改成回库或票据混入区间生成字段，不能走复用和补发分支。
-    if (ticket.manualExtra()
+    if ((ticket.manualExtra() || ticket.tutorial())
         && (entrySpawn || routeEntity.operationType() == RouteOperationType.RETURN)) {
       deferByGate(ticket, now, "extra-invalid-depot");
       return false;
@@ -2176,7 +2176,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     boolean startsWithCret =
         !stops.isEmpty()
             && SpawnDirectiveParser.findDirectiveTarget(stops.get(0), "CRET").isPresent();
-    if (ticket.manualExtra() && !startsWithCret) {
+    if ((ticket.manualExtra() || ticket.tutorial()) && !startsWithCret) {
       deferByGate(ticket, now, "extra-invalid-depot");
       return false;
     }
@@ -4670,7 +4670,15 @@ public final class SimpleTicketAssigner implements TicketAssigner {
             context.operationType());
       }
       TrainSpawnTagInitializer.markMaterializedSpawnTransactionPending(properties);
-      holdDepotSpawnIfRequested(context.ticket(), context.trainName());
+      if (context.ticket().tutorial()) {
+        // 首次刷新信号前就扣在车库。写入失败由实体化事务回滚，不能让无主训练车自行发车。
+        TrainSpawnTagInitializer.markTutorial(
+            properties, context.ticket().id(), context.service().routeId());
+        runtimeDispatchService.acquireDepartureGate(
+            context.trainName(), DRIVER_PICKUP_GATE, "tutorial");
+      } else {
+        holdDepotSpawnIfRequested(context.ticket(), context.trainName());
+      }
       holdEarlySpawnUntilDue(context.ticket(), context.trainName(), train, context.now());
       holdDepotTrunk(context.trainName());
       if (!registerExpectedMaterializedSpawnBeforeFirstRefresh(
