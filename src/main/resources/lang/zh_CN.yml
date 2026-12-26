@@ -2954,6 +2954,7 @@ pids:
         route-locked: "进路已锁闭，不能取消"
         not-dwelling: "该列车未在站内停车，不能扣车"
         cancel-occupied: "载客须停站后取消"
+        cancel-section: "CBTC 保护中，待交接后再取消"
         cancel-coupled: "联挂车须先拆开"
         cancel-no-permission: "无取消车次权限"
         cancel-in-exam: "考试中不能取消"

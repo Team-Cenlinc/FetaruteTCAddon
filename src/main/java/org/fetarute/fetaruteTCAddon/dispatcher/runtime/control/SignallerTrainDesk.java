@@ -92,7 +92,7 @@ public interface SignallerTrainDesk {
    * 这列车此刻的现场。
    *
    * @param trainName 列车名
-   * @return 车不在时三项都为 false
+   * @return 车组不在线时仍需检查共享区恢复名单
    */
   Scene scene(String trainName);
 
@@ -116,8 +116,15 @@ public interface SignallerTrainDesk {
    * @param playersAboard 车上有玩家（乘客、驾驶员或车掌）
    * @param atPlatform 停稳在站台上
    * @param coupled 是联挂中的一体车（带着两条交路）
+   * @param sectionProtected 仍在共享区保护名单中，含冻结和重启恢复
    */
-  record Scene(boolean playersAboard, boolean atPlatform, boolean coupled) {}
+  record Scene(
+      boolean playersAboard, boolean atPlatform, boolean coupled, boolean sectionProtected) {
+    /** 不使用共享区的行车环境。 */
+    public Scene(boolean playersAboard, boolean atPlatform, boolean coupled) {
+      this(playersAboard, atPlatform, coupled, false);
+    }
+  }
 
   /**
    * 下一个停车站。

@@ -39,6 +39,7 @@ import org.fetarute.fetaruteTCAddon.api.event.TimetableTripCancelledEvent;
 import org.fetarute.fetaruteTCAddon.api.event.TrainPlatformAssignedEvent;
 import org.fetarute.fetaruteTCAddon.api.graph.GraphApi;
 import org.fetarute.fetaruteTCAddon.company.api.ControlZoneDirectory;
+import org.fetarute.fetaruteTCAddon.dispatcher.cbtc.SectionDiagnostics;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.TrainRuntimeSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.GraphWorker;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
@@ -353,12 +354,13 @@ public final class PidsService {
         Bukkit.getScheduler()
             .runTaskTimerAsynchronously(
                 plugin, this::refreshDirectory, 0L, DIRECTORY_REFRESH_TICKS);
-    announcer.setApproachBlocked(this::approachBlocked);
+    flushTraffic();
+    announcer.setApproachBlocked(traffic::approachBlocked);
     announcer.start();
     Bukkit.getPluginManager().registerEvents(cancellationListener, plugin);
     stopHub.ifPresent(
         hub -> {
-          trafficTask = Bukkit.getScheduler().runTaskTimer(plugin, traffic::flush, 1L, 1L);
+          trafficTask = Bukkit.getScheduler().runTaskTimer(plugin, this::flushTraffic, 1L, 1L);
           hub.register("pids", traffic);
         });
   }
@@ -536,6 +538,18 @@ public final class PidsService {
       return Optional.empty();
     }
     return addon.getEtaService().getRuntimeSnapshot(train);
+  }
+
+  /** 与到发通知同拍读取已发布的车序，启动、重载或冻结恢复后也使用当前名单。 */
+  private void flushTraffic() {
+    Set<String> followers =
+        plugin instanceof FetaruteTCAddon addon
+            ? addon
+                .getSectionDiagnostics()
+                .map(SectionDiagnostics::followingTrains)
+                .orElse(Set.of())
+            : Set.of();
+    traffic.flush(followers);
   }
 
   /** 对照当前实际扣停和前站停靠，避免短站距时在前站尚未放行就高亮下一站。 */

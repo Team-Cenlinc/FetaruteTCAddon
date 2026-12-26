@@ -437,6 +437,8 @@ class SharedSectionTest {
     assertTrue(SectionTraffic.canHandover(roster, after, ledger));
     var remaining = new SharedSection(roster.following(), clock::get);
     remaining.inherit(gate);
+    assertEquals(java.util.Set.of("t2", "t3"), gate.followers());
+    assertEquals(java.util.Set.of("t3"), remaining.followers());
     long version = ledger.version();
     assertFalse(
         ledger.exchangeSectionFence(version - 1, Optional.of(gate), Optional.of(remaining)));

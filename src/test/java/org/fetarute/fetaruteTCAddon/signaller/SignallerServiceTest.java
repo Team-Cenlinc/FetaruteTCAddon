@@ -744,6 +744,34 @@ class SignallerServiceTest {
   }
 
   @Test
+  void protectedTrainCannotBeCancelledEvenWithoutPassengers() {
+    goOnDuty();
+    dwellAtPlatform("T1");
+    press(new ConsoleTarget.Train("T1"));
+    press(new ConsoleTarget.Press(SignalboxState.Button.TRAIN_OPS));
+    press(new ConsoleTarget.Act(SignalboxState.TrainAction.CANCEL));
+    world.trains.scenes.put("T1", new SignallerTrainDesk.Scene(false, false, false, true));
+    now = now.plusSeconds(2);
+    press(new ConsoleTarget.Act(SignalboxState.TrainAction.CANCEL));
+    assertEquals(Optional.of(SignalboxState.NoticeKind.CANCEL_SECTION), noticeKind());
+    assertFalse(state().trainOps().orElseThrow().cancelArmed());
+    assertTrue(world.trains.announced.isEmpty());
+    assertTrue(world.trains.cancelled.isEmpty());
+  }
+
+  @Test
+  void protectionStartingDuringCountdownPreventsRemoval() {
+    confirmCancelWithPlayersAboard("T1");
+    world.trains.scenes.put("T1", new SignallerTrainDesk.Scene(false, false, false, true));
+    now = now.plusSeconds(5);
+    tick++;
+    service.tick();
+    assertTrue(world.trains.cancelled.isEmpty());
+    assertTrue(service.holdTarget("T1").isEmpty());
+    assertEquals(Optional.of(SignalboxState.NoticeKind.CANCEL_SECTION), noticeKind());
+  }
+
+  @Test
   void aCoupledTrainCannotBeCancelled() {
     goOnDuty();
     dwellAtPlatform("T1");

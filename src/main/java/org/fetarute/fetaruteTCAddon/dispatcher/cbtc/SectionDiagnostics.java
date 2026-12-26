@@ -7,6 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -42,6 +43,11 @@ public final class SectionDiagnostics {
 
   private long scans;
   private long surveys;
+
+  /** 正式共享区的跟驰列车，按逻辑车名归一化。旁路推演和限速试验不会写入。 */
+  public Set<String> followingTrains() {
+    return traffic.isEmpty() ? Set.of() : traffic.get().followers();
+  }
 
   /** 共享区间有实占或待恢复封锁时，禁止改写相应的节点身份。 */
   public boolean usesNodes(java.util.function.Predicate<String> affected) {

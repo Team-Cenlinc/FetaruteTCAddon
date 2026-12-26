@@ -330,6 +330,8 @@ public record SignalboxState(
     CANCEL_OCCUPIED,
     /** 联挂中的一体车带着两条交路，不能取消车次（先拆开）。 */
     CANCEL_COUPLED,
+    /** 共享区仍保护本车，交接完成后才可取消。 */
+    CANCEL_SECTION,
     /** 没有取消车次的权限。 */
     CANCEL_NO_PERMISSION,
     /** 考试、练习中不能取消车次。 */

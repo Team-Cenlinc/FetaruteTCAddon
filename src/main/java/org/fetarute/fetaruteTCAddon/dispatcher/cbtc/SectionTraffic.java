@@ -150,6 +150,11 @@ final class SectionTraffic {
     return section.isPresent();
   }
 
+  /** 只读不可变名单，未共享时不限制进站提示。 */
+  Set<String> followers() {
+    return section.isEmpty() ? Set.of() : section.get().followers();
+  }
+
   String mode() {
     return section.map(s -> s.fresh() ? "SHARING" : "LOCKED").orElse("FIXED");
   }

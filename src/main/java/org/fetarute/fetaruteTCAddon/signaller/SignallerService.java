@@ -1093,7 +1093,7 @@ public final class SignallerService implements SignallerGate, SignalboxConsole, 
   }
 
   /**
-   * 倒计时到了的取消：删车。车上还有人、车却已不在站台上（车被别处放走了）时作罢，不把人删在区间里。
+   * 倒计时结束或下岗时再次检查共享保护、联挂和载客位置。现场已不允许取消时退回计数。
    *
    * @param all 不等倒计时，全部当场办完（下岗时）
    */
@@ -1108,12 +1108,13 @@ public final class SignallerService implements SignallerGate, SignalboxConsole, 
       box.holds.remove(entry.getKey());
       SignallerTrainDesk desk = world.trains();
       SignallerTrainDesk.Scene scene = desk.scene(pending.trainName());
-      if (scene.playersAboard() && !scene.atPlatform()) {
+      var refusal = SignalboxActions.cancelRefusal(scene);
+      if (refusal.isPresent()) {
         // 确认时已记了一次取消：没删成就不算
         if (box.duty != null) {
           box.duty.tripsCancelled = Math.max(0, box.duty.tripsCancelled - 1);
         }
-        notice(box, SignalboxState.NoticeKind.CANCEL_OCCUPIED, Optional.of(pending.trainName()));
+        notice(box, refusal.get(), Optional.of(pending.trainName()));
         debug.accept("SIGNALLER_CANCEL_CALLED_OFF train=" + pending.trainName());
       } else {
         desk.cancel(pending.trainName());

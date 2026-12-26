@@ -31,6 +31,7 @@ final class SharedSection implements SectionFence {
   private final Map<EdgeId, Integer> offsets = new HashMap<>();
   private final Set<String> names;
   private final Set<String> logical;
+  private final Set<String> followers;
   private final Set<OccupancyResource> edges = new java.util.HashSet<>();
   private final Set<OccupancyResource> resources;
   private volatile boolean revoked;
@@ -49,6 +50,11 @@ final class SharedSection implements SectionFence {
         names.stream()
             .map(TrainNameNormalizer::normalizeKey)
             .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    followers =
+        roster.members().stream()
+            .skip(1)
+            .map(member -> TrainNameNormalizer.normalizeKey(member.name()))
+            .collect(java.util.stream.Collectors.toUnmodifiableSet());
     var nodes = roster.nodes();
     for (int i = 0; i < roster.ends().size(); i++) {
       var from = NodeId.of(nodes.get(i));
@@ -63,6 +69,11 @@ final class SharedSection implements SectionFence {
       }
     }
     resources = Set.copyOf(protectedOffsets.keySet());
+  }
+
+  /** 当前共享区内尚有前车的逻辑车名。封锁时保留车序，只有正式交接才改变名单。 */
+  Set<String> followers() {
+    return followers;
   }
 
   /** 前车已移交固定闭塞。只继承同一帧剩余成员的上限，不给新首车提前提速。 */
