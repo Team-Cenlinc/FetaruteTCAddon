@@ -7366,6 +7366,11 @@ public final class RuntimeDispatchService {
         OptionalLong.empty());
   }
 
+  /** 司机按 TrainCarts 当前车名登记。静止等候起步时也要给车载防护更新许可。 */
+  boolean hasDriver(String currentTrainName) {
+    return runtimeTrainController.hasDriver(currentTrainName);
+  }
+
   /** 周期性信号检查：信号等级变化时调整速度/刹车。 */
   public void handleSignalTick(com.bergerkiller.bukkit.tc.controller.MinecartGroup group) {
     handleSignalTick(new TrainCartsRuntimeHandle(group), false);

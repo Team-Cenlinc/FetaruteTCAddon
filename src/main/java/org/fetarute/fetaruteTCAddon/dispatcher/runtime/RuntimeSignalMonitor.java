@@ -225,27 +225,6 @@ public final class RuntimeSignalMonitor implements Runnable {
   }
 
   /**
-   * 判断周期巡检是否需要进入完整 Movement Authority 流程。
-   *
-   * <p>首次观测必须完成一次恢复授权；运动中列车仍需持续控制。稳定静止的列车已经在上一轮写入 STOP/queue 状态，重复构建进路**通常**不能创造新的
-   * authority，只会重做方向解析并重新触碰占用状态。
-   *
-   * <p><b>但「通常」不是「总是」。</b>「等待资源释放、明确生命周期事件或健康恢复再次触发完整重评估」这三个触发里， 只有健康恢复真实存在：{@code
-   * RuntimeStopState.retryTrigger()} 的 {@code PERIODIC_RECHECK} 只用于日志与命令展示，从不驱动任何重检； 也没有任何「占用变化 →
-   * 重新评估」的监听。
-   *
-   * <p>若仅靠这些，调度实际靠 {@code PROGRESS_STUCK} 超时兜底运转，阻塞清空后的车仍会长时间空等。 **阻塞者已经释放时，重新构建进路恰恰能创造新的
-   * authority。**
-   *
-   * <p>因此补上第四个条件 {@code heldRecheckDue}（见 {@link #heldRecheckDue}）： 它不放宽任何判据，{@code
-   * canEnter}、终局授权校验、单线硬屏障一个不动， 只是让这些门在停车列车身上**被执行到**。
-   *
-   * @param previouslyMoving 上一次成功观测到的物理运动状态；首次为 {@code null}
-   * @param currentlyMoving 本次物理运动状态
-   * @param heldRecheckDue 该车处于停车态且已到重评估条件（占用版本变化或兜底节拍到期）
-   * @return 是否应执行完整信号与授权处理
-   */
-  /**
    * 判断一辆**停车中**的列车此刻是否该再走一次完整信号与授权流程。
    *
    * <p>两条触发，缺一不可地互补：
@@ -315,9 +294,14 @@ public final class RuntimeSignalMonitor implements Runnable {
     return !now.isBefore(lastAt.plus(interval));
   }
 
+  /** 首次观测、运行中、动静切换与停因重评均须走完整授权。有人驾驶的车静止时仍要定期收取真实许可， 否则司机读完提示后起步的第一帧就会触发指令过期交还。无司机的待命车仍可跳过。 */
   static boolean shouldRunFullSignalTick(
-      Boolean previouslyMoving, boolean currentlyMoving, boolean heldRecheckDue) {
-    return previouslyMoving == null
+      Boolean previouslyMoving,
+      boolean currentlyMoving,
+      boolean heldRecheckDue,
+      boolean hasDriver) {
+    return hasDriver
+        || previouslyMoving == null
         || currentlyMoving
         || previouslyMoving.booleanValue() != currentlyMoving
         || heldRecheckDue;
@@ -477,7 +461,10 @@ public final class RuntimeSignalMonitor implements Runnable {
     // 这个解析是 static 且只读一个 tag，没有副作用，提前无代价。
     String runtimeOwnerName = resolvePersistedRuntimeOwnerName(group, trainName);
     if (shouldRunFullSignalTick(
-        previouslyMoving, currentlyMoving, heldRecheckDue(runtimeOwnerName, now))) {
+        previouslyMoving,
+        currentlyMoving,
+        heldRecheckDue(runtimeOwnerName, now),
+        !currentlyMoving && dispatchService.hasDriver(candidate.rawTrainName()))) {
       dispatchService.handleSignalTick(group);
       currentlyMoving = group.isMoving();
     }

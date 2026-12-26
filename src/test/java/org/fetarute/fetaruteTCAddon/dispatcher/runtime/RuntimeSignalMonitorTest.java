@@ -135,11 +135,19 @@ class RuntimeSignalMonitorTest {
   @Test
   @DisplayName("稳定静止且无停因的列车不应被周期心跳重复执行完整授权")
   void fullSignalTickRequiresFirstObservationOrPhysicalMovementChange() {
-    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(null, false, false));
-    assertFalse(RuntimeSignalMonitor.shouldRunFullSignalTick(false, false, false));
-    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(false, true, false));
-    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(true, true, false));
-    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(true, false, false));
+    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(null, false, false, false));
+    assertFalse(RuntimeSignalMonitor.shouldRunFullSignalTick(false, false, false, false));
+    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(false, true, false, false));
+    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(true, true, false, false));
+    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(true, false, false, false));
+  }
+
+  @Test
+  @DisplayName("司机静止阅读教程时仍重评真实许可，交还后无停因的车恢复待命")
+  void stoppedDriverKeepsReceivingAuthority() {
+    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(false, false, false, true));
+    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(false, false, true, true));
+    assertFalse(RuntimeSignalMonitor.shouldRunFullSignalTick(false, false, false, false));
   }
 
   /**
@@ -152,7 +160,7 @@ class RuntimeSignalMonitorTest {
   @DisplayName("停车列车到达重评估条件时必须执行完整授权")
   void heldTrainRecheckForcesFullSignalTick() {
     // 唯一与旧行为不同的那一格：静止未变化，但该车有停因且已到重评估条件。
-    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(false, false, true));
+    assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(false, false, true, false));
   }
 
   /** 从未评估过的停车列车必须先跑一次，否则它要等到占用版本变化才有第一次机会。 */
@@ -199,10 +207,10 @@ class RuntimeSignalMonitorTest {
   @DisplayName("重评估条件不得让本应执行的格子变成跳过")
   void heldRecheckNeverSuppressesAnExistingTick() {
     for (boolean due : new boolean[] {false, true}) {
-      assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(null, false, due));
-      assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(false, true, due));
-      assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(true, true, due));
-      assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(true, false, due));
+      assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(null, false, due, false));
+      assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(false, true, due, false));
+      assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(true, true, due, false));
+      assertTrue(RuntimeSignalMonitor.shouldRunFullSignalTick(true, false, due, false));
     }
   }
 }

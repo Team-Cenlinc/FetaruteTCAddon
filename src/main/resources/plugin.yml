@@ -47,6 +47,7 @@ permissions:
       fetarute.eta: true
       fetarute.train.config: true
       fetarute.train.debug: true
+      fetarute.train.skip: true
       fetarute.drive: true
       fetarute.drive.admin: true
       fetarute.drive.driver: true
@@ -258,6 +259,9 @@ permissions:
     default: op
   fetarute.train.config:
     description: 列车加减速/速度配置（/fta train config）
+    default: op
+  fetarute.train.skip:
+    description: 管理员下达或撤销单列车越站令（/fta train skip|unskip）
     default: op
   fetarute.train.debug:
     description: 列车控车诊断与手动调试（/fta train debug）

@@ -5227,6 +5227,13 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return ended;
   }
 
+  private final TrainingReturn trainingReturn = new TrainingReturn();
+
+  /** 注册到当前驾驶模块生命周期的训练车离座监听器。 */
+  public TrainingReturn trainingReturn() {
+    return trainingReturn;
+  }
+
   /** 回收训练车只结束同票号的会话。送客前先扣车，传送被拦下或回调改变编组时不得销毁。 训练车没有接班站，也不能把驾驶员上一份运营任务当作返回位置。 */
   public boolean reclaimTutorial(
       TrainProperties train,
@@ -5264,7 +5271,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       Optional<Location> platform = lastStop.flatMap(stop -> tasks.rescueLocation(null, stop));
       Optional<Location> target = TrainingReturn.target(depot, platform, group.getWorld());
       for (Player rider : riders) {
-        if (!sameTrainingGroup(group, train, ticket) || !TrainingReturn.move(rider, target)) {
+        if (!sameTrainingGroup(group, train, ticket) || !trainingReturn.move(rider, target)) {
           return false;
         }
       }

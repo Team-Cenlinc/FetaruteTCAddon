@@ -1684,8 +1684,20 @@ command:
       truncated: "<gray>… 已省略 <white><count></white> 条记录，可加大 limit 查看</gray>"
 
   train:
+    skip:
+      single: "<prefix> <yellow>请填写一列车的名称，越站命令不接受选择器</yellow>"
+      not-found: "<prefix> <red>未找到在线列车 <white><train></white></red>"
+      ordered: "<prefix> <green>已令 <white><train></white> 越过 <white><station></white></green>"
+      revoked: "<prefix> <green>已撤销 <white><train></white> 的越站令，<white><station></white> 恢复停车</green>"
+      already: "<prefix> <yellow><white><train></white> 已有越过 <white><station></white> 的命令</yellow>"
+      none: "<prefix> <yellow><white><train></white> 没有待撤销的越站令</yellow>"
+      refused: "<prefix> <red><white><train></white> 无法变更越站令，<reason></red>"
     help:
-      header: "<prefix> <dark_aqua>列车配置命令</dark_aqua>"
+      header: "<prefix> <dark_aqua>列车命令</dark_aqua>"
+      entry-skip: "  <gray>•</gray> <white>/fta train skip 列车名</white> <gray>- 越过下一停车站</gray>"
+      hover-skip: "<gray>指定一列在线列车，无需晚点，不能越过终点或折返站</gray>"
+      entry-unskip: "  <gray>•</gray> <white>/fta train unskip 列车名</white> <gray>- 撤销越站令</gray>"
+      hover-unskip: "<gray>在进站制动前恢复停车</gray>"
       entry-config-list: "  <gray>•</gray> <white>/fta train config list [列车]</white> <gray>- 查看配置</gray>"
       entry-config-set: "  <gray>•</gray> <white>/fta train config set [列车] --type/--accel/--decel/--mode/--mt/--max-speed/--power</white> <gray>- 设置配置</gray>"
       entry-attachment: "  <gray>•</gray> <white>/fta train attachment set|unset driver_seat [座位]</white> <gray>- 把所坐的座位标为驾驶座或取消标记；unset 带座位序号时取消本节车厢该座位的标记</gray>"
@@ -2071,11 +2083,14 @@ signaller:
   # 信号楼令晚点列车越站：<station> 为不停车的车站，<train> 为车次
   skip:
     cabin:
+      manual-chat: "<prefix> <gold>车内广播：</gold> <white>本次列车<station>站不停车。</white>"
       ordered-chat: "<prefix> <gold>车内广播：</gold><white>因列车晚点，本次列车<station>站不停车。前往<station>站的乘客，请换乘后续列车。</white>"
       ordered-subtitle: "<yellow><station>站不停车</yellow>"
       restored-chat: "<prefix> <gold>车内广播：</gold><white>本次列车恢复停靠<station>站。</white>"
       restored-subtitle: "<white>恢复停靠<station>站</white>"
     driver:
+      manual-ordered: "<aqua>调度命令：</aqua> <white><station>站越站，不停车</white>"
+      manual-restored: "<aqua>调度命令：</aqua> <white>撤销越站，<station>站照常停车</white>"
       ordered: "<aqua>信号楼：</aqua><white><station>站越站，不停车</white>"
       restored: "<aqua>信号楼：</aqua><white>撤销越站，<station>站照常停车</white>"
 stationmaster:

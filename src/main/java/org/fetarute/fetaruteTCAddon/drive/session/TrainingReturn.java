@@ -1,16 +1,33 @@
 package org.fetarute.fetaruteTCAddon.drive.session;
 
+import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatExitEvent;
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.Optional;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.Listener;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.drive.driver.task.PickupSpot;
 
 /** 训练车没有正式任务的接班站。出库时在车头两侧选落脚处，回收时再次核实，不能把人丢在区间上。 */
-public final class TrainingReturn {
-  private TrainingReturn() {}
+public final class TrainingReturn implements Listener {
+  private final Map<Player, Location> returning = new IdentityHashMap<>();
+
+  /** TrainCarts 在离座时记下出口，下一 tick 对仍在车旁的玩家执行位置修正。 仅在本次同步传送内让它使用同一落脚点，优先于站台出口，不干预普通下车和换座。 */
+  @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+  public void onTrainingExit(MemberBeforeSeatExitEvent event) {
+    if (!event.isSeatChange() && event.getEntity() instanceof Player rider) {
+      Location destination = returning.get(rider);
+      if (destination != null) {
+        event.setExitPosition(destination.clone(), true);
+      }
+    }
+  }
 
   /** 只在实际出库点周围选位置，不使用申请命令的坐标，避免远程申请变成跨世界传送。 */
   public static Optional<Location> beside(Location base, Vector direction) {
@@ -58,7 +75,14 @@ public final class TrainingReturn {
   }
 
   /** 由传送操作负责离座。没有落脚点或传送被取消时不强制下车，保留编组稍后重试。 */
-  static boolean move(Player rider, Optional<Location> target) {
-    return target.isPresent() && rider.teleport(target.get().clone());
+  boolean move(Player rider, Optional<Location> target) {
+    if (target.isEmpty() || returning.putIfAbsent(rider, target.get()) != null) {
+      return false;
+    }
+    try {
+      return rider.teleport(target.get().clone());
+    } finally {
+      returning.remove(rider);
+    }
   }
 }

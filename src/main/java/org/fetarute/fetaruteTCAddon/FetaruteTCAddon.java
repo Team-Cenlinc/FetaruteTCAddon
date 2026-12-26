@@ -303,6 +303,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
    */
   @Override
   public void onLoad() {
+    new org.fetarute.fetaruteTCAddon.command.TrainSkipSelectorGuard().register(this);
     try {
       TransferFunctionInputPlayerNearby.register();
     } catch (RuntimeException | LinkageError ex) {
@@ -670,6 +671,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     getServer()
         .getPluginManager()
         .registerEvents(new DriveListener(this, driveSessionManager), this);
+    getServer().getPluginManager().registerEvents(driveSessionManager.trainingReturn(), this);
     DriveSessionManager manager = driveSessionManager;
     getServer()
         .getPluginManager()

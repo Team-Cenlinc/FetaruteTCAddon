@@ -2172,11 +2172,14 @@ signaller:
       chat: "<prefix> <gold>Announcement:</gold> <white>Due to a service change this train terminates at <station>. All passengers please leave the train and take a following service.</white>"
   skip:
     cabin:
+      manual-chat: "<prefix> <gold>Announcement</gold> <white>This train will not stop at <station>.</white>"
       ordered-chat: "<prefix> <gold>Announcement:</gold> <white>Due to a delay this train will not stop at <station>. Passengers for <station> please take a following service.</white>"
       ordered-subtitle: "<yellow>Not stopping at <station></yellow>"
       restored-chat: "<prefix> <gold>Announcement:</gold> <white>This train will now stop at <station> as normal.</white>"
       restored-subtitle: "<white>Stopping at <station> again</white>"
     driver:
+      manual-ordered: "<aqua>Dispatch</aqua> <white>Skip <station>, do not stop</white>"
+      manual-restored: "<aqua>Dispatch</aqua> <white>Skip revoked, stop at <station></white>"
       ordered: "<aqua>Signal box:</aqua> <white>skip <station>, do not stop</white>"
       restored: "<aqua>Signal box:</aqua> <white>skip revoked, stop at <station></white>"
 stationmaster:
@@ -2736,6 +2739,20 @@ command:
     entry-passport: "<gray>/fta passport</gray> <white>-</white> <dark_aqua>Railway passport</dark_aqua>"
     hover-passport: "<gray>View your travel statistics, collections and achievements</gray>"
   train:
+    skip:
+      single: "<prefix> <yellow>Enter one train name. Selectors are not supported.</yellow>"
+      not-found: "<prefix> <red>No active train named <white><train></white></red>"
+      ordered: "<prefix> <green>Ordered <white><train></white> to skip <white><station></white></green>"
+      revoked: "<prefix> <green>Skip revoked. <white><train></white> will stop at <white><station></white></green>"
+      already: "<prefix> <yellow><white><train></white> is already set to skip <white><station></white></yellow>"
+      none: "<prefix> <yellow>No active skip order for <white><train></white></yellow>"
+      refused: "<prefix> <red>Cannot change the skip order for <white><train></white>. <reason></red>"
+    help:
+      header: "<prefix> <dark_aqua>Train commands</dark_aqua>"
+      entry-skip: "  <gray>•</gray> <white>/fta train skip train</white> <gray>- Skip the next stop</gray>"
+      hover-skip: "<gray>Choose one active train. No delay required. Terminals and reversing stops are protected.</gray>"
+      entry-unskip: "  <gray>•</gray> <white>/fta train unskip train</white> <gray>- Revoke a skip order</gray>"
+      hover-unskip: "<gray>Restore the stop before braking begins.</gray>"
     attachment:
       player-only: "<prefix> <red>Only a player can mark a driver's seat: sit in the seat and run it</red>"
       no-cab-names: "<prefix> <red>driver.cab-seat-names in drive.yml is empty, so driver's seat marks are disabled</red>"
