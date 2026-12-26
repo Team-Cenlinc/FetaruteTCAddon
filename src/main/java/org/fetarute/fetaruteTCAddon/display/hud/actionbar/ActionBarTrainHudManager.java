@@ -14,11 +14,6 @@ import java.util.function.Consumer;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.HandlerList;
-import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerKickEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.display.hud.HudLanguageRotation;
@@ -40,7 +35,7 @@ import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
  *
  * <p>模板解析与状态分支逻辑与 BossBar 共用（HudState + BossBarHudTemplate）。 ActionBar 仅负责按 tick 推送文本，不持久化 UI 状态。
  */
-public final class ActionBarTrainHudManager implements Listener {
+public final class ActionBarTrainHudManager {
 
   private static final long DEPARTING_WINDOW_TICKS = 60L;
 
@@ -86,16 +81,6 @@ public final class ActionBarTrainHudManager implements Listener {
     this.contextResolver = Objects.requireNonNull(contextResolver, "contextResolver");
   }
 
-  public void register() {
-    Bukkit.getPluginManager().registerEvents(this, plugin);
-    debugLogger.accept("ActionBarTrainHudManager registered");
-  }
-
-  public void unregister() {
-    HandlerList.unregisterAll(this);
-    debugLogger.accept("ActionBarTrainHudManager unregistered");
-  }
-
   public void tick() {
     Set<String> activeTrains = new HashSet<>();
     Set<UUID> currentPlayers = new HashSet<>();
@@ -136,16 +121,6 @@ public final class ActionBarTrainHudManager implements Listener {
     templateCache.clear();
     showingPlayers.clear();
     debugLogger.accept("ActionBarTrainHudManager shutdown");
-  }
-
-  @EventHandler
-  public void onQuit(PlayerQuitEvent event) {
-    clear(event.getPlayer());
-  }
-
-  @EventHandler
-  public void onKick(PlayerKickEvent event) {
-    clear(event.getPlayer());
   }
 
   private Optional<String> showOrUpdate(Player player, MinecartGroup group) {
@@ -255,7 +230,8 @@ public final class ActionBarTrainHudManager implements Listener {
   /** 上次发出的文字与时刻。 */
   record Shown(String text, long atMillis) {}
 
-  private void clear(Player player) {
+  /** 仅在乘客动作栏有显示记录时清空，避免重复离岗事件抹掉其他提示。 */
+  public void clear(Player player) {
     if (player == null) {
       return;
     }

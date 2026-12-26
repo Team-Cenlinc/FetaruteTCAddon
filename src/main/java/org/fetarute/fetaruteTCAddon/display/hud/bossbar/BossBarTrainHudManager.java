@@ -15,12 +15,6 @@ import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.HandlerList;
-import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerKickEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
-import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaResult;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
@@ -44,13 +38,12 @@ import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
  *
  * <p>玩家是否在列车上：从 player.getVehicle() 反查 TrainCarts member/group。
  */
-public final class BossBarTrainHudManager implements Listener {
+public final class BossBarTrainHudManager {
 
   private static final long DEPARTING_WINDOW_TICKS = 60L;
   private static final String DEFAULT_TEMPLATE =
       "线路 {line} | 下一站 {next_station} | {eta_status} | {speed}";
 
-  private final FetaruteTCAddon plugin;
   private final LocaleManager locale;
   private final ConfigManager configManager;
   private final HudTemplateService templateService;
@@ -64,14 +57,12 @@ public final class BossBarTrainHudManager implements Listener {
   private final Map<UUID, BossBar> bars = new HashMap<>();
 
   public BossBarTrainHudManager(
-      FetaruteTCAddon plugin,
       LocaleManager locale,
       ConfigManager configManager,
       TrainHudContextResolver contextResolver,
       HudTemplateService templateService,
       HudDefaultTemplateService defaultTemplateService,
       Consumer<String> debugLogger) {
-    this.plugin = plugin;
     this.locale = locale;
     this.configManager = configManager;
     this.templateService = templateService;
@@ -80,22 +71,12 @@ public final class BossBarTrainHudManager implements Listener {
     this.contextResolver = Objects.requireNonNull(contextResolver, "contextResolver");
   }
 
-  public void register() {
-    Bukkit.getPluginManager().registerEvents(this, plugin);
-    debugLogger.accept("BossBarTrainHudManager registered");
-  }
-
-  public void unregister() {
-    HandlerList.unregisterAll(this);
-    debugLogger.accept("BossBarTrainHudManager unregistered");
-  }
-
   public void tick() {
     Set<String> activeTrains = new HashSet<>();
     for (Player player : Bukkit.getOnlinePlayers()) {
       Optional<MinecartGroup> groupOpt = contextResolver.resolveGroup(player);
       if (groupOpt.isEmpty()) {
-        hide(player);
+        clear(player);
         continue;
       }
       showOrUpdate(player, groupOpt.get()).ifPresent(activeTrains::add);
@@ -106,7 +87,7 @@ public final class BossBarTrainHudManager implements Listener {
 
   public void shutdown() {
     for (Player player : Bukkit.getOnlinePlayers()) {
-      hide(player);
+      clear(player);
     }
     progressTracker.clear();
     stateTracker.clear();
@@ -115,26 +96,16 @@ public final class BossBarTrainHudManager implements Listener {
     debugLogger.accept("BossBarTrainHudManager shutdown");
   }
 
-  @EventHandler
-  public void onQuit(PlayerQuitEvent event) {
-    hide(event.getPlayer());
-  }
-
-  @EventHandler
-  public void onKick(PlayerKickEvent event) {
-    hide(event.getPlayer());
-  }
-
   private Optional<String> showOrUpdate(Player player, MinecartGroup group) {
     TrainProperties properties = group.getProperties();
     if (properties == null) {
-      hide(player);
+      clear(player);
       return Optional.empty();
     }
 
     String trainName = properties.getTrainName();
     if (trainName == null || trainName.isBlank()) {
-      hide(player);
+      clear(player);
       return Optional.empty();
     }
 
@@ -200,18 +171,7 @@ public final class BossBarTrainHudManager implements Listener {
         template.resolveLine(state, HudLanguageRotation.nowTicks(), placeholders).orElse("");
     Component title = HudText.render(templateLine, placeholders, debugLogger);
 
-    BossBar bar =
-        bars.computeIfAbsent(
-            player.getUniqueId(),
-            id ->
-                BossBar.bossBar(
-                    Component.empty(), 0.0f, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS));
-
-    bar.name(title);
-    bar.progress(progress);
-    bar.color(resolveColor(context.eta(), context.signalAspect()));
-
-    player.showBossBar(bar);
+    updateBar(player, title, progress, resolveColor(context.eta(), context.signalAspect()));
     return Optional.of(trainName);
   }
 
@@ -222,19 +182,25 @@ public final class BossBarTrainHudManager implements Listener {
     } else {
       destination = destination.trim();
     }
-    BossBar bar =
-        bars.computeIfAbsent(
-            player.getUniqueId(),
-            id ->
-                BossBar.bossBar(
-                    Component.empty(), 0.0f, BossBar.Color.BLUE, BossBar.Overlay.PROGRESS));
-    bar.name(Component.text(destination));
-    bar.progress(1.0f);
-    bar.color(BossBar.Color.BLUE);
-    player.showBossBar(bar);
+    updateBar(player, Component.text(destination), 1.0f, BossBar.Color.BLUE);
   }
 
-  private void hide(Player player) {
+  /** 线路模板和仅有目的地的回退显示共用同一条乘客横栏。 */
+  void updateBar(Player player, Component title, float progress, BossBar.Color color) {
+    BossBar bar = bars.get(player.getUniqueId());
+    if (bar == null) {
+      bar = BossBar.bossBar(title, progress, color, BossBar.Overlay.PROGRESS);
+      bars.put(player.getUniqueId(), bar);
+      player.showBossBar(bar);
+      return;
+    }
+    bar.name(title);
+    bar.progress(progress);
+    bar.color(color);
+  }
+
+  /** 只撤销本次乘车创建的横栏，重复下车或离岗时不再发送隐藏请求。 */
+  public void clear(Player player) {
     BossBar bar = bars.remove(player.getUniqueId());
     if (bar != null) {
       player.hideBossBar(bar);
