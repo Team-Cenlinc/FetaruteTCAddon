@@ -214,7 +214,7 @@ class InspectorServiceTest {
     InspectorService created =
         new InspectorService(world, () -> config, () -> now, messenger, new SplittableRandom(7));
     created.applyRoster(new InspectorDepotRepository.Snapshot(1, java.util.Set.of("SURC:D:LWN")));
-    created.setClientClock(player -> client);
+    created.setClientClock(player -> client, player -> false);
     return created;
   }
 
@@ -287,6 +287,22 @@ class InspectorServiceTest {
     assertEquals(next, service.roster());
     assertFalse(world.returnTrack(LWN1));
     assertTrue(world.returnTrack("NEW:D:LWN:1"));
+  }
+
+  @Test
+  void previewDoesNotAssignOrBypassLastMomentConflictChecks() {
+    assertFalse(service.canReceiveReturn(TRAIN, LWN1, group));
+    on();
+    window = 90;
+    assertFalse(service.canReceiveReturn(TRAIN, LWN2, group));
+    assertTrue(service.canReceiveReturn(TRAIN, LWN1, group));
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    clear = false;
+    assertFalse(service.canReceiveReturn(TRAIN, LWN1, group));
+    clear = true;
+    window = 20;
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    assertFalse(service.canReceiveReturn(TRAIN, LWN1, group));
   }
 
   @Test
@@ -616,6 +632,53 @@ class InspectorServiceTest {
   }
 
   @Test
+  void clientClockCanRunAheadOfQueuedRepeatsWithoutCuttingTheHold() {
+    protect();
+    feet = service.marks(id).orElseThrow().points().get(0).spot();
+    boolean[] pending = {false};
+    service.setClientClock(player -> client, player -> pending[0]);
+    long start = client;
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), start);
+    now = now.plusMillis(2600);
+    client += 2600;
+    pending[0] = true;
+    // 客户端已发送 13 个续按，服务器开始采样时，主线程尚未执行对应的工具动作。
+    for (int n = 1; n <= 13; n++) {
+      service.sample();
+      service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), start + 200L * n);
+    }
+    pending[0] = false;
+    service.sample();
+    assertEquals(2, knocks.size(), "跨过两拍只播放当前一拍");
+    for (int n = 0; n < 3; n++) {
+      advance(200L);
+      service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client);
+      service.sample();
+    }
+    assertEquals(2, knocks.size());
+    assertEquals(1, service.snapshot(id).orElseThrow().current().orElseThrow().knocked());
+    assertFalse(messages.contains("inspector.cue.short-knock"));
+  }
+
+  @Test
+  void switchSettlesOnlyConfirmedTimeWithoutWaitingForNextSample() {
+    protect();
+    feet = service.marks(id).orElseThrow().points().get(0).spot();
+    for (int n = 0; n <= 15; n++) {
+      service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(0), client + 200L * n);
+    }
+    client += 3000L;
+    service.releaseTool(id);
+    assertEquals(1, knocks.size(), "一批包不追补旧锤声");
+    assertEquals(1, service.snapshot(id).orElseThrow().current().orElseThrow().knocked());
+    hold(InspectorService.Tool.TREAT, 0, 2.8);
+    service.releaseTool(id);
+    assertTrue(messages.contains("inspector.cue.short-treat"));
+    assertFalse(messages.contains("inspector.cue.treated"));
+    assertTrue(service.snapshot(id).orElseThrow().holding().isEmpty());
+  }
+
+  @Test
   void aGapOfMoreThanSixClientTicksIsARelease() {
     protect();
     feet = service.marks(id).orElseThrow().points().get(0).spot();
@@ -916,6 +979,20 @@ class InspectorServiceTest {
   }
 
   @Test
+  void queuedRepeatsCannotExtendProtectionOrSettleAfterExpiry() {
+    protect();
+    hold(InspectorService.Tool.HAMMER, 0, 2.8);
+    service.setClientClock(player -> client, player -> true);
+    now = departure.plusSeconds(config.protectionOverrunSeconds());
+    service.sample();
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    service.releaseTool(id);
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertEquals(0, settled.get(0).counts().knocked());
+    assertEquals(1, settled.get(0).counts().protectionTimeouts());
+  }
+
+  @Test
   void holdCannotCompleteAfterProtectionExpiresBetweenTicks() {
     protect();
     hold(InspectorService.Tool.HAMMER, 0, 2.8);
@@ -1077,7 +1154,27 @@ class InspectorServiceTest {
     service.sample();
     assertEquals(0, service.snapshot(id).orElseThrow().current().orElseThrow().knocked());
     assertEquals(3, knocks.size());
-    assertTrue(messages.contains("inspector.cue.aim"));
+    assertTrue(messages.contains("inspector.cue.too-far"));
+  }
+
+  @Test
+  void lowHitboxCanBeKnockedEvenWhenItsCenterIsOutOfReach() {
+    protect();
+    var target = service.marks(id).orElseThrow().points().get(0).spot();
+    feet =
+        new InspectorWorld.Spot(target.world(), target.x() - 3.05, target.y() + 1.96, target.z());
+    for (int n = 0; n <= 15; n++) {
+      service.use(
+          id,
+          InspectorService.Tool.HAMMER,
+          n % 2 == 0 ? OptionalInt.of(0) : OptionalInt.empty(),
+          client);
+      service.sample();
+      advance(200);
+    }
+    assertEquals(
+        InspectorDisplay.PointState.KNOCKED,
+        service.marks(id).orElseThrow().points().get(0).state());
   }
 
   @Test

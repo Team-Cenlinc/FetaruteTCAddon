@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.fetarute.fetaruteTCAddon.drive.inventory.InputSignal;
@@ -30,22 +29,26 @@ class InspectorHotbarTest {
   private final List<Press> pressed = new ArrayList<>();
   private long clientMillis = 10_000L;
   private Player player;
-  private PlayerInventory inventory;
+  private final List<Runnable> queue = new ArrayList<>();
+  private boolean delayed;
+  private int releases;
   private InspectorHotbar hotbar;
   private BukkitScheduler scheduler;
 
   @BeforeEach
   void setUp() {
     player = mock(Player.class);
-    inventory = mock(PlayerInventory.class);
     when(player.getUniqueId()).thenReturn(id);
-    when(player.getInventory()).thenReturn(inventory);
-    when(inventory.getHeldItemSlot()).thenReturn(InspectorHotbar.Button.HAMMER.slot());
     scheduler = mock(BukkitScheduler.class);
     when(scheduler.runTask(any(Plugin.class), any(Runnable.class)))
         .thenAnswer(
             call -> {
-              call.getArgument(1, Runnable.class).run();
+              Runnable action = call.getArgument(1, Runnable.class);
+              if (delayed) {
+                queue.add(action);
+              } else {
+                action.run();
+              }
               return null;
             });
     hotbar =
@@ -54,8 +57,10 @@ class InspectorHotbarTest {
             () -> null,
             (who, button, entityId, fresh, at) ->
                 pressed.add(new Press(button, entityId, fresh, at)),
+            who -> releases++,
             who -> {},
             who -> clientMillis);
+    hotbar.startInput(id, InspectorHotbar.Button.HAMMER.slot());
   }
 
   private void input(InputSignal signal) {
@@ -99,11 +104,62 @@ class InspectorHotbarTest {
 
   @Test
   void emptySlotsPressNothingAndAllowDoors() {
-    when(inventory.getHeldItemSlot()).thenReturn(5);
+    hotbar.onSelectedSlot(id, 5);
     input(InputSignal.USE);
     assertTrue(pressed.isEmpty());
     assertTrue(hotbar.allowsBlockUse(5));
     assertFalse(hotbar.allowsBlockUse(InspectorHotbar.Button.PROTECT.slot()));
+  }
+
+  @Test
+  void bunchedToolChangesKeepPacketOrderAndCannotWithdrawProtection() {
+    delayed = true;
+    try (MockedStatic<Bukkit> bukkit = mockStatic(Bukkit.class)) {
+      bukkit.when(Bukkit::getScheduler).thenReturn(scheduler);
+      hotbar.onUseEntity(player, 81);
+      hotbar.onInput(player, InputSignal.USE_ENTITY);
+      hotbar.onInput(player, InputSignal.USE);
+      hotbar.onSelectedSlot(id, 1);
+      hotbar.onInput(player, InputSignal.USE);
+      hotbar.onSelectedSlot(id, 2);
+      hotbar.onInput(player, InputSignal.USE);
+      hotbar.onSelectedSlot(id, 2);
+      hotbar.onSelectedSlot(id, 5);
+      assertTrue(hotbar.pending(id));
+      assertEquals(6, queue.size());
+      queue.forEach(Runnable::run);
+      assertFalse(hotbar.pending(id));
+      assertEquals(3, releases);
+      assertEquals(
+          List.of(
+              new Press(InspectorHotbar.Button.HAMMER, 81, true, clientMillis),
+              new Press(InspectorHotbar.Button.TREAT, -1, false, clientMillis),
+              new Press(InspectorHotbar.Button.PROTECT, -1, false, clientMillis)),
+          pressed);
+    }
+  }
+
+  @Test
+  void delayedPressDoesNotReachTheNextDuty() {
+    delayed = true;
+    input(InputSignal.USE);
+    hotbar.setMenuOpen(id, 27);
+    hotbar.forget(id);
+    assertEquals(0, hotbar.menuTopSize(id));
+    hotbar.startInput(id, 2);
+    queue.forEach(Runnable::run);
+    assertFalse(hotbar.pending(id));
+    assertTrue(pressed.isEmpty());
+  }
+
+  @Test
+  void explicitReleaseAllowsAnImmediateNewPress() {
+    hotbar.onSelectedSlot(id, 2);
+    input(InputSignal.USE);
+    input(InputSignal.RELEASE_USE);
+    input(InputSignal.USE);
+    assertEquals(1, releases);
+    assertTrue(pressed.get(1).fresh());
   }
 
   @Test

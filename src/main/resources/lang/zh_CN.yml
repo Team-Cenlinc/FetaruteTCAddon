@@ -2421,6 +2421,7 @@ inspector:
     go-head: "<yellow>请走到车头再操作防护（还差 <white><blocks></white> 格）</yellow>"
     protected: "<green>已设防护</green> <gray>· 共 <white><total></white> 个点 · 第 1 格对准亮点按住右键</gray>"
     need-protection: "<yellow>请先到车头设防护</yellow>"
+    too-far: "<yellow>离检查点太远，请靠近亮点再试</yellow>"
     aim: "<yellow>请对准发光的检查点</yellow>"
     knocked: "<gray>已敲 <white><knocked></white>/<white><total></white></gray>"
     knock-first: "<yellow>请先敲击这个点，再作处置</yellow>"

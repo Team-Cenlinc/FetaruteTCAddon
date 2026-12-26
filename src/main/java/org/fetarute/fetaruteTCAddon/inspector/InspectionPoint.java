@@ -73,6 +73,24 @@ record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spo
     return List.copyOf(distinct);
   }
 
+  private static final double REACH_BLOCKS = 3.5;
+
+  /**
+   * 眼睛到客户端 Interaction 点击箱最近表面的距离。车底点低于视线，按中心算会拒绝已够到箱体的点击。 与 {@code InspectionMarks#show}
+   * 一致，中心上下各半高，水平两个方向各半宽。
+   */
+  static boolean withinReach(
+      InspectorWorld.Spot eye, InspectorWorld.Spot center, InspectorConfig settings) {
+    if (!eye.world().equals(center.world())) {
+      return false;
+    }
+    double halfWidth = settings.hitboxWidth() / 2.0;
+    double dx = Math.max(0.0, Math.abs(eye.x() - center.x()) - halfWidth);
+    double dy = Math.max(0.0, Math.abs(eye.y() - center.y()) - settings.hitboxHeight() / 2.0);
+    double dz = Math.max(0.0, Math.abs(eye.z() - center.z()) - halfWidth);
+    return dx * dx + dy * dy + dz * dz <= REACH_BLOCKS * REACH_BLOCKS;
+  }
+
   /** Interaction 是轴对齐的方柱，斜轨也按世界坐标比较。最小间距半格，给发光方块留出轮廓。 */
   private static boolean separated(
       InspectorWorld.Spot spot, List<InspectionPoint> placed, InspectorConfig settings) {

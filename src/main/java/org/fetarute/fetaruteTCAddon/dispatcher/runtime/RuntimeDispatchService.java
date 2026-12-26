@@ -1604,6 +1604,21 @@ public final class RuntimeDispatchService {
       limiterSource =
           limiterSource == null || limiterSource.isBlank() ? "none" : limiterSource.trim();
     }
+
+    /** 将回库减速并入既有的限速与诊断，不放宽信号、进站或移动授权的上限。 */
+    TargetSpeedDecision withReturnBrake(SpeedEnvelope.Constraint brake) {
+      double cap = brake.limitBps(0.0);
+      return new TargetSpeedDecision(
+          edgeLimitBps,
+          aspectBaseSpeedBps,
+          cautionSource,
+          OptionalDouble.of(Math.min(approachLimitBps.orElse(cap), cap)),
+          movementAuthorityLimitBps,
+          edgeSpeedLookaheadMinBps,
+          Math.min(targetBps, cap),
+          cap < targetBps ? "return_inspection" : limiterSource,
+          envelope.with(brake));
+    }
   }
 
   /** CAUTION 速度解析结果。 */
@@ -19170,9 +19185,41 @@ public final class RuntimeDispatchService {
 
   /** 在 DSTY 与岗位之间隔离回库校验，保持既有终到停车、占用与回收入口。 */
   public final class ReturnInspectionHandler {
+    /** 对位前仍能向前移动，只有实体换轨事件可以正式接车停车。 */
+    private static final double CRAWL_BPS = 0.6;
+
     private ReturnInspectionHandler() {}
 
     private DepotReturnInspection listener = (name, track, identity, mayStart) -> false;
+
+    private java.util.function.BiFunction<RuntimeTrainHandle, NodeId, OptionalDouble> approach =
+        (train, node) -> OptionalDouble.empty();
+
+    /** 接入实体轨道测距。只在完整控车周期计算一次，逐 tick 由原有限速斜坡按里程收速。 */
+    public void setApproach(
+        java.util.function.BiFunction<RuntimeTrainHandle, NodeId, OptionalDouble> probe) {
+      approach = java.util.Objects.requireNonNull(probe);
+    }
+
+    /** 保留低速爬行到对位窗口，不能在库牌前凭预判停车。失去接车条件仍能按原 DSTY 回收。 */
+    Optional<SpeedEnvelope.Constraint> braking(
+        RuntimeTrainHandle train, NodeId node, double targetBps, SpeedCurve curve) {
+      if (curve == null || train == null || node == null || !(targetBps > CRAWL_BPS)) {
+        return Optional.empty();
+      }
+      try {
+        var distance = approach.apply(train, node);
+        if (distance.isPresent()
+            && Double.isFinite(distance.getAsDouble())
+            && distance.getAsDouble() >= 0) {
+          return Optional.ofNullable(
+              SpeedEnvelope.curveBraking(distance.getAsDouble(), CRAWL_BPS, targetBps, curve));
+        }
+      } catch (RuntimeException failure) {
+        debugLogger.accept("回库减速预判跳过 node=" + node + " error=" + failure);
+      }
+      return Optional.empty();
+    }
 
     /** 按当前岗位模块查询，重载或未启用时仍走原有的 DSTY。 */
     public void setListener(DepotReturnInspection inspection) {
@@ -19181,6 +19228,28 @@ public final class RuntimeDispatchService {
 
     /** 实体车头已沿轨对准库牌。仅在最后一跳、固定回库终点和实际授权一致时尝试接车。 不接单时不改进度、速度或目的地，继续开到原销毁牌。压牌后不再新建可能越过轨端的工单。 */
     public boolean tryArrive(
+        RuntimeTrainHandle train, RouteProgressRegistry.RouteProgressEntry previous, NodeId node) {
+      var route = arrivingRoute(train, previous, node);
+      return route.isPresent()
+          && hold(
+              train,
+              train.properties(),
+              previous.trainName(),
+              route.get(),
+              previous.currentIndex() + 1,
+              node,
+              Instant.now(),
+              Optional.of(previous.routeUuid()));
+    }
+
+    /** 预判只读与接车相同的末跳、载客、控制权及库线长度条件，不能推进索引或提交停车。 */
+    public boolean canApproach(
+        RuntimeTrainHandle train, RouteProgressRegistry.RouteProgressEntry previous, NodeId node) {
+      return arrivingRoute(train, previous, node).isPresent()
+          && mayStart(train, train.properties(), node, Instant.now(), previous.routeUuid());
+    }
+
+    private Optional<RouteDefinition> arrivingRoute(
         RuntimeTrainHandle train, RouteProgressRegistry.RouteProgressEntry previous, NodeId node) {
       String name = previous.trainName();
       TrainProperties properties = train.properties();
@@ -19195,11 +19264,11 @@ public final class RuntimeDispatchService {
           || !previous.lastSignal().requiresActiveMovementAuthority()
           || progressRegistry.get(name).filter(previous::equals).isEmpty()
           || startupOccupancyRecoveryBlocks(train, "return-inspection")) {
-        return false;
+        return Optional.empty();
       }
       var definition = routeDefinitions.findById(previous.routeUuid());
       if (definition.isEmpty()) {
-        return false;
+        return Optional.empty();
       }
       RouteDefinition route = definition.get();
       if (!route.id().equals(previous.routeId())
@@ -19211,17 +19280,26 @@ public final class RuntimeDispatchService {
               .findStop(route.id(), index)
               .filter(stop -> shouldDestroyAt(stop, node))
               .isEmpty()) {
-        return false;
+        return Optional.empty();
       }
-      return hold(
-          train,
-          properties,
-          name,
-          route,
-          index,
-          node,
-          Instant.now(),
-          Optional.of(previous.routeUuid()));
+      return definition;
+    }
+
+    private boolean mayStart(
+        RuntimeTrainHandle train,
+        TrainProperties properties,
+        NodeId node,
+        Instant now,
+        UUID routeId) {
+      return occupancyManager != null
+          && !runtimeTrainController.isDriverControlled(properties)
+          && !train.hasPlayerPassengers()
+          && fitsReturnTrack(train, node, now)
+          && routeDefinitions
+                  .findRecord(routeId)
+                  .map(record -> record.route().operationType())
+                  .orElse(RouteOperationType.OPERATION)
+              == RouteOperationType.RETURN;
     }
 
     /** 仅在尽头股道接车，整列与两格余量须落在末端至前一节点之间，避免停车压住咽喉。 */
@@ -19254,15 +19332,7 @@ public final class RuntimeDispatchService {
             train.physicalRuntimeIdentity(),
             () ->
                 arrivingRoute.isPresent()
-                    && occupancyManager != null
-                    && !runtimeTrainController.isDriverControlled(properties)
-                    && !train.hasPlayerPassengers()
-                    && fitsReturnTrack(train, node, now)
-                    && arrivingRoute
-                            .flatMap(routeDefinitions::findRecord)
-                            .map(record -> record.route().operationType())
-                            .orElse(RouteOperationType.OPERATION)
-                        == RouteOperationType.RETURN)) {
+                    && mayStart(train, properties, node, now, arrivingRoute.get()))) {
           return false;
         }
         if (arrivingRoute.isPresent()) {
@@ -20739,6 +20809,15 @@ public final class RuntimeDispatchService {
             speedOverrides);
     SpeedEnvelope controlEnvelope = null;
     if (speedOverrides != null) {
+      if (aspect.requiresActiveMovementAuthority()
+          && !route.waypoints().isEmpty()
+          && route.waypoints().get(route.waypoints().size() - 1).equals(nextNode)) {
+        var braking =
+            returnInspection.braking(train, nextNode, speedDecision.targetBps(), speedCurve);
+        if (braking.isPresent()) {
+          speedDecision = speedDecision.withReturnBrake(braking.get());
+        }
+      }
       controlEnvelope = speedDecision.envelope();
       ApproachControl approach = speedOverrides.approachControl();
       if (approach.ceiling().isPresent() && currentNode != null) {

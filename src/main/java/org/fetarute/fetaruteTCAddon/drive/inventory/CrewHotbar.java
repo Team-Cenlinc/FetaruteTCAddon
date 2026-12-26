@@ -26,6 +26,9 @@ public interface CrewHotbar {
     return false;
   }
 
+  /** 客户端切槽或服务器纠正槽位。仅更新岗位的输入状态，不直接操作背包。 */
+  default void onSelectedSlot(UUID player, int slot) {}
+
   /** 右键点到了某个实体（可能是只发给这名玩家的发包实体），紧接着还会有一次 {@link #onInput}。线程安全，不抛异常。 */
   default void onUseEntity(Player player, int entityId) {}
 

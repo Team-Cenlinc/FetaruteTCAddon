@@ -122,6 +122,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeStorageSynchronizer;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignRemoveListener;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.StationRailGuard;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SwitcherSignChangeListener;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.TrainSignBypassListener;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.AutoStationSignAction;
@@ -243,6 +244,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private org.fetarute.fetaruteTCAddon.api.internal.ApiEventBridge apiEventBridge;
   private org.fetarute.fetaruteTCAddon.dispatcher.health.HealthAlertBus apiEventAlertBus;
   private org.bukkit.scheduler.BukkitTask apiEventTask;
+  private final StationRailGuard stationRailGuard = new StationRailGuard(this);
   private RuntimeDispatchService runtimeDispatchService;
   private volatile org.fetarute.fetaruteTCAddon.coupler.CouplerService couplerService;
 
@@ -1443,10 +1445,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     getServer()
         .getPluginManager()
         .registerEvents(new TrainSignBypassListener(loggerManager::debug), this);
-    getServer()
-        .getPluginManager()
-        .registerEvents(
-            new org.fetarute.fetaruteTCAddon.dispatcher.sign.StationRailGuard(this), this);
+    getServer().getPluginManager().registerEvents(stationRailGuard, this);
     getServer().getPluginManager().registerEvents(new PidsFrameListener(this), this);
   }
 
@@ -2953,6 +2952,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     // 解编 DECP：与换模并在同一个交路节点监听上，多停的秒数相加
     org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteNodeListener powerNodes =
         power::onRouteNode;
+    runtimeDispatchService.returnInspections().setApproach(stationRailGuard::returnApproach);
     runtimeDispatchService
         .returnInspections()
         .setListener(

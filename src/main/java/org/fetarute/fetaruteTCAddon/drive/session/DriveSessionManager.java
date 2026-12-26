@@ -1406,6 +1406,15 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return current != null && current.isOnDuty(playerId);
   }
 
+  /** 列检工具按收包时的槽位判定，其他岗位沿用各自的选槽方式。 */
+  @Override
+  public void onInspectorSlot(UUID player, int slot) {
+    CrewHotbar current = inspectorHotbar;
+    if (current != null) {
+      current.onSelectedSlot(player, slot);
+    }
+  }
+
   @Override
   public void onUseEntity(Player player, int entityId) {
     UUID id = player.getUniqueId();

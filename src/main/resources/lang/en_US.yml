@@ -2504,6 +2504,7 @@ inspector:
     go-head: "<yellow>Go to the front of the train first (<white><blocks></white> blocks away)</yellow>"
     protected: "<green>Protection set</green> <gray>· <white><total></white> markers · Hold right-click with slot 1</gray>"
     need-protection: "<yellow>Set protection at the front of the train first</yellow>"
+    too-far: "<yellow>Too far away. Move closer to the glowing point.</yellow>"
     aim: "<yellow>Aim at a glowing point</yellow>"
     knocked: "<gray>Knocked <white><knocked></white>/<white><total></white></gray>"
     knock-first: "<yellow>Knock this point before treating it</yellow>"

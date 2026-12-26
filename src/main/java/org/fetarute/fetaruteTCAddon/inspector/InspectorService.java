@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.random.RandomGenerator;
@@ -31,6 +32,7 @@ import org.fetarute.fetaruteTCAddon.drive.crew.SignallerLink;
 import org.fetarute.fetaruteTCAddon.drive.crew.SiteExaminer;
 import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
 import org.fetarute.fetaruteTCAddon.drive.inventory.ClientClock;
+import org.fetarute.fetaruteTCAddon.drive.inventory.UseClicks;
 import org.fetarute.fetaruteTCAddon.interlink.ServerIdentity;
 
 /**
@@ -48,18 +50,13 @@ public final class InspectorService {
    * 按住动作的右键包隔多久没来算松手：按住时客户端每 4 tick 重发，隔 6 tick 没来算松开（与车掌的发车铃同一门槛）。时刻一律按 {@link ClientClock}
    * 的读数，网络抖动、丢包重传让包挤在一起到，也不会把按住拆成松手。
    */
-  static final long RELEASE_GAP_MILLIS = 6L * ClientClock.MILLIS_PER_TICK;
+  static final long RELEASE_GAP_MILLIS = UseClicks.RELEASE_GAP_TICKS * ClientClock.MILLIS_PER_TICK;
 
   /** 手上没车时多久问一次下一班：查时刻表不便宜，每秒问太勤。 */
   static final Duration REQUEST_RETRY = Duration.ofSeconds(5);
 
   /** 车头离记下的位置超过这么多格，算这列车已开走。 */
   static final double TRAIN_LEFT_BLOCKS = 8.0;
-
-  /** 视线兜底：点到车厢或空气时，最远认多少格、视线夹角多少度以内的点。 */
-  static final double SIGHT_REACH_BLOCKS = 3.5;
-
-  static final double SIGHT_ANGLE_DEGREES = 30.0;
 
   /** 风管漏风的提示隔多久一次。 */
   static final Duration LEAK_PERIOD = Duration.ofSeconds(2);
@@ -243,6 +240,8 @@ public final class InspectorService {
     Instant nextLeakAt;
     Job job;
     Hold hold;
+    Optional<ReturnPreview> preview = Optional.empty();
+    Instant lastKnock = Instant.MIN;
     Review review;
 
     /** 复盘时最近一个右键包的时刻（客户端时钟）；没有时为 -1。 */
@@ -346,6 +345,7 @@ public final class InspectorService {
   private SignallerLink signallerLink = SignallerLink.NONE;
   private DutyListener dutyListener = DutyListener.NONE;
   private ToLongFunction<UUID> clientClock;
+  private Predicate<UUID> pendingInput = player -> false;
 
   InspectorService(
       InspectorWorld world,
@@ -361,9 +361,10 @@ public final class InspectorService {
     this.clientClock = player -> this.clock.get().toEpochMilli();
   }
 
-  /** 接上客户端时钟（{@link ClientClock#now}）：按住动作的时长与松手都按它量。不接时按服务器时间。 */
-  void setClientClock(ToLongFunction<UUID> next) {
-    this.clientClock = next == null ? player -> clock.get().toEpochMilli() : next;
+  /** 按客户端时钟量按住时长。采样前确认主线程已处理读数之前到达的工具包。 */
+  void setClientClock(ToLongFunction<UUID> next, Predicate<UUID> pending) {
+    this.clientClock = Objects.requireNonNull(next);
+    this.pendingInput = Objects.requireNonNull(pending);
   }
 
   /** 接上在岗登记：别的岗位在岗时不能上岗。 */
@@ -771,6 +772,46 @@ public final class InspectorService {
     return waiting;
   }
 
+  /** 仅为减速预判保留一份短期预测，不持有实体，也不参与真正接单。 */
+  private record ReturnPreview(String name, String track, Instant refreshAt, Instant until) {}
+
+  /** 预判能否接车。每个候选人最多缓存一列，五秒内复用排班预测，正式停车仍须重新核验。 */
+  public boolean canReceiveReturn(String name, String track, Object identity) {
+    if (identity == null || !available() || !watchesReturn(track)) {
+      return false;
+    }
+    InspectorConfig settings = config.get();
+    Instant now = clock.get();
+    var selected = receiver(track, settings, now);
+    if (selected.isEmpty()) {
+      return false;
+    }
+    Duty duty = selected.get();
+    var preview =
+        duty.preview
+            .filter(
+                p ->
+                    p.name().equals(name) && p.track().equals(track) && now.isBefore(p.refreshAt()))
+            .orElseGet(
+                () -> {
+                  Instant until = returnDeadline(name, track, identity, now, settings).orElse(now);
+                  var next = new ReturnPreview(name, track, now.plus(REQUEST_RETRY), until);
+                  duty.preview = Optional.of(next);
+                  return next;
+                });
+    return settings.pointsFor(secondsUntil(preview.until(), now)) > 0
+        && world.returnClear(name, track, identity, now);
+  }
+
+  /** 回库窗口由出入库计划共同决定，预测缺失或不足以作业时不接车。 */
+  private Optional<Instant> returnDeadline(
+      String name, String track, Object identity, Instant now, InspectorConfig settings) {
+    Instant limit = now.plusSeconds(RETURN_SECONDS);
+    return world
+        .returnUntil(name, track, identity, now, limit)
+        .filter(until -> !until.isAfter(limit) && settings.pointsFor(secondsUntil(until, now)) > 0);
+  }
+
   /** 回库只接实体首次到达的车。接车前先按岗位与股道筛选，再做一次预测，最长两分钟。 后续信号周期只续办原车，防护不延长回收时间。后车临近时撤单，不计漏检。 */
   public boolean holdReturn(
       String name, String track, Object identity, java.util.function.BooleanSupplier mayStart) {
@@ -801,11 +842,12 @@ public final class InspectorService {
       return false;
     }
     Duty duty = receiver.get();
-    Instant limit = now.plusSeconds(RETURN_SECONDS);
-    Instant until = world.returnUntil(name, track, identity, now, limit).orElse(now);
-    if (until.isAfter(limit) || settings.pointsFor(secondsUntil(until, now)) <= 0) {
+    duty.preview = Optional.empty();
+    var deadline = returnDeadline(name, track, identity, now, settings);
+    if (deadline.isEmpty()) {
       return false;
     }
+    Instant until = deadline.get();
     Optional<InspectorWorld.Train> train = world.train(name, Optional.of(identity));
     if (train.isEmpty()) {
       return false;
@@ -1014,13 +1056,31 @@ public final class InspectorService {
         continue;
       }
       if (duty.hold != null) {
-        advanceHold(duty, settings, clientClock.applyAsLong(duty.player));
+        // 先取时钟再查待处理数。若顺序颠倒，网络线程可能在两次读取间交付整批续按。
+        long at = clientClock.applyAsLong(duty.player);
+        if (!pendingInput.test(duty.player)) {
+          advanceHold(duty, settings, at, now, at - duty.hold.lastSeen > RELEASE_GAP_MILLIS);
+        }
       }
       leakCue(duty, settings, now);
     }
   }
 
-  private void advanceHold(Duty duty, InspectorConfig settings, long now) {
+  /** 显式松手或切换工具时结算旧动作。只认已收到的续按时长，不能借切槽延长处置或越过回收期限。 */
+  void releaseTool(UUID player) {
+    Duty duty = duties.get(player);
+    if (duty == null || duty.hold == null || duty.job == null) {
+      return;
+    }
+    Instant now = clock.get();
+    InspectorConfig settings = config.get();
+    if (!expireProtection(duty, duty.job, settings, now)) {
+      advanceHold(duty, settings, duty.hold.lastSeen, now, true);
+    }
+  }
+
+  private void advanceHold(
+      Duty duty, InspectorConfig settings, long now, Instant serverNow, boolean released) {
     Hold hold = duty.hold;
     Job job = duty.job;
     if (job == null || job.order == null) {
@@ -1028,15 +1088,13 @@ public final class InspectorService {
       return;
     }
     WorkOrder.Entry entry = job.order.entries().get(hold.index);
-    boolean released = now - hold.lastSeen > RELEASE_GAP_MILLIS;
-    // 松手没有单独的包；等重发超时只用来判定结束，不能算成实际按住的时长。
+    // 点到实体时通常没有独立松手包。等待重发的时间不能算进实际按住的时长。
     long heldMillis = hold.lastSeen - hold.startedAt;
     if (hold.tool == Tool.HAMMER) {
       if (!hold.done) {
         int beat = (int) Math.min(settings.knockSeconds() - 1L, (now - hold.startedAt) / 1000L);
-        while (!released && hold.beats <= beat) {
-          hold.beats++;
-          messenger.knock(duty.player, entry.point().spot(), entry.sound());
+        if (!released && hold.beats <= beat) {
+          soundBeat(duty, entry, beat, serverNow);
         }
         if (heldMillis >= settings.knockSeconds() * 1000L) {
           hold.done = true;
@@ -1213,7 +1271,7 @@ public final class InspectorService {
       List<WorkOrder.Entry> entries = job.order.entries();
       duty.review =
           new Review(
-              entries.stream().map(entry -> entry.point().spot()).toList(),
+              job.order.spots(),
               job.order.verdicts(timedOut),
               entries.stream().map(WorkOrder.Entry::sound).toList(),
               now.plusSeconds(settings.reviewSeconds()));
@@ -1274,7 +1332,7 @@ public final class InspectorService {
     }
     long now = at;
     if (duty.hold != null && now - duty.hold.lastSeen > RELEASE_GAP_MILLIS) {
-      advanceHold(duty, settings, now);
+      advanceHold(duty, settings, now, clock.get(), true);
     }
     Hold hold = duty.hold;
     boolean live = hold != null && hold.tool == tool;
@@ -1284,8 +1342,7 @@ public final class InspectorService {
         // 同一次右键既报了点到实体又报了用物品；按住时准星略偏也不算换点
         target = OptionalInt.of(hold.index);
       } else {
-        target =
-            sightTarget(duty, job.order.entries().stream().map(e -> e.point().spot()).toList());
+        target = sightTarget(duty, job.order.spots(), settings);
       }
     }
     if (target.isEmpty()) {
@@ -1298,9 +1355,9 @@ public final class InspectorService {
     }
     WorkOrder.Entry entry = job.order.entries().get(index);
     // 点击箱只在客户端存在，原版不会替它校验距离。按住后准星可偏移，但人必须仍在点位附近。
-    if ((point.isPresent() || live) && !withinReach(player, entry.point().spot())) {
+    if ((point.isPresent() || live) && !withinReach(player, entry.point().spot(), settings)) {
       duty.hold = null;
-      messenger.cue(player, "inspector.cue.aim", Map.of());
+      messenger.cue(player, "inspector.cue.too-far", Map.of());
       return;
     }
     if (live && hold.index == index) {
@@ -1317,13 +1374,17 @@ public final class InspectorService {
     }
     duty.hold = new Hold(tool, index, now);
     if (tool == Tool.HAMMER) {
-      sampleFirstBeat(duty, entry);
+      soundBeat(duty, entry, 0, clock.get());
     }
   }
 
-  /** 按下就响第一下，不等下一次采样。 */
-  private void sampleFirstBeat(Duty duty, WorkOrder.Entry entry) {
-    duty.hold.beats = 1;
+  /** 和车掌发车铃一样，按服务端间隔发声。只响当前一拍，不补播积压的旧拍和粒子。 */
+  private void soundBeat(Duty duty, WorkOrder.Entry entry, int beat, Instant now) {
+    if (now.isBefore(duty.lastKnock.plusMillis(beat == 0 ? 200L : 1000L))) {
+      return;
+    }
+    duty.hold.beats = beat + 1;
+    duty.lastKnock = now;
     messenger.knock(duty.player, entry.point().spot(), entry.sound());
   }
 
@@ -1344,7 +1405,8 @@ public final class InspectorService {
             && now - duty.replayLastSeen <= RELEASE_GAP_MILLIS;
     OptionalInt target = point;
     if (target.isEmpty()) {
-      target = live ? OptionalInt.of(duty.replayIndex) : sightTarget(duty, review.spots());
+      target =
+          live ? OptionalInt.of(duty.replayIndex) : sightTarget(duty, review.spots(), config.get());
     }
     if (target.isEmpty()) {
       messenger.cue(duty.player, "inspector.cue.aim", Map.of());
@@ -1362,30 +1424,21 @@ public final class InspectorService {
     messenger.knock(duty.player, review.spots().get(index), review.sounds().get(index));
   }
 
-  /** 直接命中和续按都按眼睛到检查点的距离校验，跨世界、离线或死亡时不能继续作业。 */
-  private boolean withinReach(UUID player, InspectorWorld.Spot point) {
+  /** 直接命中和续按只校验当前点的点击范围，跨世界、离线或死亡时不能继续作业。 */
+  private boolean withinReach(UUID player, InspectorWorld.Spot point, InspectorConfig settings) {
     return world
         .player(player)
         .filter(InspectorWorld.PlayerSpot::alive)
-        .filter(spot -> spot.eye().distance(point) <= SIGHT_REACH_BLOCKS)
+        .filter(spot -> InspectionPoint.withinReach(spot.eye(), point, settings))
         .isPresent();
   }
 
-  private OptionalInt sightTarget(Duty duty, List<InspectorWorld.Spot> spots) {
-    Optional<InspectorWorld.PlayerSpot> spot = world.player(duty.player);
-    if (spot.isEmpty()) {
-      return OptionalInt.empty();
-    }
-    InspectorWorld.PlayerSpot found = spot.get();
-    return WorkOrder.nearestInSight(
-            spots,
-            found.eye(),
-            found.lookX(),
-            found.lookY(),
-            found.lookZ(),
-            SIGHT_REACH_BLOCKS,
-            SIGHT_ANGLE_DEGREES)
-        .map(OptionalInt::of)
+  private OptionalInt sightTarget(
+      Duty duty, List<InspectorWorld.Spot> spots, InspectorConfig settings) {
+    return world
+        .player(duty.player)
+        .filter(InspectorWorld.PlayerSpot::alive)
+        .map(player -> WorkOrder.inSight(spots, player, settings))
         .orElseGet(OptionalInt::empty);
   }
 

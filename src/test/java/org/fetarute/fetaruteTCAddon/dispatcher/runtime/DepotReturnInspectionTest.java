@@ -116,10 +116,29 @@ class DepotReturnInspectionTest {
               assertEquals(eligible, start.getAsBoolean());
               return eligible;
             });
+    var curve = org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCurve.defaults();
+    var inspections = service.returnInspections();
+    assertTrue(inspections.braking(train, track, 8.0, curve).isEmpty());
+    inspections.setApproach((handle, node) -> OptionalDouble.of(8.0));
+    var limit = inspections.braking(train, track, 8.0, curve).orElseThrow();
+    assertTrue(limit.limitBps(0) > limit.limitBps(5));
+    assertTrue(limit.limitBps(5) > limit.limitBps(8));
+    assertEquals(0.6, limit.limitBps(10), 0.01);
+    assertTrue(inspections.braking(train, track, 0.4, curve).isEmpty());
+    assertTrue(inspections.braking(train, track, 8.0, null).isEmpty());
+    inspections.setApproach((handle, node) -> OptionalDouble.empty());
     when(tags.properties().getDestination()).thenReturn(track.value());
     registry.updateSignal("train-1", SignalAspect.PROCEED, Instant.now());
+    assertEquals(
+        eligible,
+        service
+            .returnInspections()
+            .canApproach(train, registry.get("train-1").orElseThrow(), track));
+    assertEquals(0, train.stopCalls);
+    assertEquals(0, registry.get("train-1").orElseThrow().currentIndex());
     var stale = registry.get("train-1").orElseThrow();
     registry.updateSignal("train-1", SignalAspect.STOP, Instant.now());
+    assertFalse(service.returnInspections().canApproach(train, stale, track));
     assertFalse(service.returnInspections().tryArrive(train, stale, track));
     assertFalse(
         service.returnInspections().tryArrive(train, registry.get("train-1").orElseThrow(), track));

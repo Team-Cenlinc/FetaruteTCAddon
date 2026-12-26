@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
 
@@ -253,19 +254,35 @@ class WorkOrderTest {
   }
 
   @Test
-  void sightPicksTheNearestPointInTheCone() {
-    WorkOrder order =
-        WorkOrder.of(
-            List.of(
-                new InspectionPoint(InspectionPoint.Kind.BOGIE, 0, true, spot(3.0, 0.0)),
-                new InspectionPoint(InspectionPoint.Kind.BOGIE, 0, true, spot(1.5, 0.0)),
-                new InspectionPoint(InspectionPoint.Kind.BOGIE, 0, true, spot(0.0, 2.0))),
-            List.of(Optional.empty(), Optional.empty(), Optional.empty()));
-    InspectorWorld.Spot eye = spot(0.0, 0.0);
+  void sightPrefersTheCrosshairThenTheNearestAlignedPoint() {
+    var eye = spot(0.0, 0.0);
+    var player = new InspectorWorld.PlayerSpot("P", eye, eye, 1.0, 0.0, 0.0, true);
+    var settings = InspectorConfig.defaults();
+    var near = spot(1.5, 0.7);
+    var aligned = spot(3.0, 0.0);
+    assertEquals(OptionalInt.of(1), WorkOrder.inSight(List.of(near, aligned), player, settings));
+    assertEquals(
+        OptionalInt.of(1),
+        WorkOrder.inSight(List.of(aligned, spot(1.5, 1e-6)), player, settings),
+        "同向时不因舍入跳到远点");
+    assertEquals(
+        OptionalInt.of(1), WorkOrder.inSight(List.of(aligned, spot(1.5, 0.0)), player, settings));
+    assertEquals(
+        OptionalInt.empty(),
+        WorkOrder.inSight(
+            List.of(spot(-1.0, 0.0), spot(0.0, 2.0), spot(4.1, 0.0)), player, settings));
+  }
 
-    assertEquals(Optional.of(1), order.inSight(eye, 1.0, 0.0, 0.0, 3.5, 30.0));
-    assertEquals(Optional.of(2), order.inSight(eye, 0.0, 0.0, 1.0, 3.5, 30.0));
-    assertEquals(Optional.empty(), order.inSight(eye, -1.0, 0.0, 0.0, 3.5, 30.0));
-    assertEquals(Optional.empty(), order.inSight(eye, 1.0, 0.0, 0.0, 1.0, 30.0), "够不着");
+  @Test
+  void reachUsesTheConfiguredInteractionBoxIncludingLowPoints() {
+    var eye = spot(0.0, 0.0);
+    var settings = InspectorConfig.defaults();
+    var low = new InspectorWorld.Spot("w", 3.05, 62.04, 0.0);
+    assertTrue(eye.distance(low) > 3.5);
+    assertTrue(InspectionPoint.withinReach(eye, low, settings));
+    assertTrue(InspectionPoint.withinReach(eye, spot(4.0, 0.0), settings));
+    assertFalse(InspectionPoint.withinReach(eye, spot(4.01, 0.0), settings));
+    assertFalse(
+        InspectionPoint.withinReach(eye, new InspectorWorld.Spot("other", 0, 64, 0), settings));
   }
 }

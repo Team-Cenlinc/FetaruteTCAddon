@@ -39,6 +39,9 @@ public final class DrivePacketListener implements PacketListener {
     /** 右键点到了某个实体（实体编号，可能是只发给这名玩家的发包实体），紧接着还会有一次 {@link #onInput}。运行在网络线程，实现必须线程安全。 */
     default void onUseEntity(Player player, int entityId) {}
 
+    /** 按收发包顺序记录列检工具，保留原版切槽和服务器纠正包。 */
+    default void onInspectorSlot(UUID player, int slot) {}
+
     /** 列检在任意槽位都独占实体点击，其他岗位保留原有的回座等交互。 */
     boolean isInspecting(UUID playerId);
 
@@ -61,6 +64,8 @@ public final class DrivePacketListener implements PacketListener {
   }
 
   private static final PacketType[] WATCHED = {
+    PacketType.IN_HELD_ITEM_SLOT,
+    PacketType.OUT_HELD_ITEM_SLOT,
     PacketType.OUT_WINDOW_SET_SLOT,
     PacketType.OUT_WINDOW_ITEMS,
     PacketType.IN_BLOCK_DIG,
@@ -93,6 +98,13 @@ public final class DrivePacketListener implements PacketListener {
   public void onPacketSend(PacketSendEvent event) {
     Player player = event.getPlayer();
     if (player == null) {
+      return;
+    }
+    if (event.getType() == PacketType.OUT_HELD_ITEM_SLOT) {
+      UUID id = player.getUniqueId();
+      if (host.isInspecting(id)) {
+        host.onInspectorSlot(id, event.getPacket().read(PacketType.OUT_HELD_ITEM_SLOT.slot));
+      }
       return;
     }
     HotbarRewriter<ItemStack> rewriter = host.rewriterFor(player.getUniqueId());
@@ -136,6 +148,13 @@ public final class DrivePacketListener implements PacketListener {
       return;
     }
     PacketType type = event.getType();
+    if (type == PacketType.IN_HELD_ITEM_SLOT) {
+      UUID id = player.getUniqueId();
+      if (host.isInspecting(id)) {
+        host.onInspectorSlot(id, event.getPacket().read(PacketType.IN_HELD_ITEM_SLOT.slot));
+      }
+      return;
+    }
     if (type == PacketType.IN_CLIENT_TICK_END) {
       // 所有玩家都数：开始驾驶或值乘时客户端时钟已经在走
       host.onClientTickEnd(player);

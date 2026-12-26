@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
@@ -30,7 +31,7 @@ import org.fetarute.fetaruteTCAddon.utils.PackModel;
  * 列检员的快捷栏：在岗时发往客户端的快捷栏换成作业按钮，背包本身不动（与车掌、站长同一套数据包层改写）。F 开菜单。
  *
  * <p>贴图键为 {@code
- * fetarute:inspector/<键>}；没装材质包时检车锤显示铁镐，另两格按染料颜色区分。其余几格空着，空手可以开门。检车锤与处理是按住的动作，每个右键包都报上去；防护是按一下的动作，按住时的重发不算再按。改写规则在主线程换、在网络线程读。
+ * fetarute:inspector/<键>}；没装材质包时检车锤显示铁镐，另两格按染料颜色区分。其余几格空着，空手可以开门。检车锤与处理是按住的动作，同一拍的重复右键只报一次；防护是按一下的动作，按住时的重发不算再按。改写规则在主线程换、在网络线程读。
  */
 final class InspectorHotbar implements CrewHotbar {
 
@@ -83,24 +84,58 @@ final class InspectorHotbar implements CrewHotbar {
   private final Plugin plugin;
   private final Supplier<LocaleManager> locale;
   private final Pressed pressed;
+  private final Consumer<UUID> released;
   private final Consumer<Player> openMenu;
   private final ToLongFunction<UUID> clock;
   private final Map<UUID, Installed> installed = new ConcurrentHashMap<>();
-  private final Map<UUID, Long> lastUseMillis = new ConcurrentHashMap<>();
+  private final Map<UUID, Input> inputs = new ConcurrentHashMap<>();
   private final Map<UUID, Integer> menus = new ConcurrentHashMap<>();
-  private final Map<UUID, Integer> usedEntity = new ConcurrentHashMap<>();
+
+  /** 每班独立，换图标时保留。收发包可能不在同一线程，按玩家串行记录切槽和点击。 */
+  private static final class Input {
+    final AtomicInteger pending = new AtomicInteger();
+    int slot;
+    // onUseEntity 与对应的 onInput 由同一连接的收包线程依次调用。
+    int entity = -1;
+    Long lastUse;
+    boolean using;
+
+    Input(int slot) {
+      this.slot = slot;
+    }
+  }
 
   InspectorHotbar(
       Plugin plugin,
       Supplier<LocaleManager> locale,
       Pressed pressed,
+      Consumer<UUID> released,
       Consumer<Player> openMenu,
       ToLongFunction<UUID> clock) {
     this.plugin = plugin;
     this.locale = locale;
     this.pressed = pressed;
+    this.released = released;
     this.openMenu = openMenu;
     this.clock = clock;
+  }
+
+  /** 上岗时在主线程读一次初始槽位，此后按数据包顺序更新。 */
+  void startInput(UUID id, int slot) {
+    inputs.put(id, new Input(slot));
+  }
+
+  /** 下岗或掉线时一起清理界面和收包状态，旧班次已排队的操作不得影响下一班。 */
+  boolean forget(UUID id) {
+    inputs.remove(id);
+    menus.remove(id);
+    return installed.remove(id) != null;
+  }
+
+  /** 采样时客户端时钟可能已走到下一批包之后，待主线程消费完已收的操作再判松手。 */
+  boolean pending(UUID id) {
+    Input input = inputs.get(id);
+    return input != null && input.pending.get() != 0;
   }
 
   /** 记下菜单开着（上半部分的格数）或已关（0）：菜单按钮的点击才放行到服务器。 */
@@ -147,23 +182,20 @@ final class InspectorHotbar implements CrewHotbar {
   /** 撤下快捷栏，换回玩家自己的物品（主线程）。 */
   void remove(Player player) {
     UUID id = player.getUniqueId();
-    if (installed.remove(id) != null) {
+    if (forget(id)) {
       player.updateInventory();
       showHand(player, player.getInventory().getItemInMainHand());
     }
-    lastUseMillis.remove(id);
-    menus.remove(id);
-    usedEntity.remove(id);
   }
 
   /** 撤下全部（插件停用）。 */
   void removeAll() {
-    for (UUID id : List.copyOf(installed.keySet())) {
+    for (UUID id : List.copyOf(inputs.keySet())) {
       Player online = Bukkit.getPlayer(id);
       if (online != null) {
         remove(online);
       } else {
-        installed.remove(id);
+        forget(id);
       }
     }
   }
@@ -189,33 +221,87 @@ final class InspectorHotbar implements CrewHotbar {
   }
 
   @Override
+  public void onSelectedSlot(UUID id, int slot) {
+    Input input = inputs.get(id);
+    if (input == null || slot < 0 || slot >= 9) {
+      return;
+    }
+    synchronized (input) {
+      if (input.slot != slot) {
+        input.slot = slot;
+        // 切格结束旧工具，但按住滚到防护标不应自动撤防。
+        release(id, input);
+      }
+    }
+  }
+
+  @Override
   public void onUseEntity(Player player, int entityId) {
-    usedEntity.put(player.getUniqueId(), entityId);
+    Input input = inputs.get(player.getUniqueId());
+    if (input != null) {
+      input.entity = entityId;
+    }
   }
 
   @Override
   public void onInput(Player player, InputSignal signal) {
     UUID id = player.getUniqueId();
-    switch (signal) {
-      case SWAP_HANDS -> Bukkit.getScheduler().runTask(plugin, () -> openMenu.accept(player));
-      case USE, USE_ON_BLOCK, USE_ENTITY -> {
-        // 时刻在收到数据包时按客户端时钟读：网络抖动不把按住读成两次按下
-        long now = clock.applyAsLong(id);
-        Long previous = lastUseMillis.put(id, now);
-        boolean fresh = UseClicks.fresh(previous, now, FRESH_PRESS_GAP_MILLIS);
-        Integer taken = signal == InputSignal.USE_ENTITY ? usedEntity.remove(id) : null;
-        int entityId = taken == null ? -1 : taken;
-        // 选中的是哪一格留到主线程上看：切换快捷栏的数据包那时已经处理过
-        Bukkit.getScheduler()
-            .runTask(
-                plugin,
-                () ->
-                    Button.fromSlot(player.getInventory().getHeldItemSlot())
-                        .ifPresent(button -> pressed.accept(player, button, entityId, fresh, now)));
-      }
-      case RELEASE_USE -> lastUseMillis.remove(id);
-      default -> Bukkit.getScheduler().runTask(plugin, player::updateInventory);
+    Input input = inputs.get(id);
+    if (input == null) {
+      return;
     }
+    synchronized (input) {
+      switch (signal) {
+        case SWAP_HANDS -> submit(id, input, () -> openMenu.accept(player));
+        case USE, USE_ON_BLOCK, USE_ENTITY -> {
+          int entityId = signal == InputSignal.USE_ENTITY ? input.entity : -1;
+          input.entity = -1;
+          long now = clock.applyAsLong(id);
+          Long previous = input.lastUse;
+          if (input.using && UseClicks.sameClick(previous, now)) {
+            return;
+          }
+          input.lastUse = now;
+          var button = Button.fromSlot(input.slot);
+          if (button.isEmpty()) {
+            return;
+          }
+          input.using = true;
+          boolean fresh = UseClicks.fresh(previous, now, FRESH_PRESS_GAP_MILLIS);
+          submit(id, input, () -> pressed.accept(player, button.get(), entityId, fresh, now));
+        }
+        case RELEASE_USE -> {
+          input.lastUse = null;
+          release(id, input);
+        }
+        default -> submit(id, input, player::updateInventory);
+      }
+    }
+  }
+
+  /** 松手和切槽按原顺序排在最后一个续按之后。空格切换不产生任务。 */
+  private void release(UUID id, Input input) {
+    if (input.using) {
+      input.using = false;
+      submit(id, input, () -> released.accept(id));
+    }
+  }
+
+  /** 已收未处理计数只覆盖主线程投递窗口，不在网络线程查询 Bukkit 背包或作业单。 */
+  private void submit(UUID id, Input input, Runnable action) {
+    input.pending.incrementAndGet();
+    Bukkit.getScheduler()
+        .runTask(
+            plugin,
+            () -> {
+              try {
+                if (inputs.get(id) == input) {
+                  action.run();
+                }
+              } finally {
+                input.pending.decrementAndGet();
+              }
+            });
   }
 
   /** 按快捷栏槽位顺序构建九格。 */

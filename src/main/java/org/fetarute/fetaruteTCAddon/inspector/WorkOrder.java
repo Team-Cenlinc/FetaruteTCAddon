@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.random.RandomGenerator;
 
 /**
@@ -87,10 +88,19 @@ final class WorkOrder {
     }
   }
 
+  private static final double MIN_SIGHT_COS = Math.cos(Math.toRadians(30.0));
+
   private final List<Entry> entries;
+  private final List<InspectorWorld.Spot> spots;
 
   private WorkOrder(List<Entry> entries) {
     this.entries = List.copyOf(entries);
+    this.spots = this.entries.stream().map(entry -> entry.point().spot()).toList();
+  }
+
+  /** 作业与复盘共享固定点位，车厢挡住点击时不用逐次复制。 */
+  List<InspectorWorld.Spot> spots() {
+    return spots;
   }
 
   /**
@@ -280,64 +290,37 @@ final class WorkOrder {
     };
   }
 
-  /**
-   * 视线对着的点：先看距离再看夹角，取最近的。点到发包的点击范围时不用它，这是点到车厢或空气时的兜底。
-   *
-   * @param eye 眼睛
-   * @param lookX 视线方向（单位向量）
-   * @param lookY 视线方向
-   * @param lookZ 视线方向
-   * @param reachBlocks 最远多少格
-   * @param angleDegrees 视线夹角上限
-   * @return 单上的序号
-   */
-  Optional<Integer> inSight(
-      InspectorWorld.Spot eye,
-      double lookX,
-      double lookY,
-      double lookZ,
-      double reachBlocks,
-      double angleDegrees) {
-    return nearestInSight(
-        entries.stream().map(entry -> entry.point.spot()).toList(),
-        eye,
-        lookX,
-        lookY,
-        lookZ,
-        reachBlocks,
-        angleDegrees);
-  }
-
-  /** 视线对着的点（见 {@link #inSight}），在给定的一组位置里找。 */
-  static Optional<Integer> nearestInSight(
-      List<InspectorWorld.Spot> spots,
-      InspectorWorld.Spot eye,
-      double lookX,
-      double lookY,
-      double lookZ,
-      double reachBlocks,
-      double angleDegrees) {
-    double minCos = Math.cos(Math.toRadians(angleDegrees));
+  /** 车身挡住点击或点到空气时，在视线 30 度内选最接近准星的点。夹角相同再取近处，避免斜着看车时邻点抢走点击。 直接点到交互实体时无需遍历。 */
+  static OptionalInt inSight(
+      List<InspectorWorld.Spot> spots, InspectorWorld.PlayerSpot player, InspectorConfig settings) {
+    InspectorWorld.Spot eye = player.eye();
     int best = -1;
+    double bestCos = MIN_SIGHT_COS;
     double bestDistance = Double.POSITIVE_INFINITY;
     for (int i = 0; i < spots.size(); i++) {
       InspectorWorld.Spot spot = spots.get(i);
-      double distance = eye.distance(spot);
-      if (distance > reachBlocks || distance >= bestDistance) {
+      if (!InspectionPoint.withinReach(eye, spot, settings)) {
         continue;
       }
+      double distance = eye.distance(spot);
       double cos =
           distance < 1e-6
               ? 1.0
-              : ((spot.x() - eye.x()) * lookX
-                      + (spot.y() - eye.y()) * lookY
-                      + (spot.z() - eye.z()) * lookZ)
+              : ((spot.x() - eye.x()) * player.lookX()
+                      + (spot.y() - eye.y()) * player.lookY()
+                      + (spot.z() - eye.z()) * player.lookZ())
                   / distance;
-      if (cos >= minCos) {
+      if (cos < MIN_SIGHT_COS) {
+        continue;
+      }
+      // 同一视线上不同距离的点算出的余弦可能相差几个舍入位。
+      double delta = cos - bestCos;
+      if (delta > 1e-9 || (Math.abs(delta) <= 1e-9 && distance < bestDistance)) {
         best = i;
+        bestCos = cos;
         bestDistance = distance;
       }
     }
-    return best < 0 ? Optional.empty() : Optional.of(best);
+    return best < 0 ? OptionalInt.empty() : OptionalInt.of(best);
   }
 }

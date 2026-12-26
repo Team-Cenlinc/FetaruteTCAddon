@@ -9,6 +9,7 @@ import com.bergerkiller.bukkit.tc.rails.type.RailTypeRegular;
 import com.bergerkiller.bukkit.tc.signactions.SignAction;
 import com.bergerkiller.bukkit.tc.signactions.SignActionType;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import org.bukkit.block.Block;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -21,6 +22,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteStopDirectives;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry.RouteProgressEntry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeTrainHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopAlignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.AutoStationSignAction;
@@ -81,7 +83,13 @@ public final class StationRailGuard implements Listener {
         .runTask(plugin, () -> check(group, member, rail, sign, progress.get()));
   }
 
-  /** 只在值守的固定库线上检查车头。实体换轨事件相隔约一格，在库牌前预留这一格的对位窗口。 先用图上的坐标排除远车，再沿轨道核对真实库牌。不能确证时继续原有行车，不模拟进牌事件。 */
+  private record ReturnMark(RouteProgressEntry progress, double distance, double front) {
+    double remaining() {
+      return distance - front;
+    }
+  }
+
+  /** 换轨只在最后一格尝试真正接车。提前减速与否都不替代本拍的实体、进路与排班复核。 */
   private boolean tryReturnStop(MinecartGroup group, Block rail) {
     var inspector = plugin.getInspectorService();
     if (inspector.isEmpty() || !inspector.get().hasDuties()) {
@@ -92,6 +100,57 @@ public final class StationRailGuard implements Listener {
       return false;
     }
     NodeId id = NodeId.of(dest);
+    var mark = returnMark(group, rail, id, 4.0);
+    if (mark.isEmpty() || !atReturnMark(mark.get().distance(), mark.get().front())) {
+      return false;
+    }
+    var train = new TrainCartsRuntimeHandle(group);
+    return !train.hasDriver()
+        && plugin
+            .getRuntimeDispatchService()
+            .filter(
+                runtime -> runtime.returnInspections().tryArrive(train, mark.get().progress(), id))
+            .isPresent();
+  }
+
+  /** 信号周期只预判，不占用列检员。仅开放值守的普通轨尽头线测距，取到接车窗口起点的距离。 量不到、排班冲突或无人接车均沿用原有速度控制。 */
+  public OptionalDouble returnApproach(RuntimeTrainHandle train, NodeId id) {
+    var inspector = plugin.getInspectorService();
+    if (inspector.isEmpty()
+        || !inspector.get().hasDuties()
+        || !inspector.get().watchesReturn(id.value())
+        || !(train.physicalRuntimeIdentity() instanceof MinecartGroup group)
+        || group.isEmpty()
+        || group.head().isUnloaded()
+        || !(group.head().getRailType() instanceof RailTypeRegular)
+        || !(train instanceof TrainCartsRuntimeHandle handle)
+        || handle.hasDriver()) {
+      return OptionalDouble.empty();
+    }
+    Block rail = group.head().getRailTracker().getState().railBlock();
+    if (rail == null) {
+      return OptionalDouble.empty();
+    }
+    var mark = returnMark(group, rail, id, 26.0);
+    if (mark.isEmpty()
+        || mark.get().remaining() < 0
+        || plugin
+            .getRuntimeDispatchService()
+            .filter(
+                runtime ->
+                    runtime.returnInspections().canApproach(train, mark.get().progress(), id))
+            .isEmpty()
+        || !inspector
+            .get()
+            .canReceiveReturn(mark.get().progress().trainName(), id.value(), group)) {
+      return OptionalDouble.empty();
+    }
+    return OptionalDouble.of(Math.max(0.0, mark.get().remaining() - RETURN_WINDOW));
+  }
+
+  /** 两条路径共用库牌、跳牌和沿轨核验。先以图坐标过滤远车，绝不为预判加载区块。 */
+  private Optional<ReturnMark> returnMark(
+      MinecartGroup group, Block rail, NodeId id, double radius) {
     var world = rail.getWorld();
     var node =
         plugin
@@ -99,14 +158,14 @@ public final class StationRailGuard implements Listener {
             .getSnapshot(world)
             .flatMap(snapshot -> snapshot.graph().findNode(id));
     if (node.isEmpty() || node.get().type() != NodeType.DEPOT) {
-      return false;
+      return Optional.empty();
     }
     var pos = node.get().worldPosition();
     double front = StopAlignment.frontOffsetBlocks(group);
     if (!(front > 0 && Double.isFinite(front))
-        || pos.distanceSquared(rail.getLocation().toVector()) > (front + 4) * (front + 4)
+        || pos.distanceSquared(rail.getLocation().toVector()) > (front + radius) * (front + radius)
         || !world.isChunkLoaded(pos.getBlockX() >> 4, pos.getBlockZ() >> 4)) {
-      return false;
+      return Optional.empty();
     }
     Block sign = world.getBlockAt(pos.getBlockX(), pos.getBlockY(), pos.getBlockZ());
     var definition =
@@ -116,35 +175,32 @@ public final class StationRailGuard implements Listener {
             .filter(d -> d.nodeType() == NodeType.DEPOT && id.equals(d.nodeId()));
     var progress = definition.flatMap(d -> expected(group, d));
     if (progress.isEmpty()) {
-      return false;
+      return Optional.empty();
     }
     var tracked =
         StationSignTrigger.signAt(sign, id)
             .filter(RailLookup.TrackedSign::isRealSign)
             .filter(real -> real.getAction() instanceof DepotSignAction);
     if (tracked.isEmpty() || skipped(group, group.head(), tracked.get())) {
-      return false;
+      return Optional.empty();
     }
     var target = tracked.get().getRail().block();
     if (target == null || !world.isChunkLoaded(target.getX() >> 4, target.getZ() >> 4)) {
-      return false;
+      return Optional.empty();
     }
     var distance = StopAlignment.headToNodeOnRail(group, target);
-    if (distance.isEmpty() || !atReturnMark(distance.getAsDouble(), front)) {
-      return false;
+    if (distance.isEmpty() || !Double.isFinite(distance.getAsDouble())) {
+      return Optional.empty();
     }
-    var train = new TrainCartsRuntimeHandle(group);
-    return !train.hasDriver()
-        && plugin
-            .getRuntimeDispatchService()
-            .filter(runtime -> runtime.returnInspections().tryArrive(train, progress.get(), id))
-            .isPresent();
+    return Optional.of(new ReturnMark(progress.get(), distance.getAsDouble(), front));
   }
+
+  private static final double RETURN_WINDOW = 1.25;
 
   /** 车体前端尚未过牌，且距牌不超过一次常规换轨的步长和少量采样余量。 */
   static boolean atReturnMark(double centerDistance, double front) {
     double remaining = centerDistance - front;
-    return front > 0 && remaining >= 0 && remaining <= 1.25;
+    return front > 0 && remaining >= 0 && remaining <= RETURN_WINDOW;
   }
 
   private static boolean skipped(

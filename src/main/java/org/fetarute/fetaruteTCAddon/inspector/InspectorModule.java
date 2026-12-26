@@ -173,10 +173,16 @@ public final class InspectorModule implements Listener {
             Instant::now,
             messenger,
             new SplittableRandom());
-    service.setClientClock(this::clientMillis);
+
     this.hotbar =
         new InspectorHotbar(
-            plugin, plugin::getLocaleManager, this::pressed, this::openMenu, this::clientMillis);
+            plugin,
+            plugin::getLocaleManager,
+            this::pressed,
+            service::releaseTool,
+            this::openMenu,
+            this::clientMillis);
+    service.setClientClock(this::clientMillis, hotbar::pending);
     this.sidebar = new DriveSidebar(plugin.getLocaleManager());
     service.setDutyListener(
         new InspectorService.DutyListener() {
@@ -190,6 +196,7 @@ public final class InspectorModule implements Listener {
           public void started(UUID player) {
             Player online = Bukkit.getPlayer(player);
             if (online != null) {
+              hotbar.startInput(player, online.getInventory().getHeldItemSlot());
               refresh(online);
             }
           }
@@ -208,6 +215,8 @@ public final class InspectorModule implements Listener {
                   instanceof CrewMenuHolder) {
                 online.closeInventory();
               }
+            } else {
+              hotbar.forget(player);
             }
             sidebar.forget(player);
             hideBar(player, online);
