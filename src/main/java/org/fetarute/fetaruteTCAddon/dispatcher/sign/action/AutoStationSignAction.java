@@ -44,6 +44,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPassThrough;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner.Alignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
@@ -474,15 +475,17 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     }
     String stopSessionId = shortUuid(UUID.randomUUID());
     boolean driverControlled = driverControlled(properties);
+    // TCC 长轨段可能在训练车出库时就触发首站。待接的专车也由学员停车，不能先给它自动对位。
+    Optional<UUID> tutorialTicket = TrainSpawnTagInitializer.tutorialTicket(properties);
+    boolean manualStop = driverControlled || tutorialTicket.isPresent();
     // 车上有车掌：车门归车掌。自动运行的车照样由站台对位停车，只把停站与站台侧交给车掌。
-    boolean guardDoors = !driverControlled && guardOperatesDoors(properties);
+    boolean guardDoors = !manualStop && guardOperatesDoors(properties);
     Optional<CoupleService.AwaitedJoin> awaited =
         linked == LinkedStops.Arrival.FIRST_STOP
             ? Optional.empty()
             : awaitedJoin(trainName, routeId, definition.nodeId(), group);
     // 驾驶员控车时停车点照本车节数，由驾驶员自己停；进站途中交还自动运行时再按挂上以后的节数对位。
-    Optional<StopMarks.Selected> mark =
-        stopMarkFor(info, driverControlled ? Optional.empty() : awaited);
+    Optional<StopMarks.Selected> mark = stopMarkFor(info, manualStop ? Optional.empty() : awaited);
     // 刚挂上、先到的车已经按挂上后的整列停好（车头在整列节数的停车位置标处，或没有标志时整列中点在车站牌子附近）：原地停站；
     // 没停好时有标志照常开往标志，没有标志平稳补到中点
     boolean justLinked = linked == LinkedStops.Arrival.FIRST_STOP;
@@ -501,7 +504,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     Alignment alignment = null;
     // 开关门的车厢按车头对准的停车位置标选（此刻的车头就是行进方向上的第一节）；按车站牌子居中时全车开门。
     DoorCars doorCars;
-    if (driverControlled) {
+    if (manualStop) {
       // 驾驶员控车时由驾驶员自己停车：不对位，也不能清掉控车动作；把停车点与站台侧交给驾驶员。
       // 刚挂上时原地停站：停车点就是车头此刻的位置。
       doorCars =
@@ -510,9 +513,17 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
               couplingStop.inPlace()
                   ? couplingStop.heldMark()
                   : mark.map(selected -> selected.mark().sign()).orElse(null));
-      driverStop =
-          beginDriverStop(
-              info, properties, definition, doorDirection, mark, doorCars, couplingStop.inPlace());
+      if (driverControlled) {
+        driverStop =
+            beginDriverStop(
+                info,
+                properties,
+                definition,
+                doorDirection,
+                mark,
+                doorCars,
+                couplingStop.inPlace());
+      }
     } else {
       alignment = alignForStop(info, group, mark, couplingStop);
       alignTicks = alignment.ticks();
@@ -601,11 +612,12 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         chimeSettings,
         session,
         firstStop,
-        driverControlled
+        manualStop
             ? DRIVER_STOP_WAIT_TIMEOUT_TICKS
             : AutoStopAligner.STOP_WAIT_TIMEOUT_TICKS + alignTicks,
         driverStop,
-        driverControlled,
+        manualStop,
+        tutorialTicket,
         alignment,
         couplingStop);
   }
@@ -1106,7 +1118,8 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
       boolean firstStop,
       int stopWaitTimeoutTicks,
       DriverStationStop driverStop,
-      boolean driverControlledAtEntry,
+      boolean manualStop,
+      Optional<UUID> tutorialTicket,
       Alignment initialAlignment,
       CouplingStop couplingStop) {
     if (plugin == null || info == null || !info.hasGroup()) {
@@ -1120,13 +1133,13 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
         plugin
             .getRuntimeDispatchService()
             .flatMap(dispatch -> dispatch.stationStops().plannedStopIndex(group, definition));
-    if (!driverControlledAtEntry && plannedIndex.isPresent()) {
+    if (!manualStop && plannedIndex.isPresent()) {
       RouteProgressRegistry.markStationAlignment(
           group.getProperties(), routeId, plannedIndex.get());
     }
     new org.bukkit.scheduler.BukkitRunnable() {
       /** 进站时是驾驶员在停车（停站对象跟踪对标与越站）；车掌开关门的自动运行列车由站台对位，不跟踪。 */
-      private boolean driverStopping = driverControlledAtEntry;
+      private boolean driverStopping = manualStop;
 
       /** 车头一直到不了车站，放弃开门：这里不是站台。 */
       private boolean noDoors = false;
@@ -1199,7 +1212,38 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
           cancel();
           return;
         }
-        if (stop != null && driverStopping && !driverControlled(group.getProperties())) {
+        if (tutorialTicket.isPresent()) {
+          TrainProperties current = group.getProperties();
+          boolean controlled = driverControlled(current);
+          if (!tutorialTicket.equals(TrainSpawnTagInitializer.tutorialTicket(current))
+              || (stop != null && !controlled)
+              || stopSessionSuperseded(trainName, routeId, current, plannedIndex)) {
+            if (stop != null) {
+              stop.end();
+            }
+            cancel();
+            return;
+          }
+          if (!controlled) {
+            // 接车期限由训练车队管理，等待时不推进停稳判定。
+            return;
+          }
+          if (stop == null) {
+            stop =
+                beginDriverStop(
+                    info,
+                    current,
+                    definition,
+                    doorDirection,
+                    stopMarkFor(info, Optional.empty()),
+                    doorSession.cars(),
+                    false);
+            if (stop == null) {
+              cancel();
+              return;
+            }
+          }
+        } else if (stop != null && driverStopping && !driverControlled(group.getProperties())) {
           // 进站途中交还了自动运行：按自动运行对位停车，开关门的车厢按这次对位重新选。车上有车掌时停站仍交给车掌开关门。
           driverStopping = false;
           if (!guardOperatesDoors(group.getProperties())) {
@@ -1250,7 +1294,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
                   + locationText(info));
           return;
         }
-        if (step == AutoStopAligner.Step.WAITING) {
+        if (waitingForStop(step, tutorialTicket.isPresent())) {
           return;
         }
         boolean timedOut = step == AutoStopAligner.Step.TIMED_OUT;
@@ -1284,6 +1328,17 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
             stop);
       }
     }.runTaskTimer(plugin, 1L, 1L);
+  }
+
+  /** 训练专车随驾驶会话结束回收。停短时即使超过运营兜底时间，也要等学员前移到开门窗口。 */
+  static boolean waitingForStop(AutoStopAligner.Step step, boolean tutorial) {
+    return step == AutoStopAligner.Step.WAITING
+        || (tutorial && step == AutoStopAligner.Step.TIMED_OUT);
+  }
+
+  /** 训练期间留给学员自己操作车门；普通司机和车掌保留原有的站台代开时限。 */
+  static boolean takeOverDoors(long ticks, boolean guard, boolean tutorial) {
+    return !tutorial && ticks >= (guard ? GUARD_DOOR_BACKSTOP_TICKS : DRIVER_DOOR_TIMEOUT_TICKS);
   }
 
   /** 自动运行的车停妥（或等停稳超时）时离停车点多远：越过为正、未到为负，按停车位置标对车头、否则按车站牌子对列车中心。查欠标用，只在调试日志开着时算。 */
@@ -1496,6 +1551,7 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
     String location = locationText(info);
     // 驾驶员仍在控车：车门由驾驶员开关，停站从开门起算，出站许可放出后等列车起步才记发车。
     // 车上有车掌时车门由车掌开关（自动运行的车也一样），放行前还要等车掌的发车信号。
+    boolean tutorial = TrainSpawnTagInitializer.tutorialTicket(properties).isPresent();
     boolean driverDoorsAtStop =
         driverStop != null
             && driverStop.active()
@@ -1880,10 +1936,8 @@ public final class AutoStationSignAction extends AbstractNodeSignAction {
             closeStarted = true;
             applyExitOffset();
             stationStop.setPhase(DriverStationStop.Phase.DWELL);
-          } else if (ticksSinceStop
-              >= (guardOperatesDoors(group.getProperties())
-                  ? GUARD_DOOR_BACKSTOP_TICKS
-                  : DRIVER_DOOR_TIMEOUT_TICKS)) {
+          } else if (takeOverDoors(
+              ticksSinceStop, guardOperatesDoors(group.getProperties()), tutorial)) {
             // 驾驶员迟迟不开门：由站台开关门，停站照常。车掌的开门时限由车掌那边代开，这里只兜底开不了门的情况。
             driverDoors = false;
             stationStop.markDoorsTakenOver();

@@ -31,9 +31,10 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
  * <ul>
  *   <li>{@code /fta license}：我的操作许可证与可报名的考试
  *   <li>{@code /fta license exam <资格> [车站]}：报名考试（路考与车掌考试可指定接班站，默认附近的车站）
+ *   <li>{@code /fta license training list}：列出符合见习训练条件的交路
  *   <li>{@code /fta license train "<运营商:线路:交路>"}：为新手教程申请训练专车
  *   <li>{@code /fta license practice <资格>}：报名练习
- *   <li>{@code /fta license abandon}：放弃还没上岗的信号员考试或练习
+ *   <li>{@code /fta license abandon}：放弃见习考试、训练专车或尚未上岗的岗位考试与练习
  *   <li>{@code /fta license reissue}：补发操作许可证
  *   <li>{@code /fta handbook driver|guard|signaller}：领一本手册
  *   <li>{@code /fta license grant|revoke <玩家> <等级>}、{@code /fta license list <玩家>}：管理
@@ -95,6 +96,14 @@ public final class FtaLicenseCommand {
         manager
             .commandBuilder("fta")
             .literal("license")
+            .literal("training")
+            .literal("list")
+            .permission(Permission.anyOf(List.of(player, admin)))
+            .handler(ctx -> handleTrainingList(ctx.sender())));
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("license")
             .literal("train")
             .permission(player)
             .required(
@@ -106,7 +115,7 @@ public final class FtaLicenseCommand {
                             .map(
                                 service ->
                                     CommandUx.suggestions(
-                                            service.config().training().tutorialRoutes(),
+                                            service.trainingFleet().routes(),
                                             input.lastRemainingToken())
                                         .stream()
                                         .limit(20)
@@ -414,6 +423,21 @@ public final class FtaLicenseCommand {
                 inspector
                     ? "drive.handbook.inspector.given"
                     : "drive.handbook.station-master.given"));
+  }
+
+  /** 训练交路公开给学员查看。只有实际报名或持证重练后才能申请。 */
+  private void handleTrainingList(CommandSender sender) {
+    LicenseService licenses = requireService(sender);
+    if (licenses == null) {
+      return;
+    }
+    List<String> routes = licenses.trainingFleet().routes();
+    LocaleManager locale = plugin.getLocaleManager();
+    sender.sendMessage(
+        routes.isEmpty()
+            ? locale.component("drive.license.train.empty")
+            : locale.component(
+                "drive.license.train.list", Map.of("routes", String.join(", ", routes))));
   }
 
   private void handleAbandon(CommandSender sender) {

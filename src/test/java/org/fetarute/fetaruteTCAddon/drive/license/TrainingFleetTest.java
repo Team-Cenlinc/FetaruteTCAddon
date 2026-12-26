@@ -5,21 +5,27 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.bergerkiller.bukkit.tc.TrainCarts;
 import com.bergerkiller.bukkit.tc.offline.train.OfflineGroupManager;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
+import com.bergerkiller.bukkit.tc.properties.TrainPropertiesStore;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.bukkit.Bukkit;
 import org.bukkit.Server;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
+import org.bukkit.permissions.PermissionAttachment;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
@@ -30,6 +36,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
@@ -37,6 +44,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.TicketAssigner;
 import org.fetarute.fetaruteTCAddon.drive.DrivePermissions;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
 import org.fetarute.fetaruteTCAddon.drive.tutorial.DriveTutorials;
+import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -94,12 +102,56 @@ class TrainingFleetTest {
     assertEquals("queued", fleet.reserve(ticket, owner, route, NOW));
     assertEquals("exists", fleet.reserve(UUID.randomUUID(), owner, UUID.randomUUID(), NOW));
     assertEquals("busy", fleet.reserve(UUID.randomUUID(), UUID.randomUUID(), route, NOW));
-    fleet.quit(owner);
+    assertFalse(fleet.cancel(UUID.randomUUID()));
+    assertTrue(fleet.cancel(owner));
+    assertFalse(fleet.cancel(owner));
     assertEquals("exists", fleet.reserve(UUID.randomUUID(), owner, route, NOW.plusSeconds(80)));
     assertEquals(
         "queued", fleet.reserve(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), NOW));
     assertEquals(
         "busy", fleet.reserve(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), NOW));
+  }
+
+  @Test
+  @DisplayName("放弃见习考试时撤销预约与临时权限，撤票确认前保留名额，确认后仍有冷却")
+  void abandonLearner() {
+    FetaruteTCAddon plugin = mock(FetaruteTCAddon.class);
+    when(plugin.namespace()).thenReturn("fetarutetcaddon");
+    when(plugin.getName()).thenReturn("FetaruteTCAddon");
+    DriveSessionManager drive = mock(DriveSessionManager.class);
+    DriveTutorials tutorials = mock(DriveTutorials.class);
+    when(drive.tutorials()).thenReturn(tutorials);
+    when(plugin.getDriveSessionManager()).thenReturn(drive);
+    when(plugin.getServer()).thenReturn(mock(Server.class));
+    TicketAssigner assigner = mock(TicketAssigner.class);
+    when(plugin.getSpawnTicketAssigner()).thenReturn(Optional.of(assigner));
+    when(assigner.withdraw(ticket)).thenReturn(true);
+    Player player = mock(Player.class);
+    PermissionAttachment attachment = mock(PermissionAttachment.class);
+    when(player.getUniqueId()).thenReturn(owner);
+    when(player.addAttachment(plugin)).thenReturn(attachment);
+    LicenseService licenses = new LicenseService(plugin, () -> drive, config());
+    TrainingFleet fleet = licenses.trainingFleet();
+    licenses.beginExam(
+        player,
+        new LicenseService.Exam(
+            "learner", LicenseClass.Exam.TUTORIAL, NOW.plusSeconds(600), false));
+    assertFalse(licenses.grantedNodes(owner).isEmpty());
+    assertEquals("queued", fleet.reserve(ticket, owner, route, NOW));
+    try (var bukkit = mockStatic(Bukkit.class)) {
+      bukkit.when(() -> Bukkit.getPlayer(owner)).thenReturn(player);
+      assertEquals("drive.license.abandon.exam", licenses.abandon(player).key());
+    }
+    verify(tutorials).cancel(owner);
+    verify(attachment).remove();
+    assertTrue(licenses.grantedNodes(owner).isEmpty());
+    assertEquals("drive.license.abandon.none", licenses.abandon(player).key());
+    assertEquals("exists", fleet.reserve(UUID.randomUUID(), owner, route, NOW));
+    fleet.tickLessons(NOW.plusSeconds(1));
+    verify(assigner).withdraw(ticket);
+    assertEquals("cooldown", fleet.reserve(UUID.randomUUID(), owner, route, NOW.plusSeconds(59)));
+    assertEquals("queued", fleet.reserve(UUID.randomUUID(), owner, route, NOW.plusSeconds(60)));
+    assertEquals("drive.license.abandon.tutorial", licenses.abandon(player).key());
   }
 
   @Test
@@ -129,25 +181,131 @@ class TrainingFleetTest {
   void expiredTicket() {
     TrainingConfig config = TrainingConfig.defaults();
     TrainingFleet.Lesson pending = new TrainingFleet.Lesson(ticket, owner, route, NOW, config);
-    assertFalse(pending.dispatch("train", NOW.plusSeconds(90), config));
+    assertFalse(pending.dispatch("train", NOW.plusSeconds(300), config));
     assertTrue(pending.retiring);
     assertEquals(Optional.of("train"), pending.name);
-    assertFalse(pending.board(NOW.plusSeconds(91), config));
+    assertFalse(pending.board(NOW.plusSeconds(301)));
   }
 
   @Test
-  @DisplayName("排队、接车、驾驶分别计时，重复回调和再次接车都不延长")
+  @DisplayName("排队、接车各限五分钟，已接车的学员可持续练习，撤销仍立即生效")
   void deadlines() {
     TrainingConfig config = TrainingConfig.defaults();
     TrainingFleet.Lesson lesson = new TrainingFleet.Lesson(ticket, owner, route, NOW, config);
-    assertFalse(lesson.board(NOW, config));
-    assertTrue(lesson.dispatch("train", NOW.plusSeconds(70), config));
-    assertFalse(lesson.dispatch("other", NOW.plusSeconds(80), config));
-    assertTrue(lesson.live(NOW.plusSeconds(159)));
-    assertFalse(lesson.live(NOW.plusSeconds(160)));
-    assertTrue(lesson.board(NOW.plusSeconds(120), config));
-    assertFalse(lesson.board(NOW.plusSeconds(200), config));
-    assertFalse(lesson.live(NOW.plusSeconds(1020)));
+    assertFalse(lesson.board(NOW));
+    assertTrue(lesson.dispatch("train", NOW.plusSeconds(250), config));
+    assertFalse(lesson.dispatch("other", NOW.plusSeconds(260), config));
+    assertTrue(lesson.live(NOW.plusSeconds(549)));
+    TrainingFleet.Lesson unattended = new TrainingFleet.Lesson(ticket, owner, route, NOW, config);
+    assertTrue(unattended.dispatch("train", NOW.plusSeconds(250), config));
+    assertFalse(unattended.live(NOW.plusSeconds(550)));
+    assertFalse(unattended.board(NOW.plusSeconds(550)));
+    assertTrue(lesson.board(NOW.plusSeconds(540)));
+    assertFalse(lesson.board(NOW.plusSeconds(600)));
+    assertTrue(lesson.live(NOW.plusSeconds(86400)));
+    lesson.retiring = true;
+    assertFalse(lesson.live(NOW.plusSeconds(86400)));
+  }
+
+  @Test
+  @DisplayName("首次安装默认等五分钟，原有短时限仍生效，最长十分钟")
+  void configuredWait() {
+    YamlConfiguration yaml = new YamlConfiguration();
+    assertEquals(300, TrainingConfig.defaults().tutorialWaitSeconds());
+    for (int value : List.of(90, 300, 600, 3600)) {
+      yaml.set("tutorial-wait-seconds", value);
+      assertEquals(
+          Math.min(600, value),
+          TrainingConfig.from(yaml, message -> fail(message)).tutorialWaitSeconds());
+    }
+  }
+
+  private RouteDefinitionCache.RouteEntry trainingEntry(FetaruteTCAddon plugin) {
+    RouteDefinitionCache cache = mock(RouteDefinitionCache.class);
+    RouteDefinition definition =
+        new RouteDefinition(
+            RouteId.of("OP:TEST:UP"),
+            List.of(NodeId.of("OP:D:YARD:1"), NodeId.of("OP:S:END:1")),
+            Optional.empty());
+    Route entity = mock(Route.class);
+    when(entity.operationType()).thenReturn(RouteOperationType.OPERATION);
+    RouteDefinitionCache.RouteRecord record = mock(RouteDefinitionCache.RouteRecord.class);
+    when(record.route()).thenReturn(entity);
+    RouteStop depot = mock(RouteStop.class);
+    when(depot.notes()).thenReturn(Optional.of("CRET OP:D:YARD:1"));
+    var entry =
+        new RouteDefinitionCache.RouteEntry(
+            route, definition, record, List.of(depot, mock(RouteStop.class)));
+    when(plugin.getRouteDefinitionCache()).thenReturn(Optional.of(cache));
+    when(cache.findEntry(route)).thenReturn(Optional.of(entry));
+    when(cache.entries()).thenReturn(List.of(entry));
+    return entry;
+  }
+
+  @Test
+  @DisplayName("交路开关优先于 YAML，独立于周期发车，不完整的授权不能放行")
+  void routeSwitchOverridesLegacyList() {
+    FetaruteTCAddon plugin = mock(FetaruteTCAddon.class);
+    LicenseService licenses = mock(LicenseService.class);
+    when(licenses.config()).thenReturn(LicenseConfig.defaults());
+    var entry = trainingEntry(plugin);
+    Route entity = entry.record().route();
+    TrainingFleet fleet = new TrainingFleet(plugin, licenses);
+    assertTrue(fleet.routes().isEmpty());
+    when(entity.metadata()).thenReturn(Map.of("training", true, "spawn_enabled", false));
+    assertEquals(List.of("OP:TEST:UP"), fleet.routes());
+    when(licenses.config()).thenReturn(config());
+    assertEquals(List.of("OP:TEST:UP"), fleet.routes());
+    when(entity.metadata()).thenReturn(Map.of("training", false));
+    assertFalse(fleet.enabled(route));
+    assertTrue(fleet.routes().isEmpty());
+    when(entity.metadata()).thenReturn(Map.of("training", "bad"));
+    assertTrue(fleet.routes().isEmpty());
+    when(entity.metadata()).thenReturn(Map.of());
+    assertEquals(List.of("OP:TEST:UP"), fleet.routes());
+    when(entity.operationType()).thenReturn(RouteOperationType.RETURN);
+    assertTrue(fleet.routes().isEmpty());
+    assertFalse(
+        config().training().allowsTutorial(RouteId.of(route.toString()), Map.of("training", true)));
+  }
+
+  @Test
+  @DisplayName("排队期间关闭训练开关立即拒绝出库，并在巡检中撤票")
+  void disableWhilePending() {
+    FetaruteTCAddon plugin = mock(FetaruteTCAddon.class);
+    LicenseService licenses = mock(LicenseService.class);
+    when(licenses.config()).thenReturn(config());
+    when(licenses.hasTutorialQualification(owner)).thenReturn(true);
+    var entry = trainingEntry(plugin);
+    DriveSessionManager drive = mock(DriveSessionManager.class);
+    when(plugin.getDriveSessionManager()).thenReturn(drive);
+    when(drive.driverTasksOpen()).thenReturn(true);
+    DriveTutorials tutorials = mock(DriveTutorials.class);
+    when(drive.tutorials()).thenReturn(tutorials);
+    when(tutorials.requested(owner)).thenReturn(true);
+    Player player = mock(Player.class);
+    when(player.isOnline()).thenReturn(true);
+    when(player.hasPermission(anyString())).thenReturn(true);
+    when(player.getUniqueId()).thenReturn(owner);
+    Server server = mock(Server.class);
+    when(plugin.getServer()).thenReturn(server);
+    when(server.getPlayer(owner)).thenReturn(player);
+    TicketAssigner assigner = mock(TicketAssigner.class);
+    when(plugin.getSpawnTicketAssigner()).thenReturn(Optional.of(assigner));
+    when(assigner.withdraw(ticket)).thenReturn(true);
+    when(plugin.getLocaleManager()).thenReturn(mock(LocaleManager.class));
+    TrainingFleet fleet = new TrainingFleet(plugin, licenses);
+    SpawnService service = mock(SpawnService.class);
+    when(service.routeId()).thenReturn(route);
+    Instant now = Instant.now();
+    SpawnTicket spawn = SpawnTicket.tutorial(ticket, service, now);
+    assertEquals("queued", fleet.reserve(ticket, owner, route, now));
+    assertTrue(fleet.pending(spawn));
+    when(entry.record().route().metadata()).thenReturn(Map.of("training", false));
+    assertFalse(fleet.pending(spawn));
+    fleet.tickLessons(now.plusSeconds(1));
+    verify(assigner).withdraw(ticket);
+    assertEquals("cooldown", fleet.reserve(UUID.randomUUID(), owner, route, now.plusSeconds(2)));
   }
 
   @Test
@@ -157,36 +315,25 @@ class TrainingFleetTest {
     LicenseService licenses = mock(LicenseService.class);
     when(licenses.config()).thenReturn(config());
     TrainingFleet fleet = new TrainingFleet(plugin, licenses);
-    RouteDefinitionCache cache = mock(RouteDefinitionCache.class);
-    RouteId id = RouteId.of("OP:TEST:UP");
-    RouteDefinition definition =
-        new RouteDefinition(
-            id, List.of(NodeId.of("OP:D:YARD:1"), NodeId.of("OP:S:END:1")), Optional.empty());
-    when(cache.findById(route)).thenReturn(Optional.of(definition));
-    Route entity = mock(Route.class);
-    when(entity.operationType()).thenReturn(RouteOperationType.OPERATION);
-    RouteDefinitionCache.RouteRecord record = mock(RouteDefinitionCache.RouteRecord.class);
-    when(record.route()).thenReturn(entity);
-    when(cache.findRecord(route)).thenReturn(Optional.of(record));
-    RouteStop depot = mock(RouteStop.class);
-    RouteStop end = mock(RouteStop.class);
-    when(cache.listStops(id)).thenReturn(List.of(depot, end));
-    when(cache.findStop(id, 0)).thenReturn(Optional.of(depot));
-    assertFalse(fleet.available(cache, route));
+    var entry = trainingEntry(plugin);
+    RouteStop depot = entry.stops().getFirst();
+    RouteStop end = entry.stops().getLast();
+    when(depot.notes()).thenReturn(Optional.empty());
+    assertFalse(fleet.available(entry));
     when(depot.notes()).thenReturn(Optional.of("CRET OP:D:YARD:1"));
-    assertTrue(fleet.available(cache, route));
+    assertTrue(fleet.available(entry));
     for (String directive : List.of("DECP REAR:1:IDLE", "COPL FROM:DOWN")) {
       when(end.notes()).thenReturn(Optional.of(directive));
-      assertFalse(fleet.available(cache, route), directive);
+      assertFalse(fleet.available(entry), directive);
     }
     when(end.notes()).thenReturn(Optional.empty());
     CouplerService coupler = mock(CouplerService.class);
     CoupleService coupling = mock(CoupleService.class);
     when(plugin.getCouplerService()).thenReturn(Optional.of(coupler));
     when(coupler.coupling()).thenReturn(coupling);
-    assertTrue(fleet.available(cache, route));
+    assertTrue(fleet.available(entry));
     when(coupling.participatesInCoupling(route)).thenReturn(true);
-    assertFalse(fleet.available(cache, route));
+    assertFalse(fleet.available(entry));
   }
 
   @Test
@@ -275,11 +422,9 @@ class TrainingFleetTest {
     DriveTutorials tutorials = mock(DriveTutorials.class);
     when(plugin.getDriveSessionManager()).thenReturn(drive);
     when(drive.tutorials()).thenReturn(tutorials);
-    when(service.canTrainOnRoute(any())).thenReturn(true);
+    when(service.hasTutorialQualification(any())).thenReturn(true);
     when(tutorials.requested(any())).thenReturn(true);
-    RouteDefinition definition = mock(RouteDefinition.class);
-    when(definition.id()).thenReturn(RouteId.of("OP:TEST:UP"));
-    when(plugin.findRouteDefinitionById(route)).thenReturn(Optional.of(definition));
+    var entry = trainingEntry(plugin);
     Player player = mock(Player.class);
     when(player.isOnline()).thenReturn(true);
     when(player.getUniqueId()).thenReturn(owner);
@@ -293,18 +438,37 @@ class TrainingFleetTest {
     when(spawnService.routeId()).thenReturn(route);
     SpawnTicket spawn = SpawnTicket.tutorial(ticket, spawnService, Instant.now());
     fleet.dispatched(spawn, "train");
+    Server server = mock(Server.class);
+    when(plugin.getServer()).thenReturn(server);
+    when(server.getPlayer(owner)).thenReturn(player);
+    when(drive.driverTasksOpen()).thenReturn(true);
+    var dispatch = mock(RuntimeDispatchService.class);
+    when(plugin.getRuntimeDispatchService()).thenReturn(Optional.of(dispatch));
+    when(dispatch.renewDepartureGate("train", "driver-pickup")).thenReturn(true);
+    try (var store = mockStatic(TrainPropertiesStore.class)) {
+      store.when(() -> TrainPropertiesStore.exists("train")).thenReturn(true);
+      store.when(() -> TrainPropertiesStore.get("train")).thenReturn(train);
+      fleet.tickLessons(Instant.now().plusSeconds(190));
+      verify(dispatch).renewDepartureGate("train", "driver-pickup");
+    }
     assertEquals(Optional.of("train"), fleet.waitingTrain(owner));
     assertEquals(Optional.of(ticket), fleet.permit(player, train, false));
     when(player.getUniqueId()).thenReturn(UUID.randomUUID());
     assertTrue(fleet.permit(player, train, false).isEmpty());
     when(player.getUniqueId()).thenReturn(owner);
+    when(entry.record().route().metadata()).thenReturn(Map.of("training", false));
+    assertTrue(fleet.permit(player, train, false).isEmpty());
+    when(entry.record().route().metadata()).thenReturn(Map.of("training", true));
     fleet.boarded(ticket, train);
     assertTrue(fleet.permit(player, train, false).isEmpty());
     assertEquals(Optional.of(ticket), fleet.permit(player, train, true));
     when(tutorials.requested(owner)).thenReturn(false);
     assertTrue(fleet.permit(player, train, true).isEmpty());
     when(tutorials.requested(owner)).thenReturn(true);
+    when(entry.record().route().metadata()).thenReturn(Map.of("training", false));
+    assertTrue(fleet.permit(player, train, true).isEmpty());
     fleet.retire(ticket);
+    when(entry.record().route().metadata()).thenReturn(Map.of("training", true));
     assertTrue(fleet.permit(player, train, true).isEmpty());
     assertEquals("busy", fleet.reserve(UUID.randomUUID(), UUID.randomUUID(), route, Instant.now()));
   }

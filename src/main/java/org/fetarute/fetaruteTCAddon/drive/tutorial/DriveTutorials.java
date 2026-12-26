@@ -258,6 +258,15 @@ public final class DriveTutorials {
     return start(player, session, nowTick);
   }
 
+  /** 撤销预约和本轮教程。放弃考试不算完成，也不能触发“考试仍有效”的教程退出通知。 */
+  public void cancel(UUID id) {
+    running.remove(id);
+    armed.remove(id);
+    startPending.remove(id);
+    offerPending.remove(id);
+    skippedPractice.remove(id);
+  }
+
   /**
    * 退出教程（或不做教程）：记为已完成，此后不再自动提示，可随时重新开始。
    *
@@ -265,12 +274,11 @@ public final class DriveTutorials {
    */
   public String stop(Player player) {
     UUID id = player.getUniqueId();
-    boolean wasRunning = running.remove(id) != null;
-    // 报了教程考试、还没上车时教程只是“下次开车时开始”：取消它同样要告诉考试一方，否则考试悄悄挂到超时。
-    boolean wasPending = armed.remove(id) | startPending.remove(id);
-    offerPending.remove(id);
+    boolean wasRunning = running.containsKey(id);
+    boolean forfeit = requested(id) && !skippedPractice.contains(id);
+    cancel(id);
     markCompleted(player);
-    if ((wasRunning || wasPending) && !skippedPractice.remove(id)) {
+    if (forfeit) {
       guard("作废通知", () -> forfeitListener.accept(player, Forfeit.EXITED));
     }
     return wasRunning ? "drive.tutorial.command.stopped" : "drive.tutorial.command.dismissed";
@@ -283,10 +291,7 @@ public final class DriveTutorials {
    */
   public String reset(Player player) {
     UUID id = player.getUniqueId();
-    running.remove(id);
-    armed.remove(id);
-    startPending.remove(id);
-    offerPending.remove(id);
+    cancel(id);
     offered.remove(id);
     PersistentDataContainer data = player.getPersistentDataContainer();
     data.remove(doneKey);

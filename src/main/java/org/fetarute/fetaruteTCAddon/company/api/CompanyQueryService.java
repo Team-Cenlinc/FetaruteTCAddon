@@ -65,7 +65,8 @@ public final class CompanyQueryService {
     Optional<UUID> uuid = tryParseUuid(codeOrId);
     LineRepository repo = storageProvider.lines();
     if (uuid.isPresent()) {
-      Optional<Line> byId = repo.findById(uuid.get());
+      Optional<Line> byId =
+          repo.findById(uuid.get()).filter(line -> operatorId.equals(line.operatorId()));
       if (byId.isPresent()) {
         return byId;
       }
@@ -108,7 +109,9 @@ public final class CompanyQueryService {
     RouteRepository repo = storageProvider.routes();
     if (uuid.isPresent()) {
       Optional<Route> byId =
-          repo.findById(uuid.get()).filter(route -> route.bookSource().isEmpty());
+          repo.findById(uuid.get())
+              .filter(route -> route.lineId().equals(lineId))
+              .filter(route -> route.bookSource().isEmpty());
       if (byId.isPresent()) {
         return byId;
       }

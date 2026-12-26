@@ -14,8 +14,8 @@ import org.bukkit.entity.Player;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteCouplingDirectives;
-import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache.RouteEntry;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
@@ -60,7 +60,7 @@ public final class TrainingFleet {
     final UUID ticket;
     final UUID owner;
     final UUID route;
-    Instant deadline;
+    Instant waitingDeadline;
     Optional<String> name = Optional.empty();
     Optional<Location> depotReturn = Optional.empty();
     Optional<DriverStationStop> lastStop = Optional.empty();
@@ -72,11 +72,11 @@ public final class TrainingFleet {
       this.ticket = ticket;
       this.owner = owner;
       this.route = route;
-      deadline = now.plusSeconds(settings.tutorialWaitSeconds());
+      waitingDeadline = now.plusSeconds(settings.tutorialWaitSeconds());
     }
 
     boolean live(Instant now) {
-      return !retiring && now.isBefore(deadline);
+      return !retiring && (boarded || now.isBefore(waitingDeadline));
     }
 
     boolean dispatch(String train, Instant now, TrainingConfig config) {
@@ -88,16 +88,16 @@ public final class TrainingFleet {
         retiring = true;
         return false;
       }
-      deadline = now.plusSeconds(config.tutorialWaitSeconds());
+      waitingDeadline = now.plusSeconds(config.tutorialWaitSeconds());
       return true;
     }
 
-    boolean board(Instant now, TrainingConfig config) {
+    /** 接车后只跟踪会话和授权，读教程与练习操作没有总时限。 */
+    boolean board(Instant now) {
       if (!live(now) || boarded || name.isEmpty()) {
         return false;
       }
       boarded = true;
-      deadline = now.plus(Duration.ofMinutes(config.tutorialMinutes()));
       return true;
     }
   }
@@ -119,11 +119,17 @@ public final class TrainingFleet {
     Optional<RouteDefinitionCache> cache = plugin.getRouteDefinitionCache();
     Optional<SpawnManager> manager = plugin.getSpawnManager();
     RouteId key = RouteId.of(code.trim());
-    if (!settings().allowsTutorial(key) || cache.isEmpty() || manager.isEmpty()) {
+    if (cache.isEmpty() || manager.isEmpty()) {
       return reply("invalid");
     }
     Optional<UUID> route = cache.get().findUuid(key);
-    if (route.isEmpty() || !available(cache.get(), route.get())) {
+    if (route.isEmpty()
+        || cache
+            .get()
+            .findEntry(route.get())
+            .filter(entry -> entry.definition().id().value().equalsIgnoreCase(key.value()))
+            .filter(this::available)
+            .isEmpty()) {
       return reply("invalid");
     }
     Instant now = Instant.now();
@@ -175,36 +181,60 @@ public final class TrainingFleet {
         && player.isOnline()
         && player.hasPermission(DrivePermissions.BASE)
         && player.hasPermission(DrivePermissions.TUTORIAL)
-        && licenses.canTrainOnRoute(player.getUniqueId())
+        && licenses.hasTutorialQualification(player.getUniqueId())
         && drive.tutorials().requested(player.getUniqueId());
   }
 
-  /** 训练场只允许从车库新建编组；回库、临时书本和候车复用交路不能当作车源。 */
-  boolean available(RouteDefinitionCache cache, UUID route) {
-    Optional<RouteDefinition> definition = cache.findById(route);
-    return definition.isPresent()
-        && settings().allowsTutorial(definition.get().id())
-        && definition.get().waypoints().size() > 1
-        && cache.listStops(definition.get().id()).stream()
+  /** 报名、列表和补全共用同一份候选。只在展示时遍历缓存，控车巡检按票据中的 UUID 单独复查。 */
+  public List<String> routes() {
+    return plugin.getRouteDefinitionCache().stream()
+        .flatMap(cache -> cache.entries().stream())
+        .filter(this::available)
+        .map(entry -> entry.definition().id().value())
+        .sorted(String.CASE_INSENSITIVE_ORDER)
+        .toList();
+  }
+
+  /** 查询交路的见习开关（包含旧配置），与是否有车、是否满足出库条件分开显示。 */
+  public boolean enabled(UUID route) {
+    return plugin
+        .getRouteDefinitionCache()
+        .flatMap(cache -> cache.findEntry(route))
+        .filter(this::enabled)
+        .isPresent();
+  }
+
+  private boolean enabled(RouteEntry entry) {
+    return settings().allowsTutorial(entry.definition().id(), entry.record().route().metadata());
+  }
+
+  /** 排队、接车与驾驶中都按最新的交路重新授权，关闭开关后不等重载即可撤票或收车。 */
+  private boolean available(UUID route) {
+    return plugin
+        .getRouteDefinitionCache()
+        .flatMap(cache -> cache.findEntry(route))
+        .filter(this::available)
+        .isPresent();
+  }
+
+  /** 训练开关仅提供候选，临时书本、回库、联挂、解编和不从车库生成的交路均不能作为训练车源。 */
+  boolean available(RouteEntry entry) {
+    var route = entry.record().route();
+    return enabled(entry)
+        && route.operationType() != RouteOperationType.RETURN
+        && route.bookSource().isEmpty()
+        && entry.definition().waypoints().size() > 1
+        && !entry.stops().isEmpty()
+        && SpawnDirectiveParser.findDirectiveTarget(entry.stops().getFirst(), "CRET").isPresent()
+        && entry.stops().stream()
             .noneMatch(
                 stop ->
                     RouteCouplingDirectives.rawDecouple(stop).isPresent()
                         || RouteCouplingDirectives.rawCouple(stop).isPresent())
         && plugin
             .getCouplerService()
-            .filter(c -> c.coupling().participatesInCoupling(route))
-            .isEmpty()
-        && cache
-            .findRecord(route)
-            .filter(
-                record ->
-                    record.route().operationType() != RouteOperationType.RETURN
-                        && record.route().bookSource().isEmpty())
-            .isPresent()
-        && cache
-            .findStop(definition.get().id(), 0)
-            .flatMap(stop -> SpawnDirectiveParser.findDirectiveTarget(stop, "CRET"))
-            .isPresent();
+            .filter(c -> c.coupling().participatesInCoupling(entry.routeId()))
+            .isEmpty();
   }
 
   private static LicenseService.Reply reply(String key) {
@@ -236,10 +266,7 @@ public final class TrainingFleet {
         && lesson.name.isEmpty()
         && lesson.live(Instant.now())
         && lesson.route.equals(ticket.service().routeId())
-        && plugin
-            .getRouteDefinitionCache()
-            .filter(cache -> available(cache, lesson.route))
-            .isPresent()
+        && available(lesson.route)
         && plugin.getDriveSessionManager().driverTasksOpen()
         && eligible(plugin.getServer().getPlayer(lesson.owner));
   }
@@ -273,7 +300,8 @@ public final class TrainingFleet {
                     "z", String.valueOf(location.getBlockZ()),
                     "seconds",
                         String.valueOf(
-                            Math.max(1, Duration.between(now, lesson.deadline).toSeconds())))));
+                            Math.max(
+                                1, Duration.between(now, lesson.waitingDeadline).toSeconds())))));
     lesson.notified = true;
   }
 
@@ -303,20 +331,14 @@ public final class TrainingFleet {
                 TrainTagHelper.readUuidTag(train, RouteProgressRegistry.TAG_ROUTE_ID)
                     .filter(l.route::equals)
                     .isPresent())
-        .filter(
-            l ->
-                plugin
-                    .findRouteDefinitionById(l.route)
-                    .map(RouteDefinition::id)
-                    .filter(settings()::allowsTutorial)
-                    .isPresent())
+        .filter(l -> available(l.route))
         .map(l -> l.ticket);
   }
 
   /** 只在控车链路建立后撤销车库扣车。 */
   public void boarded(UUID ticket, TrainProperties train) {
     Lesson lesson = lessons.get(ticket);
-    if (lesson != null && matches(lesson, train) && lesson.board(Instant.now(), settings())) {
+    if (lesson != null && matches(lesson, train) && lesson.board(Instant.now())) {
       // 玩家可能已在车库等候，在首轮出车通知前就坐下。
       if (!lesson.notified) {
         var group = train.getHolder();
@@ -352,8 +374,15 @@ public final class TrainingFleet {
     }
   }
 
-  void quit(UUID owner) {
-    lessons.values().stream().filter(l -> l.owner.equals(owner)).forEach(l -> l.retiring = true);
+  /** 下线或主动放弃时立即撤销许可。保留名额和冷却，下一次巡检按票号撤票或收车。 */
+  boolean cancel(UUID owner) {
+    for (Lesson lesson : lessons.values()) {
+      if (lesson.owner.equals(owner) && !lesson.retiring) {
+        lesson.retiring = true;
+        return true;
+      }
+    }
+    return false;
   }
 
   void shutdown() {
@@ -437,11 +466,7 @@ public final class TrainingFleet {
         || !drive.driverTasksOpen()
         || lostSession
         || driving != lesson.boarded
-        || plugin
-            .findRouteDefinitionById(lesson.route)
-            .map(RouteDefinition::id)
-            .filter(settings()::allowsTutorial)
-            .isEmpty()) {
+        || !available(lesson.route)) {
       lesson.retiring = true;
     }
     if (lesson.name.isEmpty()) {
@@ -479,8 +504,13 @@ public final class TrainingFleet {
       lesson.name = found.map(TrainProperties::getTrainName);
     }
     if (!lesson.retiring && !lesson.boarded) {
-      // 重载等情况丢了车库扣车锁，不能任由无人驾驶的训练车开走。
-      if (plugin.getRuntimeDispatchService().filter(d -> d.hasDepartureGate(name)).isEmpty()) {
+      // 等人可能比调度的孤锁清理周期更长。只续自己的接车锁，锁已丢失或被替换时直接收车。
+      if (plugin
+          .getRuntimeDispatchService()
+          .filter(
+              dispatch ->
+                  dispatch.renewDepartureGate(name, SimpleTicketAssigner.DRIVER_PICKUP_GATE))
+          .isEmpty()) {
         lesson.retiring = true;
       } else if (!lesson.notified) {
         notifyReady(lesson, found.get(), player, now);

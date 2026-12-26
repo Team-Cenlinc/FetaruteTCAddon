@@ -71,6 +71,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.RouteDispatchMetad
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnDirectiveParser;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnGroup;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableRouteMetadata;
+import org.fetarute.fetaruteTCAddon.drive.license.TrainingConfig;
 import org.fetarute.fetaruteTCAddon.drive.setup.PowerSupply;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.fetarute.fetaruteTCAddon.utils.BookLayout;
@@ -234,6 +235,17 @@ public final class FtaRouteCommand {
                     .suggestionProvider(placeholderSuggestion("<company/operator/line/route>")))
             .build();
     var timetableReturnRouteClearFlag = CommandFlag.builder("timetable-return-route-clear").build();
+    var trainingFlag =
+        CommandFlag.<CommandSender>builder("training")
+            .withComponent(
+                CommandComponent.<CommandSender, String>builder(
+                        "training", StringParser.stringParser())
+                    .suggestionProvider(
+                        SuggestionProvider.blockingStrings(
+                            (ctx, input) ->
+                                CommandUx.suggestions(
+                                    List.of("true", "false"), input.lastRemainingToken()))))
+            .build();
     var spawnEnabledFlag =
         CommandFlag.<CommandSender>builder("spawn-enabled")
             .withComponent(
@@ -785,6 +797,17 @@ public final class FtaRouteCommand {
                                   "enabled", String.valueOf(RouteDispatchMetadata.enabled(route))))
                           .clickEvent(
                               ClickEvent.suggestCommand(setPrefix + "--dispatch-by-operation ")));
+                  boolean training =
+                      Optional.ofNullable(plugin.getLicenseService())
+                          .map(licenses -> licenses.trainingFleet().enabled(route.id()))
+                          .orElse(false);
+                  sender.sendMessage(
+                      locale
+                          .component(
+                              "command.route.info.training",
+                              Map.of("enabled", Boolean.toString(training)))
+                          .clickEvent(
+                              ClickEvent.suggestCommand(setPrefix + "--training " + !training)));
                   List<String> via = RouteViaMetadata.read(route.metadata());
                   sender.sendMessage(
                       locale
@@ -1675,6 +1698,7 @@ public final class FtaRouteCommand {
             .flag(timetableCreateRouteClearFlag)
             .flag(timetableReturnRouteFlag)
             .flag(timetableReturnRouteClearFlag)
+            .flag(trainingFlag)
             .flag(spawnEnabledFlag)
             .flag(dispatchByOperationFlag)
             .flag(spawnWeightFlag)
@@ -1717,6 +1741,7 @@ public final class FtaRouteCommand {
                           || flags.hasFlag(timetableCreateRouteClearFlag)
                           || flags.hasFlag(timetableReturnRouteFlag)
                           || flags.hasFlag(timetableReturnRouteClearFlag)
+                          || flags.hasFlag(trainingFlag)
                           || flags.hasFlag(spawnEnabledFlag)
                           || flags.hasFlag(dispatchByOperationFlag)
                           || flags.hasFlag(spawnWeightFlag)
@@ -1728,6 +1753,17 @@ public final class FtaRouteCommand {
                           || flags.hasFlag(viaClearFlag);
                   if (!any) {
                     sender.sendMessage(locale.component("command.route.set.noop"));
+                    return;
+                  }
+
+                  // 批量操作先校验一次，非法开关不能写入任何一条交路。
+                  Optional<Boolean> training =
+                      parseBooleanToken(flags.getValue(trainingFlag, null));
+                  if (flags.hasFlag(trainingFlag) && training.isEmpty()) {
+                    sender.sendMessage(
+                        locale.component(
+                            "command.common.invalid-boolean",
+                            Map.of("value", String.valueOf(flags.getValue(trainingFlag, null)))));
                     return;
                   }
 
@@ -1874,6 +1910,8 @@ public final class FtaRouteCommand {
                         Integer distance =
                             flags.getValue(distanceFlag, route.distanceMeters().orElse(null));
                         Map<String, Object> metadata = new java.util.HashMap<>(route.metadata());
+                        training.ifPresent(
+                            enabled -> metadata.put(TrainingConfig.TRAINING_KEY, enabled));
                         if (flags.hasFlag(spawnClearFlag)) {
                           metadata.remove(DepotSpawnPattern.ROUTE_METADATA_KEY);
                         }

@@ -77,6 +77,20 @@ class DriveTutorialsTest {
   }
 
   @Test
+  @DisplayName("放弃考试清除预约或正在进行的教程，不通知保留考试，也不算完成")
+  void cancelIsSilent() {
+    UUID id = player.getUniqueId();
+    tutorials.start(player, null, 0L);
+    tutorials.cancel(id);
+    org.junit.jupiter.api.Assertions.assertFalse(tutorials.requested(id));
+    assertNull(tutorials.start(player, session, 1L));
+    tutorials.cancel(id);
+    org.junit.jupiter.api.Assertions.assertFalse(tutorials.requested(id));
+    tutorials.onSessionEnded(id, player, DriveSession.EndReason.COMMAND);
+    assertEquals(List.of(), forfeits);
+  }
+
+  @Test
   @DisplayName("跳过练习步骤只通知一次；从头开始后重新计")
   void skippingPracticeForfeitsOncePerRun() {
     assertNull(tutorials.start(player, session, 0L));

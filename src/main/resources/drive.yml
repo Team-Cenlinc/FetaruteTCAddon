@@ -305,16 +305,14 @@ license:
     emergency-reaction-seconds: 3
     # 只能用这些交路代码的车次练习（以后建了专用练习线时填写）；留空时任何正式车次都能练
     routes: []
-    # 新手教程独立名单，按 运营商:线路:交路 完整匹配（忽略大小写），例如 ["SURN:TEST:UP", "SURN:TEST:DOWN"]。
-    # 留空维持原流程，只能在非调度列车上考见习证。训练场交路须以 CRET 出库，不参与联挂或解编，建议独立于运营时刻表。
+    # 未设置 /fta route set --training 时使用的见习交路名单，按 运营商:线路:交路 完整匹配（忽略大小写），例如 ["SURN:TEST:UP", "SURN:TEST:DOWN"]。
+    # 没有可用训练交路时维持原流程，只能在非调度列车上考见习证。训练场交路须以 CRET 出库，不参与联挂或解编，建议独立于运营时刻表。
     # 报名教程考试或持见习证执行 /fta drive tutorial 后，点击交路申请专车，在车库附近 /fta drive on cab。
     tutorial-routes: []
     # 每人、每条训练交路各限一列。全服限额包含排队、待接、驾驶和回收中的专车，也计入重启后仍未回收的离线编组。
     tutorial-limit: 4
-    # 排队和出车后等人各自的超时秒数（1–120）
-    tutorial-wait-seconds: 90
-    # 接车后最长驾驶分钟数，结束驾驶或退出教程提前回收
-    tutorial-minutes: 15
+    # 排队和出车后等人各自的超时秒数（1–600）。接车后不限时，结束驾驶、退出教程或离线时收车。
+    tutorial-wait-seconds: 300
     # 同一玩家两次成功申请之间至少间隔多少秒
     tutorial-cooldown-seconds: 60
   # 操作许可证上的各项资格。驾驶、车掌、信号员三个岗位并列：exam 为 tutorial（完整做完新手教程，不跳过练习步骤）或 road-test（路考：驾驶一段调度列车的区间任务）

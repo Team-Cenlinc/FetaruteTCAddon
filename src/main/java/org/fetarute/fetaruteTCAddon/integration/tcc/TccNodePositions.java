@@ -15,6 +15,14 @@ public final class TccNodePositions {
 
   private TccNodePositions() {}
 
+  /** 出库锚点必须落在唯一、只有一条连接的控制点上。同格多点或偏离节点时不能推定车尾位于轨端。 */
+  public static boolean isEndpoint(RailPiece piece, Vector anchor) {
+    var nodes = ((CoasterRailType) piece.type()).getNodes(piece.block());
+    return nodes.size() == 1
+        && nodes.getFirst().getConnections().size() == 1
+        && nodes.getFirst().getPosition().distanceSquared(anchor) < 1.0e-10;
+  }
+
   /** 只读区间核验需要唯一的无岔控制点。同格多点、潜在分支都不能用最近点消歧。 */
   public static Optional<Vector> unique(RailPiece piece) {
     var nodes = ((CoasterRailType) piece.type()).getNodes(piece.block());

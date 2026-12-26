@@ -4011,6 +4011,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       requestHandback(session, "max-task-minutes");
       return session.phase() == DriveSession.Phase.ENDED;
     }
+    // 学员读教程、做启动检查和练习停车都可能长时间静止。专车随驾驶会话结束回收，不走运营车防晚点的接管阶梯。
+    if (session.tutorialDrive().isPresent()) {
+      return false;
+    }
     // 停在终点站待命等派车是计划内的：既不算卡住，也不算被扣；折返换端有自己的时限，期间按被扣计。分行后等选择也有自己的时限。
     if (!layover && !splitChoices.choosing(session.playerId())) {
       link.tickStuck(session.cabChange().holding() || heldByDispatch(session, link, trainName));
@@ -4042,10 +4046,6 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       }
       case ATO -> {
         if (!session.isAto() && session.isStopped()) {
-          if (session.tutorialDrive().isPresent()) {
-            handback(session, DriveSession.EndReason.WATCHDOG);
-            return true;
-          }
           switchToAto(session, group, "rescue");
           if (player != null) {
             player.sendMessage(plugin.getLocaleManager().component("drive.driver.rescue.ato"));

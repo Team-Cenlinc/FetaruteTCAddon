@@ -1928,6 +1928,15 @@ public final class RuntimeDispatchService {
     return !expireStaleDepartureGate(key);
   }
 
+  /** 指定会话是否仍持有有效的发车锁。健康巡检只读锁，不替已经结束的接车流程续期。 */
+  public boolean hasDepartureGate(String trainName, String sessionId) {
+    if (!hasDepartureGate(trainName)) {
+      return false;
+    }
+    DepartureGate gate = departureGates.get(normalizeTrainKey(trainName));
+    return gate != null && gate.sessionId().equals(sessionId);
+  }
+
   /**
    * 超时释放发车许可锁，并返回"该锁此刻已不存在"。
    *
@@ -2087,17 +2096,19 @@ public final class RuntimeDispatchService {
    *
    * @param trainName 列车名
    * @param sessionId 持锁时的会话 ID
+   * @return 仅在仍持有同一把锁并成功续期时返回 true
    */
-  public void renewDepartureGate(String trainName, String sessionId) {
+  public boolean renewDepartureGate(String trainName, String sessionId) {
     String key = normalizeTrainKey(trainName);
     if (key.isEmpty() || sessionId == null || sessionId.isBlank()) {
-      return;
+      return false;
     }
     DepartureGate gate = departureGates.get(key);
     if (gate != null && gate.sessionId().equals(sessionId.trim())) {
-      departureGates.replace(
+      return departureGates.replace(
           key, gate, new DepartureGate(gate.sessionId(), clockNow(), gate.reason()));
     }
+    return false;
   }
 
   /**
@@ -15478,7 +15489,7 @@ public final class RuntimeDispatchService {
             RuntimeStopState.plannedStop(
                 trainName,
                 "DEPARTURE_GATE_HOLD",
-                formatDepartureGate(departureGates.get(normalizeTrainKey(trainName))),
+                DepartureGate.describe(departureGates.get(normalizeTrainKey(trainName))),
                 RuntimeStopState.ReleaseCondition.PLANNED_STOP_COMPLETED,
                 RuntimeStopState.RetryTrigger.DWELL_OR_DOOR_EVENT,
                 now));
@@ -19107,13 +19118,6 @@ public final class RuntimeDispatchService {
     }
   }
 
-  private static String formatDepartureGate(DepartureGate gate) {
-    if (gate == null) {
-      return "none";
-    }
-    return gate.reason() + "@" + gate.sessionId();
-  }
-
   private static String resolveSignalReason(
       SignalAspect aspect,
       boolean allowLaunch,
@@ -20953,7 +20957,7 @@ public final class RuntimeDispatchService {
             .currentNode(currentNode)
             .nextNode(nextNode)
             .currentIndex(progressIndex)
-            .departureGate(formatDepartureGate(departureGate))
+            .departureGate(DepartureGate.describe(departureGate))
             .signalReason(
                 resolveSignalReason(aspect, allowLaunch, departureGate, overrides.debugResources()))
             .currentSpeedBps(currentSpeedBps)
@@ -22472,6 +22476,11 @@ public final class RuntimeDispatchService {
       Objects.requireNonNull(sessionId, "sessionId");
       Objects.requireNonNull(acquiredAt, "acquiredAt");
       Objects.requireNonNull(reason, "reason");
+    }
+
+    /** 门控诊断与停车原因使用相同的“来源@会话”标识。 */
+    private static String describe(DepartureGate gate) {
+      return gate == null ? "none" : gate.reason() + "@" + gate.sessionId();
     }
   }
 

@@ -108,6 +108,11 @@ public final class RouteDefinitionCache {
     return List.copyOf(entryCache.values());
   }
 
+  /** 按 UUID 一次读取定义、交路属性和停靠表，避免换图时混用两个版本的授权信息。 */
+  public Optional<RouteEntry> findEntry(UUID routeId) {
+    return Optional.ofNullable(entryCache.get(routeId));
+  }
+
   /** 由 {@link RouteDefinition#id()} 反查交路 UUID。 */
   public Optional<UUID> findUuid(RouteId routeId) {
     if (routeId == null || routeId.value() == null) {
