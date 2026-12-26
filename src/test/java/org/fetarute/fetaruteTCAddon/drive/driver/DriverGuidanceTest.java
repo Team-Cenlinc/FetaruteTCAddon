@@ -5,7 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Optional;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignalLookahead;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.junit.jupiter.api.Test;
 
 class DriverGuidanceTest {
@@ -33,6 +36,77 @@ class DriverGuidanceTest {
         0.5,
         1.0,
         wasAdvising);
+  }
+
+  /** 每 5 tick 看一次 HUD。匀速接近时司机至少有五秒，准备提示不得自行收紧建议速度。 */
+  @Test
+  void preparationPrecedesBrakeAdviceByHumanReactionTime() {
+    for (double speed : List.of(10.0, 18.0, 22.0)) {
+      double warning = Double.NaN;
+      double brake = Double.NaN;
+      for (int frame = 0; frame < 250; frame++) {
+        double time = frame * 0.25;
+        double distance = 550 - speed * time;
+        var in = input(speed, speed, distance, Double.NaN, List.of(), 0, false);
+        var advice = DriverGuidance.evaluate(in, CONFIG, Optional.empty(), 5.25);
+        if (advice.prepare() && Double.isNaN(warning)) {
+          warning = time;
+          assertFalse(advice.brake());
+          assertEquals(
+              DriverGuidance.evaluate(in, CONFIG).suggestedBps(), advice.suggestedBps(), 1e-9);
+          assertFalse(DriverGuidance.evaluate(in, CONFIG).prepare());
+        }
+        if (advice.brake()) {
+          brake = time;
+          assertFalse(advice.prepare());
+          break;
+        }
+      }
+      assertTrue(brake - warning >= 5.0, "车速 " + speed + " 预告 " + warning + " 制动 " + brake);
+    }
+  }
+
+  @Test
+  void closestLimitCanDifferFromBindingStationAndDoesNotPredictPastIt() {
+    var edges =
+        List.of(
+            new SignalLookahead.EdgeSpeedConstraint(35, 19),
+            new SignalLookahead.EdgeSpeedConstraint(120, 5));
+    var advice = DriverGuidance.evaluate(input(18, 20, Double.NaN, 60, edges, 5, false), CONFIG);
+    var next = advice.nextSignal().orElseThrow();
+    assertEquals(DriverGuidance.TargetKind.SPEED_LIMIT, next.kind());
+    assertEquals(30, next.distanceBlocks());
+    assertEquals(19, next.endSpeedBps());
+    assertEquals(DriverGuidance.TargetKind.STATION, advice.target().kind());
+    assertTrue(
+        DriverGuidance.evaluate(input(18, 20, Double.NaN, 60, edges, 36, false), CONFIG)
+            .nextSignal()
+            .isEmpty());
+  }
+
+  @Test
+  void riskDistanceIsNotTheChangePointAndSlowerEdgeWinsAtSamePosition() {
+    var risk = Optional.of(new DriverSignalPreview.Indication(SignalAspect.CAUTION, 10, 80, true));
+    var advice =
+        DriverGuidance.evaluate(
+            input(16, 22, Double.NaN, Double.NaN, List.of(), 0, false), CONFIG, risk, 0);
+    assertEquals(DriverGuidance.TargetKind.RISK, advice.target().kind());
+    assertEquals(DriverGuidance.TargetKind.RISK, advice.nextSignal().orElseThrow().kind());
+    var low =
+        DriverGuidance.evaluate(
+            input(
+                16,
+                22,
+                Double.NaN,
+                Double.NaN,
+                List.of(new SignalLookahead.EdgeSpeedConstraint(80, 7)),
+                0,
+                false),
+            CONFIG,
+            risk,
+            0);
+    assertEquals(7, low.nextSignal().orElseThrow().endSpeedBps());
+    assertEquals(7, low.target().endSpeedBps());
   }
 
   @Test

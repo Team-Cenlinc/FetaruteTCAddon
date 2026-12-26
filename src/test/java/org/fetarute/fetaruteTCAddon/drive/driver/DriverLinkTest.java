@@ -35,6 +35,68 @@ class DriverLinkTest {
   }
 
   @Test
+  void requestRealPermissionBeforeExpiryWithoutRenewingItLocally() {
+    link.acceptDirective(directive(SignalAspect.PROCEED));
+    clock.addAndGet(19);
+    assertFalse(link.requestSignalRefresh(40));
+    clock.incrementAndGet();
+    assertTrue(link.requestSignalRefresh(40));
+    assertFalse(link.requestSignalRefresh(40));
+    clock.addAndGet(21);
+    assertTrue(link.ticksSinceDirective() > 40);
+    link.enterAto();
+    assertFalse(link.requestSignalRefresh(40));
+  }
+
+  @Test
+  void passingShortEdgesDoesNotPostponeFullPreview() {
+    var green = directive(SignalAspect.PROCEED);
+    link.acceptDirective(green);
+    link.signalPreview().update(18, 1, 0, 5, 40);
+    assertTrue(link.requestSignalRefresh(40));
+    link.signalPreview().observe(OptionalLong.empty(), 12);
+    clock.addAndGet(19);
+    link.acceptDirective(green);
+    assertFalse(link.requestSignalRefresh(40));
+    clock.incrementAndGet();
+    assertTrue(link.requestSignalRefresh(40));
+    assertEquals(1, link.ticksSinceDirective());
+  }
+
+  @Test
+  void previewUsesOdometerAndLeavesActualSignalAndAcknowledgementAlone() {
+    var signal = directive(SignalAspect.PROCEED);
+    link.acceptDirective(signal);
+    var preview = link.signalPreview();
+    preview.update(18, 1, 0, DriverConfig.defaults().cautionLeadSeconds(), 40);
+    // 制动距离 162 格，5 秒反应 90 格，另留线路余量 12 格。
+    preview.observe(OptionalLong.of(265), 12);
+    assertFalse(preview.active(signal));
+    odometer[0] = 1;
+    assertTrue(preview.active(signal));
+    assertEquals(SignalAspect.PROCEED, link.directive().displayAspect());
+    assertFalse(link.signalAcknowledge().pending());
+    assertFalse(preview.active(directive(SignalAspect.CAUTION)));
+    assertFalse(preview.active(directive(SignalAspect.STOP)));
+    preview.update(10, 1, 0, 5, 40);
+    assertFalse(preview.active(signal));
+    preview.update(18, 1, 0, 5, 40);
+    preview.observe(OptionalLong.empty(), 12);
+    assertFalse(preview.active(signal));
+    preview.observe(OptionalLong.of(100), 12);
+    clock.addAndGet(41);
+    assertFalse(preview.active(signal));
+    preview.observe(OptionalLong.of(100), 12);
+    preview.update(18, 1, 0, 0, 40);
+    assertFalse(preview.active(signal));
+    assertEquals(0, preview.scanBlocks());
+    preview.update(18, 1, 0, 5, 40);
+    preview.observe(OptionalLong.of(100), 12);
+    link.enterAto();
+    assertFalse(preview.active(signal));
+  }
+
+  @Test
   @DisplayName("指令的时间与里程从收到时起算")
   void directiveAgeAndDistance() {
     assertEquals(Long.MAX_VALUE, link.ticksSinceDirective());

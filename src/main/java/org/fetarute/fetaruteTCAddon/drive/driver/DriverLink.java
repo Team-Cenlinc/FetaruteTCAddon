@@ -11,9 +11,11 @@ import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopAlignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopWindow;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
 import org.fetarute.fetaruteTCAddon.drive.driver.score.StopScore;
 import org.fetarute.fetaruteTCAddon.drive.driver.score.TaskScore;
@@ -39,6 +41,9 @@ public final class DriverLink {
   private boolean serviceStopRequested;
   private boolean emergencyLatched;
   private String handbackReason;
+  private final DriverSignalPreview signalPreview;
+  private long lastSignalRequest = Long.MIN_VALUE;
+  private final DriverProtection protection = new DriverProtection();
   private DriverProtection.Decision lastDecision;
 
   private DriverStationStop stationStop;
@@ -154,6 +159,7 @@ public final class DriverLink {
     this.properties = properties;
     this.odometer = Objects.requireNonNull(odometer, "odometer");
     this.clock = Objects.requireNonNull(clock, "clock");
+    this.signalPreview = new DriverSignalPreview(odometer, clock);
   }
 
   public UUID playerId() {
@@ -212,6 +218,9 @@ public final class DriverLink {
     cabHold = false;
     directive = null;
     lastDecision = null;
+    protection.reset();
+    signalPreview.reset();
+    lastSignalRequest = Long.MIN_VALUE;
     signalAcknowledge.reset();
     clearDepartureHold();
     departureArmOdometer = Double.NaN;
@@ -225,6 +234,9 @@ public final class DriverLink {
   public void enterAto() {
     mode = DrivingMode.ATO;
     lastDecision = null;
+    protection.reset();
+    signalPreview.reset();
+    lastSignalRequest = Long.MIN_VALUE;
     signalAcknowledge.reset();
   }
 
@@ -256,11 +268,33 @@ public final class DriverLink {
   /** 收到调度层的新指令。 */
   public void acceptDirective(DriverDirective newDirective) {
     this.directive = Objects.requireNonNull(newDirective, "directive");
+    // 变严后即使在同一巡检周期又放行，也不应恢复旧的下一信号。
+    if (newDirective.aspect() != SignalAspect.PROCEED || !newDirective.allowLaunch()) {
+      signalPreview.observe(OptionalLong.empty(), 0);
+    }
     this.directiveTick = clock.getAsLong();
     this.odometerAtDirective = odometer.getAsDouble();
     if (!newDirective.isStop() && handbackReason == null) {
       serviceStopRequested = false;
     }
+  }
+
+  /** 驾驶室使用的预告，与实际行车许可分开。 */
+  public DriverSignalPreview signalPreview() {
+    return signalPreview;
+  }
+
+  /** 行驶中若完整巡检过慢，按最多一秒、至多半个过期周期补查。请求本身不续期，失败后仍按原规则过期。 */
+  public boolean requestSignalRefresh(int staleTicks) {
+    long interval = Math.max(1, Math.min(20, staleTicks / 2));
+    long now = clock.getAsLong();
+    if (!controlsPhysically()
+        || (ticksSinceDirective() < interval && !signalPreview.needsSample(interval))
+        || (lastSignalRequest != Long.MIN_VALUE && now - lastSignalRequest < interval)) {
+      return false;
+    }
+    lastSignalRequest = now;
+    return true;
   }
 
   public DriverDirective directive() {
@@ -340,6 +374,20 @@ public final class DriverLink {
 
   public String handbackReason() {
     return handbackReason;
+  }
+
+  /** 将连续的防护判定和介入计数绑定到本次人工驾驶，调度重发指令不会重置制动进度。 */
+  public DriverProtection.Decision supervise(
+      DriverProtection.Input input, DriverConfig config, long nowTick) {
+    signalPreview.update(
+        input.stopped() ? 0 : input.speedBps(),
+        input.serviceDecelBps2(),
+        input.reactionSeconds(),
+        config.cautionLeadSeconds(),
+        config.directiveStaleTicks());
+    DriverProtection.Decision decision = protection.evaluateTick(input, config, nowTick);
+    recordDecision(decision);
+    return decision;
   }
 
   /** 记下保护包络的结论，并按介入方式由轻到重的变化计数。 */

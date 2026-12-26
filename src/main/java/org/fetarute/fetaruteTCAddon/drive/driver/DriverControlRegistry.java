@@ -12,6 +12,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.DriverControlTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
 import org.fetarute.fetaruteTCAddon.drive.guard.GuardLink;
 
@@ -319,6 +320,11 @@ public final class DriverControlRegistry implements ControlAuthority {
   /** ATO 下等驾驶员确认发车的上限（tick）。 */
   public void setAtoConfirmTicks(long ticks) {
     this.atoConfirmTicks = Math.max(0L, ticks);
+  }
+
+  @Override
+  public Optional<DriverSignalPreview> driverPreview(TrainProperties properties) {
+    return linkOf(properties).filter(DriverLink::controlsPhysically).map(DriverLink::signalPreview);
   }
 
   @Override

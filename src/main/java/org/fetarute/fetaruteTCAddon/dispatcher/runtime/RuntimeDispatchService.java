@@ -73,6 +73,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.BrakingSignalDisplay;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlDiagnostics;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlDiagnosticsCache;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.MovementAuthorityService;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ShortestPathDistanceCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignalLookahead;
@@ -16071,7 +16072,7 @@ public final class RuntimeDispatchService {
             decision.signal(),
             now);
     SignalAspect baseAspect = decision.signal();
-    // 前方列车信号调整：扫描更远范围（4 edges）检测其他列车并降级信号
+    // 前方列车信号调整：沿展开路径扫描前车，信号与司机预告共用占用证据
     MovementPlanSnapshot forwardScanPlan =
         advisoryContext
             .request()
@@ -17377,6 +17378,13 @@ public final class RuntimeDispatchService {
             ? resolveStopControlDistance(
                 train, graph, currentNodeOpt.get(), nextNode.get(), distanceOpt)
             : distanceOpt;
+    OptionalLong followingFromHead =
+        forwardDistance.isPresent() && nextAspect == SignalAspect.PROCEED
+            ? forwardDistance
+                .get()
+                .distanceFromHead(
+                    currentNodeOpt.get(), headProgressBlocks, approachControl.distanceBlocks())
+            : OptionalLong.empty();
     applyControl(
         train,
         properties,
@@ -17391,14 +17399,10 @@ public final class RuntimeDispatchService {
         new ControlSpeedOverrides(
             approachOverrideBps,
             movementAuthorityLimitBps,
-            forwardDistance.isPresent()
-                    && nextAspect == SignalAspect.PROCEED
+            followingFromHead.isPresent()
                     && speedCurve != null
                     && !runtimeTrainController.isDriverControlled(properties)
-                ? forwardDistance
-                    .get()
-                    .distanceFromHead(
-                        currentNodeOpt.get(), headProgressBlocks, approachControl.distanceBlocks())
+                ? followingFromHead
                 : OptionalLong.empty(),
             approachControl,
             authorityEnd,
@@ -17417,6 +17421,48 @@ public final class RuntimeDispatchService {
                     currentIndex,
                     Set.copyOf(authorizationRequest.resourceList()),
                     12))));
+    // 实际许可已下发。只读预告不参与信号分级、控车或硬授权窗口构建。
+    Optional<DriverSignalPreview> preview = runtimeTrainController.driverPreview(properties);
+    if (preview.isPresent()) {
+      DriverSignalPreview receiver = preview.get();
+      if (nextAspect != SignalAspect.PROCEED || receiver.scanBlocks() == 0) {
+        receiver.observe(OptionalLong.empty(), 0);
+      } else {
+        OptionalLong planned = approachControl.distanceBlocks();
+        OptionalLong constraint = minOptionalLong(constraintDistanceOpt, movementAuthorityDistance);
+        OptionalLong distance =
+            minOptionalLong(
+                followingFromHead,
+                DriverPreviewSampler.previewDistanceFromHead(
+                    constraint, headProgressBlocks, planned));
+        DriverPreviewSampler.sample(
+            this,
+            receiver,
+            graph,
+            runtimeSettings,
+            route,
+            effectiveNodes,
+            directionContextNodes,
+            currentIndex,
+            headProgressBlocks,
+            planned,
+            distance,
+            advisoryContext,
+            authorizationRequest,
+            decision);
+        if (receiver.hasRisk()) {
+          receiver.caution(resolveCautionSpeedDecision(train.worldId(), nextNode.get()).speedBps());
+        } else {
+          DriverPreviewSampler.confirmNextEdge(
+              receiver,
+              lookahead,
+              advisoryContext,
+              authorizationRequest,
+              headProgressBlocks,
+              planned);
+        }
+      }
+    }
   }
 
   /**
@@ -18275,6 +18321,127 @@ public final class RuntimeDispatchService {
         proceedDecision.hardBlockerBypass());
   }
 
+  /** 仅复用调度的动态边界与只读风险查询，不持有列车或司乘会话。 */
+  static final class DriverPreviewSampler {
+    private DriverPreviewSampler() {}
+
+    /** 将图节点起算的距离换到车头。到站后才会碰到的风险交给出站时的下一份预告。 */
+    static OptionalLong previewDistanceFromHead(
+        OptionalLong distance, long headProgress, OptionalLong plannedStop) {
+      if (distance.isEmpty()) {
+        return OptionalLong.empty();
+      }
+      long remaining = Math.max(0L, distance.getAsLong() - Math.max(0L, headProgress));
+      return plannedStop.isPresent() && remaining >= plannedStop.getAsLong()
+          ? OptionalLong.empty()
+          : OptionalLong.of(remaining);
+    }
+
+    /** 前瞻无风险不能单独证明绿灯。要求下一条实际图边也在本次硬授权内，且已有同一边起点的限速样本。 仅查现有请求与速度前瞻，未决进路、人工截断和计划停车点之后均不推测放行。 */
+    static void confirmNextEdge(
+        DriverSignalPreview receiver,
+        SignalLookahead.LookaheadResult lookahead,
+        OccupancyRequestContext existing,
+        OccupancyRequest authorized,
+        long headProgress,
+        OptionalLong plannedStop) {
+      if (lookahead == null
+          || existing.edges().size() < 2
+          || lookahead.edgeSpeedConstraints().size() < 2) {
+        return;
+      }
+      long start = existing.edges().getFirst().lengthBlocks();
+      var speed = lookahead.edgeSpeedConstraints().get(1);
+      long remaining = start - headProgress;
+      if (speed.distanceBlocks() != start
+          || remaining <= 0
+          || (plannedStop.isPresent() && remaining >= plannedStop.getAsLong())) {
+        return;
+      }
+      var edge = OccupancyResource.forEdge(existing.edges().get(1).id());
+      if (authorized.resourceList().contains(edge) && authorized.intentFor(edge).hardAuthority()) {
+        receiver.proceed(speed.speedLimitBps(), remaining);
+      }
+    }
+
+    /**
+     * 既有前瞻太短时，沿同一动态边界把只读窗口延伸到司机反应距离。按实际边长截断，仍受前瞻边数上限约束。 只查询
+     * LOOKAHEAD_PREVIEW，结果不回流到占用申请、排队、调度限速或信号确认。
+     */
+    static void sample(
+        RuntimeDispatchService dispatch,
+        DriverSignalPreview receiver,
+        RailGraph graph,
+        ConfigManager.RuntimeSettings settings,
+        RouteDefinition route,
+        List<NodeId> nodes,
+        List<NodeId> directions,
+        int index,
+        long headProgress,
+        OptionalLong plannedStop,
+        OptionalLong knownDistance,
+        OccupancyRequestContext existing,
+        OccupancyRequest authorized,
+        OccupancyDecision decision) {
+      long margin = runtimeLookaheadMinDistanceBlocks(settings);
+      receiver.observe(knownDistance, margin);
+      int count = existing.edges().size();
+      int maxEdges = runtimeLookaheadMaxEdges(settings);
+      if (!(dispatch.occupancyManager instanceof OccupancyAdvisoryPreviewSupport)
+          || count == 0
+          || count >= maxEdges
+          || receiver.scanBlocks() == 0) {
+        return;
+      }
+      long covered = existing.edges().stream().mapToLong(RailEdge::lengthBlocks).sum();
+      long range = Math.max(0, receiver.scanBlocks() + margin);
+      long needed =
+          Math.min(
+              Math.max(covered + 1, headProgress + range),
+              plannedStop.isPresent() ? headProgress + plannedStop.getAsLong() : Long.MAX_VALUE);
+      if (needed <= covered) {
+        return;
+      }
+      OccupancyRequestBuilder builder =
+          new OccupancyRequestBuilder(
+              graph, 1, 0, 0, settings.switcherZoneEdges(), needed, maxEdges, dispatch.debugLogger);
+      Optional<OccupancyRequestContext> extended =
+          dispatch.buildContextWithinDynamicBoundary(
+              builder,
+              authorized.trainName(),
+              route,
+              nodes,
+              directions,
+              index,
+              authorized.now(),
+              authorized.priority(),
+              AuthorizationPurpose.RUNTIME_MOVE);
+      if (extended.isEmpty()
+          || extended.get().edges().size() <= count
+          || !extended.get().edges().subList(0, count).equals(existing.edges())) {
+        return;
+      }
+      OccupancyRequestContext context = extended.get();
+      AdvisoryPreviewResult preview =
+          dispatch.previewAdvisoryLookaheadReadOnly(
+              context.request().asLookaheadPreview(), decision, authorized, decision);
+      if (preview.risks().isEmpty()) {
+        return;
+      }
+      OptionalLong distance =
+          SignalLookahead.compute(preview.decision(), context, SignalAspect.PROCEED, null)
+              .distanceToBlocker();
+      OptionalLong fromHead = previewDistanceFromHead(distance, headProgress, plannedStop);
+      if (fromHead.isPresent()) {
+        receiver.observe(minOptionalLong(knownDistance, fromHead), margin);
+        if (distance.getAsLong() <= covered + context.edges().get(count).lengthBlocks()) {
+          receiver.approachingWindow(
+              Math.max(0L, existing.edges().getFirst().lengthBlocks() - headProgress));
+        }
+      }
+    }
+  }
+
   /**
    * 前方列车信号调整：扫描更远的前方路径，检测其他列车占用并调整信号。
    *
@@ -18352,10 +18519,8 @@ public final class RuntimeDispatchService {
           || !OccupancyClaimEvidence.obstructs(claim.role(), claim.resource())) {
         return OptionalLong.empty();
       }
-      long remaining = Math.max(0L, boundaryDistance - Math.max(0L, headProgress));
-      return plannedStop.isPresent() && remaining >= plannedStop.getAsLong()
-          ? OptionalLong.empty()
-          : OptionalLong.of(remaining);
+      return DriverPreviewSampler.previewDistanceFromHead(
+          OptionalLong.of(boundaryDistance), headProgress, plannedStop);
     }
   }
 
@@ -29428,12 +29593,14 @@ public final class RuntimeDispatchService {
     }
     // 信号降级（CAUTION）与移动授权给出的上限：不随距离变化，登记为保持约束（见下）。
     // 慢速边比黄灯更严时也保留黄灯本身，过边后可解除旧边限速，但不能直接恢复巡航。
+    double independentCap = proceedBase;
     double signalCap =
         aspect == SignalAspect.PROCEED ? Double.POSITIVE_INFINITY : caution.speedBps();
     if (overrides.movementAuthorityLimitBps().isPresent()) {
       double authorityLimit = overrides.movementAuthorityLimitBps().getAsDouble();
       if (Double.isFinite(authorityLimit) && authorityLimit >= 0.0) {
         signalCap = Math.min(signalCap, authorityLimit);
+        independentCap = Math.min(independentCap, authorityLimit);
         if (authorityLimit < target) {
           target = authorityLimit;
           limiterSource = "movement_authority";
@@ -29441,7 +29608,11 @@ public final class RuntimeDispatchService {
       }
     }
     if (aspect != SignalAspect.STOP) {
-      envelope = envelope.withSignalCap(signalCap);
+      // 单独标记由黄灯收紧的部分，人工驾驶的紧急制动线仍须受线路和移动授权约束。
+      envelope =
+          aspect != SignalAspect.PROCEED
+              ? envelope.withCautionCap(signalCap, independentCap)
+              : envelope.withSignalCap(signalCap);
     }
     // 沿已扫描到的前车距离预先降到注意速度。只叠加限速，绝不据此停车、放宽信号或延伸授权。
     if (aspect == SignalAspect.PROCEED

@@ -104,7 +104,7 @@ public final class DriveBossBar {
             dwellTotal(player.getUniqueId(), dwelling, remaining),
             remaining,
             session.isAto(),
-            link.directive() != null,
+            session.hasFreshDirective(),
             session.isStopped(),
             link.targetLabel(),
             guidance.rangeBlocks()));

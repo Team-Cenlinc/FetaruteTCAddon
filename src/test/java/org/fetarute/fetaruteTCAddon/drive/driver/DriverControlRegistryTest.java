@@ -74,6 +74,10 @@ class DriverControlRegistryTest {
     assertTrue(registry.isDriverControlled(properties));
     assertTrue(registry.isDriverControlledName("T-1"));
     assertEquals(player, DriverControlTags.driver(properties).orElseThrow());
+    assertSame(link.signalPreview(), registry.driverPreview(properties).orElseThrow());
+    link.enterAto();
+    assertTrue(registry.driverPreview(properties).isEmpty());
+    link.enterManual();
 
     registry.unbind(link);
     assertFalse(registry.isDriverControlled(properties));

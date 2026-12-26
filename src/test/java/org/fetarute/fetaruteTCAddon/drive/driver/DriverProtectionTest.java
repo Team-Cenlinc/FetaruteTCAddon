@@ -7,10 +7,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.OptionalLong;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
+import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Decision;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Input;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Intervention;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveDynamics;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveMode;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveParams;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.Notch;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -19,8 +25,228 @@ class DriverProtectionTest {
 
   private static final DriverConfig CONFIG = DriverConfig.defaults();
   private static final double SERVICE = 1.0;
-  private static final double EMERGENCY = 1.4;
+
+  /** 测试车按 1.4 格/秒² 紧急制动，另留 0.15 秒建压距离。 */
+  private static double emergencyDistance(double speed) {
+    return speed * speed / (2.0 * 1.4) + speed * 0.15;
+  }
+
   private static final double REACTION = 0.3;
+
+  private final DriverProtection protection = new DriverProtection();
+
+  private static DriverDirective yellow(SpeedEnvelope envelope) {
+    return new DriverDirective(
+        SignalAspect.CAUTION, null, 10, 10, true, OptionalLong.empty(), envelope);
+  }
+
+  private static DriverDirective yellow() {
+    return yellow(SpeedEnvelope.empty().withCautionCap(10, 22));
+  }
+
+  private Intervention supervise(long tick, double speed, DriverDirective directive) {
+    return protection
+        .evaluateTick(
+            new Input(
+                speed,
+                false,
+                directive,
+                0,
+                0,
+                SERVICE,
+                emergencyDistance(speed),
+                REACTION,
+                false,
+                false),
+            CONFIG,
+            tick)
+        .intervention();
+  }
+
+  @Test
+  void repeatedCautionDoesNotRestartBraking() {
+    assertEquals(Intervention.NONE, supervise(0, 18, proceed(22)));
+    assertEquals(Intervention.SERVICE, supervise(1, 18, yellow()));
+    assertEquals(Intervention.SERVICE, supervise(21, 18, yellow()));
+    assertEquals(Intervention.EMERGENCY, supervise(101, 18, yellow()));
+  }
+
+  @Test
+  void brakingToCautionKeepsServiceAndEndsTransitionAtTarget() {
+    supervise(0, 18, proceed(22));
+    for (int second = 0; second < 7; second++) {
+      assertEquals(Intervention.SERVICE, supervise(1 + second * 20, 18 - second, yellow()));
+    }
+    assertEquals(Intervention.NONE, supervise(161, 10, yellow()));
+    assertEquals(Intervention.EMERGENCY, supervise(162, 14, yellow()));
+  }
+
+  @Test
+  void overspeedBeforeYellowAndFreshTakeoverReceiveNoTransition() {
+    assertEquals(Intervention.SERVICE, supervise(0, 18, proceed(16)));
+    assertEquals(Intervention.EMERGENCY, supervise(1, 18, yellow()));
+    supervise(2, 18, proceed(22));
+    protection.reset();
+    assertEquals(Intervention.EMERGENCY, supervise(3, 18, yellow()));
+  }
+
+  @Test
+  void cautionCannotMaskOtherLimitsOrUnknownSource() {
+    for (var envelope :
+        java.util.List.of(
+            SpeedEnvelope.empty().withCautionCap(10, 12),
+            SpeedEnvelope.empty().withCautionCap(10, 22).with(distance -> 11),
+            SpeedEnvelope.empty().withSignalCap(10))) {
+      supervise(0, 18, proceed(22));
+      assertEquals(Intervention.EMERGENCY, supervise(1, 18, yellow(envelope)));
+    }
+  }
+
+  @Test
+  void proceedWithCautionOnlyTransitionsAtTheActualSignalCap() {
+    var envelope = SpeedEnvelope.empty().withCautionCap(10, 22).withOrigin("T1", 5);
+    assertEquals(10, envelope.holdLimitBps(0));
+    assertEquals(10, envelope.limitBps(0));
+    supervise(0, 18, proceed(22));
+    var caution =
+        new DriverDirective(
+            SignalAspect.PROCEED_WITH_CAUTION, null, 10, 10, true, OptionalLong.of(300), envelope);
+    assertEquals(Intervention.SERVICE, supervise(1, 18, caution));
+    supervise(2, 18, proceed(22));
+    var tighter =
+        new DriverDirective(
+            SignalAspect.PROCEED_WITH_CAUTION,
+            null,
+            10,
+            Math.nextDown(10.0),
+            true,
+            OptionalLong.empty(),
+            envelope);
+    assertEquals(Intervention.EMERGENCY, supervise(3, 18, tighter));
+  }
+
+  @Test
+  void shortAuthorityOrStationAndStaleDirectiveStillApply() {
+    supervise(0, 18, proceed(22));
+    var near =
+        new DriverDirective(
+            SignalAspect.PROCEED_WITH_CAUTION,
+            null,
+            10,
+            10,
+            true,
+            OptionalLong.of(60),
+            yellow().envelope());
+    assertEquals(Intervention.EMERGENCY, supervise(1, 18, near));
+    supervise(2, 18, proceed(22));
+    assertEquals(
+        Intervention.EMERGENCY,
+        protection
+            .evaluateTick(
+                new Input(
+                    18,
+                    false,
+                    yellow(),
+                    0,
+                    0,
+                    SERVICE,
+                    emergencyDistance(18),
+                    REACTION,
+                    false,
+                    false,
+                    1,
+                    true,
+                    true),
+                CONFIG,
+                3)
+            .intervention());
+    supervise(4, 18, proceed(22));
+    assertEquals(Intervention.SERVICE, supervise(5, 18, yellow()));
+    assertEquals(
+        Intervention.EMERGENCY,
+        protection
+            .evaluateTick(
+                new Input(
+                    18,
+                    false,
+                    yellow(),
+                    CONFIG.directiveStaleTicks() + 1,
+                    0,
+                    SERVICE,
+                    emergencyDistance(18),
+                    REACTION,
+                    false,
+                    false),
+                CONFIG,
+                60)
+            .intervention());
+  }
+
+  @Test
+  void stopDisplayedAsYellowStillClamps() {
+    supervise(0, 18, proceed(22));
+    supervise(1, 18, yellow());
+    var stop =
+        new DriverDirective(
+            SignalAspect.STOP,
+            null,
+            0,
+            10,
+            false,
+            OptionalLong.of(10),
+            yellow().envelope(),
+            SignalAspect.CAUTION);
+    assertEquals(Intervention.CLAMP, supervise(2, 18, stop));
+  }
+
+  @Test
+  void brakingYellowUsesAvailableDistanceWithoutNeedingEmergency() {
+    var dynamics =
+        new DriveDynamics(new DriveParams(DriveMode.MU, 1, 1, 22, 0.5), DriveConfig.defaults());
+    dynamics.reset(18);
+    double traveled = 0;
+    boolean latched = false;
+    DriverDirective directive = null;
+    double sampledAt = 0;
+    for (int tick = 0; tick < 500 && dynamics.speedBps() > 0.05; tick++) {
+      if (tick % 20 == 0) {
+        sampledAt = traveled;
+        long left = (long) (180 - sampledAt);
+        double speed = dynamics.speedBps();
+        double permitted = Math.min(speed, Math.sqrt(2.0 * left));
+        directive =
+            new DriverDirective(
+                SignalAspect.STOP,
+                StopControlMode.BRAKING_WITHIN_AUTHORITY,
+                0,
+                permitted,
+                false,
+                OptionalLong.of(left),
+                null,
+                speed <= permitted ? SignalAspect.CAUTION : SignalAspect.STOP);
+      }
+      var input =
+          new Input(
+              dynamics.speedBps(),
+              false,
+              directive,
+              tick % 20,
+              traveled - sampledAt,
+              1,
+              dynamics.emergencyStoppingDistanceBlocks(),
+              dynamics.serviceResponseSeconds(),
+              false,
+              latched);
+      var decision = protection.evaluateTick(input, CONFIG, tick);
+      latched = decision.intervention() == Intervention.SERVICE;
+      assertTrue(
+          latched || decision.intervention() == Intervention.NONE,
+          "在第 " + tick + " 拍误触 " + decision.intervention());
+      traveled += dynamics.step(0.05, latched ? Notch.B4 : Notch.N, 22) * 0.05;
+    }
+    assertTrue(dynamics.speedBps() <= 0.05);
+    assertTrue(traveled > 175 && traveled < 180, "实际停车距离 " + traveled);
+  }
 
   private static DriverDirective proceed(double permitted) {
     return new DriverDirective(
@@ -59,7 +285,7 @@ class DriverProtectionTest {
             ticksSince,
             travelled,
             SERVICE,
-            EMERGENCY,
+            emergencyDistance(speed),
             REACTION,
             serviceStop,
             latched),
@@ -187,7 +413,7 @@ class DriverProtectionTest {
             0L,
             0.0,
             SERVICE,
-            EMERGENCY,
+            emergencyDistance(speed),
             REACTION,
             false,
             false,
@@ -243,6 +469,7 @@ class DriverProtectionTest {
             CONFIG.restrictedSpeedBps(),
             CONFIG.directiveStaleTicks(),
             CONFIG.staleHandbackTicks(),
+            CONFIG.cautionLeadSeconds(),
             1.0,
             CONFIG.stopAccurateBlocks(),
             CONFIG.stopAcceptBlocks(),
@@ -267,7 +494,7 @@ class DriverProtectionTest {
                 0L,
                 0.0,
                 SERVICE,
-                EMERGENCY,
+                emergencyDistance(0.5),
                 REACTION,
                 false,
                 false,

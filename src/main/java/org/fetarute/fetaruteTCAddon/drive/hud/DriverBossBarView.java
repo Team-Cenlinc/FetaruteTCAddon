@@ -102,11 +102,34 @@ public record DriverBossBarView(
         Double.isFinite(target.distanceBlocks())
             ? DriverStationHint.formatDistance(target.distanceBlocks())
             : "";
+    if (!ato && target.kind() == DriverGuidance.TargetKind.CLEAR) {
+      if (advice.nextSignal().isEmpty()) {
+        return new DriverBossBarView(
+            "drive.bossbar.unconfirmed",
+            Map.of(),
+            OptionalInt.empty(),
+            false,
+            false,
+            Tone.WHITE,
+            0.0);
+      }
+      if (advice.nextSignal().get().kind() != DriverGuidance.TargetKind.CLEAR) {
+        // 限制在引导范围以外时只报本段许可，避免同时报“前方畅通”。
+        return new DriverBossBarView(
+            "drive.bossbar.current-limit",
+            Map.of("limit_kmh", String.valueOf(Math.round(target.endSpeedBps() * KMH_PER_BPS))),
+            suggestion,
+            false,
+            false,
+            Tone.WHITE,
+            1.0);
+      }
+    }
     return switch (target.kind()) {
       case STOP_SIGNAL -> new DriverBossBarView(
           target.distanceBlocks() < STOP_HERE_BLOCKS
               ? "drive.bossbar.stop-signal-here"
-              : "drive.bossbar.stop-signal",
+              : advice.prepare() ? "drive.bossbar.prepare-stop" : "drive.bossbar.stop-signal",
           Map.of("distance", distance),
           suggestion,
           advice.brake(),
@@ -114,15 +137,21 @@ public record DriverBossBarView(
           Tone.RED,
           progress);
       case STATION -> new DriverBossBarView(
-          "drive.bossbar.station-approach",
+          advice.prepare() ? "drive.bossbar.prepare-station" : "drive.bossbar.station-approach",
           Map.of("station", stationLabel == null ? "" : stationLabel, "distance", distance),
           suggestion,
           advice.brake(),
           ato,
           Tone.BLUE,
           progress);
-      case SPEED_LIMIT -> new DriverBossBarView(
-          "drive.bossbar.limit",
+      case SPEED_LIMIT, CAUTION, RISK -> new DriverBossBarView(
+          advice.prepare() && target.kind() != DriverGuidance.TargetKind.RISK
+              ? "drive.bossbar.prepare-limit"
+              : switch (target.kind()) {
+                case CAUTION -> "drive.bossbar.caution";
+                case RISK -> "drive.bossbar.risk";
+                default -> "drive.bossbar.limit";
+              },
           Map.of(
               "limit_kmh",
               String.valueOf(Math.round(target.endSpeedBps() * KMH_PER_BPS)),

@@ -25,6 +25,35 @@ class DriveDynamicsTest {
   }
 
   @Test
+  void emergencyDistanceCoversActualRunoutFromEachNotch() {
+    for (Notch start : Notch.values()) {
+      for (int ticks : new int[] {0, 1, 4, 15}) {
+        DriveDynamics dynamics = newDynamics();
+        dynamics.reset(18);
+        run(dynamics, start, CAP, ticks);
+        double predicted = dynamics.emergencyStoppingDistanceBlocks();
+        double distance = 0;
+        for (int step = 0; step < 500 && dynamics.speedBps() > 0; step++) {
+          distance += dynamics.step(DT, Notch.EB, CAP) * DT;
+        }
+        assertEquals(0.0, dynamics.speedBps());
+        assertTrue(predicted >= distance, start + " 预计 " + predicted + " 实际 " + distance);
+      }
+    }
+  }
+
+  @Test
+  void establishedServiceBrakeNoLongerNeedsToRampFromNeutral() {
+    DriveDynamics dynamics = newDynamics();
+    dynamics.reset(18);
+    double initial = dynamics.serviceResponseSeconds();
+    run(dynamics, Notch.B4, CAP, 5);
+    assertTrue(dynamics.serviceResponseSeconds() < initial);
+    run(dynamics, Notch.B4, CAP, 12);
+    assertEquals(0.0, dynamics.serviceResponseSeconds(), 1e-9);
+  }
+
+  @Test
   void tractionRaisesSpeedUpToTheCapAndNotBeyond() {
     DriveDynamics dynamics = newDynamics();
     double previous = 0.0;

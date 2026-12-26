@@ -149,6 +149,41 @@ public final class SpeedEnvelope {
     return Double.isFinite(capBps) && capBps >= 0.0 ? withHold(traveled -> capBps) : this;
   }
 
+  /** 黄灯的保持约束。正常控车始终取黄灯值，另存同一拍线路和移动授权允许的最高速度。 */
+  private record CautionCap(double speedBps, double independentBps) implements Constraint {
+    @Override
+    public double limitBps(double traveledBlocks) {
+      return speedBps;
+    }
+  }
+
+  /** 仅当黄灯比线路与移动授权都严格时，标明这一档降速来自黄灯。 */
+  public SpeedEnvelope withCautionCap(double speedBps, double independentBps) {
+    return speedBps > 0 && speedBps < independentBps && Double.isFinite(independentBps)
+        ? withHold(new CautionCap(speedBps, independentBps))
+        : withSignalCap(speedBps);
+  }
+
+  /** 仅供人工驾驶计算黄灯降速期间的紧急制动线。只有当前许可恰由黄灯封顶时才可沿常用制动曲线过渡， 其他约束照常按已行距离收紧。来源不明时维持原许可。 */
+  public double cautionTransitionLimitBps(double permittedBps, double traveledBlocks) {
+    double limit = Double.POSITIVE_INFINITY;
+    boolean matched = false;
+    for (Constraint constraint : constraints) {
+      // 只认同一份原始限速值。哪怕停车曲线只低了一点，也不能按黄灯过渡。
+      if (constraint instanceof CautionCap cap
+          && Double.compare(cap.speedBps(), permittedBps) == 0) {
+        matched = true;
+        limit = Math.min(limit, cap.independentBps());
+      } else {
+        double other = constraint.limitBps(traveledBlocks);
+        if (Double.isFinite(other)) {
+          limit = Math.min(limit, other);
+        }
+      }
+    }
+    return matched ? limit : permittedBps;
+  }
+
   /**
    * 追加进站限速：对自动运行与 {@link #withHold} 相同；人工驾驶不受它限制（见 {@link #manual}）。
    *

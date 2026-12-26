@@ -2225,7 +2225,8 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   }
 
   /** Boss 栏的行车引导与提示音：每次刷新 HUD 时算一次。 */
-  private void updateGuidance(Player player, DriveSession session, DriveConfig current, long now) {
+  private Optional<DriverGuidance.Target> updateGuidance(
+      Player player, DriveSession session, DriveConfig current, long now) {
     DriverGuidanceConfig guidance = current.driver().guidance();
     Optional<DriverGuidance.Advice> advice = session.updateGuidance(guidance);
     if (advice.isPresent() && guidance.bossBar()) {
@@ -2238,6 +2239,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         cueTrackers
             .computeIfAbsent(player.getUniqueId(), id -> new DriveCueTracker())
             .observe(session.cueSnapshot(advice.orElse(null)), now));
+    return advice.flatMap(DriverGuidance.Advice::nextSignal);
   }
 
   /** 撤掉驾驶员的 Boss 栏，丢掉提示音与鸣笛的状态。 */
@@ -3787,6 +3789,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       tutorials.tick(player, session, now);
     }
     if (tickCounter % current.hudIntervalTicks() == 0) {
+      var nextSignal = updateGuidance(player, session, current, now);
       boolean sidebarShown = false;
       if (current.sidebar()) {
         sidebarShown =
@@ -3794,14 +3797,14 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
                 player,
                 session,
                 crew != null && signallerLink.waiting(crew.currentTrainName()),
-                crew != null && depotProtected(crew.currentTrainName()));
+                crew != null && depotProtected(crew.currentTrainName()),
+                nextSignal);
       } else {
         sidebar.hide(player);
       }
       if (now >= session.actionBarHeldUntil()) {
         player.sendActionBar(DriveHud.render(plugin.getLocaleManager(), session, sidebarShown));
       }
-      updateGuidance(player, session, current, now);
       if (current.driver().stopMarker() && session.driverLink() != null) {
         stopMarker.update(
             player,
@@ -3829,6 +3832,9 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   private boolean tickDriverLink(Player player, DriveSession session, MinecartGroup group) {
     DriverLink link = session.driverLink();
     link.trackDistance(session.isAto());
+    if (!session.isStopped() && link.requestSignalRefresh(config.driver().directiveStaleTicks())) {
+      plugin.requestSignalReevaluation(group.getProperties().getTrainName());
+    }
     link.takeAwayNotice().ifPresent(away -> tellAway(session, away));
     if (link.handbackRequested() && (session.isStopped() || session.isAto())) {
       traceSession(session, "停稳，交还原因: " + link.handbackReason());

@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.runtime.control;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
+import java.util.Optional;
 
 /**
  * 列车的物理控制权：自动运行，还是由玩家驾驶。
@@ -15,6 +16,11 @@ public interface ControlAuthority {
 
   /** 全部列车都由自动运行控制。 */
   ControlAuthority NONE = properties -> false;
+
+  /** 仅人工驾驶接收只读预告。调车、自动运行和单独扣车均不扩大查询范围。 */
+  default Optional<DriverSignalPreview> driverPreview(TrainProperties properties) {
+    return Optional.empty();
+  }
 
   /** 这列车当前是否由驾驶员控制（执行层不得写限速、发车或清空动作队列）：人工驾驶，或 ATO 下扣着等驾驶员换端。 */
   boolean isDriverControlled(TrainProperties properties);

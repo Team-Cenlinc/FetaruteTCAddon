@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.runtime.control;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
+import java.util.Optional;
 import java.util.function.Supplier;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
@@ -82,6 +83,15 @@ final class PluginControlAuthority implements ControlAuthority {
               || delegate().isDriverControlledName(trainName));
     } catch (RuntimeException ex) {
       return false;
+    }
+  }
+
+  @Override
+  public Optional<DriverSignalPreview> driverPreview(TrainProperties properties) {
+    try {
+      return delegate().driverPreview(properties);
+    } catch (RuntimeException ignored) {
+      return Optional.empty();
     }
   }
 

@@ -22,13 +22,38 @@ class DriverBossBarViewTest {
       double suggested,
       boolean brake) {
     return new DriverGuidance.Advice(
-        new DriverGuidance.Target(kind, distance, end), suggested, brake);
+        new DriverGuidance.Target(kind, distance, end),
+        suggested,
+        brake,
+        false,
+        kind == DriverGuidance.TargetKind.CLEAR
+            ? Optional.of(new DriverGuidance.Target(kind, 120, end))
+            : Optional.empty());
   }
 
   private static DriverBossBarView view(
       Optional<DriverStationHint.Hint> hint, DriverGuidance.Advice advice, boolean ato) {
     return DriverBossBarView.of(
         hint, advice, OptionalLong.empty(), 0L, ato, true, false, "人民广场", 400.0);
+  }
+
+  @Test
+  void prepareIsDistinctFromBraking() {
+    var target = new DriverGuidance.Target(DriverGuidance.TargetKind.CAUTION, 186, 10);
+    var upcoming = new DriverGuidance.Advice(target, 20, false, true, Optional.of(target));
+    var view = view(Optional.empty(), upcoming, false);
+    assertEquals("drive.bossbar.prepare-limit", view.titleKey());
+    assertEquals("36", view.values().get("limit_kmh"));
+    assertEquals("186", view.values().get("distance"));
+    assertFalse(view.brake());
+    var stop = new DriverGuidance.Target(DriverGuidance.TargetKind.STOP_SIGNAL, 200, 0);
+    assertEquals(
+        "drive.bossbar.prepare-stop",
+        view(
+                Optional.empty(),
+                new DriverGuidance.Advice(stop, 16, false, true, Optional.of(stop)),
+                false)
+            .titleKey());
   }
 
   @Test

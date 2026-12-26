@@ -10,6 +10,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.UUID;
@@ -17,11 +18,14 @@ import org.bukkit.configuration.MemoryConfiguration;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
 import org.fetarute.fetaruteTCAddon.drive.cab.CabConfig;
 import org.fetarute.fetaruteTCAddon.drive.cab.CabSystems;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverDoorSide;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverGuidanceConfig;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverLink;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverSchedule;
 import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveMode;
@@ -61,6 +65,79 @@ class DriveSidebarRowsTest {
         .filter(row -> ("drive.sidebar.label." + label).equals(row.labelKey()))
         .findFirst()
         .orElseThrow(() -> new AssertionError("没有 " + label));
+  }
+
+  @Test
+  void previewSharesGuidanceWithSidebarAndNeverReplacesCurrentPermission() {
+    DriveSession session = session(CabSystems.disabled());
+    double[] distance = {0};
+    long[] clock = {1};
+    DriverLink link =
+        new DriverLink(UUID.randomUUID(), "T1", null, () -> distance[0], () -> clock[0]);
+    session.attachDriverLink(link);
+    link.acceptDirective(
+        new DriverDirective(SignalAspect.PROCEED, null, 22, 22, true, OptionalLong.empty(), null));
+    var preview = link.signalPreview();
+    preview.update(18, 1, 0, 5, 40);
+    preview.observe(OptionalLong.of(250), 12);
+    preview.approachingWindow(90);
+    preview.caution(10);
+    for (int travel : List.of(0, 12, 60)) {
+      distance[0] = travel;
+      var advice = session.updateGuidance(DriverGuidanceConfig.defaults()).orElseThrow();
+      var rows = DriveSidebarRows.build(session, clock[0], false, false, advice.nextSignal());
+      assertEquals("drive.sidebar.value.signal.proceed", row(rows, "current-signal").valueKey());
+      assertEquals("79", row(rows, "current-signal").values().get("limit_kmh"));
+      assertEquals("drive.sidebar.value.signal.caution", row(rows, "next-signal").valueKey());
+      assertEquals("36", row(rows, "next-signal").values().get("limit_kmh"));
+      assertEquals(
+          String.valueOf(90 - travel), row(rows, "change-distance").values().get("distance"));
+      var boss =
+          DriverBossBarView.of(
+              Optional.empty(), advice, OptionalLong.empty(), 0, false, true, false, "", 400);
+      assertEquals("drive.bossbar.caution", boss.titleKey());
+      assertEquals(
+          row(rows, "change-distance").values().get("distance"), boss.values().get("distance"));
+    }
+    assertTrue(session.cueSnapshot(null).brakeAdvice());
+    distance[0] = 91;
+    var advice = session.updateGuidance(DriverGuidanceConfig.defaults()).orElseThrow();
+    assertTrue(advice.nextSignal().isEmpty());
+    var unknown =
+        DriverBossBarView.of(
+            Optional.empty(), advice, OptionalLong.empty(), 0, false, true, false, "", 400);
+    assertEquals("drive.bossbar.unconfirmed", unknown.titleKey());
+    clock[0] += 41;
+    var rows = DriveSidebarRows.build(session, clock[0], false);
+    assertEquals("drive.sidebar.value.signal.none", row(rows, "current-signal").valueKey());
+    assertEquals("drive.sidebar.value.signal.unknown", row(rows, "next-signal").valueKey());
+    link.enterAto();
+    assertTrue(
+        DriveSidebarRows.build(session, clock[0], false).stream()
+            .noneMatch(r -> r.labelKey().endsWith("next-signal")));
+  }
+
+  @Test
+  void displayedCautionWithStopAuthorityShowsTheRemainingStopDistance() {
+    DriveSession session = session(CabSystems.disabled());
+    DriverLink link = new DriverLink(UUID.randomUUID(), "T1", null, () -> 0, () -> 1);
+    session.attachDriverLink(link);
+    link.acceptDirective(
+        new DriverDirective(
+            SignalAspect.STOP,
+            null,
+            0,
+            10,
+            false,
+            OptionalLong.of(65),
+            null,
+            SignalAspect.CAUTION));
+    var advice = session.updateGuidance(DriverGuidanceConfig.defaults()).orElseThrow();
+    var rows = DriveSidebarRows.build(session, 1, false, false, advice.nextSignal());
+    assertEquals("drive.sidebar.value.signal.caution", row(rows, "current-signal").valueKey());
+    assertEquals("drive.sidebar.value.signal.stop-ahead", row(rows, "next-signal").valueKey());
+    assertEquals("64", row(rows, "stop-distance").values().get("distance"));
+    assertTrue(advice.suggestedBps() > 0, "尚有停车距离时，Boss 栏不能直接显示建议 0");
   }
 
   @Test
@@ -137,7 +214,9 @@ class DriveSidebarRowsTest {
     List<DriveSidebarRows.Row> rows = DriveSidebarRows.build(session, 0, true);
     assertEquals("drive.sidebar.value.signaller.waiting", row(rows, "signaller").valueKey());
     assertEquals(
-        rows.indexOf(row(rows, "signal")) + 1, rows.indexOf(row(rows, "signaller")), "紧跟信号一行");
+        rows.indexOf(row(rows, "current-signal")) + 1,
+        rows.indexOf(row(rows, "signaller")),
+        "紧跟信号一行");
 
     link.setGuardAboard(true);
     assertEquals(
@@ -158,7 +237,9 @@ class DriveSidebarRowsTest {
     List<DriveSidebarRows.Row> rows = DriveSidebarRows.build(session, 0, false, true);
     assertEquals("drive.sidebar.value.inspector.protecting", row(rows, "inspector").valueKey());
     assertEquals(
-        rows.indexOf(row(rows, "signal")) + 1, rows.indexOf(row(rows, "inspector")), "紧跟信号一行");
+        rows.indexOf(row(rows, "current-signal")) + 1,
+        rows.indexOf(row(rows, "inspector")),
+        "紧跟信号一行");
   }
 
   /** 信号楼令越站：调度命令一行一直显示到过了那一站（越站令撤销或过站后显示层不再给站名）。 */
@@ -177,7 +258,7 @@ class DriveSidebarRowsTest {
     DriveSidebarRows.Row order = row(rows, "dispatch-order");
     assertEquals("drive.sidebar.value.dispatch-order.skip", order.valueKey());
     assertEquals(Map.of("station", "中桥"), order.values());
-    assertEquals(rows.indexOf(row(rows, "signal")) + 1, rows.indexOf(order), "紧跟信号一行");
+    assertEquals(rows.indexOf(row(rows, "current-signal")) + 1, rows.indexOf(order), "紧跟信号一行");
 
     link.setSkipOrder("");
     assertTrue(

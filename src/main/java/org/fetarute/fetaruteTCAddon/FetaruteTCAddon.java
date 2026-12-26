@@ -981,6 +981,14 @@ public final class FetaruteTCAddon extends JavaPlugin {
     inspectorModule = null;
   }
 
+  /** 向当前的调度队列申请下一 tick 重评。重载后取新队列，多个来源对同一列车的请求由队列合并。 */
+  public void requestSignalReevaluation(String trainName) {
+    RuntimeSignalReevaluationScheduler scheduler = signalReevaluationScheduler;
+    if (scheduler != null && isEnabled()) {
+      scheduler.request(trainName);
+    }
+  }
+
   /** 把列检员接到在岗登记、结算与信号员。车库出车问防护走 {@link #getInspectorService()}，重载不用重接。 */
   private void wireInspector() {
     InspectorModule module = inspectorModule;
@@ -988,14 +996,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
       return;
     }
     InspectorService service = module.service();
-    service.setReturnReleased(
-        name -> {
-          // 调度重建会替换唤醒队列，不能在接线时捕获旧实例。
-          RuntimeSignalReevaluationScheduler scheduler = signalReevaluationScheduler;
-          if (scheduler != null && isEnabled()) {
-            scheduler.request(name);
-          }
-        });
+    service.setReturnReleased(this::requestSignalReevaluation);
     DriveSessionManager drive = driveSessionManager;
     if (drive != null) {
       CrewDuty crew = drive.crewDuty();

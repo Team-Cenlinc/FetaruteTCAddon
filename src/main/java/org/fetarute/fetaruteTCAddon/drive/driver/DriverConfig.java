@@ -18,6 +18,7 @@ import org.fetarute.fetaruteTCAddon.drive.seat.CabSeats;
  * @param restrictedSpeedBps 指令过期或尚未收到指令时的限制速度
  * @param directiveStaleTicks 运行中多久没收到新指令算过期（tick）
  * @param staleHandbackTicks 运行中多久没收到新指令就停车交还自动运行（tick）
+ * @param cautionLeadSeconds 人工驾驶在常用制动距离之外预告几秒，0 关闭额外预告
  * @param stopMarginBlocks 停车点、授权末端前留出的余量（格）
  * @param stopAccurateBlocks 站停时列车中心离停车点多近算停准（格）
  * @param stopAcceptBlocks 站停时列车离停车点多近可以开门（格）；停短更多时须前移
@@ -43,6 +44,7 @@ public record DriverConfig(
     double restrictedSpeedBps,
     int directiveStaleTicks,
     int staleHandbackTicks,
+    double cautionLeadSeconds,
     double stopMarginBlocks,
     double stopAccurateBlocks,
     double stopAcceptBlocks,
@@ -96,6 +98,7 @@ public record DriverConfig(
         5.0,
         40,
         200,
+        5.0,
         1.0,
         StopWindow.DEFAULTS.accurateBlocks(),
         StopWindow.DEFAULTS.acceptBlocks(),
@@ -167,6 +170,7 @@ public record DriverConfig(
         positive(section, "restricted-speed-bps", d.restrictedSpeedBps, sink),
         staleTicks,
         handbackTicks,
+        nonNegative(section, "caution-lead-seconds", d.cautionLeadSeconds, sink),
         nonNegative(section, "stop-margin-blocks", d.stopMarginBlocks, sink),
         stopAccurate,
         stopAccept,

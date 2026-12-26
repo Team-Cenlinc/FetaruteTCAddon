@@ -2,9 +2,12 @@ package org.fetarute.fetaruteTCAddon.drive.driver;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCeiling;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCurve;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignalLookahead;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 
 /**
  * 驾驶调度列车时的行车引导：前方最要紧的目标（停车信号的授权末端、车站停车点、限速降低处）、离它多远、建议速度，以及该不该开始制动。
@@ -25,6 +28,10 @@ public final class DriverGuidance {
     CLEAR,
     /** 前方限速降低。 */
     SPEED_LIMIT,
+    /** 前瞻风险预计进入常规窗口，距下一节点。 */
+    CAUTION,
+    /** 只知道前方风险入口，无法确定变灯点。 */
+    RISK,
     /** 前方车站停车点。 */
     STATION,
     /** 停车信号的授权末端。 */
@@ -35,7 +42,7 @@ public final class DriverGuidance {
    * 目标。
    *
    * @param kind 种类
-   * @param distanceBlocks 离目标多远（格）；{@link TargetKind#CLEAR} 时为 {@code NaN}
+   * @param distanceBlocks 离目标多远（格），畅通时仅下一信号保留距已授权下一边的距离
    * @param endSpeedBps 到目标处的速度上限：停车为 0，限速为该处限速，{@link TargetKind#CLEAR} 时为此刻容许速度
    */
   public record Target(TargetKind kind, double distanceBlocks, double endSpeedBps) {}
@@ -81,8 +88,15 @@ public final class DriverGuidance {
    * @param target 要显示的目标
    * @param suggestedBps 建议速度
    * @param brake 是否提示开始制动
+   * @param prepare 司机仍可按当前建议速度行驶，但以当前速度继续行驶一个反应窗口就需制动
+   * @param nextSignal 同一轮前瞻确认的下一信号。侧栏显示最近的限制，Boss 栏独立选择当前最需要制动的目标
    */
-  public record Advice(Target target, double suggestedBps, boolean brake) {
+  public record Advice(
+      Target target,
+      double suggestedBps,
+      boolean brake,
+      boolean prepare,
+      Optional<Target> nextSignal) {
 
     /** 目标离车头的距离占引导范围的比例（Boss 栏进度）：越近越短，没有目标时为满格。 */
     public double progress(double rangeBlocks) {
@@ -100,6 +114,19 @@ public final class DriverGuidance {
 
   /** 评估。 */
   public static Advice evaluate(Input in, DriverGuidanceConfig config) {
+    return evaluate(in, config, Optional.empty(), 0);
+  }
+
+  /**
+   * 一次遍历已有速度包络，顺带选出下一限速点。共享本帧的车头里程，不向调度发出查询。
+   *
+   * @param leadSeconds 给司机观察、判断、操作预留的时间。车辆制动建立时间由输入单独提供。
+   */
+  public static Advice evaluate(
+      Input in,
+      DriverGuidanceConfig config,
+      Optional<DriverSignalPreview.Indication> preview,
+      double leadSeconds) {
     Objects.requireNonNull(in, "in");
     Objects.requireNonNull(config, "config");
     double permitted = finiteOr(in.permittedBps(), 0.0);
@@ -111,16 +138,41 @@ public final class DriverGuidance {
     double decel = Math.max(0.0, in.serviceDecelBps2()) * config.adviceBrakeFraction();
     // S 形制动的形状取决于制动开始前的巡航速度：取所在区段的容许速度（超速时取车速）。
     double cruise = Math.max(permitted, speed);
-    double range = config.rangeBlocks();
+    // 只扩大已有数据的显示范围，不扩展占用查询。高速时不能让 Boss 栏的满格距离截断反应窗口。
+    double range = config.rangeBlocks() + speed * Math.max(0, leadSeconds);
 
     Target best = new Target(TargetKind.CLEAR, Double.NaN, permitted);
     double bestCurve = Double.POSITIVE_INFINITY;
+    Optional<Target> next = Optional.empty();
     if (Double.isFinite(in.stopSignalBlocks())) {
       double distance = Math.max(0.0, in.stopSignalBlocks() - in.stopMarginBlocks());
       double curve = curveBps(distance, 0.0, cruise, decel, in.reactionSeconds(), speed);
+      Target stop = new Target(TargetKind.STOP_SIGNAL, distance, 0.0);
+      if (distance > 0) {
+        next = Optional.of(stop);
+      }
       if (distance <= range && closer(curve, distance, bestCurve, best)) {
-        best = new Target(TargetKind.STOP_SIGNAL, distance, 0.0);
+        best = stop;
         bestCurve = curve;
+      }
+    } else if (preview.isPresent()) {
+      var indication = preview.get();
+      double distance = indication.distanceBlocks();
+      if (!Double.isFinite(in.stationBlocks()) || distance < in.stationBlocks()) {
+        TargetKind kind = indication.riskOnly() ? TargetKind.RISK : TargetKind.CAUTION;
+        if (indication.aspect() == SignalAspect.PROCEED) {
+          kind =
+              indication.speedBps() < permitted - 1.0e-6
+                  ? TargetKind.SPEED_LIMIT
+                  : TargetKind.CLEAR;
+        }
+        Target signal = new Target(kind, distance, Math.min(permitted, indication.speedBps()));
+        next = Optional.of(signal);
+        if (kind != TargetKind.CLEAR && distance <= range) {
+          best = signal;
+          bestCurve =
+              curveBps(distance, signal.endSpeedBps(), cruise, decel, in.reactionSeconds(), speed);
+        }
       }
     }
     if (Double.isFinite(in.stationBlocks())) {
@@ -138,18 +190,55 @@ public final class DriverGuidance {
       if (!(distance > 0.0) || distance > range || edge.speedLimitBps() >= permitted - 1.0e-6) {
         continue;
       }
+      // 不把进站后才会遇到的慢边、或越过停车许可才会遇到的目标提前显示给司机。
+      if ((Double.isFinite(in.stationBlocks()) && distance >= in.stationBlocks())
+          || (Double.isFinite(in.stopSignalBlocks()) && distance >= in.stopSignalBlocks())) {
+        continue;
+      }
       double curve =
           curveBps(distance, edge.speedLimitBps(), cruise, decel, in.reactionSeconds(), speed);
-      if (closer(curve, distance, bestCurve, best)) {
-        best = new Target(TargetKind.SPEED_LIMIT, distance, edge.speedLimitBps());
-        bestCurve = curve;
+      boolean nearest =
+          next.isEmpty()
+              || next.get().kind() == TargetKind.CLEAR
+              || distance < next.get().distanceBlocks()
+              || (Math.abs(distance - next.get().distanceBlocks()) < 1.0e-6
+                  && edge.speedLimitBps() < next.get().endSpeedBps());
+      boolean bindingEdge =
+          closer(curve, distance, bestCurve, best)
+              || (Math.abs(distance - best.distanceBlocks()) < 1.0e-6
+                  && edge.speedLimitBps() < best.endSpeedBps());
+      if (nearest || bindingEdge) {
+        Target limit = new Target(TargetKind.SPEED_LIMIT, distance, edge.speedLimitBps());
+        if (nearest) {
+          next = Optional.of(limit);
+        }
+        if (bindingEdge) {
+          best = limit;
+          bestCurve = curve;
+        }
       }
     }
     double suggested = Math.max(0.0, Math.min(cap, bestCurve));
     boolean binding = bestCurve < cap;
     double threshold = in.wasAdvising() ? suggested : suggested + config.brakeAdviceToleranceBps();
     boolean brake = !in.stopped() && binding && speed > MOVING_BPS && speed > threshold;
-    return new Advice(best, suggested, brake);
+    // 只对最终目标检查一次。投影速度只决定黄色准备提示，不能替代当前建议速度或更改防护曲线。
+    boolean prepare =
+        !brake
+            && !in.stopped()
+            && speed > MOVING_BPS
+            && leadSeconds > 0
+            && best.kind() != TargetKind.CLEAR
+            && speed > best.endSpeedBps()
+            && speed
+                > curveBps(
+                    best.distanceBlocks(),
+                    best.endSpeedBps(),
+                    cruise,
+                    decel,
+                    in.reactionSeconds() + leadSeconds,
+                    speed);
+    return new Advice(best, suggested, brake, prepare, next);
   }
 
   /** 两个目标反推速度相同（多半都不收紧、都等于巡航速度）时，显示近的那个。 */
