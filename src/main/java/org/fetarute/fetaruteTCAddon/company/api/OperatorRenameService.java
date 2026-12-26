@@ -50,7 +50,7 @@ public final class OperatorRenameService {
     this(storage, Optional.empty());
   }
 
-  /** 插件命令传入数据目录，连同本服成就规则一并核对。 */
+  /** 插件命令传入数据目录，一并核对本服成就规则与回库白名单。 */
   public OperatorRenameService(StorageProvider storage, Optional<Path> dataFolder) {
     this.dataFolder = dataFolder;
     this.storage = storage;
@@ -74,6 +74,7 @@ public final class OperatorRenameService {
       Set<OperatorHistoryRepository.Change> history,
       Map<RailComponentCautionRecord, RailComponentCautionRecord> cautions,
       Optional<AchievementLineRename> achievements,
+      InspectorRename inspector,
       Set<UUID> routes,
       Set<String> conflicts) {
     public Plan {
@@ -364,6 +365,7 @@ public final class OperatorRenameService {
         history,
         cautions,
         achievements,
+        InspectorRename.preview(storage.inspectorDepots(), dataFolder, refs, conflicts),
         routes,
         conflicts);
   }
@@ -547,6 +549,7 @@ public final class OperatorRenameService {
               plan.bulletins().values().forEach(storage.pidsBulletins()::save);
               storage.timetables().renameNodes(plan.timetables());
               storage.operatorHistory().apply(plan.history());
+              plan.inspector().apply(storage.inspectorDepots());
               var cautions = storage.railComponentCautions();
               plan.cautions()
                   .keySet()

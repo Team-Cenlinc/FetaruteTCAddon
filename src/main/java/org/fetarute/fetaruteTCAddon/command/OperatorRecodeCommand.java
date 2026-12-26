@@ -18,6 +18,7 @@ import org.bukkit.block.Sign;
 import org.bukkit.entity.Player;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.company.api.CompanyQueryService;
+import org.fetarute.fetaruteTCAddon.company.api.InspectorRename;
 import org.fetarute.fetaruteTCAddon.company.api.OperatorDispatchRename;
 import org.fetarute.fetaruteTCAddon.company.api.OperatorRenameService;
 import org.fetarute.fetaruteTCAddon.company.api.OperatorRenameService.Plan;
@@ -149,6 +150,21 @@ final class OperatorRecodeCommand {
                                   String.valueOf(plan.history().size()),
                                   "cautions",
                                   String.valueOf(plan.cautions().size()))));
+                      var inspector = plan.inspector();
+                      if (inspector.registrations() > 0 || inspector.tracks().isPresent()) {
+                        player.sendMessage(
+                            locale.component(
+                                KEY + "inspector",
+                                Map.of(
+                                    "depots",
+                                    String.valueOf(inspector.registrations()),
+                                    "tracks",
+                                    String.valueOf(
+                                        inspector
+                                            .tracks()
+                                            .map(change -> change.count())
+                                            .orElse(0)))));
+                      }
                       plan.achievements()
                           .ifPresent(
                               change ->
@@ -236,6 +252,10 @@ final class OperatorRecodeCommand {
       return false;
     }
     String code = plan.operator().code();
+    if (plugin.getInspectorService().filter(service -> service.onDutyAt(code)).isPresent()) {
+      message(player, "inspector-busy");
+      return false;
+    }
     if (plugin.getStationMasterService().filter(service -> service.onDutyAt(code)).isPresent()
         || plugin.getSignallerService().stream()
             .flatMap(service -> service.status().stream())
@@ -410,6 +430,13 @@ final class OperatorRecodeCommand {
                           change.write(false);
                           undo.push(() -> change.write(true));
                         });
+                plan.inspector()
+                    .tracks()
+                    .ifPresent(
+                        change -> {
+                          change.write(false);
+                          undo.push(() -> change.write(true));
+                        });
                 edits.forEach(
                     (row, edit) -> {
                       Block block = blocks.get(row);
@@ -433,6 +460,12 @@ final class OperatorRecodeCommand {
       throw ex;
     }
     try {
+      var inspector = plan.inspector();
+      inspector
+          .tracks()
+          .ifPresent(
+              change -> plugin.getConfig().set(InspectorRename.RETURN_TRACKS, change.values()));
+      plugin.getInspectorService().ifPresent(service -> service.afterOperatorRename(inspector));
       plan.nodes()
           .forEach(
               (old, n) ->
@@ -495,7 +528,7 @@ final class OperatorRecodeCommand {
               .component(
                   KEY + "success", Map.of("old", plan.operator().code(), "code", plan.code())));
       if (!worlds.isEmpty()) {
-        message(player, "rebuild");
+        message(player, "refresh-then-build");
       }
     } catch (RuntimeException ex) {
       plugin.getLogger().log(Level.SEVERE, "改码已提交，刷新缓存失败", ex);

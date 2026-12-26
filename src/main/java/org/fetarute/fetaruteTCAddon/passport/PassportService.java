@@ -88,7 +88,11 @@ public final class PassportService implements Listener, StationStopObserver, Aut
                   FILE,
                   () -> plugin.getResource(FILE),
                   plugin.getLoggerManager())
-              .loadCatalog("achievements", AchievementBook.VERSION, AchievementBook::parse);
+              .loadCatalog(
+                  "achievements",
+                  AchievementBook.VERSION,
+                  AchievementBook::migrateRoles,
+                  AchievementBook::parse);
     } catch (IOException | InvalidConfigurationException | RuntimeException ex) {
       plugin.getLogger().warning("成就配置加载失败，沿用原规则：" + ex);
     }

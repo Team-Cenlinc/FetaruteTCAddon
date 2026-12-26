@@ -413,6 +413,7 @@ final class RuntimeDispatchTestFixtures {
     final List<String> controlEvents;
     final String controlEventName;
     int launchCalls = 0;
+    boolean playerPassengers;
     int destroyCalls = 0;
     int stopCalls = 0;
     int hardStopCalls = 0;
@@ -478,6 +479,11 @@ final class RuntimeDispatchTestFixtures {
     @Override
     public UUID worldId() {
       return worldId;
+    }
+
+    @Override
+    public boolean hasPlayerPassengers() {
+      return playerPassengers;
     }
 
     @Override

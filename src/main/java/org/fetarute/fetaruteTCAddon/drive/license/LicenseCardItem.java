@@ -18,6 +18,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
 /**
@@ -28,7 +29,7 @@ import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 public final class LicenseCardItem {
 
   /** 现在的版式版本：旧版驾驶证没有这一项，算 1。 */
-  public static final int CURRENT_VERSION = 4;
+  public static final int CURRENT_VERSION = 5;
 
   /** 成书一页最多 14 行。 */
   static final int PAGE_LINES = 14;
@@ -74,7 +75,7 @@ public final class LicenseCardItem {
   }
 
   /**
-   * 证上的各栏：按岗位先后（驾驶、车掌、信号员、站长）。每个岗位只印持有的最高一项（按配置先后，驾驶即最高一级）。
+   * 证上的各栏：按岗位先后（驾驶、车掌、信号员、站长、列检员）。每个岗位只印持有的最高一项（按配置先后，驾驶即最高一级）。
    * 一个岗位什么都没取得、也没开放考试时整栏不印；配置里已没有的资格不印（也不再给权限）。
    *
    * @param config 资格配置
@@ -117,6 +118,9 @@ public final class LicenseCardItem {
     lines.add(new Line("drive.license.card.holder", Map.of("player", playerName)));
     lines.add(new Line("drive.license.card.serial", Map.of("serial", serial)));
     lines.add(new Line("drive.license.card.rule", Map.of()));
+    if (sections.size() >= 5) {
+      lines.removeLast(); // 五岗同页时省掉分隔线，成书每页最多 14 行
+    }
     for (Section section : sections) {
       lines.add(
           new Line(
@@ -144,12 +148,27 @@ public final class LicenseCardItem {
     meta.title(locale.component("drive.license.card.title"));
     meta.author(locale.component("drive.license.card.author"));
     meta.setGeneration(BookMeta.Generation.ORIGINAL);
+    // 长玩家名或自定义岗位名可能折行，续页时将岗位与取得日期放在一起。
     List<Component> lines = new ArrayList<>();
+    List<Integer> starts = new ArrayList<>();
     for (Line line : firstPage(playerName, number(playerId), sections)) {
+      if (line.key().startsWith("drive.license.card.post.")) {
+        starts.add(lines.size());
+      }
       lines.add(locale.component(line.key(), line.values()));
     }
-    meta.addPages(Component.join(JoinConfiguration.newlines(), lines));
-    meta.addPages(locale.component("drive.license.card.notice"));
+    var face = BookLayout.readingPages(Component.join(JoinConfiguration.newlines(), lines));
+    if (face.size() > 1 && starts.size() >= 2) {
+      int split = starts.get(starts.size() / 2);
+      for (var part : List.of(lines.subList(0, split), lines.subList(split, lines.size()))) {
+        BookLayout.readingPages(Component.join(JoinConfiguration.newlines(), part))
+            .forEach(pageContent -> meta.addPages(pageContent));
+      }
+    } else {
+      face.forEach(pageContent -> meta.addPages(pageContent));
+    }
+    BookLayout.readingPages(locale.component("drive.license.card.notice"))
+        .forEach(pageContent -> meta.addPages(pageContent));
     meta.getPersistentDataContainer()
         .set(holderKey, PersistentDataType.STRING, playerId.toString());
     meta.getPersistentDataContainer().set(versionKey, PersistentDataType.INTEGER, CURRENT_VERSION);

@@ -104,6 +104,22 @@ final class JdbcRepositoryTest {
   }
 
   @Test
+  void inspectorRosterImportsOnlyOnceAndRejectsStaleEdits() {
+    var repository = setupProvider(TEST_DB).inspectorDepots();
+    var initial = repository.load("", java.util.List.of("surc:d:lwn:2", "SURC:D:LWN:2"));
+    assertEquals(java.util.Set.of("SURC:D:LWN:2"), initial.selectors());
+    var next = repository.replace("", initial.revision(), java.util.Set.of("SURC:D:LWN"));
+    assertTrue(next.applied());
+    assertTrue(next.snapshot().accepts("SURC:D:LWN:1"));
+    var stale = repository.replace("", initial.revision(), java.util.Set.of());
+    assertFalse(stale.applied());
+    assertEquals(next.snapshot(), stale.snapshot());
+    assertTrue(repository.replace("", next.snapshot().revision(), java.util.Set.of()).applied());
+    assertTrue(repository.load("", initial.selectors()).selectors().isEmpty());
+    assertEquals(initial.selectors(), repository.load("other", initial.selectors()).selectors());
+  }
+
+  @Test
   void shouldPersistPlayerIdentity() {
     StorageProvider provider = setupProvider(TEST_DB);
     PlayerIdentityRepository repository = provider.playerIdentities();

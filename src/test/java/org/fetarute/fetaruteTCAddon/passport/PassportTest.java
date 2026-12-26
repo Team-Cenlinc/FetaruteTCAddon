@@ -201,7 +201,7 @@ class PassportTest {
     var yaml = new YamlConfiguration();
     yaml.loadFromString(
         """
-        config-version: 4
+        config-version: 6
         achievements:
           twice:
             name: 体验两次 Alpha
@@ -266,7 +266,7 @@ class PassportTest {
     var yaml = new YamlConfiguration();
     yaml.loadFromString(
         """
-      config-version: 4
+      config-version: 6
       families:
         A: [a, red]
       achievements:

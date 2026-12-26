@@ -63,6 +63,30 @@ class LicenseMessagesTest {
     for (String line : List.of("header", "route", "pass", "how", "handbook", "feedback")) {
       keys.add("drive.license.exam.brief.road-test." + line);
     }
+    for (String role : List.of("station-master", "inspector")) {
+      for (String item : List.of("header", "how", "pass", "handbook")) {
+        keys.add("drive.license.exam.brief." + role + "." + item);
+        keys.add("drive.license.practice." + role + ".brief." + item);
+      }
+      for (String item :
+          List.of(
+              "started",
+              "progress",
+              "deduct-auto",
+              "deduct-watch",
+              "deduct-sim",
+              "passed",
+              "failed",
+              "void",
+              "reason.points",
+              "reason.expired",
+              "reason.ended")) {
+        keys.add("drive.license.exam." + role + "." + item);
+      }
+      for (String item : List.of("expired", "in-progress", "review.done", "review.unfinished")) {
+        keys.add("drive.license.practice." + role + "." + item);
+      }
+    }
     keys.add("drive.guard.result-practice");
     // /fta license 每一行的键按“前缀 + 状态”拼出。
     for (String state :

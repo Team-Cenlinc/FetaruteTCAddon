@@ -27,6 +27,7 @@ import org.fetarute.fetaruteTCAddon.display.template.HudTemplate;
 import org.fetarute.fetaruteTCAddon.display.template.HudTemplateService;
 import org.fetarute.fetaruteTCAddon.display.template.HudTemplateType;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.incendo.cloud.CommandManager;
 import org.incendo.cloud.parser.flag.CommandFlag;
@@ -41,7 +42,6 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
 public final class FtaTemplateCommand {
 
   private static final int SUGGESTION_LIMIT = 20;
-  private static final int BOOK_MAX_LINES_PER_PAGE = 11;
   private static final PlainTextComponentSerializer PLAIN_TEXT =
       PlainTextComponentSerializer.plainText();
 
@@ -201,7 +201,13 @@ public final class FtaTemplateCommand {
                             locale.component(
                                 "command.template.editor.book.lore-2",
                                 Map.of("company", company.code(), "name", name))));
-                    meta.pages(toComponents(buildTemplatePages(locale, template.content(), type)));
+                    if (!BookLayout.write(
+                        meta,
+                        toComponents(buildTemplatePages(locale, template.content(), type)),
+                        sender,
+                        locale)) {
+                      return;
+                    }
                     book.setItemMeta(meta);
                   }
                   var leftovers = sender.getInventory().addItem(book);
@@ -551,12 +557,12 @@ public final class FtaTemplateCommand {
   private List<String> buildTemplatePages(
       LocaleManager locale, String content, HudTemplateType type) {
     if (content != null && !content.isBlank()) {
-      return splitPages(java.util.Arrays.asList(content.split("\n", -1)), BOOK_MAX_LINES_PER_PAGE);
+      return BookLayout.pages(java.util.Arrays.asList(content.split("\n", -1)));
     }
     if (locale != null) {
       List<String> template = locale.stringList("command.template.editor.book.empty-template");
       if (!template.isEmpty()) {
-        return splitPages(template, BOOK_MAX_LINES_PER_PAGE);
+        return BookLayout.pages(template);
       }
     }
     List<String> rendered = new ArrayList<>();
@@ -565,32 +571,7 @@ public final class FtaTemplateCommand {
     rendered.add("#");
     rendered.add("# 使用 {placeholder} 写模板文本");
     rendered.add("# 保存后运行 /fta template define");
-    return splitPages(rendered, BOOK_MAX_LINES_PER_PAGE);
-  }
-
-  private List<String> splitPages(List<String> lines, int maxLinesPerPage) {
-    List<String> pages = new ArrayList<>();
-    StringBuilder page = new StringBuilder();
-    int count = 0;
-    for (String line : lines) {
-      if (count >= maxLinesPerPage) {
-        pages.add(page.toString());
-        page = new StringBuilder();
-        count = 0;
-      }
-      if (page.length() > 0) {
-        page.append('\n');
-      }
-      page.append(line == null ? "" : line);
-      count++;
-    }
-    if (page.length() > 0) {
-      pages.add(page.toString());
-    }
-    if (pages.isEmpty()) {
-      pages.add("");
-    }
-    return pages;
+    return BookLayout.pages(rendered);
   }
 
   private List<Component> toComponents(List<String> pages) {

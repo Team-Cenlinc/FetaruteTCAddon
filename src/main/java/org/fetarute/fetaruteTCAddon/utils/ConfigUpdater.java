@@ -21,10 +21,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 
 /** 将默认配置合并到用户配置，填补新键并保留用户已改值。 */
 public final class ConfigUpdater {
@@ -66,14 +69,19 @@ public final class ConfigUpdater {
   }
 
   /**
-   * 加载由用户维护的条目目录。仅升级时按 ID 补入缺失的整项，已有条目的内容、开关和顺序由用户决定。 使用 YAML
-   * 的结构合并，避免把模板缩进或未转义的标量拼到用户文件中。先复读并校验待写文本， 再备份原件并用同目录临时文件替换。任何解析或校验失败都不写盘。
+   * 加载由用户维护的条目目录。仅升级时先迁移旧版默认值，再按 ID 补入缺失的整项。 使用 YAML 的结构合并，避免把模板缩进或未转义的标量拼到用户文件中。先复读并校验待写文本，
+   * 再备份原件并用同目录临时文件替换。任何解析或校验失败都不写盘。
    *
    * @param section 目录所在的配置段
    * @param version 当前支持的版本，未来版本交给解析器拒绝
+   * @param migrate 升级时接收旧目录与内置目录，保留用户自定义条目
    * @param parser 完整配置校验与解析函数
    */
-  public <T> T loadCatalog(String section, int version, Function<YamlConfiguration, T> parser)
+  public <T> T loadCatalog(
+      String section,
+      int version,
+      BiConsumer<ConfigurationSection, ConfigurationSection> migrate,
+      Function<YamlConfiguration, T> parser)
       throws IOException, InvalidConfigurationException {
     boolean exists = configFile.exists();
     var config = new YamlConfiguration();
@@ -98,6 +106,7 @@ public final class ConfigUpdater {
       template.loadFromString(text);
       var entries = Objects.requireNonNull(config.getConfigurationSection(section), section);
       var defaults = Objects.requireNonNull(template.getConfigurationSection(section), section);
+      migrate.accept(entries, defaults);
       for (String id : defaults.getKeys(false)) {
         if (!entries.contains(id)) {
           var entry = Objects.requireNonNull(defaults.getConfigurationSection(id), id);
@@ -141,6 +150,24 @@ public final class ConfigUpdater {
       }
     } finally {
       Files.deleteIfExists(temp);
+    }
+  }
+
+  /** 改码写文件前核对预览并保存原文。事务失败时只恢复本次写出的内容，不覆盖后续的人工编辑。 */
+  public static void replaceChecked(Path file, String before, String after, boolean restore) {
+    try {
+      if (!Files.readString(file).equals(restore ? after : before)) {
+        throw new StorageException("配置文件已变化，请重新核对");
+      }
+      if (!restore) {
+        Files.copy(
+            file,
+            file.resolveSibling(file.getFileName() + ".bak"),
+            StandardCopyOption.REPLACE_EXISTING);
+      }
+      ConfigUpdater.replaceFile(file, restore ? before : after);
+    } catch (IOException ex) {
+      throw new StorageException("更新配置文件失败", ex);
     }
   }
 

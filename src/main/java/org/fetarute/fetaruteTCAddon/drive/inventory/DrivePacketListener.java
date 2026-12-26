@@ -36,6 +36,15 @@ public final class DrivePacketListener implements PacketListener {
     /** 驾驶员的按键输入。运行在网络线程，实现必须自行切回主线程处理。 */
     void onInput(Player player, InputSignal signal);
 
+    /** 右键点到了某个实体（实体编号，可能是只发给这名玩家的发包实体），紧接着还会有一次 {@link #onInput}。运行在网络线程，实现必须线程安全。 */
+    default void onUseEntity(Player player, int entityId) {}
+
+    /** 按收发包顺序记录列检工具，保留原版切槽和服务器纠正包。 */
+    default void onInspectorSlot(UUID player, int slot) {}
+
+    /** 列检在任意槽位都独占实体点击，其他岗位保留原有的回座等交互。 */
+    boolean isInspecting(UUID playerId);
+
     /** 驾驶员打开着的停车后菜单上半部分的槽位数；没有打开菜单时为 0。运行在网络线程，实现必须线程安全。 */
     default int menuTopSize(UUID playerId) {
       return 0;
@@ -55,6 +64,8 @@ public final class DrivePacketListener implements PacketListener {
   }
 
   private static final PacketType[] WATCHED = {
+    PacketType.IN_HELD_ITEM_SLOT,
+    PacketType.OUT_HELD_ITEM_SLOT,
     PacketType.OUT_WINDOW_SET_SLOT,
     PacketType.OUT_WINDOW_ITEMS,
     PacketType.IN_BLOCK_DIG,
@@ -87,6 +98,13 @@ public final class DrivePacketListener implements PacketListener {
   public void onPacketSend(PacketSendEvent event) {
     Player player = event.getPlayer();
     if (player == null) {
+      return;
+    }
+    if (event.getType() == PacketType.OUT_HELD_ITEM_SLOT) {
+      UUID id = player.getUniqueId();
+      if (host.isInspecting(id)) {
+        host.onInspectorSlot(id, event.getPacket().read(PacketType.OUT_HELD_ITEM_SLOT.slot));
+      }
       return;
     }
     HotbarRewriter<ItemStack> rewriter = host.rewriterFor(player.getUniqueId());
@@ -130,6 +148,13 @@ public final class DrivePacketListener implements PacketListener {
       return;
     }
     PacketType type = event.getType();
+    if (type == PacketType.IN_HELD_ITEM_SLOT) {
+      UUID id = player.getUniqueId();
+      if (host.isInspecting(id)) {
+        host.onInspectorSlot(id, event.getPacket().read(PacketType.IN_HELD_ITEM_SLOT.slot));
+      }
+      return;
+    }
     if (type == PacketType.IN_CLIENT_TICK_END) {
       // 所有玩家都数：开始驾驶或值乘时客户端时钟已经在走
       host.onClientTickEnd(player);
@@ -150,7 +175,10 @@ public final class DrivePacketListener implements PacketListener {
       host.trace(player, "右键使用(方块)");
       host.onInput(player, InputSignal.USE_ON_BLOCK);
     } else if (type == PacketType.IN_USE_ENTITY) {
-      // 对实体右键：只读取，不取消，由实体交互事件拦截（点自己的列车回座也在那里处理）。
+      // 先取消再解码，未知动作和解析失败都不能把攻击或交互交给真实车辆。
+      if (host.isInspecting(player.getUniqueId())) {
+        event.setCancelled(true);
+      }
       handleUseEntity(event, player);
     } else if (type == PacketType.IN_ENTITY_ACTION) {
       // 只读取，不取消：离座由 TrainCarts 自己处理，我们只需要知道这是主动离座。
@@ -191,6 +219,7 @@ public final class DrivePacketListener implements PacketListener {
           PacketPlayInUseEntityHandle.createHandle(event.getPacket().getHandle());
       if (packet.isInteractAt()) {
         host.trace(player, "右键使用(实体)");
+        host.onUseEntity(player, packet.getUsedEntityId());
         host.onInput(player, InputSignal.USE_ENTITY);
       }
     } catch (RuntimeException | LinkageError ex) {

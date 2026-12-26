@@ -9,6 +9,7 @@ import org.bukkit.inventory.meta.BookMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
 /**
@@ -31,6 +32,11 @@ public final class DriverHandbook {
 
   /** 站长手册页数。 */
   public static final int STATION_MASTER_PAGES = 6;
+
+  /** 列检员手册：上岗、防护、辨音、处置、考核。 */
+  public static DriverHandbook inspector(Plugin plugin) {
+    return new DriverHandbook(plugin, "inspector_handbook", "drive.handbook.inspector", 5);
+  }
 
   private final NamespacedKey markKey;
   private final String prefix;
@@ -79,7 +85,8 @@ public final class DriverHandbook {
     meta.author(locale.component(prefix + ".author"));
     meta.setGeneration(BookMeta.Generation.ORIGINAL);
     for (int page = 1; page <= pages; page++) {
-      meta.addPages(locale.component(prefix + ".page-" + page));
+      BookLayout.readingPages(locale.component(prefix + ".page-" + page))
+          .forEach(pageContent -> meta.addPages(pageContent));
     }
     meta.getPersistentDataContainer().set(markKey, PersistentDataType.BYTE, (byte) 1);
     if (!stack.setItemMeta(meta)) {

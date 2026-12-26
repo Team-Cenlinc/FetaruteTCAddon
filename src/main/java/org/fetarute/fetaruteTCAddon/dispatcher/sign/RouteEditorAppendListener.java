@@ -36,6 +36,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlock
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interaction.GraphNodeClickResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
 /**
@@ -49,7 +50,6 @@ public final class RouteEditorAppendListener implements Listener {
 
   private static final PlainTextComponentSerializer PLAIN_TEXT =
       PlainTextComponentSerializer.plainText();
-  private static final int MAX_PAGE_CHARS = 240;
   private static final long REPEAT_WINDOW_MILLIS = 500L;
 
   private final FetaruteTCAddon plugin;
@@ -173,7 +173,19 @@ public final class RouteEditorAppendListener implements Listener {
       }
       return;
     }
-    appendLine(meta, node.trim());
+    List<Component> pages = new ArrayList<>(meta.pages());
+    String line = node.trim();
+    if (!pages.isEmpty()) {
+      String last = pageTexts.get(pageTexts.size() - 1);
+      if (!last.isEmpty()) {
+        line = last + "\n" + line;
+      }
+      pages.remove(pages.size() - 1);
+    }
+    pages.add(Component.text(line));
+    if (!BookLayout.write(meta, pages, player, locale)) {
+      return;
+    }
     item.setItemMeta(meta);
 
     player.sendMessage(
@@ -220,25 +232,6 @@ public final class RouteEditorAppendListener implements Listener {
       }
     }
     return false;
-  }
-
-  private void appendLine(BookMeta meta, String line) {
-    List<Component> pages = new ArrayList<>(meta.pages());
-    if (pages.isEmpty()) {
-      pages.add(Component.text(line));
-      meta.pages(pages);
-      return;
-    }
-
-    int lastIndex = pages.size() - 1;
-    String lastText = PLAIN_TEXT.serialize(pages.get(lastIndex));
-    String appended = lastText.isBlank() ? line : lastText + "\n" + line;
-    if (appended.length() <= MAX_PAGE_CHARS) {
-      pages.set(lastIndex, Component.text(appended));
-    } else {
-      pages.add(Component.text(line));
-    }
-    meta.pages(pages);
   }
 
   private Optional<SignNodeDefinition> parseNodeSign(Block block) {

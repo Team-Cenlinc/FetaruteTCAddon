@@ -32,6 +32,7 @@ import org.fetarute.fetaruteTCAddon.command.FtaGraphPortalCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaGuardCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaHealthCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaInfoCommand;
+import org.fetarute.fetaruteTCAddon.command.FtaInspectorCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaLicenseCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaLineCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaOccupancyCommand;
@@ -121,6 +122,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeStorageSynchronizer;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignRemoveListener;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.StationRailGuard;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SwitcherSignChangeListener;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.TrainSignBypassListener;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.AutoStationSignAction;
@@ -149,6 +151,8 @@ import org.fetarute.fetaruteTCAddon.drive.driver.task.TaskBoardListener;
 import org.fetarute.fetaruteTCAddon.drive.inventory.DriveListener;
 import org.fetarute.fetaruteTCAddon.drive.license.LicenseService;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
+import org.fetarute.fetaruteTCAddon.inspector.InspectorModule;
+import org.fetarute.fetaruteTCAddon.inspector.InspectorService;
 import org.fetarute.fetaruteTCAddon.integration.traincarts.TransferFunctionInputPlayerNearby;
 import org.fetarute.fetaruteTCAddon.interlink.ServerIdentity;
 import org.fetarute.fetaruteTCAddon.passport.PassportService;
@@ -240,6 +244,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private org.fetarute.fetaruteTCAddon.api.internal.ApiEventBridge apiEventBridge;
   private org.fetarute.fetaruteTCAddon.dispatcher.health.HealthAlertBus apiEventAlertBus;
   private org.bukkit.scheduler.BukkitTask apiEventTask;
+  private final StationRailGuard stationRailGuard = new StationRailGuard(this);
   private RuntimeDispatchService runtimeDispatchService;
   private volatile org.fetarute.fetaruteTCAddon.coupler.CouplerService couplerService;
 
@@ -285,6 +290,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private volatile PidsService pidsService;
   private SignallerModule signallerModule;
   private StationMasterModule stationMasterModule;
+  private InspectorModule inspectorModule;
   private org.fetarute.fetaruteTCAddon.dispatcher.health.HealthMonitor healthMonitor;
   private DriveSessionManager driveSessionManager;
   private LicenseService licenseService;
@@ -366,6 +372,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
 
     initSignaller();
     initStationMaster();
+    initInspector();
 
     registerCommands();
     getServer()
@@ -395,6 +402,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
       signallerModule = null;
     }
     stopStationMaster();
+    stopInspector();
     if (etaService != null) {
       etaService.close();
     }
@@ -596,6 +604,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     // 重载一律回到自动：值守的信号员下岗结算，人工控制不跨重载
     initSignaller();
     initStationMaster();
+    initInspector();
     scheduleRuntimeOccupancyReconstruction(1L);
     sender.sendMessage(localeManager.component("command.reload.success"));
   }
@@ -914,6 +923,89 @@ public final class FetaruteTCAddon extends JavaPlugin {
     }
   }
 
+  /** 打开当前列检模块的任务板，重载后使用新模块。 */
+  public void openInspectorBoard(org.bukkit.entity.Player player) {
+    if (inspectorModule == null) {
+      player.sendMessage(localeManager.component("inspector.command.unavailable"));
+      return;
+    }
+    inspectorModule.openBoard(player);
+  }
+
+  /** 列检服务；插件未完成初始化或列检初始化失败时为空。 */
+  public Optional<InspectorService> getInspectorService() {
+    return Optional.ofNullable(inspectorModule).map(InspectorModule::service);
+  }
+
+  /** 列检员：守车库，出库前沿车检查。只在内存里，重启与重载即下岗。列检是附加功能，初始化失败只停用它。 */
+  private void initInspector() {
+    stopInspector();
+    // 列检员贴着车身操作。缺少输入拦截时不能让真实手持物参与检车。
+    if (driveSessionManager == null || !driveSessionManager.hotbarReady()) {
+      getLogger().warning("岗位数据包监听不可用，列检已停用");
+      return;
+    }
+    InspectorModule module = null;
+    try {
+      module = new InspectorModule(this);
+      module.start();
+      inspectorModule = module;
+      wireInspector();
+    } catch (RuntimeException | LinkageError ex) {
+      getLogger().severe("列检初始化失败，已禁用: " + ex);
+      inspectorModule = module;
+      stopInspector();
+    }
+  }
+
+  /** 列检员下岗并撤掉接到别处的线；出错不拖住调用方。 */
+  private void stopInspector() {
+    InspectorModule module = inspectorModule;
+    if (module == null) {
+      return;
+    }
+    try {
+      module.stop();
+      DriveSessionManager drive = driveSessionManager;
+      if (drive != null) {
+        drive.crewDuty().unregister(CrewDuty.Role.INSPECTOR);
+        drive.setInspectorHotbar(null);
+        drive.setDepotProtection(null);
+      }
+    } catch (RuntimeException | LinkageError ex) {
+      getLogger().severe("列检停用失败: " + ex);
+    }
+    inspectorModule = null;
+  }
+
+  /** 把列检员接到在岗登记、结算与信号员。车库出车问防护走 {@link #getInspectorService()}，重载不用重接。 */
+  private void wireInspector() {
+    InspectorModule module = inspectorModule;
+    if (module == null) {
+      return;
+    }
+    InspectorService service = module.service();
+    service.setReturnReleased(
+        name -> {
+          // 调度重建会替换唤醒队列，不能在接线时捕获旧实例。
+          RuntimeSignalReevaluationScheduler scheduler = signalReevaluationScheduler;
+          if (scheduler != null && isEnabled()) {
+            scheduler.request(name);
+          }
+        });
+    DriveSessionManager drive = driveSessionManager;
+    if (drive != null) {
+      CrewDuty crew = drive.crewDuty();
+      crew.register(CrewDuty.Role.INSPECTOR, service::onDuty);
+      service.setCrewBusy(player -> crew.busyOtherThan(player, CrewDuty.Role.INSPECTOR));
+      drive.setInspectorHotbar(module.hotbar());
+      drive.setDepotProtection(service::protecting);
+      service.setSettlement(drive.inspectorSettlement());
+      service.setExaminer(licenseService == null ? null : licenseService.inspectorExaminer());
+    }
+    service.setSignallerLink(getSignallerService().orElse(null));
+  }
+
   /** 返回站台屏服务；{@code pids.yml} 关闭、公开 API 未就绪或插件未完成初始化时为空。 */
   public Optional<PidsService> getPidsService() {
     return Optional.ofNullable(pidsService);
@@ -1206,6 +1298,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     new FtaSignalCommand(this).register(commandManager);
     new FtaSignallerCommand(this).register(commandManager);
     new FtaStationMasterCommand(this).register(commandManager);
+    new FtaInspectorCommand(this).register(commandManager);
     new FtaPidsCommand(this, FtaPidsCommand.Scope.CONSOLE).register(commandManager);
     new FtaDepotCommand(this).register(commandManager, routeCommand);
     new FtaEtaCommand(this).register(commandManager);
@@ -1352,10 +1445,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     getServer()
         .getPluginManager()
         .registerEvents(new TrainSignBypassListener(loggerManager::debug), this);
-    getServer()
-        .getPluginManager()
-        .registerEvents(
-            new org.fetarute.fetaruteTCAddon.dispatcher.sign.StationRailGuard(this), this);
+    getServer().getPluginManager().registerEvents(stationRailGuard, this);
     getServer().getPluginManager().registerEvents(new PidsFrameListener(this), this);
   }
 
@@ -2862,6 +2952,14 @@ public final class FetaruteTCAddon extends JavaPlugin {
     // 解编 DECP：与换模并在同一个交路节点监听上，多停的秒数相加
     org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteNodeListener powerNodes =
         power::onRouteNode;
+    runtimeDispatchService.returnInspections().setApproach(stationRailGuard::returnApproach);
+    runtimeDispatchService
+        .returnInspections()
+        .setListener(
+            (name, track, identity, mayStart) ->
+                getInspectorService()
+                    .map(service -> service.holdReturn(name, track, identity, mayStart))
+                    .orElse(false));
     runtimeDispatchService.setRouteNodeListener(
         powerNodes.andThen(this::decoupleOnRouteNode).andThen(this::coupleOnRouteNode));
     simpleAssigner.addDispatchObserver(power::onDispatched);
@@ -2894,6 +2992,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
                   && couplerAllowsLayoverDispatch(ticket, trainName));
       simpleAssigner.setDepotSpawnHold(
           (ticket, trainName) -> driverPickupHoldsDepotSpawn(scheduled, ticket, trainName));
+      // 列检防护：提前出的车过了计划时刻，防护还没撤就接着扣；时限由列检服务负责
+      simpleAssigner.setDepotProtection(
+          trainName ->
+              getInspectorService().map(service -> service.protecting(trainName)).orElse(false));
       // 出库去联挂：回程支线车已经停在联挂站时只有它不挡出库，出车后扣在车库股道上等进站
       simpleAssigner.setDepotTrunkHook(
           new org.fetarute

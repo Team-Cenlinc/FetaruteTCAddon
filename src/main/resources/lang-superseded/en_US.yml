@@ -1,9 +1,20 @@
 # 内置文案改写前的旧值（见 zh_CN.yml 的说明）。服务器上的 lang/en_US.yml 里某个键仍是这里列出的旧值之一时，加载时换成新的内置文案。
 drive:
   license:
+    abandon:
+      inspector-on-duty: ["<prefix> <yellow>You are on duty as inspector; /fta inspector off ends this <white><name></white> exam or practice (an exam then does not count)</yellow>"]
     exam:
+      in-progress-inspector: ["<prefix> <yellow>You signed up for <white><name></white>; go on duty at a depot in time (/fta inspector on)</yellow> <click:run_command:'/fta license abandon'><hover:show_text:'<gray>Abandon this exam (not scored)</gray>'><gray>[Abandon]</gray></hover></click>"]
+      inspector:
+        started: ["<prefix> Inspection at <station> started. Complete <signals>/<trains>."]
+        progress: ["<prefix> <gray>Inspector exam <white><signals></white>/<white><trains></white> · <white><points></white> points</gray>"]
+        deduct-sim: ["<prefix> <yellow>Drill handled wrongly · <white><points></white> points</yellow>"]
+      need-training-inspector: ["<prefix> <yellow>Before <white><name></white> you need <white><required></white> inspector practices (done <white><done></white>): /fta license practice <class> then go on duty at a depot</yellow>"]
+      inspector-on-duty: ["<prefix> <red>You cannot sign up for an exam or practice while on duty as car inspector; go off duty first (/fta inspector off)</red>"]
       need-training: ["<prefix> <yellow>Before the <white><name></white> road test, complete <white><required></white> practice run(s) (done: <white><done></white>)</yellow> <click:run_command:'/fta license practice <class>'><hover:show_text:'<gray>Click to sign up for practice (near a station)</gray>'><green>[Start practice]</green></hover></click>"]
       brief:
+        inspector:
+          header: ["<prefix> <white>Signed up for the <aqua><name></aqua> exam; go on duty at a depot within <white><window></white> minutes (/fta inspector on)</white>"]
         road-test:
           how: ["<prefix> <white>How: </white><gray>when the train arrives, sit in the leading cab, confirm your seat and run <aqua>/fta drive on</aqua>.</gray> <click:run_command:'/fta drive task goto'><hover:show_text:'<gray>Teleport next to the train</gray>'><green>[Go to train]</green></hover></click>", "<prefix> <white>How: </white><gray>when the train arrives, sit in the leading cab, confirm your seat and run <aqua>/fta drive on</aqua>.</gray> <click:run_command:'/fta drive task goto'><hover:show_text:'<gray>Teleport to the boarding platform; if the train is already in, right beside the front cab</gray>'><green>[Go to boarding]</green></hover></click>", "<prefix> <white>How: </white><gray>when the train arrives, sit in the leading cab, confirm your seat and run <aqua>/fta drive on</aqua>.</gray> <click:run_command:'/fta drive task goto'><hover:show_text:'<gray>Teleport to the boarding platform; if the train is already in, right beside the leading cab</gray>'><green>[Go to takeover]</green></hover></click>"]
           route: ["<prefix> <white>Trip <aqua><trip></aqua>: take over at <yellow><board></yellow>, drive <stops> stops and finish at <yellow><alight></yellow>.</white>", "<prefix> <white>Trip <aqua><trip></aqua>: take over at <yellow><board></yellow>, drive <stops> stops and hand over at <yellow><alight></yellow>.</white>", "<prefix> <white>Trip <aqua><trip></aqua>: take over at <yellow><takeover></yellow>, drive <stops> stops and hand over at <yellow><handover></yellow>.</white>"]
@@ -46,6 +57,15 @@ drive:
       heading: ["<dark_blue><bold>FTCA Driving Licence</bold></dark_blue>"]
       title: ["FTCA Driving Licence"]
     practice:
+      inspector:
+        in-progress: ["<prefix> <yellow>You signed up for <white><name></white> practice; go on duty at a depot (/fta inspector on)</yellow>"]
+        review:
+          unfinished: ["<prefix> Practice incomplete. Inspect <signals>/<trains> trains and answer correctly. Practices <done>/<required>."]
+        brief:
+          header: ["<prefix> <white>Signed up for <aqua><name></aqua> practice: go on duty at a depot (/fta inspector on); same as the exam, no licence issued</white>"]
+          pass: ["<prefix> <gray>Scored by the exam standard for reference: <white><penalty></white> per lapse, pass mark <white><min></white></gray>"]
+          how: ["<prefix> Inspect <trains> trains fully and remove protection manually. Retry the sound question until correct."]
+          handbook: ["<prefix> <gray>You got the FTCA Station Master Handbook</gray>"]
       brief:
         drill: ["<prefix> <white>Incident drill:</white><gray> after the first stop, one incident is simulated at random (line power loss, door fault, obstacle ahead…). Follow the prompts; it is reviewed at the end and does not affect the practice count.</gray>"]
         feedback: ["<prefix> <gray>Each stop is reviewed. Reaching the final station counts as one practice run; if the trip runs late, the drill is cancelled first and the train may be handed back to automatic operation.</gray>"]
@@ -82,6 +102,12 @@ drive:
       none: ["<prefix> <yellow>You have no licence yet; run /fta license to see the exams</yellow>"]
     top: ["<prefix> <gold>You hold every licence level</gold>"]
   handbook:
+    inspector:
+      page-1: ["Check /fta inspector tasks. At the depot, click its entry or use /fta inspector on. Stay nearby.", "<bold>1  Start a shift</bold>\n\n/fta inspector tasks\nView departures.\n\nAt the depot, click a task or use\n/fta inspector on\nStay nearby."]
+      page-2: ["At the head marker use slot 3 for protection. Hold slot 1 on each point until white. White means tested.", "<bold>2  Protect and test</bold>\n\nAt the head marker, right-click with slot 3.\n\nAim slot 1 at a point. Hold right-click for about 3 s until white. White means tested."]
+      page-3: ["Clear ring means normal. Rattle means loose. Dull thud means damage. Preview with F. Click quiz answers in chat.", "<bold>3  Listen</bold>\n\nClear ring\nNormal. Move on.\n\nRattle means loose.\nA dull thud means damage. Treat both.\n\nPress F to listen. Answer in chat."]
+      page-4: ["Use slot 2. Release at local treatment for loose parts. Hold until repair for damage. Leave normal points alone.", "<bold>4  Treat faults</bold>\n\nAim slot 2 at the same point. Hold right-click.\n\nLoose part\nRelease at the local fix prompt (~3 s).\n\nDamage\nHold until repair (~15 s)."]
+      page-5: ["Test every point, then release protection at the head with slot 3 in time. Partial work earns nothing. Use /fta inspector off or stats.", "<bold>5  Finish</bold>\n\nTest all points. Back at the head, right-click slot 3 to release in time for credit.\n\nUse slot 3 again to skip rest.\n\n/fta inspector off\nUse stats for logs."]
     driver:
       page-8: ["<dark_blue><bold>7. Departing on time</bold></dark_blue>\n<black>Depart once the doors are closed and the signal allows; early starts are blocked.\nThe sidebar shows scheduled times and the delay; recover lateness within the limit.\nStop and trip scores are shown at the end.</black>"]
       page-4: ["<dark_blue><bold>3. Tasks and taking over</bold></dark_blue>\n<black>At a station run /fta drive tasks: left-click for manual, right-click for ATO. When the train arrives, sit in the leading cab, confirm your seat and run /fta drive on.</black>"]
@@ -311,3 +337,83 @@ signaller:
     incoming-obstruction-bar: ["<gold>Train <white><train></white> calling: something on the line</gold>"]
     incoming-general: ["<prefix> <gold>Train <white><train></white> is calling the signal box</gold> <gray>click the call badge on the console to reply</gray>"]
     incoming-general-bar: ["<gold>Train <white><train></white> calling the signal box</gold>"]
+
+inspector:
+  lesson:
+    start: ["<prefix> Press F to preview the sounds. Follow the first train tutorial before the quiz."]
+    protect: ["<prefix> Go to the glowing head marker and right-click once with slot 3."]
+    knock: ["<prefix> Start at the front left. Aim slot 1 at a glowing point and hold right-click for <knock> s until white."]
+    normal: ["<prefix> <green>Clear ring · normal.</green> Move to the next point with slot 1."]
+    loose: ["<prefix> <yellow>Rattle · loose.</yellow> Aim slot 2 at the same point. Hold right-click for <local> s and release at the prompt."]
+    damaged: ["<prefix> <red>Dull thud · damage.</red> Hold right-click with slot 2 on that point for <repair> s until repair completes."]
+    progress: ["<prefix> Inspection practice · <signals>/<trains> trains complete."]
+  sidebar:
+    value:
+      inspecting: ["<white>Knocking</white>"]
+      learn-repair: ["Repair"]
+  cue:
+    protected: ["<green>Protection set: inspect the <white><total></white> glowing points; hold right-click with the hammer</green>"]
+    short-treat: ["<yellow>Hold right-click in slot 2. Release after <local> s for local work or hold for <repair> s to repair.</yellow>"]
+    short-knock: ["<yellow>Hold right-click in slot 1 for <knock> s until white.</yellow>"]
+    reviewing: ["<gray>Reviewing: tap a point with the hammer to hear its real sound again</gray>"]
+  menu:
+    hint:
+      "off": ["<gray>Your train departs as planned</gray>"]
+      listen:
+        normal: ["<gray>A bright, long ring: move to the next point</gray>"]
+        loose: ["<gray>A rattle after the strike: fix on the spot</gray>"]
+        damaged: ["<gray>A dull thud that stops short: repair</gray>"]
+  tips:
+    on-duty: ["<prefix> <gray>Car inspector: when a train is assigned to you it comes out early. Go to its front and press Protection; inspection points light up on the train. The F menu lets you listen to the three knock sounds</gray>"]
+    protect: ["<prefix> <gray>A glowing line marks the front; the flashing train is yours. Stand near the line, select hotbar slot 3 and right-click to set protection</gray>"]
+    knock: ["<prefix> <gray>Aim at a glowing point and hold right-click with the hammer, then listen: a long ring is normal; a rattle means fix on the spot; a dull thud means repair. Nothing tells you if you were right until you remove protection at the front</gray>"]
+    review: ["<prefix> <gray>Review: after you remove protection, the points light up by result for a while: green right, red missed fault, yellow false call, grey skipped. Tap a point with the hammer to hear its real sound and compare</gray>"]
+  duty:
+    started: ["<prefix> <green>On duty at <aqua><depot></aqua>.</green> <gray>One train at a time (see the boss bar). It leaves the depot track early; go to its front and set protection. Leaving the depot too long ends your shift. F opens the menu</gray>"]
+    ended:
+      off-duty: ["<prefix> <gray>Off duty; your train departs as planned</gray>"]
+      exam: ["<prefix> Inspection assessment ended."]
+    start:
+      already-on-duty: ["<prefix> <yellow>Already on duty; /fta inspector off to go off duty</yellow>"]
+      not-at-depot: ["<prefix> <red>No inspection depot nearby; go inside one first (see /fta inspector depots)</red>"]
+  command:
+    depots:
+      manage: ["<prefix> Registered depots <nodes> · /fta inspector depot add|remove|set"]
+      overlap: ["<prefix> Already covered. Use set to replace a registration."]
+      missing: ["<prefix> No such registration. Use its exact depot or track code."]
+      saved: ["<prefix> Saved <before> → <after>. Current inspections continue until complete."]
+    not-on-duty: ["<prefix> <gray>You are not on duty as car inspector</gray>"]
+  job:
+    assigned: ["<prefix> <aqua>Train <white><train></white> is on track <white><track></white>: set protection at its front</aqua>"]
+    settled: ["<prefix> <gray>Train <white><train></white>: <white><handled></white> handled correctly, <white><missed-points></white> points skipped, <white><missed-faults></white> faults missed, <white><false-calls></white> false calls</gray>"]
+  result:
+    detail: ["<prefix> <gray><white><handled></white> handled correctly · <white><missed-points></white> points skipped · <white><missed-faults></white> faults missed · <white><false-calls></white> false calls · <white><timeouts></white> protection timeouts · <white><missed-trains></white> trains missed</gray>"]
+  quiz:
+    prompt: ["<prefix> Identify this sound within 15s"]
+    right: ["<green>Correct</green>"]
+    wrong: ["<yellow>Incorrect or timed out</yellow>"]
+    option-normal: ["[Normal]"]
+    normal: ["[Normal]"]
+    option-loose: ["[Loose]"]
+    loose: ["[Loose]"]
+    option-damaged: ["[Damaged]"]
+    damaged: ["[Damaged]"]
+  bar:
+    review: ["<gray>Review <white><seconds></white> s:</gray> <green>green right</green> <red>red missed</red> <yellow>yellow false call</yellow> <gray>grey skipped · tap with the hammer to hear it again</gray>"]
+    review-next: ["Review <seconds> s · green correct, red missed, yellow wrong, gray untested · right-click slot 3 to skip rest"]
+    rest-next: ["Rest <seconds> s · right-click slot 3 to skip"]
+    learn-repair: ["Damage · hold right-click with slot 2 until repaired"]
+    learn-local: ["Loose · hold right-click with slot 2 until prompted to release"]
+    hold-repair: ["<yellow>Damage · hold for <remaining> s to repair</yellow>"]
+    release-local: ["<green>Loose · release now for local fix</green>"]
+    choose-repair: ["Release for local fix or hold <remaining> s to repair"]
+    hold-knock: ["<aqua>Hold right-click · <remaining> s to test</aqua>"]
+    hold-local: ["Keep holding · local fix in <remaining> s"]
+    inspecting: ["<white><train></white> <gray>Knocked</gray> <white><knocked></white>/<white><total></white> <gray>· Departs in <white><seconds></white> s</gray>"]
+    go-protect: ["<aqua><white><train></white> · Track <white><track></white>: set protection at the front · Departs in <white><seconds></white> s</aqua>"]
+    go-withdraw: ["<green><white><train></white> done: remove protection at the front · Departs in <white><seconds></white> s</green>"]
+  button:
+    hint:
+      hammer: ["<gray>Aim at a glowing point and hold right-click</gray>"]
+      treat: ["<gray>Hold 3 s to fix on the spot; keep holding to 15 s to repair</gray>", "<gray>Hold right-click. Release at the prompt for a local fix or hold to repair.</gray>"]
+      protect: ["<gray>Right-click at the front: set, or remove and settle</gray>", "<gray>Right-click at the front to set or remove protection. During rest, click to skip.</gray>"]

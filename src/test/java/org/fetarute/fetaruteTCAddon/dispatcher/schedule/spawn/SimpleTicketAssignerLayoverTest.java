@@ -4285,6 +4285,198 @@ class SimpleTicketAssignerLayoverTest {
         .releaseDepartureGate(trainName, SimpleTicketAssigner.EARLY_SPAWN_GATE);
   }
 
+  /** 车库防护（列检员）：设着时过了计划时刻接着扣；撤了或判定出错就放行。按票号找得到等候的车。 */
+  @Test
+  void depotProtectionHoldsAnEarlySpawnPastItsPlannedDeparture() {
+    UUID routeId = UUID.randomUUID();
+    NodeId depotNode = NodeId.of("SURN:D:DEPOT:1");
+    NodeId nextNode = NodeId.of("B");
+    Instant spawnedAt = Instant.parse("2026-07-31T00:00:00Z");
+    SpawnTicket planned = buildTicket(routeId);
+    SpawnTicket ticket =
+        new SpawnTicket(
+            planned.id(),
+            planned.service(),
+            spawnedAt.plusSeconds(300),
+            spawnedAt,
+            0,
+            0L,
+            Optional.empty(),
+            Optional.empty(),
+            Optional.of("TIMETABLE-TT1-R1-001-2026-07-31"),
+            TripSource.MANUAL,
+            0);
+    StorageProvider provider = mockProvider(routeId, true);
+    SpawnManager spawnManager = mock(SpawnManager.class);
+    when(spawnManager.pollDueTickets(eq(provider), eq(spawnedAt))).thenReturn(List.of(ticket));
+    when(spawnManager.pollDueTickets(
+            eq(provider),
+            org.mockito.ArgumentMatchers.argThat(at -> at != null && at.isAfter(spawnedAt))))
+        .thenReturn(List.of());
+    when(spawnManager.snapshotQueue()).thenReturn(List.of());
+
+    UUID worldId = UUID.randomUUID();
+    RailGraphService railGraphService = mock(RailGraphService.class);
+    when(railGraphService.getSnapshot(worldId))
+        .thenReturn(
+            Optional.of(
+                new RailGraphService.RailGraphSnapshot(
+                    graphWithSingleEdge(depotNode, nextNode), spawnedAt)));
+    PreviewOccupancyManager occupancyManager = mock(PreviewOccupancyManager.class);
+    when(occupancyManager.snapshotClaims()).thenReturn(List.of());
+    org.mockito.stubbing.Answer<OccupancyDecision> allow =
+        invocation -> {
+          OccupancyRequest request = invocation.getArgument(0);
+          return new OccupancyDecision(true, request.now(), SignalAspect.PROCEED, List.of());
+        };
+    when(occupancyManager.canEnterPreview(any(OccupancyRequest.class))).thenAnswer(allow);
+    when(occupancyManager.canEnter(any(OccupancyRequest.class))).thenAnswer(allow);
+    when(occupancyManager.acquire(any(OccupancyRequest.class))).thenAnswer(allow);
+
+    MutableTrainTags trainTags = new MutableTrainTags();
+    RuntimeTrainHandle train = mock(RuntimeTrainHandle.class);
+    when(train.isValid()).thenReturn(true);
+    when(train.properties()).thenReturn(trainTags.properties());
+    DepotSpawner depotSpawner = mock(DepotSpawner.class);
+    when(depotSpawner.spawn(eq(provider), eq(ticket), anyString(), eq(spawnedAt)))
+        .thenReturn(Optional.of(new DepotSpawner.MaterializedSpawn(train, () -> {})));
+    RuntimeDispatchService runtimeDispatchService =
+        mockRuntimeDispatchServiceAllowingSmartAdmission();
+
+    SimpleTicketAssigner assigner =
+        new SimpleTicketAssigner(
+            spawnManager,
+            depotSpawner,
+            occupancyManager,
+            railGraphService,
+            mockRouteDefinitions(
+                Map.of(
+                    routeId,
+                    new RouteDefinition(
+                        RouteId.of("OP:L1:R1"), List.of(depotNode, nextNode), Optional.empty()))),
+            runtimeDispatchService,
+            mockConfigManager(),
+            registryWithDepot(worldId, depotNode),
+            mock(LayoverRegistry.class),
+            null,
+            Duration.ofSeconds(1),
+            1,
+            10);
+
+    java.util.concurrent.atomic.AtomicBoolean protecting =
+        new java.util.concurrent.atomic.AtomicBoolean(true);
+    assigner.setDepotProtection(name -> protecting.get());
+    assertTrue(assigner.earlySpawnTrainOf(ticket.id()).isEmpty(), "还没出车");
+
+    assigner.tick(provider, spawnedAt);
+
+    String trainName = assigner.earlySpawnTrainOf(ticket.id()).orElseThrow();
+    when(runtimeDispatchService.hasDepartureGate(trainName)).thenReturn(true);
+    assertTrue(assigner.earlySpawnTrainOf(UUID.randomUUID()).isEmpty());
+
+    assigner.tick(provider, spawnedAt.plusSeconds(300));
+    assigner.tick(provider, spawnedAt.plusSeconds(320));
+    verify(runtimeDispatchService, never()).releaseDepartureGate(anyString(), anyString());
+    assertTrue(trainTags.hasTag(SimpleTicketAssigner.TAG_EARLY_SPAWN_HOLD), "防护设着：过了计划时刻接着扣");
+
+    protecting.set(false);
+    assigner.tick(provider, spawnedAt.plusSeconds(325));
+    verify(runtimeDispatchService)
+        .releaseDepartureGate(trainName, SimpleTicketAssigner.EARLY_SPAWN_GATE);
+    assertTrue(assigner.earlySpawnTrainOf(ticket.id()).isEmpty(), "放行后不再等候");
+  }
+
+  /** 车库防护判定出错时放行，不把车扣死。 */
+  @Test
+  void depotProtectionFailureReleasesTheTrain() {
+    UUID routeId = UUID.randomUUID();
+    NodeId depotNode = NodeId.of("SURN:D:DEPOT:1");
+    NodeId nextNode = NodeId.of("B");
+    Instant spawnedAt = Instant.parse("2026-07-31T00:00:00Z");
+    SpawnTicket planned = buildTicket(routeId);
+    SpawnTicket ticket =
+        new SpawnTicket(
+            planned.id(),
+            planned.service(),
+            spawnedAt.plusSeconds(300),
+            spawnedAt,
+            0,
+            0L,
+            Optional.empty(),
+            Optional.empty(),
+            Optional.of("TIMETABLE-TT1-R1-001-2026-07-31"),
+            TripSource.MANUAL,
+            0);
+    StorageProvider provider = mockProvider(routeId, true);
+    SpawnManager spawnManager = mock(SpawnManager.class);
+    when(spawnManager.pollDueTickets(eq(provider), eq(spawnedAt))).thenReturn(List.of(ticket));
+    when(spawnManager.pollDueTickets(
+            eq(provider),
+            org.mockito.ArgumentMatchers.argThat(at -> at != null && at.isAfter(spawnedAt))))
+        .thenReturn(List.of());
+    when(spawnManager.snapshotQueue()).thenReturn(List.of());
+
+    UUID worldId = UUID.randomUUID();
+    RailGraphService railGraphService = mock(RailGraphService.class);
+    when(railGraphService.getSnapshot(worldId))
+        .thenReturn(
+            Optional.of(
+                new RailGraphService.RailGraphSnapshot(
+                    graphWithSingleEdge(depotNode, nextNode), spawnedAt)));
+    PreviewOccupancyManager occupancyManager = mock(PreviewOccupancyManager.class);
+    when(occupancyManager.snapshotClaims()).thenReturn(List.of());
+    org.mockito.stubbing.Answer<OccupancyDecision> allow =
+        invocation -> {
+          OccupancyRequest request = invocation.getArgument(0);
+          return new OccupancyDecision(true, request.now(), SignalAspect.PROCEED, List.of());
+        };
+    when(occupancyManager.canEnterPreview(any(OccupancyRequest.class))).thenAnswer(allow);
+    when(occupancyManager.canEnter(any(OccupancyRequest.class))).thenAnswer(allow);
+    when(occupancyManager.acquire(any(OccupancyRequest.class))).thenAnswer(allow);
+
+    MutableTrainTags trainTags = new MutableTrainTags();
+    RuntimeTrainHandle train = mock(RuntimeTrainHandle.class);
+    when(train.isValid()).thenReturn(true);
+    when(train.properties()).thenReturn(trainTags.properties());
+    DepotSpawner depotSpawner = mock(DepotSpawner.class);
+    when(depotSpawner.spawn(eq(provider), eq(ticket), anyString(), eq(spawnedAt)))
+        .thenReturn(Optional.of(new DepotSpawner.MaterializedSpawn(train, () -> {})));
+    RuntimeDispatchService runtimeDispatchService =
+        mockRuntimeDispatchServiceAllowingSmartAdmission();
+
+    SimpleTicketAssigner assigner =
+        new SimpleTicketAssigner(
+            spawnManager,
+            depotSpawner,
+            occupancyManager,
+            railGraphService,
+            mockRouteDefinitions(
+                Map.of(
+                    routeId,
+                    new RouteDefinition(
+                        RouteId.of("OP:L1:R1"), List.of(depotNode, nextNode), Optional.empty()))),
+            runtimeDispatchService,
+            mockConfigManager(),
+            registryWithDepot(worldId, depotNode),
+            mock(LayoverRegistry.class),
+            null,
+            Duration.ofSeconds(1),
+            1,
+            10);
+
+    assigner.setDepotProtection(
+        name -> {
+          throw new IllegalStateException("boom");
+        });
+    assigner.tick(provider, spawnedAt);
+    String trainName = assigner.earlySpawnTrainOf(ticket.id()).orElseThrow();
+
+    assigner.tick(provider, spawnedAt.plusSeconds(300));
+
+    verify(runtimeDispatchService)
+        .releaseDepartureGate(trainName, SimpleTicketAssigner.EARLY_SPAWN_GATE);
+  }
+
   /** 重启后按列车标签找回提前出车：重新挂门控、绑回交路，到点放行并清掉标签；放行时刻已过的只清标签、不扣车。 */
   @Test
   void earlySpawnHoldsAreRestoredFromTrainTagsAfterARestart() {

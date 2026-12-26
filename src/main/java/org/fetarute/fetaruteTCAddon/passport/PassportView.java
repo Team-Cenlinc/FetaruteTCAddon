@@ -80,7 +80,7 @@ record PassportView(String section, int page) {
             locale.component("passport.missing", Map.of("count", "" + p.missingDistances())));
       }
       link(player, locale, "achievements", count + " / " + book.rules().size());
-      link(player, locale, "career", p.career().roles() + " / 4");
+      link(player, locale, "career", p.career().roles() + " / " + CareerProgress.ROLE_COUNT);
       link(player, locale, "stations", "" + PassportStamp.count(p.stations()));
       link(player, locale, "lines", "" + PassportStamp.count(p.lines()));
       link(player, locale, "patterns", "" + p.patterns().size());
@@ -116,6 +116,10 @@ record PassportView(String section, int page) {
                   "" + c.stationSignals(),
                   "watch",
                   "" + c.departureWatches())));
+      player.sendMessage(
+          locale.component(
+              "passport.career-inspector",
+              Map.of("trains", "" + c.inspectedTrains(), "quiz", "" + c.inspectorQuizRight())));
       rules = rules.stream().filter(r -> r.metric().career()).toList();
     }
     boolean achievements = career || section.equals("achievements");

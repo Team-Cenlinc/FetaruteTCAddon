@@ -32,6 +32,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistProfile;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ConsistProfiles;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.ResolvedConsistPlan;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.incendo.cloud.CommandManager;
 import org.incendo.cloud.parser.flag.CommandFlag;
@@ -532,7 +533,9 @@ public final class FtaConsistCommand {
           List.of(
               locale.component("command.consist.editor.book.lore-1"),
               locale.component("command.consist.editor.book.lore-2")));
-      meta.pages(EditorBooks.pages(lines));
+      if (!BookLayout.write(meta, EditorBooks.pages(lines), sender, locale)) {
+        return;
+      }
       book.setItemMeta(meta);
     }
     if (!sender.getInventory().addItem(book).isEmpty()) {

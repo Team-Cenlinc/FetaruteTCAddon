@@ -27,6 +27,7 @@ NAMESPACE = "fetarute"
 # 与代码里的 materialOf 同步（WrenchItem、HotbarItems、DriveMenuItems、DriveGaugeItems、GuardHotbar、GuardMenu）。
 MATERIALS = [
     "tripwire_hook",
+    "iron_pickaxe",
     "cyan_dye",
     "gray_dye",
     "green_dye",

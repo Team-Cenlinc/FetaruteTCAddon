@@ -10,11 +10,17 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.logging.Logger;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.ComponentIteratorType;
+import net.kyori.adventure.text.KeybindComponent;
+import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.fetarute.fetaruteTCAddon.company.model.LineServiceType;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
@@ -53,6 +59,33 @@ public final class LocaleManagerTest {
 
     // 纯文本键读取（用于 list/status 等占位符）
     assertEquals("生效", locale.text("command.graph.edge.list.status.active"));
+  }
+
+  /** 所有手册分页后正文必须完整，列检每个步骤应能单页读完。 */
+  @ParameterizedTest
+  @ValueSource(strings = {"zh_CN", "en_US"})
+  void handbookLayout(String localeTag) throws Exception {
+    var handbook = bundled("lang/" + localeTag + ".yml").getConfigurationSection("drive.handbook");
+    assertNotNull(handbook);
+    var plain = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText();
+    var mini = net.kyori.adventure.text.minimessage.MiniMessage.miniMessage();
+    int steps = 0;
+    for (String key : handbook.getKeys(true)) {
+      if (!key.contains(".page-")) {
+        continue;
+      }
+      var source = mini.deserialize(Objects.requireNonNull(handbook.getString(key), key));
+      var pages = BookLayout.readingPages(source);
+      assertEquals(
+          plain.serialize(source),
+          String.join("", pages.stream().map(plain::serialize).toList()),
+          key);
+      if (key.startsWith("inspector.")) {
+        assertEquals(1, pages.size(), key);
+        steps++;
+      }
+    }
+    assertEquals(5, steps);
   }
 
   /** 旧文案清单里的每个键都还在内置语言文件里，且旧值与现在的文案不同（否则换了也白换）。 */
@@ -224,20 +257,7 @@ public final class LocaleManagerTest {
     net.kyori.adventure.text.Component line =
         locale.component(
             "drive.license.exam.retry-now", java.util.Map.of("class", "dispatch", "minutes", "10"));
-    java.util.List<String> commands = new java.util.ArrayList<>();
-    collectClicks(line, commands);
-    assertEquals(java.util.List.of("/fta license exam dispatch"), commands);
-  }
-
-  private static void collectClicks(
-      net.kyori.adventure.text.Component component, java.util.List<String> out) {
-    net.kyori.adventure.text.event.ClickEvent click = component.clickEvent();
-    if (click != null && !out.contains(click.value())) {
-      out.add(click.value());
-    }
-    for (net.kyori.adventure.text.Component child : component.children()) {
-      collectClicks(child, out);
-    }
+    assertEquals(List.of(ClickEvent.runCommand("/fta license exam dispatch")), clicks(line));
   }
 
   /** 改名的键先搬、再补全、再按旧文案清单换新：改过的旧键文案留在新键上，仍是旧内置文案的换成新文案。 */
@@ -336,6 +356,102 @@ public final class LocaleManagerTest {
     assertEquals(stationMasterKeys(zh), stationMasterKeys(en));
   }
 
+  /** 上岗等普通操作可直接执行；会终止当班进度的按钮只填入命令，等玩家回车确认。 */
+  @ParameterizedTest
+  @ValueSource(strings = {"zh_CN", "en_US"})
+  void inspectorInteractions(String tag, @TempDir Path tempDir) throws Exception {
+    Path lang = Files.createDirectories(tempDir.resolve("lang")).resolve(tag + ".yml");
+    var local = new YamlConfiguration();
+    local.set(
+        "inspector.quiz.wrong",
+        bundled("lang-superseded/" + tag + ".yml")
+            .getStringList("inspector.quiz.wrong")
+            .getFirst());
+    local.set("inspector.quiz.right", "Custom");
+    local.save(lang.toFile());
+    var logger = new LoggerManager(Logger.getLogger("LocaleManagerTest"));
+    var locale =
+        new LocaleManager(
+            new LocaleManager.LocaleAccess(tempDir.toFile(), logger, (path, replace) -> {}),
+            tag,
+            logger);
+    locale.reload();
+    var saved = YamlConfiguration.loadConfiguration(lang.toFile());
+    assertEquals("Custom", saved.getString("inspector.quiz.right"));
+    assertEquals(
+        builtIn(tag).getString("inspector.quiz.wrong"), saved.getString("inspector.quiz.wrong"));
+    for (String key :
+        List.of(
+            "drive.license.practice.inspector.brief.header",
+            "drive.license.exam.brief.inspector.header")) {
+      assertEquals(
+          List.of(
+              ClickEvent.runCommand("/fta inspector depots"),
+              ClickEvent.runCommand("/fta inspector on")),
+          clicks(locale.component(key)));
+    }
+    assertEquals(
+        List.of(ClickEvent.suggestCommand("/fta inspector off")),
+        clicks(locale.component("inspector.duty.start.already-on-duty")));
+    assertEquals(
+        List.of(ClickEvent.runCommand("/fta license practice yard")),
+        clicks(
+            locale.component(
+                "drive.license.practice.inspector.review.unfinished", Map.of("class", "yard"))));
+    assertTrue(clicks(locale.component("inspector.quiz.normal")).isEmpty());
+    assertKeybind(locale.component("inspector.bar.quiz"), "key.chat");
+    assertKeybind(locale.component("inspector.duty.started"), "key.swapOffhand");
+    var first =
+        BookLayout.readingPages(locale.component("drive.handbook.inspector.page-1")).getFirst();
+    assertEquals(
+        List.of(
+            ClickEvent.runCommand("/fta inspector tasks"),
+            ClickEvent.runCommand("/fta inspector on")),
+        clicks(first));
+  }
+
+  private static void assertKeybind(Component message, String key) {
+    for (Component part : message.iterable(ComponentIteratorType.DEPTH_FIRST)) {
+      if (part instanceof KeybindComponent binding && key.equals(binding.keybind())) {
+        return;
+      }
+    }
+    org.junit.jupiter.api.Assertions.fail("缺少客户端按键提示 " + key);
+  }
+
+  private static List<ClickEvent> clicks(Component message) {
+    List<ClickEvent> events = new ArrayList<>();
+    for (Component part : message.iterable(ComponentIteratorType.DEPTH_FIRST)) {
+      if (part.clickEvent() != null) {
+        assertNotNull(part.hoverEvent());
+        if (!events.contains(part.clickEvent())) {
+          events.add(part.clickEvent());
+        }
+      }
+    }
+    return events;
+  }
+
+  @Test
+  void inspectorSidebarValuesStayNarrow() throws Exception {
+    for (String locale : List.of("zh_CN", "en_US")) {
+      var values = builtIn(locale).getConfigurationSection("inspector.sidebar.value");
+      assertNotNull(values);
+      for (String key : values.getKeys(false)) {
+        String plain = String.valueOf(values.getString(key)).replaceAll("<[^>]*>", "");
+        assertTrue(plain.length() <= 12, locale + " " + key + " 太宽：" + plain);
+      }
+    }
+  }
+
+  @Test
+  void bothLocalesHaveTheSameInspectorKeys() throws Exception {
+    YamlConfiguration zh = builtIn("zh_CN");
+    YamlConfiguration en = builtIn("en_US");
+
+    assertEquals(inspectorKeys(zh), inspectorKeys(en));
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"zh_CN", "en_US"})
   void boardNamesEveryCallerRole(String locale) throws Exception {
@@ -345,6 +461,12 @@ public final class LocaleManagerTest {
       String key = role.name().toLowerCase(Locale.ROOT).replace('_', '-');
       assertTrue(lang.contains("pids.board.signalbox.caller." + key), key);
     }
+  }
+
+  private static Set<String> inspectorKeys(YamlConfiguration lang) {
+    Set<String> keys = new java.util.TreeSet<>(lang.getKeys(true));
+    keys.removeIf(key -> !key.startsWith("inspector."));
+    return keys;
   }
 
   private static Set<String> stationMasterKeys(YamlConfiguration lang) {

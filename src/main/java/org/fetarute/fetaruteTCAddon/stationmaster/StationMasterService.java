@@ -27,6 +27,7 @@ import org.fetarute.fetaruteTCAddon.drive.crew.CallResult;
 import org.fetarute.fetaruteTCAddon.drive.crew.CallerRole;
 import org.fetarute.fetaruteTCAddon.drive.crew.CrewDuty;
 import org.fetarute.fetaruteTCAddon.drive.crew.SignallerLink;
+import org.fetarute.fetaruteTCAddon.drive.crew.SiteExaminer;
 import org.fetarute.fetaruteTCAddon.drive.crew.StationMasterScore;
 import org.fetarute.fetaruteTCAddon.drive.crew.StationMasterShift;
 import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
@@ -59,6 +60,7 @@ public final class StationMasterService implements StationMasterGate {
     BUSY_DRIVER,
     BUSY_GUARD,
     BUSY_SIGNALLER,
+    BUSY_INSPECTOR,
     NOT_AT_STATION,
     NO_TRACKS,
     STATION_COVERED
@@ -128,7 +130,7 @@ public final class StationMasterService implements StationMasterGate {
 
   private SignallerLink signallerLink = SignallerLink.NONE;
   private StationMasterShift.Settlement settlement = StationMasterShift.Settlement.NONE;
-  private StationMasterExaminer examiner = StationMasterExaminer.NONE;
+  private SiteExaminer examiner = SiteExaminer.NONE;
 
   /**
    * 模拟事件的随机数；插件类加载器下找不到 {@code RandomGenerator.getDefault()} 的服务实现，直接用 {@link SplittableRandom}。
@@ -226,8 +228,8 @@ public final class StationMasterService implements StationMasterGate {
   }
 
   /** 操作许可证考官；{@code null} 为没有。 */
-  public void setExaminer(StationMasterExaminer next) {
-    this.examiner = next == null ? StationMasterExaminer.NONE : next;
+  public void setExaminer(SiteExaminer next) {
+    this.examiner = next == null ? SiteExaminer.NONE : next;
   }
 
   /** 模拟事件的随机数（测试固定种子用）；{@code null} 换回默认。 */
@@ -250,12 +252,14 @@ public final class StationMasterService implements StationMasterGate {
     return player != null && duties.containsKey(player);
   }
 
+  record BoardEntry(StationMasterWorld.Station station, int tracks, int masters) {}
+
   /** 任务板：有站台股道的车站，还没人值守的排前面。 */
-  List<StationMasterBoard.Entry> board() {
+  List<BoardEntry> board() {
     return world.stations().stream()
         .map(
             station ->
-                new StationMasterBoard.Entry(
+                new BoardEntry(
                     station,
                     world.tracks(station).size(),
                     (int)
@@ -264,7 +268,7 @@ public final class StationMasterService implements StationMasterGate {
                             .count()))
         .filter(entry -> entry.tracks() > 0)
         .sorted(
-            Comparator.comparing((StationMasterBoard.Entry entry) -> entry.masters() > 0)
+            Comparator.comparing((BoardEntry entry) -> entry.masters() > 0)
                 .thenComparing(entry -> entry.station().code()))
         .toList();
   }
@@ -311,6 +315,7 @@ public final class StationMasterService implements StationMasterGate {
       return switch (busy.get()) {
         case DRIVER -> DutyStart.BUSY_DRIVER;
         case GUARD -> DutyStart.BUSY_GUARD;
+        case INSPECTOR -> DutyStart.BUSY_INSPECTOR;
         default -> DutyStart.BUSY_SIGNALLER;
       };
     }
@@ -464,7 +469,7 @@ public final class StationMasterService implements StationMasterGate {
             reason,
             examined,
             practiced));
-    examiner.onDutyEnded(player, reason);
+    examiner.onDutyEnded(player);
     messenger.send(
         player,
         "stationmaster.duty.ended." + reason.name().toLowerCase(Locale.ROOT).replace('_', '-'),
@@ -614,7 +619,7 @@ public final class StationMasterService implements StationMasterGate {
     if (!now.isBefore(stop.waitingSince.get().plus(settings.signalTimeout()))) {
       stop.released = true;
       duty.autoSignals++;
-      examiner.onEvent(duty.player, StationMasterExaminer.Event.AUTO_SIGNAL);
+      examiner.onEvent(duty.player, SiteExaminer.Event.INCOMPLETE);
       messenger.alert(duty.player, "stationmaster.signal.timeout", trainValues(duty, stop, 0));
       return false;
     }
@@ -681,7 +686,7 @@ public final class StationMasterService implements StationMasterGate {
 
   private void signalGiven(Duty duty, Stop stop) {
     duty.signals++;
-    examiner.onEvent(duty.player, StationMasterExaminer.Event.SIGNAL);
+    examiner.onEvent(duty.player, SiteExaminer.Event.COMPLETED);
     Map<String, String> values = trainValues(duty, stop, 0);
     messenger.send(duty.player, "stationmaster.signal.given", values);
     for (UUID crew : world.crew(stop.trainName)) {
@@ -1067,7 +1072,7 @@ public final class StationMasterService implements StationMasterGate {
       duty.departureMissed++;
     }
     if (!passed.get()) {
-      examiner.onEvent(duty.player, StationMasterExaminer.Event.WATCH_MISSED);
+      examiner.onEvent(duty.player, SiteExaminer.Event.MISTAKE);
     }
     String kind = arrival ? "arrival" : "departure";
     String verdict = passed.get() ? "-ok" : absent ? "-absent" : "-missed";
@@ -1427,11 +1432,11 @@ public final class StationMasterService implements StationMasterGate {
     if (sim != null) {
       if (world.cars(sim.trainName()).isEmpty()) {
         sims.remove(duty.player);
-        examiner.onEvent(duty.player, StationMasterExaminer.Event.SIM_CANCELLED);
+        examiner.onEvent(duty.player, SiteExaminer.Event.SIM_CANCELLED);
       } else if (!now.isBefore(sim.since().plusSeconds(settings.events().answerSeconds()))) {
         sims.remove(duty.player);
         duty.simMissed++;
-        examiner.onEvent(duty.player, StationMasterExaminer.Event.SIM_MISSED);
+        examiner.onEvent(duty.player, SiteExaminer.Event.SIM_MISSED);
         messenger.alert(
             duty.player,
             "stationmaster.event.missed",
@@ -1529,11 +1534,11 @@ public final class StationMasterService implements StationMasterGate {
     values.put("answer", messenger.text("stationmaster.event.answer." + sim.kind().answer.key()));
     if (sim.kind().answer == answer) {
       duty.simRight++;
-      examiner.onEvent(player, StationMasterExaminer.Event.SIM_RIGHT);
+      examiner.onEvent(player, SiteExaminer.Event.SIM_RIGHT);
       messenger.alert(player, "stationmaster.event.right", values);
     } else {
       duty.simWrong++;
-      examiner.onEvent(player, StationMasterExaminer.Event.SIM_WRONG);
+      examiner.onEvent(player, SiteExaminer.Event.SIM_WRONG);
       messenger.alert(player, "stationmaster.event.wrong", values);
     }
     return true;

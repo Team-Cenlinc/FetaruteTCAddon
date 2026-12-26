@@ -116,8 +116,10 @@ final class StationMasterHotbar implements CrewHotbar {
       return;
     }
     List<ItemStack> items = build(manager, view);
+    UUID id = player.getUniqueId();
+    // 菜单下半部分也有九格快捷栏。窗口高度在开关菜单时变化，不能在安装时固定为零。
     installed.put(
-        player.getUniqueId(), new Installed(view, items, new HotbarRewriter<>(items, () -> 0)));
+        id, new Installed(view, items, new HotbarRewriter<>(items, () -> menuTopSize(id))));
     player.updateInventory();
   }
 

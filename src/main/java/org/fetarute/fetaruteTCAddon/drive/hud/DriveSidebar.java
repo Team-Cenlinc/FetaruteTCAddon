@@ -47,11 +47,23 @@ public final class DriveSidebar {
    * @return 玩家此刻看到的是驾驶员侧边栏（被别的插件换掉时为 {@code false}）
    */
   public boolean update(Player player, DriveSession session, boolean signallerWaiting) {
+    return update(player, session, signallerWaiting, false);
+  }
+
+  /**
+   * 同 {@link #update(Player, DriveSession, boolean)}，另写明列检员是否在这列车上设着防护。
+   *
+   * @param inspectorProtecting 列检员在这列车上设着防护（见 {@link DriveSidebarRows#build(DriveSession, long,
+   *     boolean, boolean)}）
+   */
+  public boolean update(
+      Player player, DriveSession session, boolean signallerWaiting, boolean inspectorProtecting) {
     return update(
         player,
         "drive.sidebar.title",
         session.trainName(),
-        DriveSidebarRows.build(session, Bukkit.getCurrentTick(), signallerWaiting));
+        DriveSidebarRows.build(
+            session, Bukkit.getCurrentTick(), signallerWaiting, inspectorProtecting));
   }
 
   /**

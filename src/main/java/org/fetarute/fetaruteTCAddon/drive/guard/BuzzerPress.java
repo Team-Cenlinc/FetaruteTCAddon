@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.drive.guard;
 import java.util.ArrayDeque;
 import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.drive.inventory.ClientClock;
+import org.fetarute.fetaruteTCAddon.drive.inventory.UseClicks;
 
 /**
  * 发车铃的按法：一长、一短、两短（呼叫）。
@@ -35,7 +36,7 @@ public final class BuzzerPress {
   static final long USE_REPEAT_TICKS = 4L;
 
   /** 两次“使用”相隔超过这么久算松开。 */
-  static final long RELEASE_GAP_TICKS = 6L;
+  static final long RELEASE_GAP_TICKS = UseClicks.RELEASE_GAP_TICKS;
 
   /** 客户端报着按住、却一直没等到松开，按住这么久就作废（多半是客户端其实没在使用、松开的包不会来）。 */
   static final long MAX_HELD_TICKS = 200L;

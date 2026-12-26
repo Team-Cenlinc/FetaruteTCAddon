@@ -31,7 +31,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
  * <p>TC 的寻路表只在寻路走到牌子时才记下名字：放牌时它只拿名字查重名，{@code /train reroute} 也只从已登记的节点出发。一条线上没有已登记的节点时，TC
  * 永远走不到它，发车方向和按目的地选路都用不了，所以要主动通知 TC 从这根轨道开始找。
  *
- * <p>通知的时机：放 TCC 节点牌子时、启动时（已放好的 TCC 节点牌子）、建图后（图里的全部节点）、发车时 TC 还给不出方向（兜底）。实体牌子不在放牌时通知：TC
+ * <p>通知的时机：放 TCC 节点牌子时、启动时（已放好的 TCC 节点牌子）、建图后（已加载的节点）、发车时 TC 还给不出方向（兜底）。实体牌子不在放牌时通知：TC
  * 会沿连通的路网逐级重寻，每放一块就来一遍太贵，建图后统一处理。
  *
  * <p>这里只是排进 TC 自己的寻路队列（每 tick 限时处理），已登记的轨道 TC 会跳过。
@@ -188,14 +188,18 @@ public final class TrainCartsPathNodes {
       if (name.isEmpty()) {
         continue;
       }
+      Vector position = node.worldPosition();
       PathNode known = pathWorld.getNodeByName(name.get());
-      if (known != null && sameRail(known.location, node.worldPosition(), virtualRails)) {
+      if (known != null && sameRail(known.location, position, virtualRails)) {
         continue;
       }
       if (known != null) {
         known.rerouteConnected();
       }
-      railOf.apply(node).ifPresent(provider::discoverFromRail);
+      // 局部建图仍会合并远端旧快照。读轨道会同步加载甚至生成区块，只在已加载处补登记。
+      if (world.isChunkLoaded(position.getBlockX() >> 4, position.getBlockZ() >> 4)) {
+        railOf.apply(node).ifPresent(provider::discoverFromRail);
+      }
     }
   }
 

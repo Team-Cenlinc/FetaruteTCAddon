@@ -31,6 +31,7 @@ import org.fetarute.fetaruteTCAddon.display.template.repository.HudLineBindingRe
 import org.fetarute.fetaruteTCAddon.display.template.repository.HudTemplateRepository;
 import org.fetarute.fetaruteTCAddon.drive.driver.record.DriveTaskRecordRepository;
 import org.fetarute.fetaruteTCAddon.drive.license.LicenseRepository;
+import org.fetarute.fetaruteTCAddon.inspector.InspectorDepotRepository;
 import org.fetarute.fetaruteTCAddon.passport.PassportRepository;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
@@ -234,5 +235,10 @@ public final class UnavailableStorageProvider implements StorageProvider {
   @Override
   public void close() {
     // 占位实现无需释放资源
+  }
+
+  @Override
+  public InspectorDepotRepository inspectorDepots() {
+    return unsupported(InspectorDepotRepository.class);
   }
 }

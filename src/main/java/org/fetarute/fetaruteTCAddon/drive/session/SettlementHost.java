@@ -8,7 +8,7 @@ import org.fetarute.fetaruteTCAddon.drive.driver.DriveRewards;
 import org.fetarute.fetaruteTCAddon.drive.driver.record.DriveTaskRecord;
 import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
 
-/** 不跟车的岗位（信号员、站长）下岗结算用到的服务器操作；用例里换成假的。 */
+/** 不跟车的岗位（信号员、站长、列检员）下岗结算用到的服务器操作；用例里换成假的。 */
 interface SettlementHost {
 
   /** 当前的奖励配置。 */
@@ -33,7 +33,7 @@ interface SettlementHost {
    * 按车数发这一班的奖励（见 {@link DriveRewards#perTrain}）；奖励为零时不发。
    *
    * @param trainRatio 这个岗位每列车的单价倍数
-   * @param trains 计奖励的车数
+   * @param trains 计奖励的车数或折算后的工作量（折算时 trainRatio 取 1）
    */
   default DriveRewardPayer.Paid payPerTrain(
       UUID playerId, String playerName, double trainRatio, double trains, ScoreRules.Grade grade) {

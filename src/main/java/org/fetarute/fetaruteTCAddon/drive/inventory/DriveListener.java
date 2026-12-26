@@ -4,6 +4,7 @@ import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatEnterEvent;
 import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatExitEvent;
 import com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent;
 import io.papermc.paper.event.player.PlayerPickItemEvent;
+import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -45,6 +46,7 @@ import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.event.vehicle.VehicleDamageEvent;
+import org.bukkit.event.vehicle.VehicleDestroyEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.plugin.Plugin;
 import org.fetarute.fetaruteTCAddon.drive.guard.GuardMenu;
@@ -173,6 +175,23 @@ public final class DriveListener implements Listener {
     if (guard(player, event)) {
       event.setUseItemInHand(Event.Result.DENY);
       event.setUseInteractedBlock(Event.Result.DENY);
+    }
+  }
+
+  /** TrainCarts 可将点击附件转为对真实矿车的攻击。在伤害计算前拦下，覆盖创造模式和空手。 */
+  @EventHandler(priority = EventPriority.LOWEST)
+  public void onPreAttack(PrePlayerAttackEntityEvent event) {
+    if (manager.isInspecting(event.getPlayer().getUniqueId())) {
+      event.setCancelled(true);
+    }
+  }
+
+  /** 即使车辆直接进入销毁流程也要拦下列检员的误击。没有攻击者的正常回收不受影响。 */
+  @EventHandler(priority = EventPriority.HIGHEST)
+  public void onVehicleDestroy(VehicleDestroyEvent event) {
+    if (event.getAttacker() instanceof Player player
+        && manager.isInspecting(player.getUniqueId())) {
+      event.setCancelled(true);
     }
   }
 
@@ -330,6 +349,17 @@ public final class DriveListener implements Listener {
     if (event.getInventory().getHolder() instanceof CrewMenuHolder menu
         && event.getPlayer() instanceof Player player) {
       menu.onMenuClosed(player);
+      // 关窗时客户端保留容器最后九格。等服务端切回玩家窗口后，再按当时的岗位补发一次。
+      if (manager.isWalkingCrew(player.getUniqueId())) {
+        Bukkit.getScheduler()
+            .runTask(
+                plugin,
+                () -> {
+                  if (player.isOnline() && manager.isWalkingCrew(player.getUniqueId())) {
+                    player.updateInventory();
+                  }
+                });
+      }
     }
   }
 

@@ -61,6 +61,7 @@ permissions:
       fetarute.drive.player: true
       fetarute.signal.signaller: true
       fetarute.stationmaster: true
+      fetarute.inspector: true
       fetarute.license: true
       fetarute.license.admin: true
       fetarute.template: true
@@ -114,6 +115,7 @@ permissions:
       fetarute.drive.guard: true
       fetarute.signal.signaller: true
       fetarute.stationmaster: true
+      fetarute.inspector: true
   fetarute.drive:
     description: 驾驶的基本命令（/fta drive on|off|status|reverser|cab|call）；子节点含驾驶非调度列车与新手教程
     default: op
@@ -127,7 +129,7 @@ permissions:
     description: 新手教程与驾驶情境提示（/fta drive tutorial）
     default: op
   fetarute.drive.admin:
-    description: 驾驶管理：查看与强制结束驾驶会话、收回任务、交还调度列车、拥堵保护、驾驶诊断、查看他人驾驶记录、故障与救援（/fta drive list|stop|revoke|handback|congestion|probe|records <玩家>|fault|rescue）
+    description: 驾驶管理：管理列检车库、查看与强制结束驾驶会话、收回任务、交还调度列车、拥堵保护、驾驶诊断、查看他人驾驶记录、故障与救援（/fta drive list|stop|revoke|handback|congestion|probe|records <玩家>|fault|rescue）
     default: op
   fetarute.drive.driver:
     description: 领取驾驶任务、驾驶调度列车（/fta drive tasks|task|mode）；子节点含手动驾驶的基本命令、ATO、自选仿真等级、驾驶记录与排行
@@ -166,6 +168,9 @@ permissions:
     default: op
   fetarute.stationmaster:
     description: 当站长（/fta stationmaster on|off|status|signal|hold|release|close）：在车站上岗，给所辖股道的列车发车信号、站台扣车、催乘务员关门
+    default: op
+  fetarute.inspector:
+    description: 当列检员（/fta inspector tasks|on|off|next|status|depots|stats）：在可作业的车库上岗，出库前沿车检查、就地处理或扣修
     default: op
   fetarute.license:
     description: 操作许可证：查看自己的许可证、报名考试与练习、补发（/fta license）；考过后插件按许可证替玩家挂上驾驶、车掌、信号员的权限

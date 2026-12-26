@@ -550,6 +550,7 @@ public final class SignallerService implements SignallerGate, SignalboxConsole, 
     ZONE_TAKEN,
     BUSY_DRIVER,
     BUSY_GUARD,
+    BUSY_INSPECTOR,
     /** 在工位上请求分一片，复核时大区已切不出来。 */
     NO_SPLIT
   }
@@ -605,6 +606,9 @@ public final class SignallerService implements SignallerGate, SignalboxConsole, 
     }
     if (busy.filter(role -> role == CrewDuty.Role.GUARD).isPresent()) {
       return tell(player, DutyStart.BUSY_GUARD, Map.of());
+    }
+    if (busy.filter(role -> role == CrewDuty.Role.INSPECTOR).isPresent()) {
+      return tell(player, DutyStart.BUSY_INSPECTOR, Map.of());
     }
     Optional<Split> assigned = Optional.empty();
     String assignedFrom = "";

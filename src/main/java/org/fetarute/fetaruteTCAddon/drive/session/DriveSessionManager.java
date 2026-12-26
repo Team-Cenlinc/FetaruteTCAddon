@@ -205,7 +205,9 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     /** 玩家正在值守信号楼。 */
     SIGNALLER_ON_DUTY,
     /** 玩家正在当站长。 */
-    STATION_MASTER_ON_DUTY
+    STATION_MASTER_ON_DUTY,
+    /** 正在当列检员。 */
+    INSPECTOR_ON_DUTY
   }
 
   /** 领取驾驶任务、驾驶调度列车。 */
@@ -374,6 +376,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   private volatile org.fetarute.fetaruteTCAddon.drive.guard.GuardSessionManager guards;
 
   private volatile CrewHotbar stationMasterHotbar;
+  private volatile CrewHotbar inspectorHotbar;
+
+  /** 列检员在哪列车上设着防护（按列车名）；没有列检模块时一律不是。 */
+  private volatile java.util.function.Predicate<String> depotProtection = trainName -> false;
 
   /** 在岗登记：驾驶员、车掌与信号员同一时间只当一个，开始当班或领任务前统一问它。 */
   private final CrewDuty crewDuty = new CrewDuty();
@@ -388,6 +394,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   private final SignallerSettlement signallerSettlement;
 
   private final StationMasterSettlement stationMasterSettlement;
+  private final InspectorSettlement inspectorSettlement;
 
   private final DriverTaskManager tasks;
   private final DriveTutorials tutorials;
@@ -425,6 +432,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     this.signallerSettlement = new SignallerSettlement(settlementHost, ZoneId.systemDefault());
     this.stationMasterSettlement =
         new StationMasterSettlement(settlementHost, ZoneId.systemDefault());
+    this.inspectorSettlement = new InspectorSettlement(settlementHost, ZoneId.systemDefault());
     applyDriverConfig(config);
     this.guards =
         new org.fetarute.fetaruteTCAddon.drive.guard.GuardSessionManager(
@@ -470,6 +478,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
                 switch (role) {
                   case SIGNALLER -> StartOutcome.SIGNALLER_ON_DUTY;
                   case STATION_MASTER -> StartOutcome.STATION_MASTER_ON_DUTY;
+                  case INSPECTOR -> StartOutcome.INSPECTOR_ON_DUTY;
                   default -> StartOutcome.GUARD_ON_DUTY;
                 })
         .orElse(null);
@@ -483,6 +492,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
                 switch (role) {
                   case SIGNALLER -> "drive.task.claim.signaller-busy";
                   case STATION_MASTER -> "drive.task.claim.station-master-busy";
+                  case INSPECTOR -> "drive.task.claim.inspector-busy";
                   default -> "drive.task.claim.guard-busy";
                 })
         .orElse(null);
@@ -503,6 +513,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   public org.fetarute.fetaruteTCAddon.drive.crew.StationMasterShift.Settlement
       stationMasterSettlement() {
     return stationMasterSettlement;
+  }
+
+  /** 列检员班次结算（成绩、奖励、记录），交给列检模块在下岗时调用。 */
+  @SuppressFBWarnings(value = "EI_EXPOSE_REP", justification = "故意交出结算器本体：列检模块下岗时调用它，结算器无可变的对外状态。")
+  public org.fetarute.fetaruteTCAddon.drive.crew.InspectorShift.Settlement inspectorSettlement() {
+    return inspectorSettlement;
   }
 
   /** 信号员班次结算（成绩、奖励、记录），交给信号员模块在下岗时调用。 */
@@ -850,7 +866,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         && crewHotbarOf(playerId).filter(crew -> crew.allowsBlockUse(heldSlot)).isPresent();
   }
 
-  /** 玩家的快捷栏被驾驶物品或岗位按钮（车掌、站长）占着：一样要保护。 */
+  /** 玩家的快捷栏被驾驶物品或岗位按钮（车掌、站长、列检员）占着：一样要保护。 */
   public boolean isProtected(UUID playerId) {
     return active.containsKey(playerId) || crewHotbarOf(playerId).isPresent();
   }
@@ -890,9 +906,27 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     this.stationMasterHotbar = hotbar;
   }
 
-  /** 玩家此刻当班、占着快捷栏的岗位（车掌、站长）；都不在岗时为空。网络线程也会调用。 */
+  private boolean depotProtected(String trainName) {
+    try {
+      return depotProtection.test(trainName);
+    } catch (RuntimeException ex) {
+      return false;
+    }
+  }
+
+  /** 接上列检员的防护查询（按列车名），驾驶员的侧边栏据此写明为什么不能发车；{@code null} 撤掉。 */
+  public void setDepotProtection(java.util.function.Predicate<String> protection) {
+    this.depotProtection = protection == null ? trainName -> false : protection;
+  }
+
+  /** 接上列检员的快捷栏；{@code null} 撤掉。 */
+  public void setInspectorHotbar(CrewHotbar hotbar) {
+    this.inspectorHotbar = hotbar;
+  }
+
+  /** 玩家此刻当班、占着快捷栏的岗位（车掌、站长、列检员）；都不在岗时为空。网络线程也会调用。 */
   private Optional<CrewHotbar> crewHotbarOf(UUID playerId) {
-    return Stream.<CrewHotbar>of(guards, stationMasterHotbar)
+    return Stream.<CrewHotbar>of(guards, stationMasterHotbar, inspectorHotbar)
         .filter(crew -> crew != null && crew.isOnDuty(playerId))
         .findFirst();
   }
@@ -1358,6 +1392,35 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       return session.menuTopSize();
     }
     return crewHotbarOf(playerId).map(crew -> crew.menuTopSize(playerId)).orElse(0);
+  }
+
+  /** 只有共享监听器正常注册后才允许启用依赖实体点击拦截的岗位。 */
+  public boolean hotbarReady() {
+    return packetsReady;
+  }
+
+  /** 网络线程仅查列检快捷栏的并发登记，不读取手持槽位、实体或作业单。 */
+  @Override
+  public boolean isInspecting(UUID playerId) {
+    CrewHotbar current = inspectorHotbar;
+    return current != null && current.isOnDuty(playerId);
+  }
+
+  /** 列检工具按收包时的槽位判定，其他岗位沿用各自的选槽方式。 */
+  @Override
+  public void onInspectorSlot(UUID player, int slot) {
+    CrewHotbar current = inspectorHotbar;
+    if (current != null) {
+      current.onSelectedSlot(player, slot);
+    }
+  }
+
+  @Override
+  public void onUseEntity(Player player, int entityId) {
+    UUID id = player.getUniqueId();
+    if (!active.containsKey(id)) {
+      crewHotbarOf(id).ifPresent(crew -> crew.onUseEntity(player, entityId));
+    }
   }
 
   @Override
@@ -3686,7 +3749,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       if (current.sidebar()) {
         sidebarShown =
             sidebar.update(
-                player, session, crew != null && signallerLink.waiting(crew.currentTrainName()));
+                player,
+                session,
+                crew != null && signallerLink.waiting(crew.currentTrainName()),
+                crew != null && depotProtected(crew.currentTrainName()));
       } else {
         sidebar.hide(player);
       }

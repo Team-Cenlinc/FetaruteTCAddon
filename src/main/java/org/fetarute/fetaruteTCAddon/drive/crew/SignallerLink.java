@@ -3,7 +3,7 @@ package org.fetarute.fetaruteTCAddon.drive.crew;
 import java.util.UUID;
 
 /**
- * 乘务员与信号员之间的联系：驾驶员或车掌呼叫信号员（车上没有另一名乘务员时，两短铃就是呼叫信号员；也可用命令）。
+ * 驾驶员、车掌、站长和列检员与信号员之间的联系。站长和列检员就当前作业的列车发起呼叫。
  *
  * <p>本接口不依赖信号员包；信号员模块启用后由它实现。只在主线程调用。
  */
@@ -17,7 +17,7 @@ public interface SignallerLink {
    * 呼叫这列车所在（或正接近、在入口等候）的控制区的信号员。信号员要按原因选对回复。
    *
    * @param caller 呼叫的玩家
-   * @param role 驾驶员或车掌
+   * @param role 呼叫者当班的岗位
    * @param trainName 列车（当前车名）
    * @param reason 原因
    * @return 有没有人接；没人接时说明原因，调用方据此提示呼叫者

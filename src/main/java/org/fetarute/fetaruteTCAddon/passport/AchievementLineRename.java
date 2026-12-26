@@ -3,7 +3,6 @@ package org.fetarute.fetaruteTCAddon.passport;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Optional;
 import java.util.function.UnaryOperator;
@@ -65,20 +64,7 @@ public record AchievementLineRename(Path file, String before, String after, int 
 
   /** 仅在文件仍和预览一致时写入。恢复时也不覆盖管理员刚保存的改动。 */
   public void write(boolean restore) {
-    try {
-      if (!Files.readString(file).equals(restore ? after : before)) {
-        throw new StorageException("成就目录已变化，请重新核对");
-      }
-      if (!restore) {
-        Files.copy(
-            file,
-            file.resolveSibling(file.getFileName() + ".bak"),
-            StandardCopyOption.REPLACE_EXISTING);
-      }
-      ConfigUpdater.replaceFile(file, restore ? before : after);
-    } catch (IOException ex) {
-      throw new StorageException("更新成就目录失败", ex);
-    }
+    ConfigUpdater.replaceChecked(file, before, after, restore);
   }
 
   AchievementBook rules() {

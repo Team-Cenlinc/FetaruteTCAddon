@@ -38,6 +38,7 @@ import org.fetarute.fetaruteTCAddon.drive.hud.CrewMarks;
 import org.fetarute.fetaruteTCAddon.drive.hud.DriveSidebar;
 import org.fetarute.fetaruteTCAddon.drive.inventory.CrewHotbar;
 import org.fetarute.fetaruteTCAddon.drive.inventory.CrewMenuHolder;
+import org.fetarute.fetaruteTCAddon.drive.inventory.SiteBoard;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
@@ -61,7 +62,7 @@ public final class StationMasterModule implements Listener {
   private final StationMasterConfig config;
   private final StationMasterHotbar hotbar;
   private final DriveSidebar sidebar;
-  private final StationMasterBoard board;
+  private final SiteBoard board;
   private final Map<UUID, BossBar> bars = new HashMap<>();
   private final Map<UUID, CrewMarks> marks = new HashMap<>();
   private long samples;
@@ -84,14 +85,7 @@ public final class StationMasterModule implements Listener {
         new StationMasterHotbar(
             plugin, plugin::getLocaleManager, this::pressed, this::openMenu, this::clientMillis);
     this.sidebar = new DriveSidebar(plugin.getLocaleManager());
-    this.board =
-        new StationMasterBoard(
-            clicked ->
-                service.boardClicked(
-                    clicked.player().getUniqueId(),
-                    clicked.player().getName(),
-                    clicked.player().hasPermission(StationMasterService.PERMISSION),
-                    clicked.entry().station()));
+    this.board = new SiteBoard("stationmaster.board");
     service.setDutyListener(
         new StationMasterService.DutyListener() {
           @Override
@@ -143,7 +137,30 @@ public final class StationMasterModule implements Listener {
       player.sendMessage(locale.component("stationmaster.duty.start.already-on-duty"));
       return;
     }
-    StationMasterBoard.open(player, locale, service.board());
+    board.open(
+        player,
+        locale,
+        service.board().stream()
+            .map(
+                entry ->
+                    new SiteBoard.Entry(
+                        entry.masters() > 0,
+                        Map.of(
+                            "station",
+                            entry.station().name(),
+                            "code",
+                            entry.station().code(),
+                            "tracks",
+                            String.valueOf(entry.tracks()),
+                            "masters",
+                            String.valueOf(entry.masters())),
+                        who ->
+                            service.boardClicked(
+                                who.getUniqueId(),
+                                who.getName(),
+                                who.hasPermission(StationMasterService.PERMISSION),
+                                entry.station())))
+            .toList());
   }
 
   /** 开始巡检、监听事件。 */

@@ -26,7 +26,7 @@ class LicenseCardItemTest {
   }
 
   @Test
-  @DisplayName("四个岗位各一栏：驾驶只印最高一级，没取得的写“未取得”，没开放也没取得的整栏不印")
+  @DisplayName("五个岗位各一栏：驾驶只印最高一级，没取得的写“未取得”，没开放也没取得的整栏不印")
   void oneSectionPerPost() {
     LicenseConfig config = LicenseConfig.defaults();
     List<LicenseCardItem.Section> sections =
@@ -40,7 +40,8 @@ class LicenseCardItemTest {
             LicenseClass.Post.DRIVER,
             LicenseClass.Post.GUARD,
             LicenseClass.Post.SIGNALLER,
-            LicenseClass.Post.STATION_MASTER),
+            LicenseClass.Post.STATION_MASTER,
+            LicenseClass.Post.INSPECTOR),
         sections.stream().map(LicenseCardItem.Section::post).toList());
     assertEquals(
         List.of(new LicenseCardItem.Entry("name:driver", DAY.plusSeconds(86_400L * 3))),
@@ -73,7 +74,10 @@ class LicenseCardItemTest {
         new LicenseConfig(true, 30, 10, 10, closed, TrainingConfig.defaults());
     assertEquals(
         List.of(
-            LicenseClass.Post.DRIVER, LicenseClass.Post.GUARD, LicenseClass.Post.STATION_MASTER),
+            LicenseClass.Post.DRIVER,
+            LicenseClass.Post.GUARD,
+            LicenseClass.Post.STATION_MASTER,
+            LicenseClass.Post.INSPECTOR),
         LicenseCardItem.sections(noSignaller, List.of(), id -> id).stream()
             .map(LicenseCardItem.Section::post)
             .toList());
@@ -119,7 +123,7 @@ class LicenseCardItemTest {
     return rows;
   }
 
-  /** 四个岗位都取得时证面第一页也放得下（成书一页 14 行）；每一行的文案两种语言都有。 */
+  /** 五个岗位都取得时证面第一页也放得下（成书一页 14 行）；每一行的文案两种语言都有。 */
   @ParameterizedTest
   @ValueSource(strings = {"zh_CN", "en_US"})
   void theFirstPageFitsAndEveryLineHasText(String localeTag) throws Exception {
@@ -139,7 +143,8 @@ class LicenseCardItemTest {
                     held("driver", 3),
                     held("guard", 4),
                     held("signaller", 18),
-                    held("station-master", 20)),
+                    held("station-master", 20),
+                    held("inspector", 21)),
                 id -> id));
     assertTrue(rows(lang, localeTag, lines) <= LicenseCardItem.PAGE_LINES, "第一页放得下");
     for (String key : List.of("title", "author", "notice", "upgraded")) {

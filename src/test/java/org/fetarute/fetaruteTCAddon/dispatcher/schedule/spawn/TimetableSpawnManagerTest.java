@@ -1114,6 +1114,79 @@ class TimetableSpawnManagerTest {
             .routeId());
   }
 
+  /** 任务板只读计划，反复刷新不会把下一班提前出票。 */
+  @Test
+  void inspectorForecastDoesNotIssueTickets() {
+    Fixture fixture = fixture();
+    Instant now = DAY.plusSeconds(7 * 3600 + 50 * 60);
+    var forecast = fixture.manager.depotForecast(now);
+    assertEquals(CREATE_DEPARTURE, forecast.get("OP:D:DEP:1").next());
+    assertEquals(forecast, fixture.manager.depotForecast(now));
+    assertEquals(
+        TimetableSpawnManager.EarlySpawnOutcome.ISSUED,
+        fixture
+            .manager
+            .issueEarlyFromTracks(
+                "OP:D:DEP:1"::equalsIgnoreCase,
+                now,
+                Duration.ofMinutes(60),
+                MAX_LEAD,
+                REQUESTED_TRACK)
+            .outcome());
+  }
+
+  /** 列检值守：不分线路，只认所辖股道；出库点用计划的股道，带回票号。 */
+  @Test
+  void anEarlySpawnFromTracksTakesTheNextDepartureOfThoseTracks() {
+    Fixture fixture = fixture();
+    Instant now = DAY.plusSeconds(7 * 3600 + 50 * 60);
+
+    assertEquals(
+        TimetableSpawnManager.EarlySpawnOutcome.NONE_UPCOMING,
+        fixture
+            .manager
+            .issueEarlyFromTracks(
+                "OP:D:OTHER:1"::equalsIgnoreCase,
+                now,
+                Duration.ofMinutes(60),
+                MAX_LEAD,
+                REQUESTED_TRACK)
+            .outcome());
+    assertEquals(
+        TimetableSpawnManager.EarlySpawnOutcome.TOO_EARLY,
+        fixture
+            .manager
+            .issueEarlyFromTracks(
+                "OP:D:DEP:1"::equalsIgnoreCase,
+                now,
+                Duration.ofMinutes(60),
+                Duration.ofSeconds(60),
+                REQUESTED_TRACK)
+            .outcome());
+
+    TimetableSpawnManager.EarlySpawn early =
+        fixture.manager.issueEarlyFromTracks(
+            "OP:D:DEP:1"::equalsIgnoreCase, now, Duration.ofMinutes(60), MAX_LEAD, REQUESTED_TRACK);
+
+    assertEquals(TimetableSpawnManager.EarlySpawnOutcome.ISSUED, early.outcome());
+    assertEquals(Optional.of(CREATE_DEPARTURE), early.plannedDeparture());
+    assertEquals(Optional.of("OP:D:DEP:1"), early.depotNode());
+    SpawnTicket ticket =
+        fixture.manager.pollDueTickets(fixture.provider, now.plusSeconds(1)).get(0);
+    assertEquals(Optional.of(ticket.id()), early.ticket());
+    assertEquals(
+        TimetableSpawnManager.EarlySpawnOutcome.ALREADY_OUT,
+        fixture
+            .manager
+            .issueEarlyFromTracks(
+                "OP:D:DEP:1"::equalsIgnoreCase,
+                now,
+                Duration.ofMinutes(60),
+                MAX_LEAD,
+                REQUESTED_TRACK)
+            .outcome());
+  }
+
   /** 首班线路本身从车库始发（首站 CRET；已发布档案不记出库点，按交路首站认）：提前出这一班；同一车库换条股道也认，出库点按指定的股道。 */
   @Test
   void anEarlySpawnTakesADepotStartTripOnAnyTrackOfThatDepot() {

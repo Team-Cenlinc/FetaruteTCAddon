@@ -6,16 +6,16 @@ import org.fetarute.fetaruteTCAddon.drive.license.ExamEvaluation.Result;
 import org.fetarute.fetaruteTCAddon.drive.license.ExamEvaluation.Verdict;
 
 /**
- * 站长考试的判定：亲手给满几列车发车信号、处置一次模拟事件，按扣分判定。本类不依赖服务器对象。
+ * 站长和列检考试判定：完成规定列数、处置一次模拟事件，按扣分判定。本类不依赖服务器对象。
  *
- * <p>满分 100，超时代发、监视不合格、模拟事件处置错误或没按时处置，每次扣 {@link #PENALTY} 分；低于及格线当场不及格。
+ * <p>满分 100，未完成作业、监视或处置不合格、模拟事件处置错误或没按时处置，每次扣 {@link #PENALTY} 分；低于及格线当场不及格。
  */
-final class StationMasterExam {
+final class SiteExam {
 
   /** 每一项扣的分。 */
   static final int PENALTY = 10;
 
-  private StationMasterExam() {}
+  private SiteExam() {}
 
   /** 考试得分。 */
   static int points(int autoSignals, int watchMissed, int simWrong, int simMissed) {
@@ -26,7 +26,7 @@ final class StationMasterExam {
   /**
    * 判定；还没考完时为空。
    *
-   * @param signals 亲手发的发车信号
+   * @param signals 亲手完成的作业列数
    * @param drillDone 考官安排的那一次模拟事件已了结
    */
   static Optional<Result> judge(

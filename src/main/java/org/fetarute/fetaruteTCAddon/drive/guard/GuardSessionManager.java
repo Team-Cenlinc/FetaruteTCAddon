@@ -231,6 +231,7 @@ public final class GuardSessionManager implements CrewHotbar {
     SIGNALLER_ON_DUTY,
     /** 玩家正在当站长。 */
     STATION_MASTER_ON_DUTY,
+    INSPECTOR_ON_DUTY,
     BAD_GAME_MODE,
     NOT_SEATED,
     NOT_MANAGED,
@@ -462,6 +463,7 @@ public final class GuardSessionManager implements CrewHotbar {
       return switch (other.get()) {
         case SIGNALLER -> StartOutcome.SIGNALLER_ON_DUTY;
         case STATION_MASTER -> StartOutcome.STATION_MASTER_ON_DUTY;
+        case INSPECTOR -> StartOutcome.INSPECTOR_ON_DUTY;
         default -> StartOutcome.DRIVING;
       };
     }
@@ -2949,6 +2951,7 @@ public final class GuardSessionManager implements CrewHotbar {
       return switch (other.get()) {
         case SIGNALLER -> GuardTasks.ClaimOutcome.SIGNALLER_ON_DUTY;
         case STATION_MASTER -> GuardTasks.ClaimOutcome.STATION_MASTER_ON_DUTY;
+        case INSPECTOR -> GuardTasks.ClaimOutcome.INSPECTOR_ON_DUTY;
         default -> GuardTasks.ClaimOutcome.DRIVING;
       };
     }

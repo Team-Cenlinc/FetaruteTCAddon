@@ -5,6 +5,7 @@ import java.util.List;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.inventory.meta.BookMeta;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 
 /**
  * 书与笔编辑器的页面读写：编组方案书、运行计划书等「发书 → 玩家编辑 → define 读回」的命令共用。
@@ -12,9 +13,6 @@ import org.bukkit.inventory.meta.BookMeta;
  * <p>书页一律按纯文本读写；颜色与格式不进正文。
  */
 final class EditorBooks {
-
-  /** 发书时每页最多放几行，留出余量免得长行折行后溢出一页。 */
-  static final int MAX_LINES_PER_PAGE = 11;
 
   private static final PlainTextComponentSerializer PLAIN_TEXT =
       PlainTextComponentSerializer.plainText();
@@ -52,31 +50,8 @@ final class EditorBooks {
     return lines;
   }
 
-  /**
-   * 把若干行按 {@link #MAX_LINES_PER_PAGE} 分页。
-   *
-   * @param lines 各行
-   * @return 书页；没有内容时为一页空白
-   */
+  /** 编辑书按显示宽度分页，正文保留原始逻辑行。 */
   static List<Component> pages(List<String> lines) {
-    List<Component> pages = new ArrayList<>();
-    StringBuilder page = new StringBuilder();
-    int count = 0;
-    for (String line : lines) {
-      if (count >= MAX_LINES_PER_PAGE) {
-        pages.add(Component.text(page.toString()));
-        page = new StringBuilder();
-        count = 0;
-      }
-      if (count > 0) {
-        page.append('\n');
-      }
-      page.append(line == null ? "" : line);
-      count++;
-    }
-    if (page.length() > 0 || pages.isEmpty()) {
-      pages.add(Component.text(page.toString()));
-    }
-    return pages;
+    return BookLayout.pages(lines).stream().map(line -> (Component) Component.text(line)).toList();
   }
 }

@@ -73,6 +73,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnGroup;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableRouteMetadata;
 import org.fetarute.fetaruteTCAddon.drive.setup.PowerSupply;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
+import org.fetarute.fetaruteTCAddon.utils.BookLayout;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.incendo.cloud.CommandManager;
 import org.incendo.cloud.component.CommandComponent;
@@ -328,7 +329,10 @@ public final class FtaRouteCommand {
                                     "<line>",
                                     "route",
                                     "<route>"))));
-                    meta.pages(toComponents(buildRouteEditorEmptyPages(locale)));
+                    if (!BookLayout.write(
+                        meta, toComponents(buildRouteEditorEmptyPages(locale)), sender, locale)) {
+                      return;
+                    }
                     book.setItemMeta(meta);
                   }
                   var leftovers = sender.getInventory().addItem(book);
@@ -394,14 +398,19 @@ public final class FtaRouteCommand {
                                     route.code()))));
                     // 若数据库已有 stops，则预载到书中，让“再次编辑”无需手动复制。
                     List<RouteStop> existingStops = provider.routeStops().listByRoute(route.id());
-                    meta.pages(
+                    if (!BookLayout.write(
+                        meta,
                         toComponents(
                             buildRouteEditorPages(
                                 provider,
                                 resolved.operator(),
                                 resolved.line(),
                                 route,
-                                existingStops)));
+                                existingStops)),
+                        sender,
+                        locale)) {
+                      return;
+                    }
                     book.setItemMeta(meta);
                   }
 
@@ -469,7 +478,9 @@ public final class FtaRouteCommand {
                                     contextOpt.get().lineCode(),
                                     "route",
                                     contextOpt.get().routeCode()))));
-                    meta.pages(originalMeta.pages());
+                    if (!BookLayout.write(meta, originalMeta.pages(), sender, locale)) {
+                      return;
+                    }
                     editable.setItemMeta(meta);
                   }
                   sender.getInventory().setItemInMainHand(editable);
@@ -4246,7 +4257,7 @@ public final class FtaRouteCommand {
     rendered.add("# 在编辑完成后执行：");
     rendered.add("# /fta route define <company> <operator> <line> <route>");
 
-    return splitPages(rendered, 11);
+    return BookLayout.pages(rendered);
   }
 
   /**
@@ -4325,7 +4336,7 @@ public final class FtaRouteCommand {
     if (locale != null) {
       List<String> template = locale.stringList("command.route.editor.book.empty-template");
       if (!template.isEmpty()) {
-        return splitPages(template, 11);
+        return BookLayout.pages(template);
       }
     }
 
@@ -4349,7 +4360,7 @@ public final class FtaRouteCommand {
     rendered.add("# SURN:D:AAA:1:01");
     rendered.add("# SURN:AAA:BBB:1:00");
     rendered.add("# DYNAMIC:SURN:PTK:[1:3]");
-    return splitPages(rendered, 11);
+    return BookLayout.pages(rendered);
   }
 
   /**
@@ -4453,33 +4464,6 @@ public final class FtaRouteCommand {
       }
     }
     return Optional.empty();
-  }
-
-  /**
-   * 将文本行切分为若干页。
-   *
-   * <p>这里按“行数”切页（而不是字符数），原因是 MC 客户端对书本换行显示更稳定；后续若需要更严格的分页，可再 引入字符限制。
-   */
-  private List<String> splitPages(List<String> lines, int maxLinesPerPage) {
-    List<String> pages = new ArrayList<>();
-    StringBuilder page = new StringBuilder();
-    int count = 0;
-    for (String line : lines) {
-      if (count >= maxLinesPerPage) {
-        pages.add(page.toString());
-        page = new StringBuilder();
-        count = 0;
-      }
-      if (page.length() > 0) {
-        page.append('\n');
-      }
-      page.append(line);
-      count++;
-    }
-    if (page.length() > 0) {
-      pages.add(page.toString());
-    }
-    return pages;
   }
 
   /**
@@ -4617,10 +4601,15 @@ public final class FtaRouteCommand {
               + resolved.line().code()
               + ":"
               + resolved.route().code());
-      archivedMeta.pages(
+      if (!BookLayout.write(
+          archivedMeta,
           toComponents(
               buildRouteEditorPages(
-                  provider, resolved.operator(), resolved.line(), resolved.route(), stops)));
+                  provider, resolved.operator(), resolved.line(), resolved.route(), stops)),
+          sender,
+          locale)) {
+        return;
+      }
       archived.setItemMeta(archivedMeta);
     }
 

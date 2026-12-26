@@ -18,7 +18,7 @@ import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 /**
  * 持有人当次打开的只读书页。目录使用原版书内跳页，翻页不会触发数据库查询。
  *
- * <p>原版书页宽 114 像素、高 14 行。为书边留白，每页至多十行条目，长名称可悬停查看。 各章最多印七页，过长的收藏按聊天页大小对齐续读，限制单次打开的物品包大小。
+ * <p>原版书页宽 114 像素、高 14 行。为书边留白，每页至多十行条目，长名称可悬停查看。 成就章最多印八页，其余各章最多印七页，过长的收藏按聊天页大小对齐续读，限制单次打开的物品包大小。
  */
 record PassportBook(
     LocaleManager locale,
@@ -39,7 +39,7 @@ record PassportBook(
     contents.add(Component.empty());
     contents.add(index("journey", "", 2));
     pages.add(journey());
-    contents.add(index("career", data.career().roles() + "/4", 3));
+    contents.add(index("career", data.career().roles() + "/" + CareerProgress.ROLE_COUNT, 3));
     pages.add(career());
     for (String section :
         List.of("achievements", "stations", "lines", "patterns", "models", "variants")) {
@@ -97,7 +97,8 @@ record PassportBook(
     rows.add(value("pre", c.preRouted()));
     rows.add(value("master", c.stationSignals()));
     rows.add(value("watch", c.departureWatches()));
-    rows.add(Component.empty());
+    rows.add(value("inspector", c.inspectedTrains()));
+    rows.add(value("quiz", c.inspectorQuizRight()));
     rows.add(text("awards").clickEvent(ClickEvent.runCommand("/fta passport career")));
     return page(rows);
   }
@@ -106,7 +107,7 @@ record PassportBook(
   private void chapter(List<Component> pages, String section, List<String> keys, int size) {
     boolean stamps = section.equals("stations") || section.equals("lines");
     int perPage = stamps ? 7 : 5;
-    int end = Math.min(size, perPage * CHAPTER_PAGES);
+    int end = Math.min(size, perPage * (section.equals("achievements") ? 8 : CHAPTER_PAGES));
     for (int start = 0; start < Math.max(1, end); start += perPage) {
       List<Component> rows = heading(section);
       if (size == 0) {
