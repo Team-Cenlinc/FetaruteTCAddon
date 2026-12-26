@@ -1082,8 +1082,11 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
 
       @Override
       public Optional<TaskKey> tripOf(String trainName) {
-        return DriverTaskManager.timetables()
-            .flatMap(api -> api.getAssignment(trainName))
+        // 折返派车和换端离岗可能同拍发生，直接读运行时绑定，避免读到公开 API 在本拍缓存的旧车次。
+        return plugin
+            .getTimetableService()
+            .filter(service -> service.settings().enabled())
+            .flatMap(service -> service.assignmentOf(trainName))
             .map(
                 assignment ->
                     new TaskKey(

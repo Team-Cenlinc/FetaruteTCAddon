@@ -628,14 +628,8 @@ public final class GuardSessionManager implements CrewHotbar {
       train.ifPresent(drivers::refreshSignal);
     }
     Player player = Bukkit.getPlayer(playerId);
-    // 已做完的站按结束原因结算：中途离开、被撤下的按做过的站给，连续超时、漏乘、换端没坐进车尾的判为未完成。
     try {
-      recordSettled(player, session);
-      flushExamStop(player, session);
-      examiner.onDutyEnded(playerId, reason);
-      GuardTrip trip = session.trip();
-      settleTrip(
-          player, session, trip, trip.settlementState(reason, Optional.ofNullable(dutyTask)));
+      settleDuty(player, session, reason);
     } catch (RuntimeException ex) {
       plugin.getLogger().warning("车掌值乘结算出错 " + session.playerName() + ": " + ex);
     }
@@ -1066,9 +1060,7 @@ public final class GuardSessionManager implements CrewHotbar {
     if (stopOpt.isPresent()) {
       DriverStationStop stop = stopOpt.get();
       if (stop != session.trackedStop()) {
-        // 新的一站：这一站的提示与超时处理从头来。
-        session.setTrackedStop(stop);
-        session.setTrackedTrip(drivers.tripOf(group.getProperties().getTrainName()).orElse(null));
+        trackStop(player, session, stop);
         session.setLastPhase(null);
         session.setSignalAnnounced(false);
         session.setReturnOffered(false);
@@ -2006,6 +1998,48 @@ public final class GuardSessionManager implements CrewHotbar {
 
   // ---- 成绩、奖励与记录 ----
 
+  /** 站台可能在两拍之间结束上一站并交来下一站。先按旧的停站和车次记完队列，再接手新站，避免把折返前的作业记给返程。 */
+  void trackStop(Player player, GuardSession session, DriverStationStop stop) {
+    recordSettled(player, session);
+    Optional<TaskKey> key = drivers.tripOf(session.link().currentTrainName());
+    session.setTrackedStop(stop);
+    session.setTrackedTrip(key.orElse(null));
+    key.ifPresent(current -> switchTrip(player, session, current));
+  }
+
+  /**
+   * 离岗可能早于停站收尾或下一次车次轮询。已结束的停站先入账；换端时站台还没收尾的旧站也归原车次。 只有确认已接续另一班，才把上一趟按完成结算。连续超时是上一站本身的判罚，不能因换车次免除。
+   *
+   * @param player 离线时为空，仍写成绩并按规则发钱币
+   */
+  void settleDuty(Player player, GuardSession session, GuardSession.EndReason reason) {
+    GuardLink link = session.link();
+    Optional<TaskKey> current = drivers.tripOf(link.currentTrainName());
+    Optional<DriverStationStop> active = link.stationStop();
+    boolean previousStop =
+        active.filter(stop -> stop == session.trackedStop()).isPresent()
+            && session.trackedTrip() != null
+            && current.filter(key -> !key.equals(session.trackedTrip())).isPresent();
+    if (active.isEmpty() || previousStop) {
+      link.settle();
+    }
+    recordSettled(player, session);
+    flushExamStop(player, session);
+    examiner.onDutyEnded(session.playerId(), reason);
+    GuardTrip trip = session.trip();
+    boolean continued =
+        reason != GuardSession.EndReason.TIMEOUTS
+            && trip.key().isPresent()
+            && current.filter(trip::endedBy).isPresent();
+    settleTrip(
+        player,
+        session,
+        trip,
+        continued
+            ? DriverTask.State.COMPLETED
+            : trip.settlementState(reason, Optional.ofNullable(session.task())));
+  }
+
   /** 一拍车头挪动超过这么远（格）不算里程：调头时车头换到另一端、传送。 */
   private static final double MAX_HEAD_STEP_BLOCKS = 4.0;
 
@@ -2088,8 +2122,9 @@ public final class GuardSessionManager implements CrewHotbar {
     if (Objects.equals(trip.key().orElse(null), key)) {
       return;
     }
-    settleTrip(player, session, trip, DriverTask.State.COMPLETED);
+    // 先换掉旧趟，再发结算事件；监听器同步结束值乘时不能重复发上一趟的奖励。
     session.setTrip(new GuardTrip(key, key == null ? "" : drivers.routeCodeOf(key), Instant.now()));
+    settleTrip(player, session, trip, DriverTask.State.COMPLETED);
     GuardTask duty = session.task();
     if (duty != null && duty.key().equals(key)) {
       // 列车已在跑任务这一班：始发站的扣车记录用完了，不再拦它去跑别的车次。
