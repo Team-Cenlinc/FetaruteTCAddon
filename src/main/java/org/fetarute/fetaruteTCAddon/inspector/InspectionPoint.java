@@ -10,8 +10,11 @@ import java.util.List;
  * @param car 第几节车（0 起，从车头数）
  * @param left 在列车前进方向的左侧
  * @param spot 检查点中心
+ * @param sideX 从轨道中心线到点的横向偏移 X，供判断玩家是否站在同侧
+ * @param sideZ 从轨道中心线到点的横向偏移 Z
  */
-record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spot) {
+record InspectionPoint(
+    Kind kind, int car, boolean left, InspectorWorld.Spot spot, double sideX, double sideZ) {
 
   /** 检查点的位置。 */
   enum Kind {
@@ -25,6 +28,9 @@ record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spo
 
   /** 转向架、车下设备的中心比车厢实体位置高出多少格（实体位置在轨面）。 */
   private static final double LOW_HEIGHT = 0.6;
+
+  private static final double NEAR_REACH = 3.5;
+  private static final double SAME_SIDE_REACH = 4.5;
 
   /** 车钩的中心比车厢实体位置高出多少格。 */
   private static final double COUPLER_HEIGHT = 0.9;
@@ -47,18 +53,12 @@ record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spo
       for (boolean left : new boolean[] {true, false}) {
         double sx = left ? leftX : -leftX;
         double sz = left ? leftZ : -leftZ;
-        points.add(
-            new InspectionPoint(
-                Kind.BOGIE, i, left, shifted(car.frontWheel(), sx, sz, LOW_HEIGHT)));
-        points.add(
-            new InspectionPoint(
-                Kind.UNDERFRAME, i, left, shifted(car.center(), sx, sz, LOW_HEIGHT)));
-        points.add(
-            new InspectionPoint(Kind.BOGIE, i, left, shifted(car.rearWheel(), sx, sz, LOW_HEIGHT)));
+        points.add(at(Kind.BOGIE, i, left, car.frontWheel(), sx, sz, LOW_HEIGHT));
+        points.add(at(Kind.UNDERFRAME, i, left, car.center(), sx, sz, LOW_HEIGHT));
+        points.add(at(Kind.BOGIE, i, left, car.rearWheel(), sx, sz, LOW_HEIGHT));
         if (i + 1 < cars.size()) {
           InspectorWorld.Spot middle = middle(car.center(), cars.get(i + 1).center());
-          points.add(
-              new InspectionPoint(Kind.COUPLER, i, left, shifted(middle, sx, sz, COUPLER_HEIGHT)));
+          points.add(at(Kind.COUPLER, i, left, middle, sx, sz, COUPLER_HEIGHT));
         }
       }
     }
@@ -73,7 +73,11 @@ record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spo
     return List.copyOf(distinct);
   }
 
-  private static final double REACH_BLOCKS = 3.5;
+  /** 只有同侧的明确命中可以从走道多够一格。横向偏移与玩家到轨道中心线的向量同向，才算同侧。 */
+  boolean reachableFrom(InspectorWorld.Spot eye, InspectorConfig settings) {
+    double lateral = (eye.x() - spot.x() + sideX) * sideX + (eye.z() - spot.z() + sideZ) * sideZ;
+    return withinReach(eye, spot, settings, lateral > 0.0 ? SAME_SIDE_REACH : NEAR_REACH);
+  }
 
   /**
    * 眼睛到客户端 Interaction 点击箱最近表面的距离。车底点低于视线，按中心算会拒绝已够到箱体的点击。 与 {@code InspectionMarks#show}
@@ -81,6 +85,11 @@ record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spo
    */
   static boolean withinReach(
       InspectorWorld.Spot eye, InspectorWorld.Spot center, InspectorConfig settings) {
+    return withinReach(eye, center, settings, NEAR_REACH);
+  }
+
+  private static boolean withinReach(
+      InspectorWorld.Spot eye, InspectorWorld.Spot center, InspectorConfig settings, double reach) {
     if (!eye.world().equals(center.world())) {
       return false;
     }
@@ -88,7 +97,7 @@ record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spo
     double dx = Math.max(0.0, Math.abs(eye.x() - center.x()) - halfWidth);
     double dy = Math.max(0.0, Math.abs(eye.y() - center.y()) - settings.hitboxHeight() / 2.0);
     double dz = Math.max(0.0, Math.abs(eye.z() - center.z()) - halfWidth);
-    return dx * dx + dy * dy + dz * dz <= REACH_BLOCKS * REACH_BLOCKS;
+    return dx * dx + dy * dy + dz * dz <= reach * reach;
   }
 
   /** Interaction 是轴对齐的方柱，斜轨也按世界坐标比较。最小间距半格，给发光方块留出轮廓。 */
@@ -107,9 +116,15 @@ record InspectionPoint(Kind kind, int car, boolean left, InspectorWorld.Spot spo
     return true;
   }
 
-  private static InspectorWorld.Spot shifted(
-      InspectorWorld.Spot spot, double dx, double dz, double up) {
-    return new InspectorWorld.Spot(spot.world(), spot.x() + dx, spot.y() + up, spot.z() + dz);
+  private static InspectionPoint at(
+      Kind kind, int car, boolean left, InspectorWorld.Spot spot, double dx, double dz, double up) {
+    return new InspectionPoint(
+        kind,
+        car,
+        left,
+        new InspectorWorld.Spot(spot.world(), spot.x() + dx, spot.y() + up, spot.z() + dz),
+        dx,
+        dz);
   }
 
   private static InspectorWorld.Spot middle(InspectorWorld.Spot a, InspectorWorld.Spot b) {

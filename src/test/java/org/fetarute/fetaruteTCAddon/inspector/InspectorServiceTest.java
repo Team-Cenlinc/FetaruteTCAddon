@@ -39,6 +39,9 @@ class InspectorServiceTest {
   private long client = 1_000_000L;
 
   private InspectorWorld.Spot feet = spot(0.0, 0.0);
+  private double lookX = 1;
+  private double lookY;
+  private double lookZ;
   private boolean alive = true;
   private final List<UUID> tickets = new ArrayList<>();
   private InspectorWorld.EarlyOutcome nextOutcome = InspectorWorld.EarlyOutcome.ISSUED;
@@ -97,7 +100,7 @@ class InspectorServiceTest {
       new InspectorWorld() {
         @Override
         public Optional<PlayerSpot> player(UUID player) {
-          return Optional.of(new PlayerSpot("P", feet, feet, 1.0, 0.0, 0.0, alive));
+          return Optional.of(new PlayerSpot("P", feet, feet, lookX, lookY, lookZ, alive));
         }
 
         @Override
@@ -873,7 +876,10 @@ class InspectorServiceTest {
       }
     }
     knocks.clear();
-
+    feet = spot(100, 100);
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(faulty), client);
+    assertTrue(knocks.isEmpty(), "撤防后不能远程点到车尾");
+    feet = review.get(faulty).spot();
     service.use(id, InspectorService.Tool.HAMMER, OptionalInt.of(faulty), client);
     for (int i = 0; i < 5; i++) {
       advance(200L);
@@ -1219,8 +1225,7 @@ class InspectorServiceTest {
             .anyMatch(r -> "2".equals(r.values().get("n")) && "5".equals(r.values().get("max"))));
   }
 
-  @Test
-  void lessonUsesRealToolsThenReturnsToBlindOrders() {
+  private void startLesson() {
     service.setExaminer(
         new SiteExaminer() {
           @Override
@@ -1234,6 +1239,79 @@ class InspectorServiceTest {
           }
         });
     protect();
+  }
+
+  /** HHU 走道上眼睛比车底点高约 1.96 格。站定后对准目标中心。 */
+  private void aimAtFirst(double dx, double dz) {
+    var target = service.marks(id).orElseThrow().points().getFirst().spot();
+    feet =
+        new InspectorWorld.Spot(
+            target.world(), target.x() - dx, target.y() + 1.96, target.z() - dz);
+    double distance = feet.distance(target);
+    lookX = dx / distance;
+    lookY = -1.96 / distance;
+    lookZ = dz / distance;
+  }
+
+  @Test
+  void fixedPositionCanReachTheLowGlowFromTheWalkway() {
+    startLesson();
+    aimAtFirst(0, 4.5);
+    for (int n = 0; n <= 15; n++) {
+      service.use(id, InspectorService.Tool.HAMMER, OptionalInt.empty(), client);
+      service.sample();
+      advance(200);
+    }
+    assertEquals(
+        InspectorDisplay.PointState.KNOCKED,
+        service.marks(id).orElseThrow().points().getFirst().state());
+  }
+
+  @Test
+  void lookingThroughTheFrontClickBoxStillKnocksTheAimedGlow() {
+    train =
+        new InspectorWorld.Train(
+            "W1001",
+            spot(5, 0),
+            1,
+            0,
+            List.of(new InspectorWorld.Car(spot(0, 0), spot(1.15, 0), spot(-3.85, 0))));
+    startLesson();
+    aimAtFirst(3.5, 0.8);
+    for (int n = 0; n <= 15; n++) {
+      service.use(
+          id,
+          InspectorService.Tool.HAMMER,
+          n % 2 == 0 ? OptionalInt.of(1) : OptionalInt.empty(),
+          client);
+      service.sample();
+      advance(200);
+    }
+    var points = service.marks(id).orElseThrow().points();
+    assertEquals(InspectorDisplay.PointState.KNOCKED, points.getFirst().state());
+    assertEquals(InspectorDisplay.PointState.PENDING, points.get(1).state());
+  }
+
+  @Test
+  void aimedButUnreachableGivesDistanceFeedback() {
+    startLesson();
+    aimAtFirst(0, 5.1);
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.empty(), client);
+    assertEquals("inspector.cue.too-far", messages.getLast());
+    assertTrue(knocks.isEmpty());
+  }
+
+  @Test
+  void extraReachDoesNotExtendThroughTheCar() {
+    startLesson();
+    aimAtFirst(0, -4.5);
+    service.use(id, InspectorService.Tool.HAMMER, OptionalInt.empty(), client);
+    assertTrue(knocks.isEmpty());
+  }
+
+  @Test
+  void lessonUsesRealToolsThenReturnsToBlindOrders() {
+    startLesson();
     assertEquals(3, service.marks(id).orElseThrow().points().size());
     for (int i = 0; i < 3; i++) {
       hold(InspectorService.Tool.HAMMER, i, 3.2);

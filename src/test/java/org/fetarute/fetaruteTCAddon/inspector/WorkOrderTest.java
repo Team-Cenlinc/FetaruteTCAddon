@@ -29,7 +29,7 @@ class WorkOrderTest {
   }
 
   private static InspectionPoint point(InspectionPoint.Kind kind) {
-    return new InspectionPoint(kind, 0, true, spot(0.0, 0.0));
+    return new InspectionPoint(kind, 0, true, spot(0.0, 0.0), 0, -1.7);
   }
 
   @Test
@@ -253,6 +253,15 @@ class WorkOrderTest {
     assertEquals(WorkOrder.Treatment.LOCAL, order.entries().get(0).treatment());
   }
 
+  private static OptionalInt sight(
+      List<InspectorWorld.Spot> spots, InspectorWorld.PlayerSpot player, InspectorConfig settings) {
+    var points =
+        spots.stream()
+            .map(spot -> new InspectionPoint(InspectionPoint.Kind.BOGIE, 0, true, spot, 0, -1.7))
+            .toList();
+    return WorkOrder.inSight(points, player, settings, OptionalInt.empty());
+  }
+
   @Test
   void sightPrefersTheCrosshairThenTheNearestAlignedPoint() {
     var eye = spot(0.0, 0.0);
@@ -260,17 +269,50 @@ class WorkOrderTest {
     var settings = InspectorConfig.defaults();
     var near = spot(1.5, 0.7);
     var aligned = spot(3.0, 0.0);
-    assertEquals(OptionalInt.of(1), WorkOrder.inSight(List.of(near, aligned), player, settings));
+    assertEquals(OptionalInt.of(1), sight(List.of(near, aligned), player, settings));
     assertEquals(
         OptionalInt.of(1),
-        WorkOrder.inSight(List.of(aligned, spot(1.5, 1e-6)), player, settings),
+        sight(List.of(aligned, spot(1.5, 1e-6)), player, settings),
         "同向时不因舍入跳到远点");
-    assertEquals(
-        OptionalInt.of(1), WorkOrder.inSight(List.of(aligned, spot(1.5, 0.0)), player, settings));
+    assertEquals(OptionalInt.of(1), sight(List.of(aligned, spot(1.5, 0.0)), player, settings));
     assertEquals(
         OptionalInt.empty(),
-        WorkOrder.inSight(
-            List.of(spot(-1.0, 0.0), spot(0.0, 2.0), spot(4.1, 0.0)), player, settings));
+        sight(List.of(spot(-1.0, 0.0), spot(0.0, 2.0), spot(4.1, 0.5)), player, settings));
+  }
+
+  @Test
+  void eachSideCanBeInspectedFromItsWalkwayAtDifferentAngles() {
+    var settings = InspectorConfig.defaults();
+    var points = InspectionPoint.layout(train(), settings);
+    for (int i = 0; i < points.size(); i++) {
+      var target = points.get(i);
+      var spot = target.spot();
+      // 用全部 22 个候选点同时在场的密度，覆盖左右走道、斜视和直视。
+      for (int x = -4; x <= 4; x++) {
+        for (int z = 2; z <= 8; z++) {
+          double dx = x * 0.5;
+          double dz = (target.left() ? 0.5 : -0.5) * z;
+          double dy = spot.y() - 66.56;
+          var eye = new InspectorWorld.Spot("w", spot.x() - dx, 66.56, spot.z() - dz);
+          double distance = eye.distance(spot);
+          var player =
+              new InspectorWorld.PlayerSpot(
+                  "P", eye, eye, dx / distance, dy / distance, dz / distance, true);
+          assertTrue(target.reachableFrom(eye, settings));
+          assertEquals(
+              OptionalInt.of(i), WorkOrder.inSight(points, player, settings, OptionalInt.empty()));
+        }
+      }
+    }
+  }
+
+  @Test
+  void nearGlowWinsWhenAnotherIsBehindIt() {
+    var eye = spot(0, 0);
+    var player = new InspectorWorld.PlayerSpot("P", eye, eye, 1, 0, 0, true);
+    assertEquals(
+        OptionalInt.of(1),
+        sight(List.of(spot(6, 0), spot(2, 0.1)), player, InspectorConfig.defaults()));
   }
 
   @Test

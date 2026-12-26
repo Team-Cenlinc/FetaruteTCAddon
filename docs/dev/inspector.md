@@ -78,7 +78,8 @@
 - `drive/hud/InspectionMarks`：每个点一个发光小方块（`ClientBlockDisplay`）和一个看不见的点击范围（`ClientInteraction`，发包的 `Interaction` 实体），都只发给本人，服务器上没有实体。琥珀色未敲、白色已敲、黄色在修、绿色已处理。
 - 车头一道发光标线（`CrewMarks#showStand`），设防护之前车身闪烁（`CrewMarks#showCars`）。
 - 客户端点到点击范围照常发 `IN_USE_ENTITY`：`DrivePacketListener` 当班时先取消实体交互包，仅读取右键 INTERACT_AT，把实体编号经 `CrewHotbar#onUseEntity` 交给 `InspectorHotbar`，切回主线程按编号认点（`InspectionMarks#pointAt`）。
-- 点到车厢、方块或空气时，按视线找点（`WorkOrder#inSight`）。在 30 度内优先选最贴近准星的点，方向相同取近处。直接命中、视线兜底和续按共用 3.5 格距离上限，按眼睛到点击箱最近处计算，箱体尺寸来自 `marks.hitbox-width` 和 `marks.hitbox-height`。续按时准星略偏可继续，跨世界或离开范围立即中断。
+- 敲检、处置和复盘共用选点规则。斜着看车时，近点的透明点击箱可能遮住下一处亮点。先认准星对准的发光方块（视线离中心不超过 0.31 格，多个亮点重合取近处），再认客户端点到的交互实体。若点到车身、方块或空气，则在 30 度内选最贴近准星的近点，夹角相同时取近处。
+- 距离从眼睛量到点击箱最近处，箱体尺寸取自 `marks.hitbox-width` 和 `marks.hitbox-height`。近点容错范围为 3.5 格。在车身同侧瞄准亮点或直接点中点击箱可够到 4.5 格，方便站在走道上俯视车底。瞄准了却够不到会提示靠近。续按同一点或车身挡住续按时只复核当前点，跨世界或超距即中断。
 
 ### 防误击
 

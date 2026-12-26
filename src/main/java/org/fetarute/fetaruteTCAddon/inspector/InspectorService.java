@@ -199,13 +199,13 @@ public final class InspectorService {
   /**
    * 撤防护后的复盘：检查点按结果亮一阵，用检车锤点一下可以再听这个点真实的声音。
    *
-   * @param spots 检查点位置
+   * @param points 检查点位置与所在车侧
    * @param verdicts 每个点的结果
    * @param sounds 每个点真实的敲击声
    * @param until 亮到几点
    */
   private record Review(
-      List<InspectorWorld.Spot> spots,
+      List<InspectionPoint> points,
       List<WorkOrder.Verdict> verdicts,
       List<KnockSound> sounds,
       Instant until) {}
@@ -1271,7 +1271,7 @@ public final class InspectorService {
       List<WorkOrder.Entry> entries = job.order.entries();
       duty.review =
           new Review(
-              job.order.spots(),
+              job.order.points(),
               job.order.verdicts(timedOut),
               entries.stream().map(WorkOrder.Entry::sound).toList(),
               now.plusSeconds(settings.reviewSeconds()));
@@ -1336,30 +1336,14 @@ public final class InspectorService {
     }
     Hold hold = duty.hold;
     boolean live = hold != null && hold.tool == tool;
-    OptionalInt target = point;
+    OptionalInt target =
+        resolveTarget(duty, job.order.points(), settings, point, live ? hold.index : -1);
     if (target.isEmpty()) {
-      if (live) {
-        // 同一次右键既报了点到实体又报了用物品；按住时准星略偏也不算换点
-        target = OptionalInt.of(hold.index);
-      } else {
-        target = sightTarget(duty, job.order.spots(), settings);
-      }
-    }
-    if (target.isEmpty()) {
-      messenger.cue(player, "inspector.cue.aim", Map.of());
+      duty.hold = null;
       return;
     }
     int index = target.getAsInt();
-    if (index < 0 || index >= job.order.size()) {
-      return;
-    }
     WorkOrder.Entry entry = job.order.entries().get(index);
-    // 点击箱只在客户端存在，原版不会替它校验距离。按住后准星可偏移，但人必须仍在点位附近。
-    if ((point.isPresent() || live) && !withinReach(player, entry.point().spot(), settings)) {
-      duty.hold = null;
-      messenger.cue(player, "inspector.cue.too-far", Map.of());
-      return;
-    }
     if (live && hold.index == index) {
       hold.lastSeen = Math.max(hold.lastSeen, now);
       return;
@@ -1403,43 +1387,47 @@ public final class InspectorService {
         duty.replayLastSeen >= 0L
             && duty.replayIndex >= 0
             && now - duty.replayLastSeen <= RELEASE_GAP_MILLIS;
-    OptionalInt target = point;
+    OptionalInt target =
+        resolveTarget(duty, review.points(), config.get(), point, live ? duty.replayIndex : -1);
     if (target.isEmpty()) {
-      target =
-          live ? OptionalInt.of(duty.replayIndex) : sightTarget(duty, review.spots(), config.get());
-    }
-    if (target.isEmpty()) {
-      messenger.cue(duty.player, "inspector.cue.aim", Map.of());
       return;
     }
     int index = target.getAsInt();
-    if (index < 0 || index >= review.spots().size()) {
-      return;
-    }
     duty.replayLastSeen = now;
     if (live && index == duty.replayIndex) {
       return;
     }
     duty.replayIndex = index;
-    messenger.knock(duty.player, review.spots().get(index), review.sounds().get(index));
+    messenger.knock(duty.player, review.points().get(index).spot(), review.sounds().get(index));
   }
 
-  /** 直接命中和续按只校验当前点的点击范围，跨世界、离线或死亡时不能继续作业。 */
-  private boolean withinReach(UUID player, InspectorWorld.Spot point, InspectorConfig settings) {
-    return world
-        .player(player)
-        .filter(InspectorWorld.PlayerSpot::alive)
-        .filter(spot -> InspectionPoint.withinReach(spot.eye(), point, settings))
-        .isPresent();
-  }
-
-  private OptionalInt sightTarget(
-      Duty duty, List<InspectorWorld.Spot> spots, InspectorConfig settings) {
-    return world
-        .player(duty.player)
-        .filter(InspectorWorld.PlayerSpot::alive)
-        .map(player -> WorkOrder.inSight(spots, player, settings))
-        .orElseGet(OptionalInt::empty);
+  /**
+   * 敲检、处置和复盘使用相同的瞄准与距离判定。每个右键只取一次玩家姿态，续按同一点或车身挡住续按时只需复核原点距离。 客户端虚拟实体不会由服务器代验距离，离线、死亡、跨世界或超距均不可继续。
+   */
+  private OptionalInt resolveTarget(
+      Duty duty,
+      List<InspectionPoint> points,
+      InspectorConfig settings,
+      OptionalInt direct,
+      int held) {
+    Optional<InspectorWorld.PlayerSpot> current =
+        world.player(duty.player).filter(InspectorWorld.PlayerSpot::alive);
+    if (current.isEmpty()
+        || direct.isPresent() && (direct.getAsInt() < 0 || direct.getAsInt() >= points.size())) {
+      return OptionalInt.empty();
+    }
+    InspectorWorld.PlayerSpot player = current.get();
+    OptionalInt target =
+        held >= 0 && direct.orElse(held) == held
+            ? OptionalInt.of(held)
+            : WorkOrder.inSight(points, player, settings, direct);
+    if (target.isEmpty()) {
+      messenger.cue(duty.player, "inspector.cue.aim", Map.of());
+    } else if (!points.get(target.getAsInt()).reachableFrom(player.eye(), settings)) {
+      messenger.cue(duty.player, "inspector.cue.too-far", Map.of());
+      return OptionalInt.empty();
+    }
+    return target;
   }
 
   /** 空闲时出一道限时听音题。考试从考官发起，普通值守首次等一分钟，往后每五分钟一次。 */
@@ -1665,11 +1653,11 @@ public final class InspectorService {
       return Optional.empty();
     }
     Review review = duty.review;
-    List<InspectorDisplay.PointMark> points = new ArrayList<>(review.spots().size());
-    for (int i = 0; i < review.spots().size(); i++) {
+    List<InspectorDisplay.PointMark> points = new ArrayList<>(review.points().size());
+    for (int i = 0; i < review.points().size(); i++) {
       points.add(
           new InspectorDisplay.PointMark(
-              i, review.spots().get(i), reviewState(review.verdicts().get(i))));
+              i, review.points().get(i).spot(), reviewState(review.verdicts().get(i))));
     }
     return Optional.of(points);
   }

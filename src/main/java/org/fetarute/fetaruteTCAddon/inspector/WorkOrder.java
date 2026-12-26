@@ -88,19 +88,20 @@ final class WorkOrder {
     }
   }
 
+  private static final double GLOW_RADIUS_SQUARED = 0.31 * 0.31;
   private static final double MIN_SIGHT_COS = Math.cos(Math.toRadians(30.0));
 
   private final List<Entry> entries;
-  private final List<InspectorWorld.Spot> spots;
+  private final List<InspectionPoint> points;
 
   private WorkOrder(List<Entry> entries) {
     this.entries = List.copyOf(entries);
-    this.spots = this.entries.stream().map(entry -> entry.point().spot()).toList();
+    this.points = this.entries.stream().map(Entry::point).toList();
   }
 
   /** 作业与复盘共享固定点位，车厢挡住点击时不用逐次复制。 */
-  List<InspectorWorld.Spot> spots() {
-    return spots;
+  List<InspectionPoint> points() {
+    return points;
   }
 
   /**
@@ -290,37 +291,59 @@ final class WorkOrder {
     };
   }
 
-  /** 车身挡住点击或点到空气时，在视线 30 度内选最接近准星的点。夹角相同再取近处，避免斜着看车时邻点抢走点击。 直接点到交互实体时无需遍历。 */
+  /**
+   * 从准星选点。斜看时前方的透明交互箱可能挡住后方的小方块，所以先比较瞄准的亮点，再考虑客户端报的实体，最后才用近处的 30 度容错。
+   *
+   * <p>用射线到点心的垂距覆盖边长 0.35 格的发光方块（半对角线约 0.303 格）。瞄准远点时保留目标，由调用方提示靠近，避免误敲邻点。
+   */
   static OptionalInt inSight(
-      List<InspectorWorld.Spot> spots, InspectorWorld.PlayerSpot player, InspectorConfig settings) {
+      List<InspectionPoint> points,
+      InspectorWorld.PlayerSpot player,
+      InspectorConfig settings,
+      OptionalInt direct) {
     InspectorWorld.Spot eye = player.eye();
     int best = -1;
     double bestCos = MIN_SIGHT_COS;
-    double bestDistance = Double.POSITIVE_INFINITY;
-    for (int i = 0; i < spots.size(); i++) {
-      InspectorWorld.Spot spot = spots.get(i);
-      if (!InspectionPoint.withinReach(eye, spot, settings)) {
+    double bestSquared = Double.POSITIVE_INFINITY;
+    boolean precise = false;
+    for (int i = 0; i < points.size(); i++) {
+      InspectionPoint point = points.get(i);
+      InspectorWorld.Spot spot = point.spot();
+      if (!eye.world().equals(spot.world())) {
         continue;
       }
-      double distance = eye.distance(spot);
-      double cos =
-          distance < 1e-6
-              ? 1.0
-              : ((spot.x() - eye.x()) * player.lookX()
-                      + (spot.y() - eye.y()) * player.lookY()
-                      + (spot.z() - eye.z()) * player.lookZ())
-                  / distance;
+      double dx = spot.x() - eye.x();
+      double dy = spot.y() - eye.y();
+      double dz = spot.z() - eye.z();
+      double along = dx * player.lookX() + dy * player.lookY() + dz * player.lookZ();
+      double squared = dx * dx + dy * dy + dz * dz;
+      if (along <= 0 && squared > 0) {
+        continue;
+      }
+      if (squared - along * along <= GLOW_RADIUS_SQUARED) {
+        // 两个亮点在画面里重合时，保留眼前的那个，防止远处的点抢走近点。
+        if (!precise || squared < bestSquared) {
+          best = i;
+          bestSquared = squared;
+          precise = true;
+        }
+        continue;
+      }
+      if (precise || direct.isPresent() || !InspectionPoint.withinReach(eye, spot, settings)) {
+        continue;
+      }
+      double cos = along / Math.sqrt(squared);
       if (cos < MIN_SIGHT_COS) {
         continue;
       }
       // 同一视线上不同距离的点算出的余弦可能相差几个舍入位。
       double delta = cos - bestCos;
-      if (delta > 1e-9 || (Math.abs(delta) <= 1e-9 && distance < bestDistance)) {
+      if (delta > 1e-9 || (Math.abs(delta) <= 1e-9 && squared < bestSquared)) {
         best = i;
         bestCos = cos;
-        bestDistance = distance;
+        bestSquared = squared;
       }
     }
-    return best < 0 ? OptionalInt.empty() : OptionalInt.of(best);
+    return best < 0 ? direct : OptionalInt.of(best);
   }
 }
