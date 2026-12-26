@@ -283,6 +283,7 @@ public final class RuntimeDispatchService {
 
   private volatile SpawnTicketCounts spawnCounts = SpawnTicketCounts.EMPTY;
   private Consumer<LayoverRegistry.LayoverCandidate> layoverListener = candidate -> {};
+  private Optional<Consumer<UUID>> tutorialReturn = Optional.empty();
   private RouteNodeListener routeNodeListener = RouteNodeListener.NONE;
   private Runnable startupRecoveryRequestedListener = () -> {};
 
@@ -1809,6 +1810,11 @@ public final class RuntimeDispatchService {
       // 启动早期配置尚未可用时回退为只观察模式
     }
     return SmartDispatcherMode.OBSERVE_ONLY;
+  }
+
+  /** 训练车到达 DSTY 时只通知票据管理器。送客和销毁由训练场在物理回调外统一执行。 */
+  public void setTutorialReturnListener(Consumer<UUID> listener) {
+    tutorialReturn = Optional.of(listener);
   }
 
   /** 注册 Layover 事件监听器（在列车进入 Layover 时触发）。 */
@@ -6074,7 +6080,7 @@ public final class RuntimeDispatchService {
     Optional<RouteStop> stopOpt = routeDefinitions.findStop(route.id(), currentIndex);
     if (stopOpt.isPresent()) {
       RouteStop stop = stopOpt.get();
-      if (shouldDestroyAt(stop, currentNode)) {
+      if (routeStopActionResolver.shouldDestroyAt(stop, currentNode)) {
         handleDestroy(train, properties, trainName, "DSTY");
         return;
       }
@@ -6664,8 +6670,10 @@ public final class RuntimeDispatchService {
     int waypointDwellSeconds = 0;
     if (stopOpt.isPresent()) {
       RouteStop stop = stopOpt.get();
-      boolean destroy = shouldDestroyAt(stop, currentNode);
-      if (destroy || shouldDestroyAtFallback(stop, currentIndex, route, definition)) {
+      boolean destroy = routeStopActionResolver.shouldDestroyAt(stop, currentNode);
+      if (destroy
+          || routeStopActionResolver.shouldDestroyAtFallback(
+              stop, currentIndex, route, definition)) {
         if (destroy
             && definition.nodeType() == NodeType.DEPOT
             && currentIndex > 0
@@ -15477,7 +15485,8 @@ public final class RuntimeDispatchService {
     // 若当前节点为 DSTY（销毁目标），立即销毁列车并返回，避免后续逻辑干扰。
     // 详见：终点停车与 DSTY 互斥处理说明。
     Optional<RouteStop> stopOpt = routeDefinitions.findStop(route.id(), currentIndex);
-    if (stopOpt.isPresent() && shouldDestroyAt(stopOpt.get(), currentNode)) {
+    if (stopOpt.isPresent()
+        && routeStopActionResolver.shouldDestroyAt(stopOpt.get(), currentNode)) {
       if (currentIndex == route.waypoints().size() - 1
           && returnInspection.hold(
               train,
@@ -17546,6 +17555,9 @@ public final class RuntimeDispatchService {
       return LayoverDispatchResult.failed("missing-dispatch-context");
     }
     String trainName = candidate.trainName();
+    if (candidate.training() || TrainSpawnTagInitializer.hasTutorialTag(properties)) {
+      return LayoverDispatchResult.failed(trainName, "tutorial-train");
+    }
     if (!trainHandle.isValid()) {
       debugLogger.accept("Layover 发车失败: 列车无效 " + trainName);
       layoverRegistry.unregister(trainName);
@@ -19278,7 +19290,7 @@ public final class RuntimeDispatchService {
           || isDeclaredDynamicStop(route, index)
           || routeDefinitions
               .findStop(route.id(), index)
-              .filter(stop -> shouldDestroyAt(stop, node))
+              .filter(stop -> routeStopActionResolver.shouldDestroyAt(stop, node))
               .isEmpty()) {
         return Optional.empty();
       }
@@ -21498,6 +21510,18 @@ public final class RuntimeDispatchService {
     if (properties == null || trainName == null || trainName.isBlank()) {
       return;
     }
+    if ("DSTY".equals(reason) && train != null) {
+      Optional<UUID> ticket = TrainSpawnTagInitializer.tutorialTicket(properties);
+      if (ticket.isPresent()) {
+        acquireDepartureGate(trainName, "tutorial-return", "DSTY");
+        train.stopHard();
+        // 装配完成前先扣车并保留身份，遗留车也能由训练场巡检回收。
+        if (tutorialReturn.isPresent()) {
+          tutorialReturn.get().accept(ticket.get());
+        }
+        return;
+      }
+    }
     layoverRegistry.unregister(trainName);
     if (train != null) {
       rememberDispatchDestroyedIdentity(train, trainName);
@@ -21513,27 +21537,6 @@ public final class RuntimeDispatchService {
     TrainTagHelper.removeTagKey(properties, RouteProgressRegistry.TAG_ROUTE_INDEX);
     TrainTagHelper.removeTagKey(properties, RouteProgressRegistry.TAG_ROUTE_UPDATED_AT);
     debugLogger.accept("调度销毁: reason=" + reason + " train=" + trainName);
-  }
-
-  /**
-   * 判断当前节点是否为 DSTY（销毁目标）。
-   *
-   * @param stop 当前 RouteStop
-   * @param currentNode 当前节点
-   * @return 是否应销毁
-   */
-  private boolean shouldDestroyAt(RouteStop stop, NodeId currentNode) {
-    return routeStopActionResolver.shouldDestroyAt(stop, currentNode);
-  }
-
-  /**
-   * DSTY 兜底判定：当 stop 未携带指令 notes 时，允许“最后一站 + depot + PASS”触发销毁。
-   *
-   * <p>用于兼容历史数据中 DSTY notes 缺失的情况，避免 RETURN 线路无法回收。
-   */
-  private boolean shouldDestroyAtFallback(
-      RouteStop stop, int currentIndex, RouteDefinition route, SignNodeDefinition definition) {
-    return routeStopActionResolver.shouldDestroyAtFallback(stop, currentIndex, route, definition);
   }
 
   /**

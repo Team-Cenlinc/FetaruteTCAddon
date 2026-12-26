@@ -4332,6 +4332,7 @@ drive:
     buttons:
       skip: "<click:run_command:'/fta drive tutorial skip'><hover:show_text:'<gray>跳过这一步</gray>'><yellow>[跳过此步]</yellow></hover></click> <click:run_command:'/fta drive tutorial stop'><hover:show_text:'<gray>退出教程，此后不再自动提示</gray>'><gray>[退出教程]</gray></hover></click>"
       continue: "<click:run_command:'/fta drive tutorial skip'><hover:show_text:'<gray>进入下一步（稍后也将自动继续）</gray>'><green>[继续]</green></hover></click> <click:run_command:'/fta drive tutorial stop'><hover:show_text:'<gray>退出教程，此后不再自动提示</gray>'><gray>[退出教程]</gray></hover></click>"
+      finish-training: "<click:run_command:'/fta drive tutorial skip'><green>[完成并收车]</green></click>"
       finish: "<click:run_command:'/fta drive tutorial skip'><hover:show_text:'<gray>不结束驾驶，直接完成教程</gray>'><green>[完成教程]</green></hover></click>"
     steps:
       start-button:
@@ -4382,6 +4383,9 @@ drive:
       finish:
         chat: "<white>结束驾驶：</white><gray>停车后按</gray> <yellow>Shift</yellow> <gray>离座，或输入 /fta drive off 结束驾驶；列车行驶中不能离座。结束驾驶即完成教程。</gray>"
         subtitle: "<yellow>停车后按 Shift 离座结束驾驶</yellow>"
+      finish-training:
+        chat: "<gray>实操结束。点击下方按钮或输入 <aqua>/fta drive off</aqua> 完成教程并回收训练车。已到终点时会自动结束。</gray>"
+        subtitle: "<yellow>完成教程并回收训练车</yellow>"
       finish-dispatch:
         chat: "<white>完成任务：</white><gray>请按信号开到终点站，停稳后列车自动交还自动运行，任务完成即完成教程。中途离座或输入 /fta drive off 将记为放弃任务。</gray>"
         subtitle: "<yellow>按信号开到终点站</yellow>"
@@ -4439,6 +4443,16 @@ drive:
       exam: "<prefix> <yellow>已放弃<white><name></white>考试，本次不计成绩</yellow>"
       practice: "<prefix> <yellow>已放弃<white><name></white>练习，本次不计练习次数</yellow>"
       signaller-on-duty: "<prefix> <yellow>你正在值守，输入 <white>/fta signal off</white> 下岗即了结本次<white><name></white>考试或练习（考试不计成绩）</yellow>"
+    train:
+      need-tutorial: "<prefix> <yellow>请先报名见习考试，或持见习证输入 /fta drive tutorial，结束其他工作后再申请。</yellow>"
+      unavailable: "<prefix> <yellow>当前无法派出训练车，请稍后重试。</yellow>"
+      invalid: "<prefix> <yellow>这个训练交路不可用。请确认已开放、从 CRET 车库出发，且不参与联挂或解编。</yellow>"
+      exists: "<prefix> <yellow>你已有训练车或正在等待出车，请勿重复申请。</yellow>"
+      cooldown: "<prefix> <yellow>刚申请过训练车，请稍后再试。</yellow>"
+      busy: "<prefix> <yellow>训练场名额已满，请稍后重试。</yellow>"
+      queued: "<prefix> <green>已申请 <route> 训练车，出库点 <depot>。请前往训练场，排队超过 <seconds> 秒会自动撤销。</green>"
+      ready: "<prefix> <green>训练车 <train> 已在 <world>（<x>, <y>, <z>）等你。请在 <seconds> 秒内靠近车头并点击 <click:run_command:'/fta drive on cab'><aqua>[进入驾驶室]</aqua></click>。</green>"
+      closed: "<prefix> <yellow>本次训练车申请已结束，车辆不再保留。</yellow>"
     exam:
       station-master-unavailable: "<prefix> <red>站长功能当前未开放，暂不能报名<white><name></white>考试或练习</red>"
       inspector-unavailable: "<prefix> <red>列检员功能当前未开放，暂不能报名<white><name></white>考试或练习</red>"
@@ -4573,6 +4587,9 @@ drive:
           how: "<prefix> <white>开始方式：</white><gray>列车进站停稳后，坐进车尾驾驶室即上岗（会提示坐第几节）；考试期间临时开放车掌权限，考完或作废后收回。</gray> <click:run_command:'/fta guard task goto'><hover:show_text:'<gray>列车到站后点击，直接坐进车掌驾驶室</gray>'><green>[前往上岗]</green></hover></click>"
           handbook: "<prefix> <white>学习：</white><gray>《FTCA 车掌手册》已放进背包，上岗前请先读一遍。</gray> <click:run_command:'/fta handbook guard'><hover:show_text:'<gray>再领一本车掌手册</gray>'><aqua>[车掌手册]</aqua></hover></click>"
         tutorial:
+          training: "<prefix> <gray>请在 <minutes> 分钟内开始驾驶。可坐上非调度列车输入 <aqua>/fta drive on</aqua>，也可在训练场点选交路申请专车，按信号练习起步、惰行和制动停车。</gray>"
+          routes: "<prefix> <gray><aqua>[申请训练车]</aqua> <yellow><route></yellow></gray>"
+          access: "<prefix> <gray>训练车只供本人使用，超时或结束驾驶后回收。持证后用 <aqua>/fta drive tutorial</aqua> 可再练。</gray>"
           header: "<prefix> <gold><bold>第 <level> 级 · <name> 考试</bold></gold>"
           content: "<prefix> <white>考试内容：</white><gray>完成全部新手教程。教程将逐步引导你完成启动列车、换向、起步、惰行、制动停车、开关车门与紧急制动。</gray>"
           how: "<prefix> <white>开始方式：</white><gray>在 <minutes> 分钟内坐上任意非调度列车，输入 <aqua>/fta drive on</aqua> 开始驾驶，教程随即开始；正在驾驶时教程立即开始。</gray>"
@@ -5023,6 +5040,7 @@ drive:
       cab-seat-confirmed: "<prefix> <green>已确认驾驶座</green>"
       not-seated: "<prefix> <red>请先坐在列车的座位上</red>"
       managed-train: "<prefix> <red>该列车由调度系统运行，当前未开放驾驶员接管</red>"
+      tutorial-unavailable: "<prefix> <gray>训练车仅限申请人在接车时限内接管。</gray>"
       no-task: "<prefix> <red>该列车由调度系统运行，需要领取驾驶任务才能接管</red>"
       not-stopped-at-station: "<prefix> <red>只能在列车停站或待命期间接管调度列车</red>"
       not-head-cab: "<prefix> <red>请坐到列车发车方向一端的驾驶室再接管</red>"

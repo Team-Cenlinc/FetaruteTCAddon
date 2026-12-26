@@ -109,6 +109,19 @@ public final class DriveTutorials {
     this.forfeitListener = listener == null ? (player, reason) -> {} : listener;
   }
 
+  /** 玩家主动预约或正在做教程（包括入座后等待首拍）。首次驾驶的被动邀请不算，退出、重置或完成后立即失效。 */
+  public boolean requested(UUID playerId) {
+    return armed.contains(playerId)
+        || startPending.contains(playerId)
+        || running.containsKey(playerId);
+  }
+
+  /** 终点站已经停车，是否还有可原地完成的见习教程步骤。 */
+  public boolean awaitingTerminalBriefing(UUID playerId) {
+    TutorialEngine engine = running.get(playerId);
+    return engine != null && engine.awaitingTerminalBriefing();
+  }
+
   // ---- 驾驶会话管理器喂数据 ----
 
   /** 驾驶会话开始：之前要求过开始教程就开始；否则第一次驾驶（没有完成标记）时提示要不要做教程。 */
@@ -148,7 +161,7 @@ public final class DriveTutorials {
       player.sendMessage(locale.get().component("drive.tutorial.offer"));
     }
     if (startPending.remove(id)) {
-      begin(player);
+      begin(player, session);
     }
     TutorialEngine engine = running.get(id);
     Set<DriveTip> shown = tipsShown.get(id);
@@ -227,7 +240,7 @@ public final class DriveTutorials {
     offerPending.remove(id);
     startPending.remove(id);
     tipsShown.computeIfAbsent(id, ignored -> shownTips(player));
-    begin(player);
+    begin(player, session);
     render(player, running.get(id).tick(TutorialSnapshots.of(session, nowTick), nowTick));
     return null;
   }
@@ -301,8 +314,8 @@ public final class DriveTutorials {
 
   // ---- 呈现 ----
 
-  private void begin(Player player) {
-    running.put(player.getUniqueId(), new TutorialEngine());
+  private void begin(Player player, DriveSession session) {
+    running.put(player.getUniqueId(), new TutorialEngine(session.tutorialDrive().isPresent()));
     skippedPractice.remove(player.getUniqueId());
     player.sendMessage(locale.get().component("drive.tutorial.started"));
   }
@@ -343,11 +356,13 @@ public final class DriveTutorials {
   private void announce(Player player, LocaleManager messages, TutorialEvent.StepStarted started) {
     String base = "drive.tutorial.steps." + started.key();
     String buttons =
-        started.step() == TutorialStep.FINISH
-            ? "drive.tutorial.buttons.finish"
-            : started.step().info()
-                ? "drive.tutorial.buttons.continue"
-                : "drive.tutorial.buttons.skip";
+        started.key().equals("finish-training")
+            ? "drive.tutorial.buttons.finish-training"
+            : started.step() == TutorialStep.FINISH
+                ? "drive.tutorial.buttons.finish"
+                : started.step().info()
+                    ? "drive.tutorial.buttons.continue"
+                    : "drive.tutorial.buttons.skip";
     player.sendMessage(
         messages.component(
             "drive.tutorial.step",

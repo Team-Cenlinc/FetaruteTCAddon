@@ -894,6 +894,12 @@
         <Class name="org.fetarute.fetaruteTCAddon.drive.license.LicenseService"/>
         <Bug pattern="EI_EXPOSE_REP2"/>
     </Match>
+    <!-- 发车回调、命令和接车检查必须使用同一份训练车服务，不能复制名额和票据。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.drive.license.LicenseService"/>
+        <Method name="trainingFleet"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
     <Match>
         <Class name="org.fetarute.fetaruteTCAddon.storage.jdbc.repository.JdbcLicenseRepository"/>
         <Bug pattern="SQL_PREPARED_STATEMENT_GENERATED_FROM_NONCONSTANT_STRING"/>

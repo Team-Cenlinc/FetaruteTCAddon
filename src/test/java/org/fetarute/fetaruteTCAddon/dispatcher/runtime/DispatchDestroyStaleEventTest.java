@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 
 import static org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchTestFixtures.testConfigView;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -160,6 +161,33 @@ class DispatchDestroyStaleEventTest {
   private static boolean closedGlobalGate(List<String> debug) {
     return debug.stream()
         .anyMatch(line -> line.contains("SMART_STARTUP_OCCUPANCY_RECONSTRUCTION state=STOP_FIRST"));
+  }
+
+  @Test
+  void tutorialDstyStopsAndHandsOffWithoutClearingIdentityOrDestroying() throws Exception {
+    UUID worldId = UUID.randomUUID();
+    UUID ticket = UUID.randomUUID();
+    UUID routeId = UUID.randomUUID();
+    RouteDefinition route = new RouteDefinition(RouteId.of("r"), List.of(A, B), Optional.empty());
+    SimpleOccupancyManager occupancy =
+        new SimpleOccupancyManager(
+            (id, resource) -> Duration.ZERO, SignalAspectPolicy.defaultPolicy());
+    RuntimeDispatchService service = service(worldId, route, occupancy, new ArrayList<>());
+    List<UUID> returns = new ArrayList<>();
+    service.setTutorialReturnListener(returns::add);
+    TagStore tags =
+        new TagStore(
+            "tutorial",
+            "FTA_TUTORIAL=" + ticket + "/" + routeId,
+            "FTA_TRAIN_UID=" + ticket,
+            "FTA_ROUTE_ID=" + routeId);
+    FakeTrain train = new FakeTrain(worldId, tags.properties(), false);
+    dispatchDestroy(service, train, "tutorial");
+    assertEquals(List.of(ticket), returns);
+    assertTrue(service.hasDepartureGate("tutorial"));
+    assertEquals(1, train.stopCalls);
+    assertEquals(0, train.destroyCalls);
+    assertEquals(Optional.of(ticket), TrainSpawnTagInitializer.tutorialTicket(train.properties()));
   }
 
   @Test

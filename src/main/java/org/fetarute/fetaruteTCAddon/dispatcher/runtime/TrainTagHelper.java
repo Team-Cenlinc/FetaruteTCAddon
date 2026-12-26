@@ -22,6 +22,13 @@ public final class TrainTagHelper {
 
   private TrainTagHelper() {}
 
+  /** 只读判断实体或离线编组是否存在，排除存车模板和无主属性，不加载区块。 */
+  public static boolean hasGroup(TrainProperties properties) {
+    return properties != null
+        && ((properties.getHolder() != null && properties.getHolder().isValid())
+            || properties.getTrainCarts().getOfflineGroups().contains(properties.getTrainName()));
+  }
+
   /**
    * 读取指定 key 的 tag 值。
    *

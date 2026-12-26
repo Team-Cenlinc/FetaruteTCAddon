@@ -99,6 +99,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPresenceTracker;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopObserverHub;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopCurveAction;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.autoblock.AutoBlockCrossingDetector;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpawnMotionTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfigResolver;
@@ -1794,6 +1795,12 @@ public final class FetaruteTCAddon extends JavaPlugin {
     this.stationPresence = new StationPresenceTracker();
     stationStopHub.register("station-presence", stationPresence);
     runtimeDispatchService.stationStops().setObserver(stationStopHub);
+    runtimeDispatchService.setTutorialReturnListener(
+        ticket -> {
+          if (licenseService != null) {
+            licenseService.trainingFleet().retire(ticket);
+          }
+        });
     // 压牌前按停车位置标、联挂站的停法估停车点：调度据此把速度天花板延长到真正的停车点，一段刹车
     runtimeDispatchService
         .stationStops()
@@ -2928,6 +2935,12 @@ public final class FetaruteTCAddon extends JavaPlugin {
     simpleAssigner.addDispatchObserver(
         (ticket, trainName) ->
             getCallService().ifPresent(calls -> calls.onDispatched(ticket, trainName)));
+    simpleAssigner.addDispatchObserver(
+        (ticket, name) -> {
+          if (ticket.tutorial() && licenseService != null) {
+            licenseService.trainingFleet().dispatched(ticket, name);
+          }
+        });
     org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService dutyTimetable =
         timetableService;
     simpleAssigner.setDutyBoundVehicle(
@@ -2938,9 +2951,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
     simpleAssigner.setTimetableRoute(dutyTimetable == null ? null : dutyTimetable::managed);
     simpleAssigner.setOnDemandDepotGate(
         ticket ->
-            getCallService()
-                .map(calls -> calls.allowsDepotSpawn(ticket))
-                .orElseGet(() -> !ticket.manualExtra()));
+            (!ticket.tutorial()
+                    || (licenseService != null && licenseService.trainingFleet().pending(ticket)))
+                && getCallService()
+                    .map(calls -> calls.allowsDepotSpawn(ticket))
+                    .orElseGet(() -> !ticket.manualExtra()));
     // 折返车的保留只在那一单还没派出时算数
     simpleAssigner.setCallReservationLive(
         callId -> getCallService().map(calls -> calls.reservationLive(callId)).orElse(true));
@@ -3063,9 +3078,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
     }
     if (timetableService != null) {
       // 区分车型的交路只让同车型的车接：接首班与门控就近绑定都读车上的编组标签。
-      // 叫来的车不进时刻表：不匹配车次、不按表扣车
+      // 训练专车和叫来的车不进时刻表：不匹配车次、不按表扣车
       timetableService.setUnscheduledTrain(
-          trainName -> getCallService().map(calls -> calls.isCalledTrain(trainName)).orElse(false));
+          trainName ->
+              TrainSpawnTagInitializer.isTutorialTrain(trainName)
+                  || getCallService().map(calls -> calls.isCalledTrain(trainName)).orElse(false));
       timetableService.setConsistOfTrain(
           trainName ->
               consistTagOf(trainName)
@@ -3338,7 +3355,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
       org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId route,
       int index,
       boolean dwelling) {
-    return couplerService == null
+    return couplerService == null || TrainSpawnTagInitializer.hasTutorialTag(properties)
         ? 0
         : couplerService.decoupling().onRouteNode(trainName, properties, route, index, dwelling);
   }
@@ -3350,7 +3367,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
       org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId route,
       int index,
       boolean dwelling) {
-    return couplerService == null
+    return couplerService == null || TrainSpawnTagInitializer.hasTutorialTag(properties)
         ? 0
         : couplerService.coupling().onRouteNode(trainName, properties, route, index, dwelling);
   }

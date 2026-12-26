@@ -40,6 +40,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.DynamicPlatformAllocator;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopCoordinator;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ShuntingRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.CoLocationPolicy;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
@@ -336,6 +337,12 @@ public final class CoupleService {
     return index
         .continuationOf(feederRoute)
         .map(join -> new Continuation(join.trunkRoute(), join.stopIndex()));
+  }
+
+  /** 训练交路不能是联挂主干或回程支线，后者自身的停靠表可能没有 COPL。 */
+  public boolean participatesInCoupling(UUID route) {
+    CouplingIndex current = currentIndex();
+    return !current.ofTrunk(route).isEmpty() || !current.ofFeeder(route).isEmpty();
   }
 
   /** 接入值乘的人（驾驶员、车掌）；{@code null} 恢复为没有。 */
@@ -2358,6 +2365,9 @@ public final class CoupleService {
         return Optional.empty();
       }
       TrainProperties properties = TrainPropertiesStore.get(trainName);
+      if (TrainSpawnTagInitializer.hasTutorialTag(properties)) {
+        return Optional.empty();
+      }
       MinecartGroup group = properties == null ? null : properties.getHolder();
       return group == null || !group.isValid() ? Optional.empty() : Optional.of(group);
     } catch (RuntimeException ex) {

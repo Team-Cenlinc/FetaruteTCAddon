@@ -1347,6 +1347,7 @@ public final class TimetableSpawnManager
       if (train.isEmpty()
           || train.get().dispatchAttempt().isPresent()
           || train.get().readyAt().isAfter(now)
+          || train.get().training()
           || train.get().tags().containsKey("FTA_PRIORITY")
           || train.get().tags().containsKey(SimpleTicketAssigner.TAG_CALLED_TRAIN)) {
         continue;

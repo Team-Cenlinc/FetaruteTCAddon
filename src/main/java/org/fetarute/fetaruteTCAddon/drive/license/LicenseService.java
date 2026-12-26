@@ -19,6 +19,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.Bukkit;
@@ -39,6 +40,7 @@ import org.fetarute.fetaruteTCAddon.api.event.DriverStopScoredEvent;
 import org.fetarute.fetaruteTCAddon.api.event.DriverTaskFinishedEvent;
 import org.fetarute.fetaruteTCAddon.api.event.GuardTaskFinishedEvent;
 import org.fetarute.fetaruteTCAddon.api.timetable.TimetableApi;
+import org.fetarute.fetaruteTCAddon.command.CommandUx;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
 import org.fetarute.fetaruteTCAddon.drive.crew.CrewDuty;
@@ -122,6 +124,12 @@ public final class LicenseService implements Listener, GuardExaminer {
   private final Supplier<DriveSessionManager> drive;
   private final LicenseCardItem cards;
   private LicenseConfig config;
+  private final TrainingFleet trainingFleet;
+
+  /** 教程专车随许可证服务存活，重载时沿用排队和回收状态。 */
+  public TrainingFleet trainingFleet() {
+    return trainingFleet;
+  }
 
   /** 在线玩家持有的等级；还没从数据库读到时没有这一项。 */
   private final Map<UUID, Map<String, LicenseRecord>> held = new HashMap<>();
@@ -179,6 +187,7 @@ public final class LicenseService implements Listener, GuardExaminer {
   public LicenseService(
       FetaruteTCAddon plugin, Supplier<DriveSessionManager> drive, LicenseConfig config) {
     this.plugin = plugin;
+    this.trainingFleet = new TrainingFleet(plugin, this);
     this.drive = drive;
     this.cards = new LicenseCardItem(plugin);
     this.handbook = new DriverHandbook(plugin);
@@ -212,6 +221,7 @@ public final class LicenseService implements Listener, GuardExaminer {
 
   /** 撤下全部权限附件、停止检查。 */
   public void shutdown() {
+    trainingFleet.shutdown();
     if (expiryTask != null) {
       expiryTask.cancel();
       expiryTask = null;
@@ -315,6 +325,40 @@ public final class LicenseService implements Listener, GuardExaminer {
   public boolean holds(UUID playerId, String classId) {
     Map<String, LicenseRecord> mine = held.get(playerId);
     return mine != null && mine.containsKey(classId);
+  }
+
+  /** 只给正在考教程或已取得教程资格的玩家开放训练交路。其他岗位的考试和练习不能借用这份授权。 */
+  public boolean canTrainOnRoute(UUID playerId) {
+    if (!config.enabled() || config.training().tutorialRoutes().isEmpty()) {
+      return false;
+    }
+    Exam current = exams.get(playerId);
+    for (LicenseClass license : config.classes()) {
+      if (license.enabled()
+          && license.exam() == LicenseClass.Exam.TUTORIAL
+          && (current == null
+              ? holds(playerId, license.id())
+              : current.kind() == LicenseClass.Exam.TUTORIAL
+                  && current.classId().equals(license.id()))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 列出主动开始教程时可以选择的调度交路。 */
+  public void showTutorialRoutes(Player player) {
+    if (canTrainOnRoute(player.getUniqueId())) {
+      for (String route : config.training().tutorialRoutes()) {
+        player.sendMessage(
+            plugin
+                .getLocaleManager()
+                .component("drive.license.exam.brief.tutorial.routes", Map.of("route", route))
+                .clickEvent(
+                    ClickEvent.runCommand(
+                        "/fta license train " + CommandUx.suggestion(route, true))));
+      }
+    }
   }
 
   public Optional<Exam> exam(UUID playerId) {
@@ -707,6 +751,13 @@ public final class LicenseService implements Listener, GuardExaminer {
             license.name(),
             "minutes",
             String.valueOf(config.examWindowMinutes()));
+    if (canTrainOnRoute(player.getUniqueId())) {
+      tell(player, "drive.license.exam.brief.tutorial.header", values);
+      tell(player, "drive.license.exam.brief.tutorial.training", values);
+      showTutorialRoutes(player);
+      tell(player, "drive.license.exam.brief.tutorial.rule", values);
+      return new Reply("drive.license.exam.brief.tutorial.access", values);
+    }
     for (String line : List.of("header", "content", "how", "rule")) {
       tell(player, "drive.license.exam.brief.tutorial." + line, values);
     }
@@ -1302,6 +1353,7 @@ public final class LicenseService implements Listener, GuardExaminer {
     String key = manager.restartTutorial(player);
     if (key != null) {
       tell(player, key, Map.of());
+      showTutorialRoutes(player);
     }
     // 不在驾驶时教程要等下次开车才从第一步开始，回复不能说“已重新开始”。
     return new Reply(
@@ -1578,6 +1630,7 @@ public final class LicenseService implements Listener, GuardExaminer {
     signallerExams.tick(Instant.now());
     stationMasterExams.tick();
     inspectorExams.tick();
+    trainingFleet.tick(Instant.now());
     DriveSessionManager manager = drive.get();
     if (manager == null) {
       return;
@@ -2120,6 +2173,7 @@ public final class LicenseService implements Listener, GuardExaminer {
   @EventHandler(priority = EventPriority.MONITOR)
   public void onQuit(PlayerQuitEvent event) {
     UUID id = event.getPlayer().getUniqueId();
+    trainingFleet.quit(id);
     held.remove(id);
     training.remove(id);
     loadFailedAt.remove(id);

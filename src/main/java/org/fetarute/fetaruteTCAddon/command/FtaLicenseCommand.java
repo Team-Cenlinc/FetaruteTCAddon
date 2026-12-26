@@ -31,6 +31,7 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
  * <ul>
  *   <li>{@code /fta license}：我的操作许可证与可报名的考试
  *   <li>{@code /fta license exam <资格> [车站]}：报名考试（路考与车掌考试可指定接班站，默认附近的车站）
+ *   <li>{@code /fta license train "<运营商:线路:交路>"}：为新手教程申请训练专车
  *   <li>{@code /fta license practice <资格>}：报名练习
  *   <li>{@code /fta license abandon}：放弃还没上岗的信号员考试或练习
  *   <li>{@code /fta license reissue}：补发操作许可证
@@ -90,6 +91,35 @@ public final class FtaLicenseCommand {
                         ctx.sender(),
                         ((String) ctx.get("class")).trim(),
                         ctx.optional("station").map(String.class::cast))));
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("license")
+            .literal("train")
+            .permission(player)
+            .required(
+                "route",
+                StringParser.quotedStringParser(),
+                SuggestionProvider.blockingStrings(
+                    (ctx, input) ->
+                        Optional.ofNullable(plugin.getLicenseService())
+                            .map(
+                                service ->
+                                    CommandUx.suggestions(
+                                            service.config().training().tutorialRoutes(),
+                                            input.lastRemainingToken())
+                                        .stream()
+                                        .limit(20)
+                                        .toList())
+                            .orElse(List.of())))
+            .handler(
+                ctx -> {
+                  Player trainee = requirePlayer(ctx.sender());
+                  LicenseService licenses = requireService(ctx.sender());
+                  if (trainee != null && licenses != null) {
+                    send(trainee, licenses.trainingFleet().request(trainee, ctx.get("route")));
+                  }
+                }));
     manager.command(
         manager
             .commandBuilder("fta")

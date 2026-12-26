@@ -162,6 +162,9 @@ public final class DriveSession implements DriveDoors.Cab {
   private int actionGeneration;
   private DriverStationStop.Phase lastStationPhase;
   private DriverLink driverLink;
+  private Optional<UUID> tutorialDrive = Optional.empty();
+  private boolean tutorialParked;
+
   private double odometerBlocks;
   private boolean adviceBraking;
   private ScoreRules.Result liveScore;
@@ -369,7 +372,7 @@ public final class DriveSession implements DriveDoors.Cab {
 
   /** 驾驶员在驾驶室操纵：会话驾驶中、在座，且不在折返换端途中（换端时坐在原来那一端也不算在岗）。 */
   private boolean attended() {
-    return phase == Phase.ACTIVE && seated && !cabChange.holding();
+    return phase == Phase.ACTIVE && seated && !cabChange.holding() && !tutorialParked;
   }
 
   /** 换端判定查到的计划发车（终点待命时要查下一趟），连同查时的 tick、是否待命、列车名与驾驶任务；查不到时为 {@code null}。列车改名或任务换了（接续下一趟）都要重查。 */
@@ -583,6 +586,27 @@ public final class DriveSession implements DriveDoors.Cab {
 
   public void setLastStationPhase(DriverStationStop.Phase phase) {
     this.lastStationPhase = phase;
+  }
+
+  /** 免任务的调度列车教程授权，跟随本次会话，结束时不转给下一班。 */
+  public Optional<UUID> tutorialDrive() {
+    return tutorialDrive;
+  }
+
+  /** 终点开门后锁定自动制动，直到教程交还。即使停站结束或信号转绿，也不再接受牵引和换端。 */
+  boolean parkTutorialAtTerminal(boolean terminal) {
+    if (tutorialDrive.isPresent() && terminal && isStopped()) {
+      tutorialParked = true;
+    }
+    return tutorialParked;
+  }
+
+  boolean tutorialParked() {
+    return tutorialParked;
+  }
+
+  void bindTutorialDrive(UUID drive) {
+    tutorialDrive = Optional.of(drive);
   }
 
   /** 驾驶调度列车时的控制链路；驾驶非调度列车时为 {@code null}。 */

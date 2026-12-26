@@ -30,9 +30,13 @@ public final class TrainCartsTimetableDutyStore implements TimetableDutyStore, L
   private static final String RUN_ID = "FTA_RUN_ID";
   private static final Set<String> MANUAL_KEYS =
       Set.of(
-          SimpleTicketAssigner.TAG_CALLED_TRAIN, SimpleTicketAssigner.TAG_CALL_TURNBACK,
-          CallService.TAG_CALL_PLATFORM, CallService.TAG_CALL_ROUTE,
-          CallService.TAG_CALL_EXTRA, CallService.TAG_EXTRA_TYPE);
+          TrainSpawnTagInitializer.TAG_TUTORIAL,
+          SimpleTicketAssigner.TAG_CALLED_TRAIN,
+          SimpleTicketAssigner.TAG_CALL_TURNBACK,
+          CallService.TAG_CALL_PLATFORM,
+          CallService.TAG_CALL_ROUTE,
+          CallService.TAG_CALL_EXTRA,
+          CallService.TAG_EXTRA_TYPE);
   private static final Set<String> IDENTITY_KEYS;
 
   static {
@@ -70,7 +74,7 @@ public final class TrainCartsTimetableDutyStore implements TimetableDutyStore, L
     startupHandled = true;
     int count = 0;
     for (TrainProperties properties : TrainPropertiesStore.getAll()) {
-      if (isPreviousTimetableTrain(properties) && exists(properties)) {
+      if (isPreviousTimetableTrain(properties) && TrainTagHelper.hasGroup(properties)) {
         TrainTagHelper.writeTag(
             properties,
             TrainSpawnTagInitializer.TAG_MATERIALIZED_ROLLBACK_PENDING,
@@ -127,7 +131,8 @@ public final class TrainCartsTimetableDutyStore implements TimetableDutyStore, L
   @Override
   public void forEachExisting(BiConsumer<String, Optional<String>> visitor) {
     for (TrainProperties properties : TrainPropertiesStore.getAll()) {
-      if (exists(properties)
+      if (TrainTagHelper.hasGroup(properties)
+          && !TrainSpawnTagInitializer.hasTutorialTag(properties)
           && !TrainTagHelper.readTagValue(
                   properties, TrainSpawnTagInitializer.TAG_MATERIALIZED_ROLLBACK_PENDING)
               .isPresent()) {
@@ -154,11 +159,5 @@ public final class TrainCartsTimetableDutyStore implements TimetableDutyStore, L
     token.ifPresentOrElse(
         value -> TrainTagHelper.writeTag(target, TAG_DUTY, value),
         () -> TrainTagHelper.removeTagKey(target, TAG_DUTY));
-  }
-
-  private static boolean exists(TrainProperties properties) {
-    return properties != null
-        && ((properties.getHolder() != null && properties.getHolder().isValid())
-            || properties.getTrainCarts().getOfflineGroups().contains(properties.getTrainName()));
   }
 }

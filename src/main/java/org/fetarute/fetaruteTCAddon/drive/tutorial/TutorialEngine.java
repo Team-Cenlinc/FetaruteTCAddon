@@ -64,6 +64,24 @@ public final class TutorialEngine {
     }
   }
 
+  private final boolean trainingTrain;
+
+  public TutorialEngine() {
+    this(false);
+  }
+
+  TutorialEngine(boolean trainingTrain) {
+    this.trainingTrain = trainingTrain;
+  }
+
+  /** 训练场第一站就可能是终点。停稳时若已在行驶中操作过常用制动，等下一次采样确认停稳，再读完紧急制动说明。 没有做过制动的学员不能靠抵达终点补上实操。 */
+  boolean awaitingTerminalBriefing() {
+    return trainingTrain
+        && !ended
+        && (current == TutorialStep.EMERGENCY_BRAKE
+            || (current == TutorialStep.SERVICE_BRAKE && progress.usedServiceBrake()));
+  }
+
   private final List<TutorialStep> finished = new ArrayList<>();
   private final Set<TutorialStep> unavailable = EnumSet.noneOf(TutorialStep.class);
   private TutorialStep current;
@@ -214,7 +232,8 @@ public final class TutorialEngine {
       events.add(new TutorialEvent.Finished());
       return;
     }
-    currentKey = step.key(snapshot);
+    currentKey =
+        trainingTrain && step == TutorialStep.FINISH ? "finish-training" : step.key(snapshot);
     events.add(
         new TutorialEvent.StepStarted(
             step, currentKey, finished.size() + 1, finished.size() + pending(snapshot).size()));

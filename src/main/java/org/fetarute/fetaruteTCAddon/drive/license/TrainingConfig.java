@@ -1,11 +1,14 @@
 package org.fetarute.fetaruteTCAddon.drive.license;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 import org.bukkit.configuration.ConfigurationSection;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 
 /**
- * 路考练习与应急演练（{@code drive.yml} 的 {@code license.training} 段）。练习跑在正式车次上，所以每一项都要防着练习把全网拖晚：
+ * 新手教程交路、路考练习与应急演练（{@code drive.yml} 的 {@code license.training} 段）。练习跑在正式车次上，所以每一项都要防着练习把全网拖晚：
  * 晚点时不安排演练，晚点过大先撤演练，再大就交还自动运行。
  *
  * @param drill 练习中是否随机安排一次应急演练
@@ -15,6 +18,11 @@ import org.bukkit.configuration.ConfigurationSection;
  * @param lineLossSeconds 演练的受电中断持续多久
  * @param emergencyReactionSeconds 紧急停车演练：在这么多秒内拉到 EB 算反应及时
  * @param routes 只用这些交路代码的车次练习（以后建了专用练习线时填写）；为空时用正式车次
+ * @param tutorialRoutes 新手教程可接管的完整交路标识，空列表禁止接管调度列车
+ * @param tutorialLimit 排队、待接、驾驶中与回收中的训练车合计上限
+ * @param tutorialWaitSeconds 排队、出车后接车各自的时限
+ * @param tutorialMinutes 一次训练驾驶的最长时间
+ * @param tutorialCooldownSeconds 同一玩家两次申请的最小间隔
  */
 public record TrainingConfig(
     boolean drill,
@@ -23,7 +31,12 @@ public record TrainingConfig(
     int handbackDelaySeconds,
     int lineLossSeconds,
     int emergencyReactionSeconds,
-    List<String> routes) {
+    List<String> routes,
+    List<String> tutorialRoutes,
+    int tutorialLimit,
+    int tutorialWaitSeconds,
+    int tutorialMinutes,
+    int tutorialCooldownSeconds) {
 
   public TrainingConfig {
     drillMaxDelaySeconds = Math.max(0, drillMaxDelaySeconds);
@@ -31,6 +44,11 @@ public record TrainingConfig(
     handbackDelaySeconds = Math.max(maxDelaySeconds, handbackDelaySeconds);
     lineLossSeconds = Math.max(5, lineLossSeconds);
     emergencyReactionSeconds = Math.max(1, emergencyReactionSeconds);
+    tutorialRoutes = List.copyOf(tutorialRoutes);
+    tutorialLimit = Math.max(1, tutorialLimit);
+    tutorialWaitSeconds = Math.max(1, Math.min(120, tutorialWaitSeconds));
+    tutorialMinutes = Math.max(1, tutorialMinutes);
+    tutorialCooldownSeconds = Math.max(1, tutorialCooldownSeconds);
     routes =
         routes == null
             ? List.of()
@@ -42,7 +60,7 @@ public record TrainingConfig(
   }
 
   public static TrainingConfig defaults() {
-    return new TrainingConfig(true, 30, 120, 240, 15, 3, List.of());
+    return new TrainingConfig(true, 30, 120, 240, 15, 3, List.of(), List.of(), 4, 90, 15, 60);
   }
 
   /** 这条交路的车次能不能用来练习。 */
@@ -51,8 +69,29 @@ public record TrainingConfig(
         || (routeCode != null && routes.contains(routeCode.trim().toUpperCase(Locale.ROOT)));
   }
 
+  /** 教程免任务接管必须逐条明示。只认缓存中由交路 UUID 解析的完整标识，不能按显示线路或裸交路码授权。 */
+  public boolean allowsTutorial(RouteId route) {
+    return tutorialRoutes.contains(route.value().toUpperCase(Locale.ROOT));
+  }
+
+  private static List<String> tutorialRoutes(ConfigurationSection section, Consumer<String> warn) {
+    List<String> result = new ArrayList<>();
+    if (section.contains("tutorial-routes") && !section.isList("tutorial-routes")) {
+      warn.accept("drive.yml 的 license.training.tutorial-routes 应为交路列表，已关闭调度列车教程");
+    }
+    for (String raw : section.getStringList("tutorial-routes")) {
+      String code = raw.trim().toUpperCase(Locale.ROOT);
+      if (!code.matches("[^:\\s*]+:[^:\\s*]+:[^:\\s*]+")) {
+        warn.accept("drive.yml 的 license.training.tutorial-routes 需要 运营商:线路:交路，已跳过 " + raw);
+      } else if (!result.contains(code)) {
+        result.add(code);
+      }
+    }
+    return result;
+  }
+
   /** 从 {@code license.training} 段解析；段缺失时用默认值。 */
-  public static TrainingConfig from(ConfigurationSection section) {
+  public static TrainingConfig from(ConfigurationSection section, Consumer<String> warn) {
     TrainingConfig d = defaults();
     if (section == null) {
       return d;
@@ -64,6 +103,11 @@ public record TrainingConfig(
         section.getInt("handback-delay-seconds", d.handbackDelaySeconds()),
         section.getInt("line-loss-seconds", d.lineLossSeconds()),
         section.getInt("emergency-reaction-seconds", d.emergencyReactionSeconds()),
-        section.getStringList("routes"));
+        section.getStringList("routes"),
+        tutorialRoutes(section, warn),
+        section.getInt("tutorial-limit", d.tutorialLimit()),
+        section.getInt("tutorial-wait-seconds", d.tutorialWaitSeconds()),
+        section.getInt("tutorial-minutes", d.tutorialMinutes()),
+        section.getInt("tutorial-cooldown-seconds", d.tutorialCooldownSeconds()));
   }
 }

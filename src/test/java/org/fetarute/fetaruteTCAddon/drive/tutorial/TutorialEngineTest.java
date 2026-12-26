@@ -15,6 +15,49 @@ import org.junit.jupiter.api.Test;
 @DisplayName("新手教程的步骤推进与裁剪")
 class TutorialEngineTest {
 
+  private static TutorialEngine approachingTerminal(boolean serviceBrake) {
+    TutorialEngine lesson = new TutorialEngine(true);
+    for (int tick = 0; tick < 150; tick += 5) {
+      Notch notch = tick < 50 ? Notch.P2 : tick < 100 || !serviceBrake ? Notch.N : Notch.B2;
+      lesson.tick(dispatch().handle(notch).speedBps(2).build(), tick);
+    }
+    return lesson;
+  }
+
+  @Test
+  @DisplayName("训练车第一站即终点，停稳采样之前就开门仍可读完说明并且只结算一次")
+  void trainingTerminalBeforeStoppedSample() {
+    TutorialEngine lesson = approachingTerminal(true);
+    assertEquals(TutorialStep.SERVICE_BRAKE, lesson.current().orElseThrow());
+    assertTrue(lesson.awaitingTerminalBriefing());
+    TutorialSnapshot parked = dispatch().handle(Notch.B2).speedBps(0).build();
+    lesson.tick(parked, 150);
+    for (int tick = 155; tick < 390; tick += 5) {
+      lesson.tick(parked, tick);
+      assertTrue(lesson.awaitingTerminalBriefing());
+    }
+    assertEquals("finish-training", lastStarted(lesson.tick(parked, 390)).key());
+    assertFalse(lesson.awaitingTerminalBriefing());
+    assertEquals(List.of(new TutorialEvent.Finished()), lesson.sessionEnded());
+    assertTrue(lesson.sessionEnded().isEmpty());
+  }
+
+  @Test
+  @DisplayName("训练车允许点继续读完说明，但停车信号替学员刹停不算做过制动")
+  void terminalBriefingRequiresActualBrake() {
+    TutorialSnapshot stopped = dispatch().build();
+    TutorialEngine noBrake = approachingTerminal(false);
+    noBrake.tick(stopped, 150);
+    assertFalse(noBrake.awaitingTerminalBriefing());
+    assertEquals(List.of(new TutorialEvent.Interrupted()), noBrake.sessionEnded());
+    TutorialEngine completed = approachingTerminal(true);
+    completed.tick(stopped, 150);
+    assertTrue(completed.awaitingTerminalBriefing());
+    completed.skip(stopped, 160);
+    assertFalse(completed.awaitingTerminalBriefing());
+    assertEquals(List.of(new TutorialEvent.Finished()), completed.sessionEnded());
+  }
+
   private final TutorialEngine engine = new TutorialEngine();
   private long now;
 

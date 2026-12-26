@@ -180,6 +180,28 @@ public record SpawnTicket(
     return serviceTripId.map(id -> id.startsWith(TIMETABLE_TRIP_PREFIX)).orElse(false);
   }
 
+  /** 教程票走按需队列，不进入玩家叫车和加开的持久化与折返流程。 */
+  public static SpawnTicket tutorial(UUID id, SpawnService service, Instant now) {
+    return new SpawnTicket(
+        id,
+        service,
+        now,
+        now,
+        0,
+        0L,
+        Optional.empty(),
+        Optional.empty(),
+        Optional.of("TUTORIAL-" + id),
+        TripSource.ON_DEMAND,
+        0);
+  }
+
+  /** 重排和重载后仍须识别训练专车，不能把普通叫车当成训练车。 */
+  public boolean tutorial() {
+    return source == TripSource.ON_DEMAND
+        && serviceTripId.filter(value -> value.equals("TUTORIAL-" + id)).isPresent();
+  }
+
   /** 仅管理员加开同时具备叫车来源和加开标记，普通叫车仍按原拥堵策略办理。 */
   public boolean manualExtra() {
     return source == TripSource.ON_DEMAND && OnDemandTrip.isExtra(serviceTripId);

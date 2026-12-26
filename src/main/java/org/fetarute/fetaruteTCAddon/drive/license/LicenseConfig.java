@@ -231,6 +231,6 @@ public record LicenseConfig(
         section.getInt("retry-cooldown-minutes", d.retryCooldownMinutes()),
         section.getInt("reissue-cooldown-minutes", d.reissueCooldownMinutes()),
         classes,
-        TrainingConfig.from(section.getConfigurationSection("training")));
+        TrainingConfig.from(section.getConfigurationSection("training"), sink));
   }
 }

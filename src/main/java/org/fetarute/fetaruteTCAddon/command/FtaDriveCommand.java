@@ -804,6 +804,9 @@ public final class FtaDriveCommand {
         };
     if (key != null) {
       sender.sendMessage(plugin.getLocaleManager().component(key));
+      if ("drive.tutorial.command.armed".equals(key) && plugin.getLicenseService() != null) {
+        plugin.getLicenseService().showTutorialRoutes(player);
+      }
     }
   }
 
