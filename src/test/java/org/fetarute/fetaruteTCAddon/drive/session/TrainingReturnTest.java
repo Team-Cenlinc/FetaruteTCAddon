@@ -6,18 +6,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.bergerkiller.bukkit.common.wrappers.LongHashSet;
+import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatExitEvent;
+import com.bergerkiller.bukkit.tc.properties.TrainProperties;
+import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SimpleTicketAssigner;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -25,6 +35,44 @@ import org.junit.jupiter.api.Test;
 class TrainingReturnTest {
   private final TrainingReturn returns = new TrainingReturn();
   private final World world = mock(World.class);
+
+  @Test
+  @DisplayName("交还训练车当场扣车停车，其他票号和同名替代编组不受影响")
+  void holdOnlyOriginalTrainBeforeCollection() {
+    var dispatch = mock(RuntimeDispatchService.class);
+    var train = mock(TrainProperties.class);
+    UUID ticket = UUID.randomUUID();
+    UUID route = UUID.randomUUID();
+    MinecartGroup group;
+    try (var ignored = mockConstruction(LongHashSet.class)) {
+      group = mock(MinecartGroup.class);
+    }
+    when(train.getTrainName()).thenReturn("TEST");
+    when(train.hasTags()).thenReturn(true);
+    when(train.getTags())
+        .thenReturn(
+            List.of(
+                "FTA_TUTORIAL=" + ticket + "/" + route,
+                "FTA_TRAIN_UID=" + ticket,
+                "FTA_ROUTE_ID=" + route));
+    when(train.getHolder()).thenReturn(group);
+    when(group.isValid()).thenReturn(true);
+    var replacement = mock(TrainProperties.class);
+    when(replacement.getTrainName()).thenReturn("TEST");
+    when(group.getProperties()).thenReturn(replacement);
+    assertTrue(TrainingReturn.hold(train, ticket, Optional.of(dispatch)).isEmpty());
+    when(group.getProperties()).thenReturn(train);
+    assertTrue(TrainingReturn.hold(train, UUID.randomUUID(), Optional.of(dispatch)).isEmpty());
+    verifyNoInteractions(dispatch);
+    verify(group, never()).stop();
+
+    assertEquals(Optional.of(group), TrainingReturn.hold(train, ticket, Optional.of(dispatch)));
+    var order = inOrder(dispatch, group);
+    order
+        .verify(dispatch)
+        .acquireDepartureGate("TEST", SimpleTicketAssigner.DRIVER_PICKUP_GATE, "tutorial-return");
+    order.verify(group).stop();
+  }
 
   private Location spot(int x) {
     Location point = mock(Location.class);

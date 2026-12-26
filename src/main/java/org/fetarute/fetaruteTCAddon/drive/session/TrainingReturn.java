@@ -1,9 +1,12 @@
 package org.fetarute.fetaruteTCAddon.drive.session;
 
+import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatExitEvent;
+import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
@@ -12,11 +15,37 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.util.Vector;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SimpleTicketAssigner;
 import org.fetarute.fetaruteTCAddon.drive.driver.task.PickupSpot;
 
 /** 训练车没有正式任务的接班站。出库时在车头两侧选落脚处，回收时再次核实，不能把人丢在区间上。 */
 public final class TrainingReturn implements Listener {
   private final Map<Player, Location> returning = new IdentityHashMap<>();
+
+  /** 交还驾驶时立即扣车，送客重试时再次扣车。只操作驾驶链路或车队确认的原编组，停服时即便调度已关闭也要停车。 */
+  static Optional<MinecartGroup> hold(
+      TrainProperties train, UUID ticket, Optional<RuntimeDispatchService> dispatch) {
+    MinecartGroup group = train.getHolder();
+    if (group == null || !matches(group, train, ticket)) {
+      return Optional.empty();
+    }
+    dispatch.ifPresent(
+        service ->
+            service.acquireDepartureGate(
+                train.getTrainName(), SimpleTicketAssigner.DRIVER_PICKUP_GATE, "tutorial-return"));
+    group.stop();
+    return Optional.of(group);
+  }
+
+  /** 传送和会话结束都可能触发重入，送下一名乘客和销毁前须重新确认编组与票号。 */
+  static boolean matches(MinecartGroup group, TrainProperties train, UUID ticket) {
+    return group.isValid()
+        && train.getHolder() == group
+        && group.getProperties() == train
+        && TrainSpawnTagInitializer.tutorialTicket(train).filter(ticket::equals).isPresent();
+  }
 
   /** TrainCarts 在离座时记下出口，下一 tick 对仍在车旁的玩家执行位置修正。 仅在本次同步传送内让它使用同一落脚点，优先于站台出口，不干预普通下车和换座。 */
   @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)

@@ -3234,13 +3234,19 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   /** 立即结束会话并还原列车属性。 */
   private void endNow(DriveSession session, DriveSession.EndReason reason) {
     session.finish(reason);
-    if (session.tutorialDrive().isPresent() && plugin.getLicenseService() != null) {
-      plugin
-          .getLicenseService()
-          .trainingFleet()
-          .ended(
-              session.tutorialDrive().get(),
-              Optional.ofNullable(session.driverLink()).flatMap(DriverLink::lastStop));
+    DriverLink link = session.driverLink();
+    if (session.tutorialDrive().isPresent()) {
+      UUID ticket = session.tutorialDrive().get();
+      // 先扣住本次驾驶的实体，再解除手动控制。不能等下一轮车队巡检，也不能按车名找替代车。
+      if (link != null && link.properties() != null) {
+        TrainingReturn.hold(link.properties(), ticket, plugin.getRuntimeDispatchService());
+      }
+      if (plugin.getLicenseService() != null) {
+        plugin
+            .getLicenseService()
+            .trainingFleet()
+            .ended(ticket, Optional.ofNullable(link).flatMap(DriverLink::lastStop));
+      }
     }
     continuations.remove(session.playerId());
     takeovers.remove(session.playerId());
@@ -3263,12 +3269,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       tutorials.onSessionEnded(session.playerId(), player, reason);
     }
     stopping.remove(session);
-    DriverLink link = session.driverLink();
     Optional<DriveApi.TaskScore> score = Optional.empty();
     if (link != null) {
-      // 交还自动运行：解除控制权，下一 tick 让调度层从当前状态重新控车。
+      // 运营列车下一 tick 恢复自动运行，训练专车保持扣车直到回收。
       driverRegistry.unbind(link);
-      traceSession(session, "交还自动运行: " + reason);
+      traceSession(
+          session, (session.tutorialDrive().isPresent() ? "训练车待回收: " : "交还自动运行: ") + reason);
       if (session.tutorialDrive().isEmpty()) {
         tasks.onSessionEnded(session.playerId(), taskStateFor(reason), reason.name());
         score = recordTask(session, link::finalizeScore);
@@ -3317,7 +3323,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         group ->
             TrainPropertyGuard.restore(group.getProperties(), session.observedSpeedLimitBpt()));
     // 插件停用时不能再排任务：重启后列车标签会被清掉，自动运行从头接手。
-    if (link != null && groupOpt.isPresent() && plugin.isEnabled()) {
+    if (link != null
+        && session.tutorialDrive().isEmpty()
+        && groupOpt.isPresent()
+        && plugin.isEnabled()) {
       MinecartGroup group = groupOpt.get();
       Bukkit.getScheduler()
           .runTask(
@@ -5240,19 +5249,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       UUID ticket,
       Optional<Location> depot,
       Optional<DriverStationStop> lastStop) {
-    MinecartGroup group = train.getHolder();
-    if (group == null || !sameTrainingGroup(group, train, ticket)) {
+    Optional<MinecartGroup> held =
+        TrainingReturn.hold(train, ticket, plugin.getRuntimeDispatchService());
+    if (held.isEmpty()) {
       return false;
     }
-    plugin
-        .getRuntimeDispatchService()
-        .ifPresent(
-            dispatch ->
-                dispatch.acquireDepartureGate(
-                    train.getTrainName(),
-                    SimpleTicketAssigner.DRIVER_PICKUP_GATE,
-                    "tutorial-return"));
-    group.stop();
+    MinecartGroup group = held.get();
     for (DriveSession session : sessions()) {
       if (session.tutorialDrive().filter(ticket::equals).isEmpty()) {
         continue;
@@ -5263,7 +5265,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       }
       endNow(session, DriveSession.EndReason.HANDBACK);
     }
-    if (!sameTrainingGroup(group, train, ticket)) {
+    if (!TrainingReturn.matches(group, train, ticket)) {
       return false;
     }
     List<Player> riders = trainingRiders(group);
@@ -5271,25 +5273,17 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       Optional<Location> platform = lastStop.flatMap(stop -> tasks.rescueLocation(null, stop));
       Optional<Location> target = TrainingReturn.target(depot, platform, group.getWorld());
       for (Player rider : riders) {
-        if (!sameTrainingGroup(group, train, ticket) || !trainingReturn.move(rider, target)) {
+        if (!TrainingReturn.matches(group, train, ticket) || !trainingReturn.move(rider, target)) {
           return false;
         }
       }
     }
-    if (!sameTrainingGroup(group, train, ticket) || !trainingRiders(group).isEmpty()) {
+    if (!TrainingReturn.matches(group, train, ticket) || !trainingRiders(group).isEmpty()) {
       return false;
     }
     traceTask("回收训练专车 " + train.getTrainName());
     group.destroy();
     return true;
-  }
-
-  private static boolean sameTrainingGroup(
-      MinecartGroup group, TrainProperties train, UUID ticket) {
-    return group.isValid()
-        && train.getHolder() == group
-        && group.getProperties() == train
-        && TrainSpawnTagInitializer.tutorialTicket(train).filter(ticket::equals).isPresent();
   }
 
   private static List<Player> trainingRiders(MinecartGroup group) {
