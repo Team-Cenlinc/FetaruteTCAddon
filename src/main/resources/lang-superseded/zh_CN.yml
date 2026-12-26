@@ -735,6 +735,7 @@ inspector:
     reviewing: ["<gray>复盘中：用检车锤点检查点，可再听一次它真实的声音</gray>"]
   menu:
     hint:
+      "off": ["<gray>手上的列车按原样出库</gray>"]
       listen:
         normal: ["<gray>叮——余音明亮：走向下一个点</gray>"]
         loose: ["<gray>当、咔啦——有碎响：就地处理</gray>"]
@@ -747,11 +748,17 @@ inspector:
   duty:
     started: ["<prefix> <green>已在 <aqua><depot></aqua> 上岗。</green> <gray>系统一次排一列（看 Boss 栏），列车提前出库后到车头设防护；离开车库过久即下岗。F 打开菜单</gray>"]
     ended:
+      off-duty: ["<prefix> <gray>已下岗，手上的列车按原样出库</gray>"]
       exam: ["<prefix> 列检考核结束，已下岗"]
     start:
       already-on-duty: ["<prefix> <yellow>已在当列检员；/fta inspector off 下岗</yellow>"]
       not-at-depot: ["<prefix> <red>附近没有可作业的车库，请到车库内再上岗（/fta inspector depots 查看）</red>"]
   command:
+    depots:
+      manage: ["<prefix> <aqua>列检登记</aqua> <nodes>\n<gray>/fta inspector depot add|remove <代码> · set <旧代码> <新代码></gray>"]
+      overlap: ["<prefix> <yellow>该范围已登记或与现有范围重叠。用 set 替换原登记。</yellow>"]
+      missing: ["<prefix> <yellow>找不到这条登记。整库与单股道请按原登记代码修改。</yellow>"]
+      saved: ["<prefix> <green>列检登记已保存</green> <before> → <after>。在办列车继续作业，下次派车使用新名单。"]
     not-on-duty: ["<prefix> <gray>当前未在当列检员</gray>"]
   job:
     assigned: ["<prefix> <aqua>列车 <white><train></white> 已到 <white><track></white> 道：请到车头设防护</aqua>"]

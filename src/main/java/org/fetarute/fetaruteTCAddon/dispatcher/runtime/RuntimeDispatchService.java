@@ -162,6 +162,12 @@ import org.fetarute.fetaruteTCAddon.utils.StableCollections;
  * FTA_ROUTE_INDEX} tag，且 RouteDefinitionCache 已完成预热。
  */
 public final class RuntimeDispatchService {
+  private final ReturnInspectionHandler returnInspection = new ReturnInspectionHandler();
+
+  /** 实体换轨和列检模块共用的终点回库入口。 */
+  public ReturnInspectionHandler returnInspections() {
+    return returnInspection;
+  }
 
   private static final java.util.logging.Logger HEALTH_LOGGER =
       java.util.logging.Logger.getLogger("FetaruteTCAddon");
@@ -6643,8 +6649,24 @@ public final class RuntimeDispatchService {
     int waypointDwellSeconds = 0;
     if (stopOpt.isPresent()) {
       RouteStop stop = stopOpt.get();
-      if (shouldDestroyAt(stop, currentNode)
-          || shouldDestroyAtFallback(stop, currentIndex, route, definition)) {
+      boolean destroy = shouldDestroyAt(stop, currentNode);
+      if (destroy || shouldDestroyAtFallback(stop, currentIndex, route, definition)) {
+        if (destroy
+            && definition.nodeType() == NodeType.DEPOT
+            && currentIndex > 0
+            && currentIndex == route.waypoints().size() - 1
+            && route.waypoints().get(currentIndex).equals(currentNode)
+            && returnInspection.hold(
+                train,
+                properties,
+                trainName,
+                route,
+                currentIndex,
+                currentNode,
+                now,
+                Optional.empty())) {
+          return;
+        }
         handleDestroy(train, properties, trainName, "DSTY");
         return;
       }
@@ -15441,6 +15463,18 @@ public final class RuntimeDispatchService {
     // 详见：终点停车与 DSTY 互斥处理说明。
     Optional<RouteStop> stopOpt = routeDefinitions.findStop(route.id(), currentIndex);
     if (stopOpt.isPresent() && shouldDestroyAt(stopOpt.get(), currentNode)) {
+      if (currentIndex == route.waypoints().size() - 1
+          && returnInspection.hold(
+              train,
+              properties,
+              trainName,
+              route,
+              currentIndex,
+              currentNode,
+              now,
+              Optional.empty())) {
+        return;
+      }
       handleDestroy(train, properties, trainName, "DSTY");
       return;
     }
@@ -19132,6 +19166,133 @@ public final class RuntimeDispatchService {
 
   private static String dynamicWaitLogLabel(String reason) {
     return reason != null && reason.startsWith("no-available") ? "DYNAMIC 容量等待" : "DYNAMIC 目标等待";
+  }
+
+  /** 在 DSTY 与岗位之间隔离回库校验，保持既有终到停车、占用与回收入口。 */
+  public final class ReturnInspectionHandler {
+    private ReturnInspectionHandler() {}
+
+    private DepotReturnInspection listener = (name, track, identity, mayStart) -> false;
+
+    /** 按当前岗位模块查询，重载或未启用时仍走原有的 DSTY。 */
+    public void setListener(DepotReturnInspection inspection) {
+      listener = java.util.Objects.requireNonNull(inspection);
+    }
+
+    /** 实体车头已沿轨对准库牌。仅在最后一跳、固定回库终点和实际授权一致时尝试接车。 不接单时不改进度、速度或目的地，继续开到原销毁牌。压牌后不再新建可能越过轨端的工单。 */
+    public boolean tryArrive(
+        RuntimeTrainHandle train, RouteProgressRegistry.RouteProgressEntry previous, NodeId node) {
+      String name = previous.trainName();
+      TrainProperties properties = train.properties();
+      int index = previous.currentIndex() + 1;
+      if (!train.isValid()
+          || !name.equals(properties.getTrainName())
+          || !previous.nextTarget().equals(Optional.of(node))
+          || !node.value().equals(properties.getDestination())
+          || previous.routeUuid() == null
+          || !readRouteUuid(properties).equals(Optional.of(previous.routeUuid()))
+          || previous.lastSignal() == null
+          || !previous.lastSignal().requiresActiveMovementAuthority()
+          || progressRegistry.get(name).filter(previous::equals).isEmpty()
+          || startupOccupancyRecoveryBlocks(train, "return-inspection")) {
+        return false;
+      }
+      var definition = routeDefinitions.findById(previous.routeUuid());
+      if (definition.isEmpty()) {
+        return false;
+      }
+      RouteDefinition route = definition.get();
+      if (!route.id().equals(previous.routeId())
+          || index < 1
+          || index != route.waypoints().size() - 1
+          || !route.waypoints().get(index).equals(node)
+          || isDeclaredDynamicStop(route, index)
+          || routeDefinitions
+              .findStop(route.id(), index)
+              .filter(stop -> shouldDestroyAt(stop, node))
+              .isEmpty()) {
+        return false;
+      }
+      return hold(
+          train,
+          properties,
+          name,
+          route,
+          index,
+          node,
+          Instant.now(),
+          Optional.of(previous.routeUuid()));
+    }
+
+    /** 仅在尽头股道接车，整列与两格余量须落在末端至前一节点之间，避免停车压住咽喉。 */
+    private boolean fitsReturnTrack(RuntimeTrainHandle train, NodeId node, Instant now) {
+      OptionalDouble length = train.estimatedTrainLengthBlocks();
+      if (length.isEmpty() || !(length.getAsDouble() > 0)) {
+        return false;
+      }
+      return resolveGraph(train.worldId(), now)
+          .map(graph -> graph.edgesFrom(node))
+          .filter(edges -> edges.size() == 1)
+          .filter(edges -> edges.iterator().next().lengthBlocks() >= length.getAsDouble() + 2)
+          .isPresent();
+    }
+
+    /** 复用终到停车的车身占用与停车控制。无工单、异常、到时均立即交还原来的销毁分支。 */
+    private boolean hold(
+        RuntimeTrainHandle train,
+        TrainProperties properties,
+        String name,
+        RouteDefinition route,
+        int index,
+        NodeId node,
+        Instant now,
+        Optional<UUID> arrivingRoute) {
+      try {
+        if (!listener.hold(
+            name,
+            node.value(),
+            train.physicalRuntimeIdentity(),
+            () ->
+                arrivingRoute.isPresent()
+                    && occupancyManager != null
+                    && !runtimeTrainController.isDriverControlled(properties)
+                    && !train.hasPlayerPassengers()
+                    && fitsReturnTrack(train, node, now)
+                    && arrivingRoute
+                            .flatMap(routeDefinitions::findRecord)
+                            .map(record -> record.route().operationType())
+                            .orElse(RouteOperationType.OPERATION)
+                        == RouteOperationType.RETURN)) {
+          return false;
+        }
+        if (arrivingRoute.isPresent()) {
+          recordArrivalProgress(name, arrivingRoute.get(), route, index, node, properties, now);
+          properties.clearDestinationRoute();
+          properties.setDestination("");
+        }
+        holdStopAtCurrentNode(
+            train,
+            properties,
+            name,
+            route,
+            index,
+            node,
+            now,
+            RuntimeStopState.plannedStop(
+                name,
+                "RETURN_INSPECTION",
+                node.value(),
+                RuntimeStopState.ReleaseCondition.PLANNED_STOP_COMPLETED,
+                RuntimeStopState.RetryTrigger.DWELL_OR_DOOR_EVENT,
+                now));
+        // 末端没有下一跳，通用停车仅制动。同步发布停车信号，避免健康检查把列检识别为放行后停滞。
+        updateSignalOrWarn(name, SignalAspect.STOP, now);
+        return true;
+      } catch (RuntimeException failure) {
+        debugLogger.accept("回库列检失败，继续回收 train=" + name + " error=" + failure);
+        return false;
+      }
+    }
   }
 
   /**

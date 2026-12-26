@@ -27,6 +27,7 @@ import java.util.function.Supplier;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 
 /** 将默认配置合并到用户配置，填补新键并保留用户已改值。 */
 public final class ConfigUpdater {
@@ -149,6 +150,24 @@ public final class ConfigUpdater {
       }
     } finally {
       Files.deleteIfExists(temp);
+    }
+  }
+
+  /** 改码写文件前核对预览并保存原文。事务失败时只恢复本次写出的内容，不覆盖后续的人工编辑。 */
+  public static void replaceChecked(Path file, String before, String after, boolean restore) {
+    try {
+      if (!Files.readString(file).equals(restore ? after : before)) {
+        throw new StorageException("配置文件已变化，请重新核对");
+      }
+      if (!restore) {
+        Files.copy(
+            file,
+            file.resolveSibling(file.getFileName() + ".bak"),
+            StandardCopyOption.REPLACE_EXISTING);
+      }
+      ConfigUpdater.replaceFile(file, restore ? before : after);
+    } catch (IOException ex) {
+      throw new StorageException("更新配置文件失败", ex);
     }
   }
 

@@ -358,6 +358,7 @@ inspector:
     reviewing: ["<gray>Reviewing: tap a point with the hammer to hear its real sound again</gray>"]
   menu:
     hint:
+      "off": ["<gray>Your train departs as planned</gray>"]
       listen:
         normal: ["<gray>A bright, long ring: move to the next point</gray>"]
         loose: ["<gray>A rattle after the strike: fix on the spot</gray>"]
@@ -370,11 +371,17 @@ inspector:
   duty:
     started: ["<prefix> <green>On duty at <aqua><depot></aqua>.</green> <gray>One train at a time (see the boss bar). It leaves the depot track early; go to its front and set protection. Leaving the depot too long ends your shift. F opens the menu</gray>"]
     ended:
+      off-duty: ["<prefix> <gray>Off duty; your train departs as planned</gray>"]
       exam: ["<prefix> Inspection assessment ended."]
     start:
       already-on-duty: ["<prefix> <yellow>Already on duty; /fta inspector off to go off duty</yellow>"]
       not-at-depot: ["<prefix> <red>No inspection depot nearby; go inside one first (see /fta inspector depots)</red>"]
   command:
+    depots:
+      manage: ["<prefix> Registered depots <nodes> · /fta inspector depot add|remove|set"]
+      overlap: ["<prefix> Already covered. Use set to replace a registration."]
+      missing: ["<prefix> No such registration. Use its exact depot or track code."]
+      saved: ["<prefix> Saved <before> → <after>. Current inspections continue until complete."]
     not-on-duty: ["<prefix> <gray>You are not on duty as car inspector</gray>"]
   job:
     assigned: ["<prefix> <aqua>Train <white><train></white> is on track <white><track></white>: set protection at its front</aqua>"]

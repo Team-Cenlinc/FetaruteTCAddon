@@ -1029,6 +1029,8 @@ command:
       conflict: "<prefix> <red>发现 <count> 处目标 ID 或引用冲突，已停止。请排查 <detail></red>"
       ambiguous: "<prefix> <red>原运营商代码重码或与保留字冲突，无法安全改码。未修改任何牌子或运营数据。</red>"
       active: "<prefix> <red>相关交路仍有在途列车、正在派发或排队的计划票。请先停运，未派出的叫车和加开可以保留。</red>"
+      inspector: "<prefix> <gray>列检将更新 <white><depots></white> 条车库登记和本服 <white><tracks></white> 条回库股道。</gray>"
+      inspector-busy: "<prefix> <red>该运营商仍有列检员在岗，请先下岗。</red>"
       achievements: "<prefix> <gray>将备份 achievements.yml 并更新 <white><count></white> 项成就线路筛选。</gray>"
       operations: "<prefix> <gray>同步时刻表 <white><tables></white> 份、待派叫车及加开 <white><calls></white> 单、护照及岗位记录 <white><history></white> 份、分量限速 <white><cautions></white> 条。保留发布状态、票号和时刻。</gray>"
       crew: "<prefix> <red>相关站长或信号员仍在值守，请先下岗。</red>"
@@ -1036,7 +1038,7 @@ command:
       busy: "<prefix> <yellow>正在执行另一次改码，稍后重试。</yellow>"
       loading: "<prefix> <gray>正在加载并核对登记的节点牌，请保持在线。</gray>"
       success: "<prefix> <dark_aqua>已将运营商 <white><old></white> 改为 <white><code></white>，相关引用已更新。</dark_aqua>"
-      rebuild: "<prefix> <yellow>请在受影响的世界执行 /fta graph build，核对下一跳后再恢复运营。</yellow>"
+      refresh-then-build: "<prefix> <yellow>每个受影响的世界先执行 <white>/fta graph refresh</white> 清理旧码节点。刷新成功后再沿相关轨道执行 <white>/fta graph build</white>，核对下一跳后恢复运营。</yellow>"
       failed: "<prefix> <red>改码未完成，请核对预览、区块和牌子权限，详见日志。<detail></red>"
       restore: "<prefix> <red>有牌子未能恢复，请暂停运营并按日志核对世界和数据库。</red>"
       refresh: "<prefix> <red>改码已提交，缓存刷新失败。请重启并重新建图，勿重复改码。</red>"
@@ -2351,12 +2353,12 @@ inspector:
       header: "<prefix> <dark_aqua>可作业的车库</dark_aqua>"
       line: "<gray>-</gray> <aqua><depot></aqua> <gray><white><tracks></white> 道 · 在岗 <white><inspectors></white> 人</gray>"
       no-tracks: "<prefix> <gray>当前调度图没有已登记的列检股道</gray>"
-      manage: "<prefix> <aqua>列检登记</aqua> <nodes>\n<gray>/fta inspector depot add|remove <代码> · set <旧代码> <新代码></gray>"
+      manage: "<prefix> <aqua>列检范围</aqua> <nodes>\n<gray>填入车库或股道代码</gray> <click:suggest_command:'/fta inspector depot add '><green>[添加]</green></click> <click:suggest_command:'/fta inspector depot remove '><yellow>[移除]</yellow></click>"
       unavailable: "<prefix> <yellow>列检车库存储未就绪或操作失败，请稍后重试</yellow>"
-      missing: "<prefix> <yellow>找不到这条登记。整库与单股道请按原登记代码修改。</yellow>"
+      missing: "<prefix> <yellow>没有匹配的范围，请用 Tab 选择已登记的车库或股道。</yellow>"
       unknown: "<prefix> <yellow>调度图上没有这个车库或股道，请用 Tab 选择。</yellow>"
-      overlap: "<prefix> <yellow>该范围已登记或与现有范围重叠。用 set 替换原登记。</yellow>"
-      saved: "<prefix> <green>列检登记已保存</green> <before> → <after>。在办列车继续作业，下次派车使用新名单。"
+      overlap: "<prefix> <gray>已覆盖这个车库或股道，无需重复添加。</gray>"
+      saved: "<prefix> <green>列检范围已更新</green> <gray><before></gray> → <white><after></white>\n<gray>下一列生效，在办作业继续。</gray>"
       conflict: "<prefix> <yellow>名单已由其他操作更新。本次未保存，请重新查看后再试。</yellow>"
   duty:
     removed: "<prefix> <yellow><depot> 已无列检股道，本班结束。</yellow>"
@@ -2378,7 +2380,7 @@ inspector:
     ended:
       practice: "<prefix> <aqua>列检练习</aqua> <gray>· 练习结束，已下岗</gray>"
       exam: "<prefix> <gold>列检考试</gold> <gray>· 考试结束，已下岗</gray>"
-      off-duty: "<prefix> <gray>已下岗，手上的列车按原样出库</gray>"
+      off-duty: "<prefix> <gray>已下岗，手上的列车交回调度</gray>"
       left-depot: "<prefix> <yellow>离开车库过久，已下岗</yellow>"
       quit: "<prefix> <gray>已下线，列检员下岗</gray>"
       incapacitated: "<prefix> <gray>已下岗</gray>"
@@ -2391,6 +2393,12 @@ inspector:
     incapacitated: "死亡或改变游戏模式"
     shutdown: "插件重载"
   job:
+    return-assigned: "<prefix> <aqua>回库检查</aqua> <white><train></white> 已到 <white><track> 道</white>，到车头选第 3 格右键设防护。<yellow>倒计时结束自动回收，不能延时。</yellow>"
+    return-assigned-bar: "<aqua>回库 · <train> · <track> 道，到车头设防护</aqua>"
+    return-cancelled: "<prefix> <yellow>回库检查中止，<train> 交回调度，本列不计分。</yellow>"
+    return-cancelled-bar: "<yellow><train> 已交回调度，本列不计分</yellow>"
+    return-missed: "<prefix> <yellow>回库列车 <train> 未及时设防护，交回调度。</yellow>"
+    return-missed-bar: "<yellow><train> 未及时设防护</yellow>"
     exempt: "<prefix> <gray><train> 距发车时间太短，免检且不扣分。请等下一列。</gray>"
     incomplete: "<prefix> 还有未敲的检查点，本列不计件"
     assigned: "<prefix> <aqua>设防护</aqua> <white><train></white> <gray>已到 <white><track> 道</white> · 车头第 3 格右键设防护</gray>"
@@ -2421,6 +2429,9 @@ inspector:
     treated: "<green>已就地处理</green>"
     repaired: "<green>已扣修完毕</green>"
   bar:
+    return-go-protect: "<aqua>回库 · <train> · <track> 道 · 车头第 3 格右键设防护</aqua> <yellow><seconds> 秒后回收</yellow>"
+    return-inspecting: "<aqua>回库敲检 <knocked>/<total></aqua> <gray>第 1 格对准亮点按住右键</gray> <yellow><seconds> 秒后回收</yellow>"
+    return-go-withdraw: "<green>回库 · 回车头第 3 格右键撤防护</green> <yellow><seconds> 秒后回收</yellow>"
     quiz: "<aqua>听音题</aqua> <gray>· 按 <white><key:key.chat></white> 打开聊天，点选答案 · 剩余 <white><seconds> 秒</white></gray>"
     idle: "<gray>等候下一列</gray>"
     review: "<gray>复盘 <white><seconds> 秒</white> · </gray><green>判对</green> <red>漏判</red> <yellow>误判</yellow> <gray>未敲 · 第 1 格右键重听</gray>"
@@ -2440,6 +2451,7 @@ inspector:
   sidebar:
     title: "<dark_aqua>列检</dark_aqua> <white><train></white>"
     label:
+      reclaim: "<gray>回收</gray>"
       mode: "<gray>模式</gray>"
       quiz: "<gray>听音</gray>"
       train: "<gray>列车</gray>"
@@ -2492,7 +2504,7 @@ inspector:
     hint:
       call: "<gray>就手上的列车呼叫信号楼</gray>"
       info: "<gray><depot> · 已检 <trains> 列 · <points> 分 <grade></gray>"
-      "off": "<gray>手上的列车按原样出库</gray>"
+      "off": "<gray>手上的列车交回调度</gray>"
       listen:
         normal: "<gray>清脆长音 · 继续敲下一个点</gray>"
         loose: "<gray>金属碎响 · 第 2 格按提示松手，就地处理</gray>"

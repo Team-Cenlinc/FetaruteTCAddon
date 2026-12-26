@@ -243,6 +243,11 @@ class OperatorRecodeCommandTest {
       var op = db.operator(db.company("A"), "OLD", null);
       var p = db.provider();
       when(storage.provider()).thenReturn(Optional.of(p));
+      when(plugin.getDataFolder()).thenReturn(dir.toFile());
+      var config = dir.resolve("config.yml");
+      String original = "inspector:\n  return-tracks: ['OLD:D:HHU:1'] # 仅一道\n";
+      Files.writeString(config, original);
+      var roster = p.inspectorDepots().load("", List.of("OLD:D:HHU"));
       var first = sign(db, 1);
       var second = sign(db, 2);
       AtomicInteger attempts = new AtomicInteger();
@@ -261,6 +266,9 @@ class OperatorRecodeCommandTest {
       assertEquals(0, attempts.get());
       command.run(player, p, "A", "OLD", "NEW", true);
       assertEquals(2, attempts.get());
+      assertEquals(roster, p.inspectorDepots().load("", List.of()));
+      assertEquals(original, Files.readString(config));
+      verify(plugin, never()).getConfig();
       verifyNoInteractions(pids);
       assertEquals("OLD:S:X:1", PlainTextComponentSerializer.plainText().serialize(first.get(2)));
       assertEquals("OLD:S:X:2", PlainTextComponentSerializer.plainText().serialize(second.get(2)));
@@ -270,6 +278,92 @@ class OperatorRecodeCommandTest {
           p.railNodes().listAll().stream()
               .filter(n -> n.nodeId().value().startsWith("OLD:"))
               .count());
+    }
+  }
+
+  /** 同一事务改各服登记。只更换匹配前缀，保留股道前导零、其他配置和原文注释。 */
+  @Test
+  void inspectorRenameRejectsOverlappingScopesWithinOneServer(@TempDir Path dir) throws Exception {
+    try (var db = TransitTestStorage.open(dir)) {
+      var op = db.operator(db.company("A"), "OLD", null);
+      var repo = db.provider().inspectorDepots();
+      repo.load("east", List.of("OLD:D:HHU", "NEW:D:HHU:2"));
+      repo.load("west", List.of("OLD:D:LWN:1", "NEW:D:LWN"));
+      repo.load("north", List.of("OLD:D:OFL:1", "NEW:D:OFL:2"));
+      var config = dir.resolve("config.yml");
+      Files.writeString(config, "inspector:\n  return-tracks: []\n");
+      var plan =
+          new org.fetarute.fetaruteTCAddon.company.api.OperatorRenameService(
+                  db.provider(), Optional.of(dir))
+              .preview(op.id(), "NEW");
+      assertEquals(Set.of("NEW:D:HHU", "NEW:D:LWN:1"), plan.conflicts());
+      assertFalse(plan.canApply(true));
+      assertTrue(plan.inspector().tracks().isEmpty());
+    }
+  }
+
+  @Test
+  void inspectorRenameRechecksAndRefreshesOnlyAfterCommit(@TempDir Path dir) throws Exception {
+    try (var db = TransitTestStorage.open(dir)) {
+      var op = db.operator(db.company("A"), "OLD", null);
+      var p = db.provider();
+      var repo = p.inspectorDepots();
+      var before = repo.load("", List.of("OLD:D:HHU", "OLD:D:OLD:02", "OLDER:D:HHU"));
+      repo.load("west", List.of("OLD:D:HHU:2"));
+      var other = repo.load("other", List.of("OTHER:D:HHU"));
+      var config = dir.resolve("config.yml");
+      String original =
+          """
+          # 🚆 OLD:D:HHU:1
+          unrelated: OLD:D:HHU:1
+          inspector:
+            return-tracks:
+              - "old:D:HHU:01" # 不改格式
+              - 'OLDER:D:HHU:1'
+              - OLD:D:HHU:2
+          """;
+      Files.writeString(config, original);
+      var live = new YamlConfiguration();
+      live.load(config.toFile());
+      var inspector = mock(org.fetarute.fetaruteTCAddon.inspector.InspectorService.class);
+      when(plugin.getInspectorService()).thenReturn(Optional.of(inspector));
+      when(plugin.getConfig()).thenReturn(live);
+      when(plugin.getDataFolder()).thenReturn(dir.toFile());
+      when(storage.provider()).thenReturn(Optional.of(p));
+      var command = new OperatorRecodeCommand(plugin);
+      command.run(player, p, "A", "OLD", "New", false);
+      assertEquals(original, Files.readString(config));
+      assertEquals(before, repo.load("", List.of()));
+      when(inspector.onDutyAt("OLD")).thenReturn(true);
+      command.run(player, p, "A", "OLD", "New", true);
+      verify(plugin.getLocaleManager()).component("command.operator.recode.inspector-busy");
+      when(inspector.onDutyAt("OLD")).thenReturn(false);
+      command.run(player, p, "A", "OLD", "New", false);
+      Files.writeString(config, original + "# 编辑\n");
+      command.run(player, p, "A", "OLD", "New", true);
+      assertEquals(before, repo.load("", List.of()));
+      assertEquals(original + "# 编辑\n", Files.readString(config));
+      command.run(player, p, "A", "OLD", "New", false);
+      repo.replace("", before.revision(), before.add("EXTRA:D:HHU"));
+      command.run(player, p, "A", "OLD", "New", true);
+      assertEquals("OLD", p.operators().findById(op.id()).orElseThrow().code());
+      verify(inspector, never()).afterOperatorRename(any());
+      command.run(player, p, "A", "OLD", "New", false);
+      command.run(player, p, "A", "OLD", "New", true);
+      assertEquals("New", p.operators().findById(op.id()).orElseThrow().code());
+      assertEquals(
+          Set.of("NEW:D:HHU", "NEW:D:OLD:02", "OLDER:D:HHU", "EXTRA:D:HHU"),
+          repo.load("", List.of()).selectors());
+      assertEquals(Set.of("NEW:D:HHU:2"), repo.load("west", List.of()).selectors());
+      assertEquals(other, repo.load("other", List.of()));
+      assertEquals(
+          original.replace("old:D:", "New:D:").replace("- OLD:D:", "- New:D:") + "# 编辑\n",
+          Files.readString(config));
+      assertEquals(original + "# 编辑\n", Files.readString(dir.resolve("config.yml.bak")));
+      assertEquals(
+          List.of("New:D:HHU:01", "OLDER:D:HHU:1", "New:D:HHU:2"),
+          live.getStringList("inspector.return-tracks"));
+      verify(inspector).afterOperatorRename(any());
     }
   }
 

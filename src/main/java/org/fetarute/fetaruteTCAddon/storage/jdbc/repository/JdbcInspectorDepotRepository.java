@@ -2,7 +2,9 @@ package org.fetarute.fetaruteTCAddon.storage.jdbc.repository;
 
 import java.sql.SQLException;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import javax.sql.DataSource;
@@ -21,6 +23,33 @@ public final class JdbcInspectorDepotRepository extends JdbcRepositorySupport
     super(source, dialect, prefix, debug);
     versions = table("inspector_depot_versions");
     depots = table("inspector_depots");
+  }
+
+  @Override
+  public Map<String, Snapshot> registered() {
+    String sql =
+        "SELECT d.server_id, v.revision, d.selector FROM "
+            + depots
+            + " d JOIN "
+            + versions
+            + " v ON v.server_id=d.server_id";
+    Map<String, Set<String>> selectors = new HashMap<>();
+    Map<String, Long> revisions = new HashMap<>();
+    try (var connection = openConnection();
+        var query = connection.prepareStatement(sql);
+        var rows = query.executeQuery()) {
+      while (rows.next()) {
+        String server = rows.getString(1);
+        revisions.put(server, rows.getLong(2));
+        selectors.computeIfAbsent(server, ignored -> new HashSet<>()).add(rows.getString(3));
+      }
+    } catch (SQLException ex) {
+      throw new StorageException("读取列检车库登记失败", ex);
+    }
+    Map<String, Snapshot> result = new HashMap<>();
+    selectors.forEach(
+        (server, keys) -> result.put(server, new Snapshot(revisions.get(server), keys)));
+    return Map.copyOf(result);
   }
 
   @Override

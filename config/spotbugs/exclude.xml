@@ -848,11 +848,14 @@
         <Bug pattern="EI_EXPOSE_REP2"/>
     </Match>
 
-    <!-- stationStops() 故意暴露协作者本体：装配方（主类）与调用方（AutoStation）都需要对它发指令，
-         而 RuntimeDispatchService 的方法数已贴着 SpotBugs 跳过分析的上限，不能为此再摊三个 setter。 -->
+    <!-- 主类装配与实体进站、回库对位必须共享各自的调度协作者，不可返回副本。
+         RuntimeDispatchService 已到方法数上限，只保留两个精确的协作者入口。 -->
     <Match>
         <Class name="org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService"/>
-        <Method name="stationStops"/>
+        <Or>
+            <Method name="stationStops"/>
+            <Method name="returnInspections"/>
+        </Or>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
 

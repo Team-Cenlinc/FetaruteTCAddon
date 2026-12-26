@@ -2436,12 +2436,12 @@ inspector:
       header: "<prefix> <dark_aqua>Depots open for inspection</dark_aqua>"
       line: "<gray>-</gray> <aqua><depot></aqua> <gray>Tracks <white><tracks></white> · <white><inspectors></white> on duty</gray>"
       no-tracks: "<prefix> No registered inspection tracks on the graph."
-      manage: "<prefix> Registered depots <nodes> · /fta inspector depot add|remove|set"
+      manage: "<prefix> <aqua>Inspection area</aqua> <nodes>\n<gray>Choose a depot or track</gray> <click:suggest_command:'/fta inspector depot add '><green>[Add]</green></click> <click:suggest_command:'/fta inspector depot remove '><yellow>[Remove]</yellow></click>"
       unavailable: "<prefix> Depot storage unavailable. Try again later."
-      missing: "<prefix> No such registration. Use its exact depot or track code."
+      missing: "<prefix> <yellow>No match. Use Tab to select a registered depot or track.</yellow>"
       unknown: "<prefix> Unknown depot or track on the graph. Use Tab to select one."
-      overlap: "<prefix> Already covered. Use set to replace a registration."
-      saved: "<prefix> Saved <before> → <after>. Current inspections continue until complete."
+      overlap: "<prefix> <gray>This depot or track is already covered.</gray>"
+      saved: "<prefix> <green>Inspection area updated</green> <gray><before></gray> → <white><after></white>\n<gray>Applies from the next assignment.</gray>"
       conflict: "<prefix> Another edit took precedence. Check the list and retry."
   duty:
     removed: "<prefix> No inspection tracks left at <depot>. Shift ended."
@@ -2463,7 +2463,7 @@ inspector:
     ended:
       practice: "<prefix> <aqua>Inspection practice</aqua> <gray>· Practice ended. You are off duty.</gray>"
       exam: "<prefix> <gold>Inspection exam</gold> <gray>· Exam ended. You are off duty.</gray>"
-      off-duty: "<prefix> <gray>Off duty; your train departs as planned</gray>"
+      off-duty: "<prefix> <gray>Off duty. Dispatch takes over your train.</gray>"
       left-depot: "<prefix> <yellow>Away from the depot too long; shift ended</yellow>"
       quit: "<prefix> <gray>Logged out; shift ended</gray>"
       incapacitated: "<prefix> <gray>Shift ended</gray>"
@@ -2476,6 +2476,12 @@ inspector:
     incapacitated: "Died or changed game mode"
     shutdown: "Plugin reload"
   job:
+    return-assigned: "<prefix> <aqua>Return inspection</aqua> <white><train></white> on track <white><track></white>. Right-click at the front with slot 3. <yellow>The removal timer cannot be extended.</yellow>"
+    return-assigned-bar: "<aqua>Return · <train> · track <track> · protect at the front</aqua>"
+    return-cancelled: "<prefix> <yellow>Return inspection cancelled. Dispatch has taken back <train>. No score change.</yellow>"
+    return-cancelled-bar: "<yellow><train> released to dispatch · no score change</yellow>"
+    return-missed: "<prefix> <yellow>Protection was too late. Returning <train> to dispatch.</yellow>"
+    return-missed-bar: "<yellow>Protection too late for <train></yellow>"
     exempt: "<prefix> <train> departs too soon. Inspection waived without penalty."
     incomplete: "<prefix> Points skipped. No credit for this train."
     assigned: "<prefix> <aqua>Protect</aqua> <white><train></white> <gray>on track <white><track></white> · Right-click with slot 3 at the cab</gray>"
@@ -2506,6 +2512,9 @@ inspector:
     treated: "<green>Fixed on the spot</green>"
     repaired: "<green>Repair complete</green>"
   bar:
+    return-go-protect: "<aqua>Return · <train> · track <track> · right-click at front with slot 3</aqua> <yellow>Removal in <seconds>s</yellow>"
+    return-inspecting: "<aqua>Return · <knocked>/<total></aqua> <gray>Hold right-click on a mark with slot 1</gray> <yellow>Removal in <seconds>s</yellow>"
+    return-go-withdraw: "<green>Return · right-click at front with slot 3 to clear</green> <yellow>Removal in <seconds>s</yellow>"
     quiz: "<aqua>Sound quiz</aqua> <gray>· Press <white><key:key.chat></white> and click an answer · <white><seconds> s</white> left</gray>"
     idle: "<gray>Waiting for the next train</gray>"
     review: "<gray>Review <white><seconds> s</white> · </gray><green>Correct</green> <red>Missed</red> <yellow>Wrong</yellow> <gray>Untested · Right-click with slot 1 to replay</gray>"
@@ -2525,6 +2534,7 @@ inspector:
   sidebar:
     title: "<dark_aqua>Inspection</dark_aqua> <white><train></white>"
     label:
+      reclaim: "<gray>Removal</gray>"
       mode: "<gray>Mode</gray>"
       quiz: "<gray>Sound</gray>"
       train: "<gray>Train</gray>"
@@ -2577,7 +2587,7 @@ inspector:
     hint:
       call: "<gray>Call the signal box about your train</gray>"
       info: "<gray><depot> · <trains> inspected · <points> <grade></gray>"
-      "off": "<gray>Your train departs as planned</gray>"
+      "off": "<gray>Return the current train to dispatch</gray>"
       listen:
         normal: "<gray>Clear ring · Knock the next marker</gray>"
         loose: "<gray>Rattle · Slot 2 · Release at the prompt to fix in place</gray>"
@@ -2657,6 +2667,8 @@ command:
       conflict: "<prefix> <red>Stopped due to <count> conflicting IDs or references. Check <detail></red>"
       ambiguous: "<prefix> <red>The original operator code is duplicated or reserved. No signs or operating data were changed.</red>"
       active: "<prefix> <red>Stop affected trains and finish dispatches and scheduled departures first. Pending calls and extras may remain.</red>"
+      inspector: "<prefix> <gray>Inspector updates cover <white><depots></white> depot registrations and <white><tracks></white> return tracks on this server.</gray>"
+      inspector-busy: "<prefix> <red>Inspectors for this operator must end their shifts first.</red>"
       achievements: "<prefix> <gray>Back up achievements.yml and update <white><count></white> achievement line filters.</gray>"
       operations: "<prefix> <gray>Update <white><tables></white> timetables, <white><calls></white> pending calls or extras, <white><history></white> passport or duty records and <white><cautions></white> component limits. Keep publication status, ticket IDs and times.</gray>"
       crew: "<prefix> <red>Station masters and signallers for this code must end their shifts first.</red>"
@@ -2664,7 +2676,7 @@ command:
       busy: "<prefix> <yellow>Another operator code change is in progress. Try again later.</yellow>"
       loading: "<prefix> <gray>Loading and checking registered signs. Stay online.</gray>"
       success: "<prefix> <dark_aqua>Changed operator code from <old> to <code> and updated references.</dark_aqua>"
-      rebuild: "<prefix> <yellow>Run /fta graph build in each affected world and check the next destination before resuming operations.</yellow>"
+      refresh-then-build: "<prefix> <yellow>Run <white>/fta graph refresh</white> in each affected world to remove nodes with old IDs. Once it succeeds, run <white>/fta graph build</white> on the affected tracks and check the next destination before resuming operations.</yellow>"
       failed: "<prefix> <red>Operator code change failed. Check the preview, chunks, sign permissions and log. <detail></red>"
       restore: "<prefix> <red>Some signs could not be restored. Suspend service and check the log against the world and database.</red>"
       refresh: "<prefix> <red>Operator code changed but cache refresh failed. Restart and rebuild the graph before resuming.</red>"

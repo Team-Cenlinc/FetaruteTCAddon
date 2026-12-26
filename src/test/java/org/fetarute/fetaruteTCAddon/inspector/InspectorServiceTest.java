@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.UUID;
 import java.util.function.Predicate;
@@ -88,6 +89,10 @@ class InspectorServiceTest {
         base.knockSounds());
   }
 
+  private boolean clear = true;
+  private int window = 90;
+  private final Object group = new Object();
+  private Set<String> returnTracks = Set.of(LWN1);
   private final InspectorWorld world =
       new InspectorWorld() {
         @Override
@@ -116,13 +121,35 @@ class InspectorServiceTest {
         }
 
         @Override
+        public void replaceReturnTracks(List<String> tracks) {
+          returnTracks = Set.copyOf(tracks);
+        }
+
+        @Override
+        public boolean returnTrack(String track) {
+          return returnTracks.contains(track);
+        }
+
+        @Override
+        public Optional<Instant> returnUntil(
+            String name, String track, Object identity, Instant at, Instant limit) {
+          return Optional.of(at.plusSeconds(window));
+        }
+
+        @Override
+        public boolean returnClear(String name, String track, Object identity, Instant now) {
+          return clear;
+        }
+
+        @Override
         public Optional<String> heldTrain(UUID ticket) {
           return Optional.ofNullable(held);
         }
 
         @Override
-        public Optional<Train> train(String trainName) {
-          return Optional.ofNullable(train);
+        public Optional<Train> train(String trainName, Optional<Object> identity) {
+          return Optional.ofNullable(train)
+              .filter(value -> identity.isEmpty() || identity.get() == group);
         }
       };
 
@@ -238,6 +265,199 @@ class InspectorServiceTest {
       hold(InspectorService.Tool.HAMMER, i, 3.2);
       release();
     }
+  }
+
+  @Test
+  void recodeUpdatesTheLocalRosterAndReturnTracksWithoutReloading() {
+    on();
+    assertTrue(service.onDutyAt("surc"));
+    assertFalse(service.onDutyAt("SUR"));
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    var next = new InspectorDepotRepository.Snapshot(2, Set.of("NEW:D:LWN"));
+    var tracks =
+        new org.fetarute.fetaruteTCAddon.company.api.InspectorRename.Tracks(
+            java.nio.file.Path.of("config.yml"), "before", "after", List.of("NEW:D:LWN:1"), 1);
+    service.afterOperatorRename(
+        new org.fetarute.fetaruteTCAddon.company.api.InspectorRename(
+            java.util.Map.of(
+                org.fetarute.fetaruteTCAddon.interlink.ServerIdentity.id().orElse(""), next),
+            1,
+            Optional.of(tracks)));
+    service.applyRoster(new InspectorDepotRepository.Snapshot(1, Set.of("SURC:D:LWN")));
+    assertEquals(next, service.roster());
+    assertFalse(world.returnTrack(LWN1));
+    assertTrue(world.returnTrack("NEW:D:LWN:1"));
+  }
+
+  @Test
+  void returnNeedsAnIdleInspectorAnExplicitArrivalAndEnoughTime() {
+    List<String> released = new ArrayList<>();
+    service.setReturnReleased(released::add);
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    on();
+    assertFalse(service.holdReturn(TRAIN, LWN2, group, () -> true));
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> false));
+    window = 20;
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    window = 90;
+    assertTrue(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    assertFalse(service.holdReturn(TRAIN, LWN1, new Object(), () -> true));
+    assertTrue(service.holdReturn(TRAIN, LWN1, group, () -> false));
+    assertTrue(service.snapshot(id).orElseThrow().current().orElseThrow().returning());
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    knockAll();
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> false));
+    assertEquals(1, service.snapshot(id).orElseThrow().trains());
+    assertEquals(0, requests);
+    assertEquals(List.of(TRAIN), released);
+  }
+
+  @Test
+  void leavingDutyReleasesReturnAndNeverReassignsFromPolling() {
+    List<String> released = new ArrayList<>();
+    service.setReturnReleased(released::add);
+    on();
+    assertTrue(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    assertTrue(service.endDuty(id, InspectorShift.EndReason.OFF_DUTY));
+    on();
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> false));
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    assertEquals(List.of(TRAIN), released);
+  }
+
+  @Test
+  void returnBorrowsOnlyAnUnmaterializedDepartureAndResumesTheSameTicket() {
+    on();
+    service.tick();
+    assertEquals(1, tickets.size());
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> false));
+    assertFalse(service.snapshot(id).orElseThrow().current().orElseThrow().returning());
+    assertTrue(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    held = "depart";
+    service.tick();
+    assertTrue(service.snapshot(id).orElseThrow().current().orElseThrow().returning());
+    clear = false;
+    advance(1100);
+    service.tick();
+    service.tick();
+    var resumed = service.snapshot(id).orElseThrow().current().orElseThrow();
+    assertFalse(resumed.returning());
+    assertEquals(InspectorDisplay.State.GO_PROTECT, resumed.state());
+    assertEquals(1, tickets.size());
+  }
+
+  @Test
+  void idleInspectorTakesReturnBeforeAWaitingColleague() {
+    on();
+    service.tick();
+    UUID idle = UUID.randomUUID();
+    assertEquals(InspectorService.DutyStart.STARTED, service.startDuty(idle, "Q", true));
+    assertTrue(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    assertTrue(service.snapshot(idle).orElseThrow().current().orElseThrow().returning());
+    assertEquals(
+        InspectorDisplay.State.WAITING_TRAIN,
+        service.snapshot(id).orElseThrow().current().orElseThrow().state());
+    assertEquals(1, tickets.size());
+  }
+
+  @Test
+  void expiredDepartureIsNotRestoredAfterReturn() {
+    departure = now.plusSeconds(10);
+    on();
+    service.tick();
+    assertTrue(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    nextOutcome = InspectorWorld.EarlyOutcome.TOO_EARLY;
+    advance(11000);
+    clear = false;
+    service.tick();
+    service.tick();
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    assertEquals(1, tickets.size());
+    assertEquals(100, service.snapshot(id).orElseThrow().points());
+  }
+
+  @Test
+  void sameTrackAndInsufficientWindowKeepTheDepartureTicket() {
+    on();
+    service.tick();
+    returnTracks = Set.of(LWN1, LWN2);
+    assertFalse(service.holdReturn(TRAIN, LWN2, group, () -> true));
+    window = 20;
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    held = TRAIN;
+    service.tick();
+    assertEquals(
+        InspectorDisplay.State.GO_PROTECT,
+        service.snapshot(id).orElseThrow().current().orElseThrow().state());
+    assertEquals(1, tickets.size());
+  }
+
+  @Test
+  void spawnBetweenTwoTicksAlreadyOwnsTheInspector() {
+    on();
+    service.tick();
+    held = TRAIN;
+    assertFalse(service.holdReturn("other", LWN1, group, () -> true));
+    service.tick();
+    assertEquals(
+        InspectorDisplay.State.GO_PROTECT,
+        service.snapshot(id).orElseThrow().current().orElseThrow().state());
+  }
+
+  @Test
+  void outboundAssignmentHasPriorityOverReturn() {
+    List<String> released = new ArrayList<>();
+    service.setReturnReleased(released::add);
+    assignTrain();
+    assertFalse(service.holdReturn("other", LWN1, group, () -> true));
+    assertFalse(service.snapshot(id).orElseThrow().current().orElseThrow().returning());
+    service.endDuty(id, InspectorShift.EndReason.OFF_DUTY);
+    assertEquals(List.of(), released);
+  }
+
+  @Test
+  void inboundPreemptsEvenProtectedReturn() {
+    on();
+    assertTrue(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    clear = false;
+    advance(1100);
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> false));
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    assertTrue(messages.contains("inspector.job.return-cancelled"));
+  }
+
+  @Test
+  void inspectorTickPreemptsBeforeTheNextDispatchPoll() {
+    List<String> released = new ArrayList<>();
+    service.setReturnReleased(released::add);
+    on();
+    assertTrue(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    clear = false;
+    advance(1100);
+    service.tick();
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    assertTrue(messages.contains("inspector.job.return-cancelled"));
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> false));
+    assertEquals(List.of(TRAIN), released);
+  }
+
+  @Test
+  void returnProtectionCannotOverrunTheDeadline() {
+    List<String> released = new ArrayList<>();
+    service.setReturnReleased(released::add);
+    on();
+    assertTrue(service.holdReturn(TRAIN, LWN1, group, () -> true));
+    feet = spot(5.0, 0.0);
+    service.pressProtection(id);
+    advance(90000);
+    assertFalse(service.holdReturn(TRAIN, LWN1, group, () -> false));
+    assertTrue(service.snapshot(id).orElseThrow().current().isEmpty());
+    assertEquals(List.of(TRAIN), released);
   }
 
   @Test

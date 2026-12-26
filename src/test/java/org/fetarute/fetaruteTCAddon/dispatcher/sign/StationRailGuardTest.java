@@ -18,6 +18,16 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.junit.jupiter.api.Test;
 
 class StationRailGuardTest {
+  @Test
+  void returnStopUsesThePhysicalNoseAndRejectsOvershoot() {
+    assertTrue(StationRailGuard.atReturnMark(5.4, 5));
+    assertTrue(StationRailGuard.atReturnMark(2.5, 2.5));
+    assertFalse(StationRailGuard.atReturnMark(4.99, 5));
+    assertFalse(StationRailGuard.atReturnMark(8, 5));
+    assertFalse(StationRailGuard.atReturnMark(1, 0));
+    assertFalse(StationRailGuard.atReturnMark(Double.NaN, 5));
+  }
+
   /** 不能把邻股道、旧世界或已拆除站牌当成新进站。 */
   @Test
   void stationColumnIsExact() {

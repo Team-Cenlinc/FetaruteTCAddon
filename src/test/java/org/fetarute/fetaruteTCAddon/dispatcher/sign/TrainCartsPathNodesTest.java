@@ -43,6 +43,7 @@ class TrainCartsPathNodesTest {
   void setUp() {
     when(provider.getWorld(world)).thenReturn(pathWorld);
     when(world.getName()).thenReturn("world");
+    when(world.isChunkLoaded(11, -2)).thenReturn(true);
     when(rail.getWorld()).thenReturn(world);
     when(rail.getX()).thenReturn(190);
     when(rail.getY()).thenReturn(100);
@@ -170,6 +171,24 @@ class TrainCartsPathNodesTest {
   private void afterGraphBuild(List<RailNode> nodes, List<RailBlockPos> virtualRails) {
     TrainCartsPathNodes.afterGraphBuild(
         provider, world, nodes, virtualRails, node -> Optional.of(RAIL_LOCATION));
+  }
+
+  /** 改码后局部重建会保留远端旧节点。不能为了通知 TC 在主线程读未加载区块。 */
+  @Test
+  void mergedSnapshotSkipsUnloadedRailLookup() {
+    var remote = graphNode(NodeType.DEPOT, "OLD:D:HHU:1", new Vector(-513, 73, 128));
+    var local = graphNode(NodeType.DEPOT, "NEW:D:HHU:1", new Vector(190, 100, -29));
+    TrainCartsPathNodes.afterGraphBuild(
+        provider,
+        world,
+        List.of(remote, local),
+        List.of(),
+        node -> {
+          org.junit.jupiter.api.Assertions.assertSame(local, node);
+          return Optional.of(RAIL_LOCATION);
+        });
+    verify(world).isChunkLoaded(-33, 8);
+    verify(provider).discoverFromRail(RAIL_LOCATION);
   }
 
   /** TC 不认识的节点：实体牌子建图时补上，单独一条线也能进寻路表。 */

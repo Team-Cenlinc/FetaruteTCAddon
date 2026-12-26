@@ -22,6 +22,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteStopDirectives;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry.RouteProgressEntry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopAlignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.AutoStationSignAction;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.DepotSignAction;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.WaypointSignAction;
@@ -29,7 +30,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.WaypointSignAction;
 /**
  * 实体轨道进站保护。TC 的列车牌子跟踪和车头换轨回调是两条独立路径。仅当车头确实压到已选的停车股道、且整列跟踪器漏掉对应实体牌时才补走原生
  * GROUP_ENTER。车站下一拍复核，末端库牌当拍复核。无动作 Waypoint PASS 只补车头 MEMBER_ENTER。
- * 不从距离、声明占位股道或预计时刻推断到站，不直接写进度或触发发车。
+ * 回库列检另在车体前端到达已核验的实体牌前交由调度决定是否停车，不合成进牌事件。
  */
 public final class StationRailGuard implements Listener {
   private final FetaruteTCAddon plugin;
@@ -53,6 +54,14 @@ public final class StationRailGuard implements Listener {
     if (group == null || group.isEmpty() || group.head() != member) {
       return;
     }
+    try {
+      if (tryReturnStop(group, rail)) {
+        return;
+      }
+    } catch (RuntimeException failure) {
+      // 即使列检侧的牌或轨道已失效，仍须继续原有的漏牌保护。
+      plugin.getLoggerManager().debug("回库对位跳过 rail=" + rail + " error=" + failure);
+    }
     var info = plugin.getSignNodeRegistry().guardSignNear(rail);
     if (info.isEmpty()) {
       return;
@@ -70,6 +79,80 @@ public final class StationRailGuard implements Listener {
         .getServer()
         .getScheduler()
         .runTask(plugin, () -> check(group, member, rail, sign, progress.get()));
+  }
+
+  /** 只在值守的固定库线上检查车头。实体换轨事件相隔约一格，在库牌前预留这一格的对位窗口。 先用图上的坐标排除远车，再沿轨道核对真实库牌。不能确证时继续原有行车，不模拟进牌事件。 */
+  private boolean tryReturnStop(MinecartGroup group, Block rail) {
+    var inspector = plugin.getInspectorService();
+    if (inspector.isEmpty() || !inspector.get().hasDuties()) {
+      return false;
+    }
+    String dest = group.getProperties().getDestination();
+    if (!inspector.get().watchesReturn(dest)) {
+      return false;
+    }
+    NodeId id = NodeId.of(dest);
+    var world = rail.getWorld();
+    var node =
+        plugin
+            .getRailGraphService()
+            .getSnapshot(world)
+            .flatMap(snapshot -> snapshot.graph().findNode(id));
+    if (node.isEmpty() || node.get().type() != NodeType.DEPOT) {
+      return false;
+    }
+    var pos = node.get().worldPosition();
+    double front = StopAlignment.frontOffsetBlocks(group);
+    if (!(front > 0 && Double.isFinite(front))
+        || pos.distanceSquared(rail.getLocation().toVector()) > (front + 4) * (front + 4)
+        || !world.isChunkLoaded(pos.getBlockX() >> 4, pos.getBlockZ() >> 4)) {
+      return false;
+    }
+    Block sign = world.getBlockAt(pos.getBlockX(), pos.getBlockY(), pos.getBlockZ());
+    var definition =
+        plugin
+            .getSignNodeRegistry()
+            .get(sign)
+            .filter(d -> d.nodeType() == NodeType.DEPOT && id.equals(d.nodeId()));
+    var progress = definition.flatMap(d -> expected(group, d));
+    if (progress.isEmpty()) {
+      return false;
+    }
+    var tracked =
+        StationSignTrigger.signAt(sign, id)
+            .filter(RailLookup.TrackedSign::isRealSign)
+            .filter(real -> real.getAction() instanceof DepotSignAction);
+    if (tracked.isEmpty() || skipped(group, group.head(), tracked.get())) {
+      return false;
+    }
+    var target = tracked.get().getRail().block();
+    if (target == null || !world.isChunkLoaded(target.getX() >> 4, target.getZ() >> 4)) {
+      return false;
+    }
+    var distance = StopAlignment.headToNodeOnRail(group, target);
+    if (distance.isEmpty() || !atReturnMark(distance.getAsDouble(), front)) {
+      return false;
+    }
+    var train = new TrainCartsRuntimeHandle(group);
+    return !train.hasDriver()
+        && plugin
+            .getRuntimeDispatchService()
+            .filter(runtime -> runtime.returnInspections().tryArrive(train, progress.get(), id))
+            .isPresent();
+  }
+
+  /** 车体前端尚未过牌，且距牌不超过一次常规换轨的步长和少量采样余量。 */
+  static boolean atReturnMark(double centerDistance, double front) {
+    double remaining = centerDistance - front;
+    return front > 0 && remaining >= 0 && remaining <= 1.25;
+  }
+
+  private static boolean skipped(
+      MinecartGroup group, MinecartMember<?> head, RailLookup.TrackedSign real) {
+    return group.getSignTracker().containsSign(real)
+        || head.getSignTracker().containsSign(real)
+        || group.getSignTracker().isSkipped(real)
+        || head.getSignTracker().isSkipped(real);
   }
 
   private Optional<RouteProgressEntry> expected(
@@ -191,10 +274,7 @@ public final class StationRailGuard implements Listener {
         StationSignTrigger.signAt(sign, platform).filter(RailLookup.TrackedSign::isRealSign);
     if (tracked.isPresent()) {
       var real = tracked.get();
-      if (group.getSignTracker().containsSign(real)
-          || head.getSignTracker().containsSign(real)
-          || group.getSignTracker().isSkipped(real)
-          || head.getSignTracker().isSkipped(real)) {
+      if (skipped(group, head, real)) {
         return;
       }
       if (waypoint) {

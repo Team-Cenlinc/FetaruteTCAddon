@@ -22,6 +22,28 @@ class EarlySpawnYardTest {
   }
 
   @Test
+  void inspectionClearsBeforeNextUseAndNeverHoldsAgainstInbound() {
+    Instant now = AT.minusSeconds(65);
+    Instant limit = now.plusSeconds(120);
+    var inbound =
+        new EarlySpawnYard.Use(
+            EarlySpawnYard.UseKind.INBOUND, "other", Optional.empty(), Set.of(T1));
+    var arrival =
+        new EarlySpawnYard.Use(
+            EarlySpawnYard.UseKind.ARRIVAL, "later", Optional.of(AT), Set.of(T1));
+    assertEquals(now, SimpleTicketAssigner.inspectionDeadline(List.of(inbound), T1, now, limit));
+    assertEquals(
+        now.plusSeconds(45),
+        SimpleTicketAssigner.inspectionDeadline(List.of(arrival), T1, now, limit));
+    assertEquals(
+        now.plusSeconds(45),
+        SimpleTicketAssigner.inspectionDeadline(
+            List.of(departure("pool", T1, T2)), T1, now, limit));
+    assertEquals(
+        limit, SimpleTicketAssigner.inspectionDeadline(List.of(inbound, arrival), T3, now, limit));
+  }
+
+  @Test
   void aFreeFixedTrackWithNoOtherUseIsTaken() {
     assertEquals(
         EarlySpawnYard.Decision.use(T1), EarlySpawnYard.choose(List.of(T1), Set.of(T1), List.of()));

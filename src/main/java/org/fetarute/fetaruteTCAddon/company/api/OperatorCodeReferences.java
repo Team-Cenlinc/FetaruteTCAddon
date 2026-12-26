@@ -33,6 +33,21 @@ final class OperatorCodeReferences {
         + text.substring(prefix.stripTrailing().length());
   }
 
+  /** SQL 允许整库登记，回库白名单只认单股道。两者都不改车站或五段咽喉。 */
+  String inspectorDepot(String text, boolean wholeAllowed) {
+    String[] parts = text.split(":", -1);
+    if (parts.length < 3
+        || !"D".equalsIgnoreCase(parts[1])
+        || parts[2].isBlank()
+        || !matches(parts[0])) {
+      return text;
+    }
+    if (parts.length == 3 && wholeAllowed) {
+      return replacement + text.substring(parts[0].length());
+    }
+    return parts.length == 4 ? node(text) : text;
+  }
+
   String notes(String text) {
     return RouteStopDirectives.mapReferences(
         text, this::node, code -> matches(code) ? replacement : code);

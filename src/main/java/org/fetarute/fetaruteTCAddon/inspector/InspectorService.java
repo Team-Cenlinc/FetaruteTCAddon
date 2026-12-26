@@ -14,10 +14,13 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.function.ToLongFunction;
 import java.util.random.RandomGenerator;
+import org.fetarute.fetaruteTCAddon.company.api.InspectorRename;
+import org.fetarute.fetaruteTCAddon.company.model.Operator;
 import org.fetarute.fetaruteTCAddon.drive.crew.CallReason;
 import org.fetarute.fetaruteTCAddon.drive.crew.CallResult;
 import org.fetarute.fetaruteTCAddon.drive.crew.CallerRole;
@@ -28,6 +31,7 @@ import org.fetarute.fetaruteTCAddon.drive.crew.SignallerLink;
 import org.fetarute.fetaruteTCAddon.drive.crew.SiteExaminer;
 import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
 import org.fetarute.fetaruteTCAddon.drive.inventory.ClientClock;
+import org.fetarute.fetaruteTCAddon.interlink.ServerIdentity;
 
 /**
  * 列检员：守车库，在列车出库前沿车检查。一次只办一列，由系统排给空闲的人；没人值守时一切照旧。
@@ -146,11 +150,15 @@ public final class InspectorService {
     PROTECTED
   }
 
+  static final int RETURN_SECONDS = 120;
+
   private static final class Job {
-    final UUID ticket;
+    final Optional<UUID> ticket;
+    final Optional<Object> returnIdentity;
+    Instant nextConflictCheck = Instant.MIN;
     final String tripCode;
     final String track;
-    final Instant departure;
+    final Instant deadline;
     Stage stage = Stage.REQUESTED;
     String trainName;
     InspectorWorld.Train train;
@@ -158,11 +166,17 @@ public final class InspectorService {
     WorkOrder order;
     boolean guided;
 
-    Job(UUID ticket, String tripCode, String track, Instant departure) {
+    Job(
+        Optional<UUID> ticket,
+        Optional<Object> returnIdentity,
+        String tripCode,
+        String track,
+        Instant deadline) {
       this.ticket = ticket;
       this.tripCode = tripCode;
       this.track = track;
-      this.departure = departure;
+      this.deadline = deadline;
+      this.returnIdentity = returnIdentity;
     }
   }
 
@@ -213,6 +227,10 @@ public final class InspectorService {
 
     final Instant since;
     Instant awaySince;
+
+    /** 只暂存被回库让单的待生成出库工单。原票仍由调度按表执行，不撤票也不重发。 */
+    Optional<Job> pendingDeparture = Optional.empty();
+
     Instant restUntil;
     Instant nextQuizAt;
     Quiz quiz;
@@ -281,6 +299,7 @@ public final class InspectorService {
   private final InspectorMessenger messenger;
   private final RandomGenerator random;
   private SiteExaminer examiner = SiteExaminer.NONE;
+  private Consumer<String> returnReleased = name -> {};
   private final Map<String, Instant> nextRequest = new HashMap<>();
 
   private InspectorDepotRepository.Snapshot roster =
@@ -352,6 +371,11 @@ public final class InspectorService {
     this.crewBusy = busy == null ? player -> Optional.empty() : busy;
   }
 
+  /** 回库工单结束后唤醒该车的下一轮信号重评估。回收和释放占用仍由调度执行。 */
+  public void setReturnReleased(Consumer<String> listener) {
+    returnReleased = java.util.Objects.requireNonNull(listener);
+  }
+
   /** 接上下岗结算；{@code null} 表示不结算。 */
   public void setSettlement(InspectorShift.Settlement next) {
     this.settlement = next == null ? InspectorShift.Settlement.NONE : next;
@@ -373,8 +397,23 @@ public final class InspectorService {
     return player != null && duties.containsKey(player);
   }
 
+  /** 预览和实际写牌前均检查，值守期间禁止更换所属车库的运营商段。 */
+  public boolean onDutyAt(String operator) {
+    String key = Operator.codeKey(operator);
+    return duties.values().stream()
+        .anyMatch(
+            duty -> key.equals(Operator.codeKey(duty.depot.substring(0, duty.depot.indexOf(':')))));
+  }
+
+  /** 仅在整笔改码提交成功后更新本服名单。异步返回的旧快照仍由版本号拦截。 */
+  public void afterOperatorRename(InspectorRename change) {
+    String server = ServerIdentity.id().orElse("");
+    Optional.ofNullable(change.rosters().get(server)).ifPresent(this::applyRoster);
+    change.tracks().ifPresent(tracks -> world.replaceReturnTracks(tracks.values()));
+  }
+
   /** 无人当班时跳过高频采样与显示刷新。 */
-  boolean hasDuties() {
+  public boolean hasDuties() {
     return !duties.isEmpty();
   }
 
@@ -398,6 +437,7 @@ public final class InspectorService {
     for (Duty duty : duties.values()) {
       if (duty.job != null
           && duty.job.stage == Stage.PROTECTED
+          && duty.job.returnIdentity.isEmpty()
           && trainName.equalsIgnoreCase(duty.job.trainName)
           && now.isBefore(protectionDeadline(duty.job, settings))) {
         return true;
@@ -491,7 +531,8 @@ public final class InspectorService {
     List<InspectorWorld.Track> availableTracks = world.depotTracks();
     Optional<InspectorWorld.Track> nearest =
         availableTracks.stream()
-            .filter(track -> target.isEmpty() || target.get().equals(depotOf(track.node())))
+            .filter(
+                track -> target.isEmpty() || target.get().equalsIgnoreCase(depotOf(track.node())))
             .filter(track -> roster.accepts(track.node()))
             .filter(
                 track -> track.spot().distance(spot.get().feet()) <= settings.depotRangeBlocks())
@@ -524,6 +565,7 @@ public final class InspectorService {
     if (duty == null) {
       return false;
     }
+    dropJob(duty);
     offPressed.remove(player);
     lastCall.remove(player);
     dutyListener.ended(player);
@@ -688,24 +730,151 @@ public final class InspectorService {
     return true;
   }
 
+  /** 值守期间换轨事件的快速过滤。仅登记并开放试点的目标需要进一步核验。 */
+  public boolean watchesReturn(String track) {
+    return track != null && !track.isEmpty() && world.returnTrack(track) && roster.accepts(track);
+  }
+
+  /** 优先给空闲同事。只有别道的待生成票能让单，生成与巡检之间的时间差由实体查询兜底。 */
+  private Optional<Duty> receiver(String track, InspectorConfig settings, Instant now) {
+    Optional<Duty> waiting = Optional.empty();
+    for (Duty duty : duties.values()) {
+      Job job = duty.job != null ? duty.job : duty.pendingDeparture.orElse(null);
+      if (!duty.nodes.contains(track)
+          || (job != null
+              && (job.stage != Stage.REQUESTED
+                  || job.track.equalsIgnoreCase(track)
+                  || job.ticket.isEmpty()
+                  || world.heldTrain(job.ticket.get()).isPresent()))
+          || duty.quiz != null
+          || duty.awaySince != null
+          || (duty.restUntil != null && now.isBefore(duty.restUntil))
+          || world
+              .player(duty.player)
+              .filter(InspectorWorld.PlayerSpot::alive)
+              .filter(
+                  player ->
+                      duty.tracks.stream()
+                          .anyMatch(
+                              t ->
+                                  t.node().equalsIgnoreCase(track)
+                                      && t.spot().distance(player.feet())
+                                          <= settings.depotRangeBlocks()))
+              .isEmpty()) {
+        continue;
+      }
+      if (job == null) {
+        return Optional.of(duty);
+      }
+      waiting = Optional.of(duty);
+    }
+    return waiting;
+  }
+
+  /** 回库只接实体首次到达的车。接车前先按岗位与股道筛选，再做一次预测，最长两分钟。 后续信号周期只续办原车，防护不延长回收时间。后车临近时撤单，不计漏检。 */
+  public boolean holdReturn(
+      String name, String track, Object identity, java.util.function.BooleanSupplier mayStart) {
+    if (identity == null || duties.isEmpty() || !world.returnTrack(track)) {
+      return false;
+    }
+    Instant now = clock.get();
+    for (Duty duty : duties.values()) {
+      Job job = duty.job;
+      if (job == null || job.returnIdentity.isEmpty() || !job.track.equalsIgnoreCase(track)) {
+        continue;
+      }
+      if (job.returnIdentity.get() != identity || !name.equalsIgnoreCase(job.trainName)) {
+        return false;
+      }
+      if (!now.isBefore(job.deadline)) {
+        advanceJob(duty, config.get(), now);
+        return false;
+      }
+      return keepReturn(duty, job, now);
+    }
+    if (!available() || !roster.accepts(track)) {
+      return false;
+    }
+    InspectorConfig settings = config.get();
+    Optional<Duty> receiver = receiver(track, settings, now);
+    if (receiver.isEmpty() || !mayStart.getAsBoolean()) {
+      return false;
+    }
+    Duty duty = receiver.get();
+    Instant limit = now.plusSeconds(RETURN_SECONDS);
+    Instant until = world.returnUntil(name, track, identity, now, limit).orElse(now);
+    if (until.isAfter(limit) || settings.pointsFor(secondsUntil(until, now)) <= 0) {
+      return false;
+    }
+    Optional<InspectorWorld.Train> train = world.train(name, Optional.of(identity));
+    if (train.isEmpty()) {
+      return false;
+    }
+    Job job = new Job(Optional.empty(), Optional.of(identity), train.get().label(), track, until);
+    job.nextConflictCheck = now.plusSeconds(1);
+    if (duty.job != null) {
+      duty.pendingDeparture = Optional.of(duty.job);
+    }
+    duty.job = job;
+    try {
+      assign(duty, job, name, settings, now, train);
+      return duty.job == job;
+    } catch (RuntimeException failure) {
+      dropJob(duty);
+      throw failure;
+    }
+  }
+
+  /** 巡检与调度共用同一个检查窗口。调度信号可能合并多拍，巡检仍须及时撤单，且每秒最多查一次在途车。 */
+  private boolean keepReturn(Duty duty, Job job, Instant now) {
+    if (duty.awaySince == null) {
+      if (now.isBefore(job.nextConflictCheck)) {
+        return true;
+      }
+      try {
+        if (world.returnClear(job.trainName, job.track, job.returnIdentity.orElseThrow(), now)) {
+          job.nextConflictCheck = now.plusSeconds(1);
+          return true;
+        }
+      } catch (RuntimeException failure) {
+        dropJob(duty);
+        throw failure;
+      }
+    }
+    dropJob(duty);
+    messenger.alert(duty.player, "inspector.job.return-cancelled", Map.of("train", job.tripCode));
+    return false;
+  }
+
   private void advanceJob(Duty duty, InspectorConfig settings, Instant now) {
     Job job = duty.job;
+    if (job.returnIdentity.isPresent()
+        && now.isBefore(job.deadline)
+        && !keepReturn(duty, job, now)) {
+      return;
+    }
     switch (job.stage) {
       case REQUESTED -> {
-        Optional<String> train = world.heldTrain(job.ticket);
+        Optional<String> train = job.ticket.flatMap(world::heldTrain);
         if (train.isPresent()) {
-          assign(duty, job, train.get(), settings, now);
-        } else if (!now.isBefore(job.departure)) {
+          assign(
+              duty, job, train.get(), settings, now, world.train(train.get(), job.returnIdentity));
+        } else if (!now.isBefore(job.deadline)) {
           // 票出了，车一直没出来（闭塞、车队上限）：这一列不用办了
           dropJob(duty);
         }
       }
       case ASSIGNED -> {
-        if (refreshJobTrain(duty, job) && !now.isBefore(job.departure)) {
+        if (refreshJobTrain(duty, job) && !now.isBefore(job.deadline)) {
           duty.missedTrains++;
           examiner.onEvent(duty.player, SiteExaminer.Event.INCOMPLETE);
           dropJob(duty);
-          messenger.alert(duty.player, "inspector.job.missed", Map.of("train", job.tripCode));
+          messenger.alert(
+              duty.player,
+              job.returnIdentity.isPresent()
+                  ? "inspector.job.return-missed"
+                  : "inspector.job.missed",
+              Map.of("train", job.tripCode));
         }
       }
       case PROTECTED -> {
@@ -718,7 +887,7 @@ public final class InspectorService {
 
   /** 读取当前车头，按初次接车的位置判断列车是否仍在股道上。列车消失或移出时作废工单，释放防护且不计分。 */
   private boolean refreshJobTrain(Duty duty, Job job) {
-    Optional<InspectorWorld.Train> current = world.train(job.trainName);
+    Optional<InspectorWorld.Train> current = world.train(job.trainName, job.returnIdentity);
     if (current.isPresent()
         && job.assignedHead.distance(current.get().head()) <= TRAIN_LEFT_BLOCKS) {
       job.train = current.get();
@@ -732,7 +901,9 @@ public final class InspectorService {
   }
 
   private static Instant protectionDeadline(Job job, InspectorConfig settings) {
-    return job.departure.plusSeconds(settings.protectionOverrunSeconds());
+    return job.returnIdentity.isPresent()
+        ? job.deadline
+        : job.deadline.plusSeconds(settings.protectionOverrunSeconds());
   }
 
   /** 到时限时结束工单；车还在股道上才按系统代撤计分。巡检、采样与按键共用。 */
@@ -748,13 +919,18 @@ public final class InspectorService {
     return true;
   }
 
-  private void assign(Duty duty, Job job, String trainName, InspectorConfig settings, Instant now) {
-    if (settings.pointsFor(secondsUntil(job.departure, now)) <= 0) {
+  private void assign(
+      Duty duty,
+      Job job,
+      String trainName,
+      InspectorConfig settings,
+      Instant now,
+      Optional<InspectorWorld.Train> train) {
+    if (settings.pointsFor(secondsUntil(job.deadline, now)) <= 0) {
       dropJob(duty);
       messenger.send(duty.player, "inspector.job.exempt", Map.of("train", job.tripCode));
       return;
     }
-    Optional<InspectorWorld.Train> train = world.train(trainName);
     if (train.isEmpty()
         || InspectionPoint.layout(train.get(), settings).size() < settings.minPoints()) {
       dropJob(duty);
@@ -773,18 +949,34 @@ public final class InspectorService {
     }
     messenger.alert(
         duty.player,
-        "inspector.job.assigned",
+        job.returnIdentity.isPresent() ? "inspector.job.return-assigned" : "inspector.job.assigned",
         Map.of("train", job.tripCode, "track", trackNumber(job.track)));
   }
 
+  /** 先撤下工单，再通知调度。尚未正式接车和提前出库的工单均不触发回库唤醒。 */
   private void dropJob(Duty duty) {
+    Job released = duty.job;
     duty.job = null;
     duty.hold = null;
+    if (released != null
+        && released.returnIdentity.isPresent()
+        && released.stage != Stage.REQUESTED) {
+      returnReleased.accept(released.trainName);
+    }
   }
 
   private void requestNext(Duty duty, InspectorConfig settings, Instant now) {
     if (duty.restUntil != null && now.isBefore(duty.restUntil)) {
       return;
+    }
+    if (duty.pendingDeparture.isPresent()) {
+      Job pending = duty.pendingDeparture.get();
+      duty.pendingDeparture = Optional.empty();
+      if (now.isBefore(pending.deadline) && duty.nodes.contains(pending.track)) {
+        duty.job = pending;
+        advanceJob(duty, settings, now);
+        return;
+      }
     }
     Instant retry = nextRequest.get(duty.depot);
     if (retry != null && now.isBefore(retry)) {
@@ -795,7 +987,13 @@ public final class InspectorService {
         world.requestEarly(
             duty.nodes::contains, now, Duration.ofSeconds(settings.earlySpawnSeconds()));
     if (early.outcome() == InspectorWorld.EarlyOutcome.ISSUED && early.ticket() != null) {
-      duty.job = new Job(early.ticket(), early.tripCode(), early.track(), early.departure());
+      duty.job =
+          new Job(
+              Optional.of(early.ticket()),
+              Optional.empty(),
+              early.tripCode(),
+              early.track(),
+              early.departure());
     }
   }
 
@@ -947,13 +1145,16 @@ public final class InspectorService {
       dropJob(duty);
       return;
     }
-    int points = settings.pointsFor(secondsUntil(job.departure, now));
+    int points = settings.pointsFor(secondsUntil(job.deadline, now));
     if (points <= 0) {
       // 走到车头时已来不及检查：这一列放行，算没赶上
       duty.missedTrains++;
       examiner.onEvent(duty.player, SiteExaminer.Event.INCOMPLETE);
       dropJob(duty);
-      messenger.alert(duty.player, "inspector.job.too-late", Map.of("train", job.tripCode));
+      messenger.alert(
+          duty.player,
+          job.returnIdentity.isPresent() ? "inspector.job.return-missed" : "inspector.job.too-late",
+          Map.of("train", job.tripCode));
       return;
     }
     job.order =
@@ -981,7 +1182,7 @@ public final class InspectorService {
         String.valueOf(settings.repairSeconds()));
   }
 
-  /** 撤防护：结算这一列，开始休息。车按原样出库。 */
+  /** 撤防护后结算这一列，开始休息，列车交回调度。 */
   private void settle(Duty duty, Job job, boolean timedOut, InspectorConfig settings, Instant now) {
     WorkOrder.Tally tally = job.order.tally(timedOut);
     if (!timedOut) {
@@ -1317,7 +1518,8 @@ public final class InspectorService {
                   job.tripCode,
                   trackNumber(job.track),
                   stateOf(job),
-                  secondsUntil(job.departure, now),
+                  job.returnIdentity.isPresent(),
+                  secondsUntil(job.deadline, now),
                   job.order == null ? 0 : job.order.knockedCount(),
                   job.order == null ? 0 : job.order.size()));
     }

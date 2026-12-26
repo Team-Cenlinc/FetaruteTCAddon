@@ -100,11 +100,19 @@ final class InspectorDisplay {
    * @param train 车次
    * @param track 股道号（节点写法的末段）
    * @param state 在做什么
-   * @param seconds 离计划出库还有几秒，过了为负
+   * @param returning 是否为回库检查
+   * @param seconds 距离出库或回收还有几秒，过了为负
    * @param knocked 已敲几个点
    * @param total 单上几个点
    */
-  record TrainRow(String train, String track, State state, long seconds, int knocked, int total) {}
+  record TrainRow(
+      String train,
+      String track,
+      State state,
+      boolean returning,
+      long seconds,
+      int knocked,
+      int total) {}
 
   /**
    * 正按住的动作的进度。
@@ -190,14 +198,22 @@ final class InspectorDisplay {
     }
     TrainRow row = snapshot.current().get();
     return new Bar(
-        BAR + row.state().key(),
+        BAR
+            + (row.returning()
+                    && row.state() != State.LEARN_LOCAL
+                    && row.state() != State.LEARN_REPAIR
+                ? "return-"
+                : "")
+            + row.state().key(),
         Map.of(
             "train", row.train(),
             "track", row.track(),
             "seconds", String.valueOf(Math.max(0L, row.seconds())),
             "knocked", String.valueOf(row.knocked()),
             "total", String.valueOf(row.total())),
-        fraction(Math.max(0L, row.seconds()), leadSeconds),
+        fraction(
+            Math.max(0L, row.seconds()),
+            row.returning() ? InspectorService.RETURN_SECONDS : leadSeconds),
         row.state() == State.GO_PROTECT || row.seconds() <= 0L);
   }
 
@@ -228,7 +244,7 @@ final class InspectorDisplay {
                           Map.of("seconds", String.valueOf(Math.max(0L, train.seconds())))));
               rows.add(
                   row(
-                      "departure",
+                      train.returning() ? "reclaim" : "departure",
                       "seconds",
                       Map.of("seconds", String.valueOf(Math.max(0L, train.seconds())))));
               if (train.total() > 0) {

@@ -20,6 +20,7 @@ import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
+import org.fetarute.fetaruteTCAddon.company.api.InspectorRename;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
@@ -38,9 +39,18 @@ final class DispatcherInspectorWorld implements InspectorWorld {
   private static final Duration MIN_HORIZON = Duration.ofMinutes(1);
 
   private final FetaruteTCAddon plugin;
+  private final java.util.Set<String> returnTracks =
+      new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
 
   DispatcherInspectorWorld(FetaruteTCAddon plugin) {
     this.plugin = Objects.requireNonNull(plugin, "plugin");
+    replaceReturnTracks(plugin.getConfig().getStringList(InspectorRename.RETURN_TRACKS));
+  }
+
+  @Override
+  public void replaceReturnTracks(List<String> tracks) {
+    returnTracks.clear();
+    returnTracks.addAll(tracks);
   }
 
   @Override
@@ -100,11 +110,7 @@ final class DispatcherInspectorWorld implements InspectorWorld {
 
   @Override
   public Early requestEarly(Predicate<String> acceptsTrack, Instant now, Duration maxLead) {
-    Optional<TimetableSpawnManager> manager =
-        plugin
-            .getSpawnManager()
-            .filter(TimetableSpawnManager.class::isInstance)
-            .map(TimetableSpawnManager.class::cast);
+    Optional<TimetableSpawnManager> manager = manager();
     Optional<SimpleTicketAssigner> assigner = assigner();
     if (manager.isEmpty() || assigner.isEmpty()) {
       return Early.of(EarlyOutcome.UNAVAILABLE);
@@ -147,6 +153,43 @@ final class DispatcherInspectorWorld implements InspectorWorld {
     };
   }
 
+  private Optional<TimetableSpawnManager> manager() {
+    return plugin
+        .getSpawnManager()
+        .filter(TimetableSpawnManager.class::isInstance)
+        .map(TimetableSpawnManager.class::cast);
+  }
+
+  @Override
+  public boolean returnTrack(String track) {
+    return returnTracks.contains(track);
+  }
+
+  @Override
+  public Optional<Instant> returnUntil(
+      String train, String track, Object identity, Instant now, Instant limit) {
+    if (group(train).orElse(null) != identity) {
+      return Optional.empty();
+    }
+    return manager()
+        .flatMap(
+            manager ->
+                assigner()
+                    .map(
+                        assigner ->
+                            manager.returnInspectionUntil(assigner, train, track, now, limit)));
+  }
+
+  @Override
+  public boolean returnClear(String train, String track, Object identity, Instant now) {
+    return group(train).orElse(null) == identity
+        && manager()
+            .flatMap(
+                manager ->
+                    assigner().map(assigner -> manager.returnClear(assigner, train, track, now)))
+            .orElse(false);
+  }
+
   @Override
   public Optional<String> heldTrain(UUID ticket) {
     return assigner().flatMap(found -> found.earlySpawnTrainOf(ticket));
@@ -163,8 +206,9 @@ final class DispatcherInspectorWorld implements InspectorWorld {
   @SuppressFBWarnings(
       value = "BC_UNCONFIRMED_CAST_OF_RETURN_VALUE",
       justification = "MinecartMember 的实体本来就是矿车实体，转型来自 BKCommonLib 的泛型。")
-  public Optional<Train> train(String trainName) {
-    Optional<MinecartGroup> found = group(trainName);
+  public Optional<Train> train(String trainName, Optional<Object> identity) {
+    Optional<MinecartGroup> found =
+        group(trainName).filter(group -> identity.isEmpty() || identity.get() == group);
     if (found.isEmpty() || found.get().isEmpty()) {
       return Optional.empty();
     }

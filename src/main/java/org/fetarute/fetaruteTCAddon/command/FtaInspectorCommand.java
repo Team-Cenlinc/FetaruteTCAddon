@@ -5,7 +5,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 import org.bukkit.command.CommandSender;
@@ -15,6 +14,7 @@ import org.fetarute.fetaruteTCAddon.drive.DrivePermissions;
 import org.fetarute.fetaruteTCAddon.drive.crew.InspectorRecordCodec;
 import org.fetarute.fetaruteTCAddon.drive.crew.InspectorShift;
 import org.fetarute.fetaruteTCAddon.drive.driver.record.DriveTaskRecord;
+import org.fetarute.fetaruteTCAddon.inspector.InspectorDepotRepository.Snapshot;
 import org.fetarute.fetaruteTCAddon.inspector.InspectorService;
 import org.fetarute.fetaruteTCAddon.interlink.ServerIdentity;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
@@ -31,7 +31,7 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
  *   <li>off：下岗，手上的这一列按原样出库
  *   <li>next：提前结束休息，排下一列
  *   <li>status：各列检员的车库与作业数
- *   <li>depots：当前可作业的车库与股道；管理员可用 add、remove、set 修改 SQL 名单
+ *   <li>depots：当前可作业的车库与股道；管理员可用 add、remove 修改 SQL 名单
  * </ul>
  */
 public final class FtaInspectorCommand {
@@ -125,25 +125,13 @@ public final class FtaInspectorCommand {
               .literal("add")
               .permission(admin)
               .required("node", StringParser.quotedStringParser(), suggestions(false))
-              .handler(ctx -> edit(ctx.sender(), Optional.empty(), Optional.of(ctx.get("node")))));
+              .handler(ctx -> edit(ctx.sender(), ctx.get("node"), true)));
       manager.command(
           depots
               .literal("remove")
               .permission(admin)
               .required("node", StringParser.quotedStringParser(), suggestions(true))
-              .handler(ctx -> edit(ctx.sender(), Optional.of(ctx.get("node")), Optional.empty())));
-      manager.command(
-          depots
-              .literal("set")
-              .permission(admin)
-              .required("old", StringParser.quotedStringParser(), suggestions(true))
-              .required("node", StringParser.quotedStringParser(), suggestions(false))
-              .handler(
-                  ctx ->
-                      edit(
-                          ctx.sender(),
-                          Optional.of(ctx.get("old")),
-                          Optional.of(ctx.get("node")))));
+              .handler(ctx -> edit(ctx.sender(), ctx.get("node"), false)));
     }
   }
 
@@ -163,8 +151,9 @@ public final class FtaInspectorCommand {
               .ifPresent(
                   current ->
                       (stored
-                              ? current.roster().selectors().stream().sorted()
-                              : current.depotCandidates().stream())
+                              ? current.roster().removable(current.depotCandidates()).stream()
+                              : current.depotCandidates().stream()
+                                  .filter(key -> !current.roster().accepts(key)))
                           .filter(key -> key.startsWith(prefix))
                           .limit(20L - values.size())
                           .map(key -> "\"" + key + "\"")
@@ -173,8 +162,8 @@ public final class FtaInspectorCommand {
         });
   }
 
-  /** 先在主线程校验图节点，再按读取到的版本异步提交整笔增删改，成功才发布。 */
-  private void edit(CommandSender sender, Optional<String> old, Optional<String> replacement) {
+  /** 先在主线程校验图节点，再按读取到的版本异步提交整笔增删，成功才发布。 */
+  private void edit(CommandSender sender, String node, boolean add) {
     var active = service();
     if (active.isEmpty() || active.get().roster().revision() == 0) {
       sender.sendMessage(locale().component("inspector.command.depots.unavailable"));
@@ -182,28 +171,18 @@ public final class FtaInspectorCommand {
     }
     var current = active.get();
     var before = current.roster();
-    Set<String> next = new TreeSet<>(before.selectors());
-    if (old.isPresent() && !next.remove(old.get().toUpperCase(Locale.ROOT))) {
-      sender.sendMessage(locale().component("inspector.command.depots.missing"));
+    String key = node.toUpperCase(Locale.ROOT);
+    var candidates = current.depotCandidates();
+    if (add && !candidates.contains(key)) {
+      sender.sendMessage(locale().component("inspector.command.depots.unknown"));
       return;
     }
-    if (replacement.isPresent()) {
-      String key = replacement.get().toUpperCase(Locale.ROOT);
-      if (!current.depotCandidates().contains(key)) {
-        sender.sendMessage(locale().component("inspector.command.depots.unknown"));
-        return;
-      }
-      if (next.stream()
-          .anyMatch(
-              item ->
-                  key.equals(item) || key.startsWith(item + ":") || item.startsWith(key + ":"))) {
-        sender.sendMessage(locale().component("inspector.command.depots.overlap"));
-        return;
-      }
-      next.add(key);
-    }
+    var next = add ? before.add(key) : before.remove(key, candidates);
     if (next.equals(before.selectors())) {
-      sender.sendMessage(locale().component("inspector.command.depots.overlap"));
+      sender.sendMessage(
+          locale()
+              .component(
+                  add ? "inspector.command.depots.overlap" : "inspector.command.depots.missing"));
       return;
     }
     String server = ServerIdentity.id().orElse("");
@@ -221,7 +200,9 @@ public final class FtaInspectorCommand {
                       result.applied()
                           ? "inspector.command.depots.saved"
                           : "inspector.command.depots.conflict",
-                      Map.of("before", old.orElse("—"), "after", replacement.orElse("—"))));
+                      Map.of(
+                          "before", Snapshot.scope(before.selectors(), key),
+                          "after", Snapshot.scope(next, key))));
         },
         "inspector.command.depots.unavailable");
   }

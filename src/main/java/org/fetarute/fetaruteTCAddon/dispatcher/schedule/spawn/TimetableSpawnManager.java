@@ -859,6 +859,11 @@ public final class TimetableSpawnManager
    * <p>不从车库出车的票（折返复用）也列进来，由挑股道一侧按线路首站判断。已出票、已有车在跑的班次不再列：前者已在队列里，后者已经占着股道或已经开走。
    */
   private List<SpawnTicket> departuresBefore(Instant now, EarlyTarget target) {
+    return departuresBefore(now, target.departure(), Optional.of(target.intent()));
+  }
+
+  private List<SpawnTicket> departuresBefore(
+      Instant now, Instant until, Optional<TicketIntent> excluded) {
     Set<UUID> managed = managedRoutes();
     List<SpawnTicket> out = new ArrayList<>();
     for (SpawnTicket queued : snapshotQueue()) {
@@ -870,27 +875,30 @@ public final class TimetableSpawnManager
         // 受管辖线路的间隔票会在出票时被拦下，不会出车。
         continue;
       }
-      if (owned != null && owned.intent().filter(target.intent()::equals).isPresent()) {
+      if (owned != null && excluded.isPresent() && owned.intent().equals(excluded)) {
         continue;
       }
       out.add(queued);
     }
-    Instant until = target.departure();
     for (TimetableService.DueLeg leg : timetableService.legsBetween(now, until)) {
       TicketIntent intent = legIntent(leg);
       if (leg.kind() == RouteOperationType.CREATE
-          && !intent.equals(target.intent())
+          && excluded.filter(intent::equals).isEmpty()
           && !alreadyIssued(intent)) {
-        buildLegTicket(leg).ifPresent(out::add);
+        yardDeparture(leg.routeId(), leg.departure(), Optional.empty()).ifPresent(out::add);
       }
     }
     for (TimetableService.DueTrip trip : timetableService.tripsBetween(now, until)) {
       Optional<TicketIntent> intent = intentOf(trip);
       if (!cancelledFromOrigin(trip)
           && intent.filter(timetableService::missingColdStartStock).isEmpty()
-          && intent.filter(target.intent()::equals).isEmpty()
+          && (excluded.isEmpty() || !intent.equals(excluded))
           && intent.filter(this::alreadyIssued).isEmpty()) {
-        buildTicket(trip).ifPresent(out::add);
+        yardDeparture(
+                trip.trip().routeId(),
+                trip.departure(),
+                trip.timetable().tripPlan(trip.trip()).flatMap(plan -> plan.depotNodeId()))
+            .ifPresent(out::add);
       }
     }
     if (delegate instanceof SpawnForecastSupport forecast && until.isAfter(now)) {
@@ -906,15 +914,40 @@ public final class TimetableSpawnManager
     return out;
   }
 
+  /** 股道预测只需要出库地点与时间，不分配正式发车序号，也不触发交路编组决策。 */
+  private Optional<SpawnTicket> yardDeparture(
+      UUID route, Instant departure, Optional<String> depot) {
+    return findService(route)
+        .map(
+            service ->
+                new SpawnTicket(
+                    UUID.randomUUID(),
+                    depot.map(node -> withDepot(service, node)).orElse(service),
+                    departure,
+                    departure,
+                    0,
+                    0L,
+                    depot,
+                    Optional.empty()));
+  }
+
   /** 提前出的车等在车库期间按时刻表回库的交路（不含它自己的交路）。 */
   private List<EarlySpawnPlan.DepotArrival> arrivalsBefore(Instant now, EarlyTarget target) {
+    return arrivalsBefore(now, target.departure(), Optional.of(target.intent().key()));
+  }
+
+  private List<EarlySpawnPlan.DepotArrival> arrivalsBefore(
+      Instant now, Instant until, Optional<TimetableService.DutyKey> excluded) {
     List<EarlySpawnPlan.DepotArrival> out = new ArrayList<>();
-    for (TimetableService.DueArrival arrival :
-        timetableService.depotArrivalsBetween(now, target.departure())) {
+    for (TimetableService.DueArrival arrival : timetableService.depotArrivalsBetween(now, until)) {
       boolean own =
-          arrival.timetable().id().equals(target.intent().timetableId())
-              && arrival.duty().id().equals(target.intent().dutyId())
-              && arrival.serviceDate().equals(target.intent().serviceDate());
+          excluded
+              .filter(
+                  intent ->
+                      arrival.timetable().id().equals(intent.timetableId())
+                          && arrival.duty().id().equals(intent.dutyId())
+                          && arrival.serviceDate().equals(intent.serviceDate()))
+              .isPresent();
       if (!own) {
         out.add(
             new EarlySpawnPlan.DepotArrival(
@@ -925,6 +958,28 @@ public final class TimetableSpawnManager
       }
     }
     return out;
+  }
+
+  /** 回库车只读复用提前出车的预测窗口。不构造提前出车请求，不出票，不改队列。 */
+  public Instant returnInspectionUntil(
+      SimpleTicketAssigner assigner, String train, String track, Instant now, Instant limit) {
+    if (managedRoutes().isEmpty()) {
+      return now;
+    }
+    Instant horizon = limit.plus(SimpleTicketAssigner.RETURN_CLEARANCE);
+    return assigner.returnInspectionUntil(
+        train,
+        track,
+        now,
+        limit,
+        departuresBefore(now, horizon, Optional.empty()),
+        arrivalsBefore(now, horizon, timetableService.dutyBindingOf(train)));
+  }
+
+  /** 新入队的出库票和已进回库进路的列车均先于列检，不重复生成发车预测。 */
+  public boolean returnClear(
+      SimpleTicketAssigner assigner, String train, String track, Instant now) {
+    return !managedRoutes().isEmpty() && assigner.returnClear(train, track, now, snapshotQueue());
   }
 
   /** 出库走行要去接的那一班的线路：命令里写的是首班的载客线路时，同样认成这条出库走行。 */

@@ -114,9 +114,22 @@ interface InspectorWorld {
    */
   Early requestEarly(Predicate<String> acceptsTrack, Instant now, Duration maxLead);
 
+  /** 回库试点只接受完整股道号。 */
+  boolean returnTrack(String track);
+
+  /** 主线程改码后替换本服白名单，避免重建岗位和打断其他运营商的列检。 */
+  void replaceReturnTracks(List<String> tracks);
+
+  /** 只读预测该股道可用至何时，缺调度数据或身份不符时不接车。 */
+  Optional<Instant> returnUntil(
+      String train, String track, Object identity, Instant now, Instant limit);
+
+  /** 回库作业中核对原车身份和新出现的进路冲突。 */
+  boolean returnClear(String train, String track, Object identity, Instant now);
+
   /** 这张票提前出的车已经出来、在车库等候时为列车名。 */
   Optional<String> heldTrain(UUID ticket);
 
-  /** 列车此刻的样子；不在了时为空。 */
-  Optional<Train> train(String trainName);
+  /** 列车此刻的样子。指定原车身份时，同名换车也视为离开。 */
+  Optional<Train> train(String trainName, Optional<Object> identity);
 }

@@ -106,6 +106,11 @@ public interface RuntimeTrainHandle {
     return this;
   }
 
+  /** 有玩家或无法排除乘客时，列检不接管回库车。 */
+  default boolean hasPlayerPassengers() {
+    return RuntimeDispatchService.hasPlayerPassengers(properties());
+  }
+
   /**
    * 执行紧急停车（不包含目的地/进度处理）。
    *

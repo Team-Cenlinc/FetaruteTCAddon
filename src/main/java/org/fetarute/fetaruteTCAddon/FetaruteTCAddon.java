@@ -983,6 +983,14 @@ public final class FetaruteTCAddon extends JavaPlugin {
       return;
     }
     InspectorService service = module.service();
+    service.setReturnReleased(
+        name -> {
+          // 调度重建会替换唤醒队列，不能在接线时捕获旧实例。
+          RuntimeSignalReevaluationScheduler scheduler = signalReevaluationScheduler;
+          if (scheduler != null && isEnabled()) {
+            scheduler.request(name);
+          }
+        });
     DriveSessionManager drive = driveSessionManager;
     if (drive != null) {
       CrewDuty crew = drive.crewDuty();
@@ -2945,6 +2953,13 @@ public final class FetaruteTCAddon extends JavaPlugin {
     // 解编 DECP：与换模并在同一个交路节点监听上，多停的秒数相加
     org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteNodeListener powerNodes =
         power::onRouteNode;
+    runtimeDispatchService
+        .returnInspections()
+        .setListener(
+            (name, track, identity, mayStart) ->
+                getInspectorService()
+                    .map(service -> service.holdReturn(name, track, identity, mayStart))
+                    .orElse(false));
     runtimeDispatchService.setRouteNodeListener(
         powerNodes.andThen(this::decoupleOnRouteNode).andThen(this::coupleOnRouteNode));
     simpleAssigner.addDispatchObserver(power::onDispatched);
