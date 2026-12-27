@@ -39,7 +39,7 @@
 
 ### 共享区内的提示
 
-封闭测试服可将 `drive.yml` 中的 `driver.cbtc-sharing` 设为 `true`，缺省关闭。已停稳的在岗列车经正式确认后，侧栏用车序和距跟驰界限替换下一信号预告，Boss 栏仍比较前方信号、站停和跟驰限制。预告沿用 `driver.caution-lead-seconds`，不会延长实际制动或授权时限。详见[手动跟驰怎么开](../design/manual-cbtc.md#手动跟驰怎么开)。
+`drive.yml` 中的 `driver.cbtc-sharing` 默认开启，已有的 `false` 会保留。已停稳的在岗列车经正式确认后，侧栏用车序和距跟驰界限替换下一信号预告，Boss 栏仍比较前方信号、站停和跟驰限制。预告沿用 `driver.caution-lead-seconds`，不会延长实际制动或授权时限。详见[手动跟驰怎么开](../design/manual-cbtc.md#手动跟驰怎么开)。
 
 ### 显示黄灯时的停车余量
 

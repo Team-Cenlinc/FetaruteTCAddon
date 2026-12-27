@@ -11,7 +11,7 @@ import org.fetarute.fetaruteTCAddon.drive.seat.CabSeats;
  * 驾驶调度列车（DRIVER 模式）的参数（{@code drive.yml} 的 {@code driver} 段）。速度单位为格/秒。
  *
  * @param enabled 是否允许驾驶调度列车；关闭并重载时立即把所有驾驶员控制的车交还自动运行
- * @param cbtcSharing 是否允许已停稳的在岗司机加入共享监督（试验，默认关闭）
+ * @param cbtcSharing 是否允许已停稳的在岗司机加入共享监督（默认开启）
  * @param hotHandover 接管时按热车交接：受电、主断、辅助电源、风压就绪，制动试验视为已做
  * @param overspeedToleranceBps 超过容许速度多少开始常用制动
  * @param serviceReleaseHysteresisBps 常用制动介入后，降到容许速度以下多少才松开
@@ -93,7 +93,7 @@ public record DriverConfig(
   public static DriverConfig defaults() {
     return new DriverConfig(
         true,
-        false,
+        true,
         true,
         1.0,
         0.5,
