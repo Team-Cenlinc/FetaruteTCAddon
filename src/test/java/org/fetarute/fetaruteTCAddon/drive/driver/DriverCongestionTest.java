@@ -63,6 +63,8 @@ class DriverCongestionTest {
     link.observeSection(
         new SectionIndication(2, 3, false, Optional.of(new SectionIndication.Limit(60, 5))),
         () -> true);
+    assertEquals(DriverCongestion.Stage.NONE, link.updateBlocking(125, RECOVERY), "许可为正也不能强制换控");
+    link.releaseSection();
     assertEquals(DriverCongestion.Stage.WARN, link.updateBlocking(65, RECOVERY));
   }
 

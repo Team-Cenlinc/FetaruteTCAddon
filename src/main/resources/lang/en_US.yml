@@ -1218,6 +1218,7 @@ drive:
       vigilance: "  <gray>Vigilance</gray> emergency brakes <white><trips></white>"
       ato: "  <gray>ATO</gray> late departure confirmations <white><late></white>"
       delay: "  <gray>Delay</gray> at takeover <white><start></white> → at end <white><end></white>"
+      delay-relief: "  <gray>Following and dispatch holds</gray> <white>−<relief>s</white>  <gray>Chargeable delay</gray> <white><charged>s</white>"
       delta: "<value> s"
       unknown: "-"
     abandoned: "<prefix> <yellow>Task abandoned</yellow>"

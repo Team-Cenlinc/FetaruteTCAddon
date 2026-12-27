@@ -1260,7 +1260,12 @@ public final class DriveSession implements DriveDoors.Cab {
     // 与这一拍的制动判定共用同一份跟驰距离，不再读取或写入 TC 限速属性。
     lastCapBps = Math.min(lastCapBps, decision.sectionCapBps());
     if (decision.handbackRequested()) {
-      link.requestHandback("directive-stale");
+      // 共享期间同样要求停车，但擅自交还会让整个共享区失去监督。新固定许可到来前维持停车。
+      if (link.inSection()) {
+        link.requestServiceStop();
+      } else {
+        link.requestHandback("directive-stale");
+      }
     }
     switch (decision.intervention()) {
       case CLAMP -> {

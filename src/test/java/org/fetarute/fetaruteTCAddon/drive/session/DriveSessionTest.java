@@ -9,12 +9,14 @@ import static org.mockito.Mockito.mock;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import org.bukkit.inventory.ItemStack;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
@@ -69,6 +71,27 @@ class DriveSessionTest {
     session.selector().force(Notch.P3);
     assertTrue(session.parkTutorialAtTerminal(false));
     assertEquals(Notch.Kind.BRAKE, session.notch().kind());
+  }
+
+  @Test
+  void staleDirectiveStillStopsSharedTrainWithoutChangingControl() {
+    DriveSession session = newSession();
+    long[] tick = {1};
+    var link =
+        new DriverLink(session.playerId(), "T1", null, session::odometerBlocks, () -> tick[0]);
+    session.attachDriverLink(link);
+    link.observeSection(new SectionIndication(1, 2, false, Optional.empty()), () -> true);
+    session.resetSpeed(2.0);
+    link.acceptDirective(
+        new DriverDirective(SignalAspect.PROCEED, null, 12, 12, true, OptionalLong.empty(), null));
+    tick[0] += config.driver().staleHandbackTicks() + 1;
+    session.superviseDriver(Notch.N, tick[0]);
+    assertTrue(link.serviceStopRequested());
+    assertFalse(link.handbackRequested());
+    assertEquals(Notch.B4, session.superviseDriver(Notch.N, ++tick[0]));
+    link.releaseSection();
+    session.superviseDriver(Notch.N, ++tick[0]);
+    assertTrue(link.handbackRequested());
   }
 
   @Test

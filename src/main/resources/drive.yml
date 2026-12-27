@@ -223,7 +223,7 @@ driver:
     brake-test-seconds: 30
   # 驾驶任务：任务板列出多少分钟内的发车（/fta drive tasks）
   task-window-minutes: 20
-  # 一次任务的绝对上限（分钟），超过即停车交还并判未完成
+  # 单趟时限（分钟），扣除因 CBTC 共享保护停稳的时间。超时后在共享区外交还并判未完成
   max-task-minutes: 90
   # ATO 下停站结束后等驾驶员右键确认发车的上限（秒），超时自动发车
   ato-confirm-seconds: 15
@@ -231,20 +231,21 @@ driver:
   ato-confirm-advance-seconds: 10
   # 卡住的时间阶梯（秒，须依次递增）：列车能走却不走（表定停站、调度扣车、CBTC 跟驰等待除外）累计到各档时，
   # 依次告警、转 ATO、交还自动运行并判任务未完成、把驾驶员送到最近车站的站台
+  # CBTC 共享期间有许可却不走只提醒，交接出区后再检查接管条件
   rescue-warn-seconds: 60
   rescue-ato-seconds: 120
   rescue-handback-seconds: 180
   rescue-teleport-seconds: 300
   # 拥堵保护：全网被扣住超过 protection-held-seconds 秒的车达到 protection-held-trains 列、且阻挡链里有驾驶员列车自己也已挡车超过这么久时
   # （表定停站、调度扣车、CBTC 跟驰等待、折返待发时不算挡车），
-  # 交还全部驾驶员列车，并在 protection-cooldown-minutes 分钟内暂停接班（/fta drive congestion reset 可提前解除）
+  # 交还共享区外的驾驶员列车，并在 protection-cooldown-minutes 分钟内暂停接班（/fta drive congestion reset 可提前解除）
   protection-held-trains: 5
   protection-held-seconds: 60
   protection-cooldown-minutes: 15
   # 驾驶记录（/fta drive records、top）保留多少天，超过的每小时清理一次；0 表示一直保留
   record-retention-days: 30
   # 挡住后车：驾驶员列车直接挡住后车超过 congestion-warn-seconds 秒时提醒驾驶员（从挡上那一刻起算，排除情形同上），
-  # 超过 congestion-ato-seconds 秒且驾驶员列车停着、不在表定停站时强制转 ATO
+  # 超过 congestion-ato-seconds 秒且驾驶员列车停着、不在表定停站或 CBTC 共享区内时强制转 ATO
   congestion-warn-seconds: 60
   congestion-ato-seconds: 120
   # 行车引导：Boss 栏显示前方最要紧的目标（停车信号、车站停车点、限速降低处）、距离与建议速度，该刹车时提示“开始制动”。

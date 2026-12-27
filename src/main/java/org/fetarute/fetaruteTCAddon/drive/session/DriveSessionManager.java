@@ -101,6 +101,7 @@ import org.fetarute.fetaruteTCAddon.drive.driver.DriverDoorSide;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverGuidance;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverGuidanceConfig;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverLink;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverLink.Wait;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverNextTrip;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverPass;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverRecovery;
@@ -1716,9 +1717,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       tasks.onSessionStarted(
           player.getUniqueId(), group.getProperties().getTrainName(), Bukkit.getCurrentTick());
       adoptTakeover(player, session, group.getProperties().getTrainName());
-      driverLink
-          .score()
-          .setDelayAtStart(taskDelayOf(player.getUniqueId(), group.getProperties().getTrainName()));
+      observeTaskDelay(session, group.getProperties().getTrainName());
       tasks
           .activeTaskOf(player.getUniqueId())
           .filter(task -> task.state() == DriverTask.State.DRIVING)
@@ -3584,9 +3583,14 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
 
   /** 把所有驾驶员控制的列车交还自动运行（总开关关闭、管理员命令）。 */
   public int handbackAll(String reason) {
+    return handbackAll(reason, true);
+  }
+
+  /** 全网拥堵触发的自动交还必须跳过共享区，管理员命令和停用插件仍能主动结束会话。 */
+  private int handbackAll(String reason, boolean includeShared) {
     int count = 0;
     for (DriveSession session : sessions()) {
-      if (session.isDispatchDriving()) {
+      if (session.isDispatchDriving() && (includeShared || !session.driverLink().inSection())) {
         requestHandback(session, reason);
         count++;
       }
@@ -3900,12 +3904,8 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
                         releasedToDriver(session, link), link.directiveTick(), waiting.tick())));
     // 终点站结算后、开出下一趟之前：评分停在刚结算的那一趟，下一趟的起始晚点等开出记成任务后再记。
     boolean settled = continuations.containsKey(session.playerId());
-    if (tickCounter % NEXT_STOP_REFRESH_TICKS == 0 && !settled && !link.score().hasDelayAtStart()) {
-      // 接班时还查不到晚点（车库出车、终点站发车前）：等第一次查得到时再记，回送与等驾驶员的时间不算驾驶员的晚点。
-      link.score().setDelayAtStart(taskDelayOf(session.playerId(), trainName));
-    }
     if (tickCounter % NEXT_STOP_REFRESH_TICKS == 0 && !settled) {
-      session.setLiveScore(link.liveResult(taskDelayOf(session.playerId(), trainName)));
+      session.setLiveScore(link.liveResult(observeTaskDelay(session, trainName)));
     }
     plugin
         .getRuntimeDispatchService()
@@ -4041,9 +4041,25 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         refreshReservation(session, trainName, waiting);
       }
     }
+    // 终点待命和分行选择各有时限。换端只暂停卡住计时，不抵扣晚点。
+    Wait wait = Wait.ROUTINE;
+    if (!layover
+        && !splitChoices.choosing(session.playerId())
+        && session.tutorialDrive().isEmpty()) {
+      wait =
+          link.tickStuck(
+              session.cabChange().holding()
+                  ? Wait.ROUTINE
+                  : dispatchWait(session, link, trainName));
+    }
+    boolean stopped = session.isStopped();
+    if (wait.excused() || link.score().trackingWait()) {
+      link.trackDelayWait(wait, stopped, Instant.now());
+    }
     if (task.isPresent()
-        && task.get().startedTick() >= 0L
-        && now - task.get().startedTick() > recovery.maxTaskMinutes() * 1200L) {
+        && task.get()
+            .timeLimitExceeded(now, recovery.maxTaskMinutes(), stopped && wait == Wait.SECTION)
+        && !link.inSection()) {
       traceSession(session, "超过任务时限");
       tasks.fail(session.playerId(), "max-task-minutes");
       requestHandback(session, "max-task-minutes");
@@ -4053,17 +4069,15 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     if (session.tutorialDrive().isPresent()) {
       return false;
     }
-    // 停在终点站待命等派车是计划内的：既不算卡住，也不算被扣；折返换端有自己的时限，期间按被扣计。分行后等选择也有自己的时限。
-    if (!layover && !splitChoices.choosing(session.playerId())) {
-      link.tickStuck(session.cabChange().holding() || heldByDispatch(session, link, trainName));
-    }
-    if (link.heldSeconds() >= HELD_HANDBACK_SECONDS && !link.handbackRequested()) {
+    if (!link.inSection()
+        && link.heldSeconds() >= HELD_HANDBACK_SECONDS
+        && !link.handbackRequested()) {
       // 被扣住太久：驾驶员车不参与健康层的恢复，交还自动运行，让恢复手段（重算信号、释放残留占用等）接手。
       traceSession(session, "被扣住 " + link.heldSeconds() + " 秒，交还自动运行");
       requestHandback(session, "held");
       return session.phase() == DriveSession.Phase.ENDED;
     }
-    DriverRescueLadder.Stage stage = DriverRescueLadder.stage(link.stuckSeconds(), recovery);
+    DriverRescueLadder.Stage stage = link.rescueStage(recovery);
     if (stage.ordinal() <= link.ladderStage().ordinal()) {
       return false;
     }
@@ -4129,51 +4143,62 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return limit > 0 && skipped >= limit;
   }
 
-  /** 表定停站、调度扣车、跟驰等待和折返待发时，后车排队不归责于本车驾驶员。 */
+  /** 共享期间不能强制切换控制方式。排除这类车，避免它们触发其他驾驶员的全网交还。 */
   private boolean blockingExcused(DriveSession session, DriverLink link) {
-    return link.turnbackPending()
-        || link.heldBySection()
-        || heldByDispatch(session, link, link.currentTrainName());
+    return link.inSection()
+        || link.turnbackPending()
+        || dispatchWait(session, link, link.currentTrainName()) != Wait.NONE;
   }
 
-  /** 此刻是不是表定停站或被调度扣住（不算驾驶员卡住）；开关门、起步是驾驶员的事，照算。 */
-  private boolean heldByDispatch(DriveSession session, DriverLink link, String trainName) {
+  /** 区分有明确证据的扣车和例行停站。缺指令时继续保守暂停救援，但不凭缺测抵扣晚点。 */
+  private Wait dispatchWait(DriveSession session, DriverLink link, String trainName) {
     Optional<DriverStationStop> stop = link.stationStop();
     if (stop.isPresent()) {
       switch (stop.get().phase()) {
-        case DWELL, WAIT_DEPARTURE -> {
-          return true;
+        case DWELL -> {
+          return Wait.ROUTINE;
+        }
+        case WAIT_DEPARTURE -> {
+          return link.departurePending() ? Wait.ROUTINE : Wait.DISPATCH;
         }
         case OPEN_DOORS, CLOSE_DOORS, DEPART -> {
-          return false;
+          return Wait.NONE;
         }
         default -> {}
       }
     }
     if (!session.isStopped()) {
-      return false;
+      return Wait.NONE;
     }
-    boolean dwell =
-        plugin.getDwellRegistry().map(r -> r.remainingSeconds(trainName).isPresent()).orElse(false);
-    boolean gate =
-        plugin.getRuntimeDispatchService().map(d -> d.hasDepartureGate(trainName)).orElse(false);
-    if (dwell || gate) {
-      return true;
+    var dispatch = plugin.getRuntimeDispatchService();
+    if (link.departurePending()
+        || plugin
+            .getDwellRegistry()
+            .map(r -> r.remainingSeconds(trainName).isPresent())
+            .orElse(false)) {
+      return Wait.ROUTINE;
+    }
+    if (dispatch.map(d -> d.hasDepartureGate(trainName)).orElse(false)) {
+      return Wait.DISPATCH;
     }
     if (session.isAto()) {
-      return plugin
-          .getRuntimeDispatchService()
+      return dispatch
           .flatMap(d -> d.getDiagnostics(trainName))
-          .map(diagnostics -> diagnostics.currentSignal() == SignalAspect.STOP)
-          .orElse(true);
+          .map(
+              diagnostics ->
+                  diagnostics.currentSignal() == SignalAspect.STOP ? Wait.DISPATCH : Wait.NONE)
+          .orElse(Wait.ROUTINE);
     }
-    return link.directive() == null || link.directive().isStop();
+    if (link.directive() == null) {
+      return Wait.ROUTINE;
+    }
+    return link.directive().isStop() ? Wait.DISPATCH : Wait.NONE;
   }
 
   /** 转为 ATO：解除控车动作、还原列车属性，下一 tick 由自动运行接着控车。只在停稳时调用。 */
   private void switchToAto(DriveSession session, MinecartGroup group, String reason) {
     DriverLink link = session.driverLink();
-    if (link == null || session.isAto()) {
+    if (link == null || session.isAto() || link.inSection()) {
       return;
     }
     closeDoors(session);
@@ -4222,7 +4247,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     if (!session.isStopped()) {
       return "drive.command.mode.need-stop";
     }
-    if (session.driverLink().section().isPresent()) {
+    if (session.driverLink().inSection()) {
       return "drive.command.mode.cbtc";
     }
     if (session.cabChange().stage() != CabChange.Stage.IDLE) {
@@ -5205,7 +5230,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
           tasks.tickCongestionProtection(drivers, current.driver().recovery(), Instant.now());
       superviseCongestion(current.driver().recovery());
       if (tripped) {
-        int count = handbackAll("congestion-protection");
+        int count = handbackAll("congestion-protection", false);
         for (Player online : Bukkit.getOnlinePlayers()) {
           if (online.hasPermission("fetarute.drive.admin")) {
             online.sendMessage(
@@ -6936,9 +6961,21 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         .orElse(OptionalLong.empty());
   }
 
-  /** 驾驶员所领车次的当前晚点；没有任务（运营人员直接接管）时按列车当前绑定的车次。 */
-  private OptionalLong taskDelayOf(UUID playerId, String trainName) {
-    return delayOf(trainName, tasks.activeTaskOf(playerId).map(DriverTask::key).orElse(null));
+  /** 沿用接班和侧栏刷新取到的实际到发偏差。车库接车或改派尚未绑定时，以第一条有效记录为基准。 */
+  private OptionalLong observeTaskDelay(DriveSession session, String trainName) {
+    var key = tasks.activeTaskOf(session.playerId()).map(DriverTask::key).orElse(null);
+    return observeDelay(session.driverLink().score(), trainName, key);
+  }
+
+  /** 与信号员共用时刻表版本。只读本车绑定，结算时最后补采一次，覆盖两次侧栏刷新之间到达终点的情况。 */
+  private OptionalLong observeDelay(TaskScore score, String trainName, TaskKey key) {
+    OptionalLong delay = delayOf(trainName, key);
+    Optional<String> stamp =
+        delay.isPresent()
+            ? plugin.getTimetableService().flatMap(service -> service.delayStamp(trainName))
+            : Optional.empty();
+    score.observeDelay(delay, stamp, Instant.now());
+    return delay;
   }
 
   /** 任务随驾驶结束：评分、告诉驾驶员、写记录（异步）。没有任务（运营人员直接接管）时不记。 */
@@ -6951,7 +6988,11 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     }
     DriverTask task = taskOpt.get();
     TaskScore score = scoreSource.get();
-    score.setDelayAtEnd(delayOf(session.trainName(), task.key()));
+    // 只有结算读数而没有接班基准时，原始晚点差仍为空。
+    score.setDelayAtEnd(
+        score.hasDelayAtStart()
+            ? observeDelay(score, session.trainName(), task.key())
+            : delayOf(session.trainName(), task.key()));
     // 中途结束、被收回的按已开的部分评级；卡住被收回、超过任务时限的最高 D。
     ScoreRules.Result result = ScoreRules.evaluate(score, task.state() != DriverTask.State.FAILED);
     String grade = result.grade().name();

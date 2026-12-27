@@ -5,6 +5,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.gson.JsonParser;
+import java.time.Instant;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import org.bukkit.util.Vector;
@@ -46,6 +49,67 @@ class ScoreRulesTest {
     ScoreRules.Result result = ScoreRules.evaluate(score, true);
     assertEquals(100 - 17 - 4 - 5 - 5 - 2 - 6, result.points());
     assertEquals(ScoreRules.Grade.C, result.grade());
+  }
+
+  @Test
+  @DisplayName("等到正点不计新增晚点，原始正晚点差照常对外")
+  void earlyToOnTimeIsNotDelay() {
+    TaskScore score = new TaskScore();
+    score.setDelayAtStart(OptionalLong.of(-90));
+    score.setDelayAtEnd(OptionalLong.of(0));
+    assertEquals(90, score.delayGainedSeconds().orElseThrow());
+    assertEquals(0, score.chargeableDelaySeconds().orElseThrow());
+    assertEquals(100, ScoreRules.evaluate(score, true).points());
+    score.setDelayAtEnd(OptionalLong.of(40));
+    assertEquals(99, ScoreRules.evaluate(score, true).points());
+  }
+
+  @Test
+  @DisplayName("同一条到发反复采样不吞抵扣，同值的新到发不能把等待留给后续违规")
+  void waitBelongsOnlyToItsOwnLeg() {
+    TaskScore score = new TaskScore();
+    Instant now = Instant.EPOCH;
+    score.observeDelay(OptionalLong.of(0), Optional.of("T#1"), now);
+    score.trackWait(true, now);
+    score.observeDelay(OptionalLong.of(0), Optional.of("T#1"), now.plusSeconds(45));
+    score.trackWait(true, now.plusSeconds(75));
+    score.trackWait(false, now.plusSeconds(90));
+    score.observeDelay(OptionalLong.of(130), Optional.of("T#2"), now.plusSeconds(160));
+    score.trackWait(true, now.plusSeconds(180));
+    score.observeDelay(OptionalLong.of(130), Optional.of("T#3"), now.plusSeconds(270));
+    score.trackWait(false, now.plusSeconds(270));
+    score.observeDelay(OptionalLong.of(190), Optional.of("T#4"), now.plusSeconds(350));
+    score.setDelayAtEnd(OptionalLong.of(190));
+    assertEquals(90, score.delayReliefSeconds());
+    assertEquals(100, score.chargeableDelaySeconds().orElseThrow());
+    assertEquals(93, ScoreRules.evaluate(score, true).points());
+    var json = JsonParser.parseString(DriveTaskRecordCodec.encode(score)).getAsJsonObject();
+    assertEquals(190, json.get("delayGainedSeconds").getAsLong());
+    assertEquals(100, json.get("chargeableDelaySeconds").getAsLong());
+    assertEquals(90, json.get("delayReliefSeconds").getAsLong());
+  }
+
+  @Test
+  @DisplayName("追回晚点、首条基准之前的等待和缺测区间均不能产生抵扣余额")
+  void recoveryAndMissingSamplesCannotBankWait() {
+    var score = new TaskScore();
+    var now = Instant.EPOCH;
+    score.trackWait(true, now);
+    score.observeDelay(OptionalLong.of(40), Optional.of("T#1"), now.plusSeconds(50));
+    score.trackWait(true, now.plusSeconds(60));
+    score.observeDelay(OptionalLong.of(130), Optional.of("T#2"), now.plusSeconds(180));
+    assertEquals(90, score.delayReliefSeconds());
+    score.trackWait(false, now.plusSeconds(180));
+    score.observeDelay(OptionalLong.of(40), Optional.of("T#3"), now.plusSeconds(300));
+    assertEquals(0, score.delayReliefSeconds());
+    score.trackWait(true, now.plusSeconds(310));
+    score.observeDelay(OptionalLong.empty(), Optional.empty(), now.plusSeconds(375));
+    score.observeDelay(OptionalLong.of(130), Optional.of("T#4"), now.plusSeconds(400));
+    score.setDelayAtEnd(OptionalLong.of(130));
+    assertEquals(94, ScoreRules.evaluate(score, true).points());
+    score.setDelayAtEnd(OptionalLong.empty());
+    assertTrue(score.chargeableDelaySeconds().isEmpty());
+    assertEquals(100, ScoreRules.evaluate(score, true).points());
   }
 
   @Test

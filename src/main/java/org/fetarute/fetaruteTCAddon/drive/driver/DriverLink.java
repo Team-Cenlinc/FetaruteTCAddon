@@ -175,6 +175,11 @@ public final class DriverLink {
     sectionOdometer = odometer.getAsDouble();
   }
 
+  /** 在账本正式移交前，即使车序为首车、许可为正或监督已经锁闭，也不能自动更换驾驶方式。 */
+  public boolean inSection() {
+    return section.isPresent();
+  }
+
   /** 只有正式交还固定闭塞后才能撤去附加约束。 */
   public void releaseSection() {
     section = Optional.empty();
@@ -432,7 +437,11 @@ public final class DriverLink {
         input.reactionSeconds(),
         config.cautionLeadSeconds(),
         config.directiveStaleTicks());
-    DriverProtection.Decision decision = protection.evaluateTick(input, config, nowTick);
+    boolean scoredLatch =
+        lastDecision != null
+            && lastDecision.scoredIntervention() == DriverProtection.Intervention.SERVICE;
+    DriverProtection.Decision decision =
+        protection.evaluateTick(input, config, nowTick, scoredLatch);
     var shared = section();
     if (shared.isPresent()) {
       decision = DriverProtection.restrict(decision, input, config, shared.get());
@@ -751,8 +760,7 @@ public final class DriverLink {
         signalAcknowledge.averageReactionSeconds(),
         vigilanceTrips,
         lateDepartures);
-    live.setDelayAtStart(score.delayAtStartSeconds());
-    live.setDelayAtEnd(delayNowSeconds);
+    score.copyDelayTo(live, delayNowSeconds);
     return ScoreRules.evaluate(live, true);
   }
 
@@ -781,29 +789,53 @@ public final class DriverLink {
   /** 走过这么远算有进展。 */
   private static final double PROGRESS_BLOCKS = 2.0;
 
+  /** 本拍的停留原因。表定停站与指令缺失只能暂停救援，不能用作司机晚点抵扣的凭据。 */
+  public enum Wait {
+    NONE,
+    ROUTINE,
+    DISPATCH,
+    SECTION;
+
+    /** 共享与调度同时扣车也只计一次。 */
+    public boolean excused() {
+      return this == SECTION || this == DISPATCH;
+    }
+  }
+
   /**
-   * 每 tick 记一次是否卡住：走了一段就清零；能走却没走（不在表定停站、不被调度扣住）时累计。
+   * 每拍只读一次跟驰约束。实际走过两格就清零，跟驰等待既不算驾驶员卡住，也不占用调度扣车交还时限。
    *
-   * @param held 此刻是表定停站或被调度扣住
+   * @param dispatch 表定停站、调度扣车或无扣车
+   * @return 供本拍评分和任务时限共同使用的停留原因
    */
-  public void tickStuck(boolean held) {
+  public Wait tickStuck(Wait dispatch) {
+    Wait reason = heldBySection() ? Wait.SECTION : dispatch;
     double travelled = odometer.getAsDouble();
     if (travelled - stuckOdometerAnchor >= PROGRESS_BLOCKS) {
       stuckOdometerAnchor = travelled;
       stuckTicks = 0L;
       heldTicks = 0L;
       ladderStage = DriverRescueLadder.Stage.NONE;
-      return;
-    }
-    // 跟驰等待没有固定时限，既不累计驾驶员卡住时间，也不消耗调度扣车的交还时限。
-    if (heldBySection()) {
-      return;
-    }
-    if (held) {
-      heldTicks++;
-    } else {
+    } else if (reason == Wait.NONE) {
       stuckTicks++;
+    } else if (reason != Wait.SECTION) {
+      heldTicks++;
     }
+    return reason;
+  }
+
+  /** 复用驾驶台已有的本站表定发车时刻。早到等点、尚在移动、可自行起步时都没有可抵扣的等待。 区间预报的下一站到达时刻不能用于判定本站是否已经到点。 */
+  public void trackDelayWait(Wait wait, boolean stopped, Instant now) {
+    boolean early = schedule != null && schedule.departure() && now.isBefore(schedule.planned());
+    score.trackWait(stopped && wait.excused() && !early, now);
+  }
+
+  /** 共享中只允许提醒，转 ATO 或交还都会改变准入时的控制身份。解除共享后按原阶梯处理。 */
+  public DriverRescueLadder.Stage rescueStage(DriverRecovery recovery) {
+    var stage = DriverRescueLadder.stage(stuckSeconds(), recovery);
+    return inSection() && stage.ordinal() > DriverRescueLadder.Stage.WARN.ordinal()
+        ? DriverRescueLadder.Stage.WARN
+        : stage;
   }
 
   /** 没有前进、一直被扣住的累计秒数（交还给自动运行后由健康层的恢复手段接手）。 */
@@ -1220,8 +1252,8 @@ public final class DriverLink {
    * @return 这一次新到达的档位；没有新档位时为 {@link DriverCongestion.Stage#NONE}
    */
   public DriverCongestion.Stage updateBlocking(long seconds, DriverRecovery recovery) {
-    // 拥堵采样与驾驶监督并非同一时刻。等待前车时不沿用上次采样的挡车时长。
-    blockingSeconds = seconds > 0 && !heldBySection() ? seconds : 0L;
+    // 拥堵采样与驾驶监督并非同一时刻。共享中不沿用上次采样的挡车时长触发接管。
+    blockingSeconds = inSection() ? 0L : Math.max(0L, seconds);
     DriverCongestion.Stage stage = DriverCongestion.stage(blockingSeconds, recovery);
     if (stage == DriverCongestion.Stage.NONE) {
       congestionStage = DriverCongestion.Stage.NONE;

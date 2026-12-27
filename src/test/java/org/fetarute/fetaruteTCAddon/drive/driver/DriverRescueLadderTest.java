@@ -46,17 +46,17 @@ class DriverRescueLadderTest {
     DriverLink link =
         new DriverLink(UUID.randomUUID(), "T", null, () -> odometer[0], () -> clock[0]);
     for (int i = 0; i < 400; i++) {
-      link.tickStuck(false);
+      link.tickStuck(DriverLink.Wait.NONE);
     }
     assertEquals(20, link.stuckSeconds());
     for (int i = 0; i < 400; i++) {
-      link.tickStuck(true);
+      link.tickStuck(DriverLink.Wait.DISPATCH);
     }
     assertEquals(20, link.stuckSeconds(), "表定停站、调度扣车不算");
     assertEquals(20, link.heldSeconds(), "被扣住的时间另计（太久就交还给自动运行）");
     link.setLadderStage(DriverRescueLadder.Stage.WARN);
     odometer[0] = 2.5;
-    link.tickStuck(false);
+    link.tickStuck(DriverLink.Wait.NONE);
     assertEquals(0, link.stuckSeconds());
     assertEquals(DriverRescueLadder.Stage.NONE, link.ladderStage());
   }
@@ -68,8 +68,8 @@ class DriverRescueLadderTest {
     var stop = new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(0, 0)));
     link.observeSection(stop, () -> true);
     for (int i = 0; i < 12_100; i++) {
-      link.tickStuck(false);
-      link.tickStuck(true);
+      link.tickStuck(DriverLink.Wait.NONE);
+      link.tickStuck(DriverLink.Wait.DISPATCH);
     }
     assertEquals(0, link.stuckSeconds());
     assertEquals(0, link.heldSeconds());
@@ -80,11 +80,31 @@ class DriverRescueLadderTest {
         new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(60, 10))),
         () -> true);
     for (int i = 0; i < 1200; i++) {
-      link.tickStuck(false);
+      link.tickStuck(DriverLink.Wait.NONE);
     }
     assertEquals(
         DriverRescueLadder.Stage.WARN,
         DriverRescueLadder.stage(link.stuckSeconds(), DriverRecovery.defaults()));
+  }
+
+  @Test
+  @DisplayName("共享中有正许可的后车和首车都只提醒，不能强转 ATO 或交还")
+  void automaticTakeoverWaitsForHandover() {
+    for (var indication :
+        List.of(
+            new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(1.5, 1))),
+            new SectionIndication(1, 2, false, Optional.empty()))) {
+      var link = new DriverLink(UUID.randomUUID(), "T", null, () -> 0, () -> 0L);
+      link.observeSection(indication, () -> true);
+      for (int tick = 1; tick <= 6000; tick++) {
+        assertEquals(DriverLink.Wait.NONE, link.tickStuck(DriverLink.Wait.NONE));
+        if (tick == 2400 || tick == 3600 || tick == 6000) {
+          assertEquals(DriverRescueLadder.Stage.WARN, link.rescueStage(DriverRecovery.defaults()));
+        }
+      }
+      link.releaseSection();
+      assertEquals(DriverRescueLadder.Stage.RESCUE, link.rescueStage(DriverRecovery.defaults()));
+    }
   }
 
   @Test
@@ -96,13 +116,13 @@ class DriverRescueLadderTest {
     for (var indication : List.of(zero, zero.freeze())) {
       link.observeSection(indication, () -> true);
       for (int i = 0; i < 20; i++) {
-        link.tickStuck(false);
+        link.tickStuck(DriverLink.Wait.NONE);
       }
     }
     assertEquals(0, link.stuckSeconds());
     link.observeSection(new SectionIndication(1, 2, false, Optional.empty()), () -> true);
     for (int i = 0; i < 20; i++) {
-      link.tickStuck(false);
+      link.tickStuck(DriverLink.Wait.NONE);
     }
     assertEquals(1, link.stuckSeconds());
   }

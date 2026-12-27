@@ -4335,6 +4335,7 @@ drive:
       vigilance: "  <gray>警惕</gray> 超时紧急制动 <white><trips></white> 次"
       ato: "  <gray>ATO</gray> 迟确认发车 <white><late></white> 次"
       delay: "  <gray>晚点</gray> 接班 <white><start></white> → 结束 <white><end></white>"
+      delay-relief: "  <gray>跟驰及调度等待抵扣</gray> <white><relief> 秒</white>  <gray>计分晚点</gray> <white><charged> 秒</white>"
       delta: "<value> 秒"
       unknown: "-"
     abandoned: "<prefix> <yellow>已放弃任务</yellow>"

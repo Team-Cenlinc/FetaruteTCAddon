@@ -73,6 +73,23 @@ class DriverTaskManagerTest {
   }
 
   @Test
+  @DisplayName("跟驰停稳暂停任务时限，相同 tick 不重复抵扣，有许可后继续累计")
+  void sectionWaitDoesNotExhaustTaskLimit() {
+    Player a = player("a");
+    tasks.claim(a, row("Y1"), "OP", "STA", "站", DrivingMode.MANUAL, true, NOW);
+    tasks.onSessionStarted(a.getUniqueId(), "T-1", 100L);
+    DriverTask task = tasks.taskOf(a.getUniqueId()).orElseThrow();
+    assertFalse(task.timeLimitExceeded(700, 1, false));
+    for (long tick = 701; tick <= 3100; tick++) {
+      assertFalse(task.timeLimitExceeded(tick, 1, true));
+      assertFalse(task.timeLimitExceeded(tick, 1, true));
+    }
+    assertFalse(task.timeLimitExceeded(3700, 1, false));
+    assertTrue(task.timeLimitExceeded(3701, 1, false));
+    assertEquals(100L, task.startedTick());
+  }
+
+  @Test
   @DisplayName("驾驶结束按原因定终态，已结束的不再改")
   void sessionEndStates() {
     Player a = player("a");

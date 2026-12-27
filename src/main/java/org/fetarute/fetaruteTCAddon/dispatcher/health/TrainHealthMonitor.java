@@ -591,7 +591,10 @@ public final class TrainHealthMonitor {
   private List<String> driversHoldingUp(java.util.Collection<String> trainNames) {
     List<String> drivers = new ArrayList<>();
     for (String name : trainNames) {
-      if (name != null && controlAuthority.hasDriver(name) && !inPlannedStop(name)) {
+      if (name != null
+          && controlAuthority.hasDriver(name)
+          && !dispatchService.isSectionProtected(name)
+          && !inPlannedStop(name)) {
         drivers.add(name);
       }
     }
@@ -634,7 +637,10 @@ public final class TrainHealthMonitor {
     }
     for (String name : trainNames) {
       if (name != null && controlAuthority.hasDriver(name)) {
-        controlAuthority.requestHandback(name, "deadlock");
+        // 被区外列车反查到的共享成员也不得自动交还。仍报告有驾驶员，阻止调用方转入销毁兜底。
+        if (!dispatchService.isSectionProtected(name)) {
+          controlAuthority.requestHandback(name, "deadlock");
+        }
         found = true;
       }
     }
@@ -1309,6 +1315,10 @@ public final class TrainHealthMonitor {
         || deadlockDestroyThreshold == null
         || deadlockDestroyThreshold.isZero()) {
       return OverlapDecision.hold("销毁未开启（health.deadlock-destroy-enabled）");
+    }
+    if (dispatchService.isSectionProtected(pair.trainA())
+        || dispatchService.isSectionProtected(pair.trainB())) {
+      return OverlapDecision.hold("涉及共享区保护车辆，保持原控制身份和占用");
     }
     if (destroyCooldownRemainingMs(pair.trainA(), pair.trainB(), now) > 0L) {
       return OverlapDecision.hold("销毁冷却中");

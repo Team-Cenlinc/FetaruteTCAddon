@@ -98,7 +98,7 @@ public final class DriverProtection {
    * @param tractionInhibited 是否切断牵引
    * @param handbackRequested 指令长时间中断，应停车交还自动运行
    * @param sectionCapBps 本次动力学积分的共享硬上限，常用制动曲线只用于提前干预
-   * @param scoredIntervention 用于计分的介入等级。共享保护要求立即停住时，仍按同拍独立的固定侧判定计分
+   * @param scoredIntervention 用于计分的介入等级。共享保护只改变实际制动，计分保留同拍独立的固定侧判定
    */
   public record Decision(
       Intervention intervention,
@@ -142,6 +142,11 @@ public final class DriverProtection {
 
   /** 按同一驾驶链路的实际控车顺序评估。黄灯仍立即切牵引、施加常用制动，只让超速紧急制动线随制动力下降。 */
   Decision evaluateTick(Input in, DriverConfig config, long nowTick) {
+    return evaluateTick(in, config, nowTick, in.serviceLatched());
+  }
+
+  /** 沿用上一拍的物理制动回差，只有固定侧自身触发的 B4 才沿用其计分等级。 */
+  Decision evaluateTick(Input in, DriverConfig config, long nowTick, boolean scoredLatch) {
     DriverDirective d = in.directive();
     if (d == null
         || d.isStop()
@@ -150,10 +155,10 @@ public final class DriverProtection {
         || !d.allowLaunch()
         || in.ticksSinceDirective() > config.directiveStaleTicks()) {
       reset();
-      return evaluate(in, config);
+      return evaluate(in, config, 0, scoredLatch);
     }
     if (d.aspect() == SignalAspect.PROCEED) {
-      Decision decision = evaluate(in, config);
+      Decision decision = evaluate(in, config, 0, scoredLatch);
       caution = null;
       previousProceedBps =
           decision.intervention() == Intervention.NONE ? decision.permittedBps() : 0;
@@ -161,7 +166,7 @@ public final class DriverProtection {
     }
     double transition = cautionLimit(in, config, nowTick);
     previousProceedBps = 0;
-    Decision decision = evaluate(in, config, transition);
+    Decision decision = evaluate(in, config, transition, scoredLatch);
     if (decision.intervention() != Intervention.SERVICE || transition <= decision.permittedBps()) {
       caution = null;
     }
@@ -243,15 +248,16 @@ public final class DriverProtection {
         fixed.tractionInhibited() || action != Intervention.NONE || speed >= allowed,
         fixed.handbackRequested(),
         in.stopped() && allowed <= 0 ? 0 : Math.min(limit.capBps(), remaining * 20.0),
-        action == Intervention.CLAMP ? fixed.scoredIntervention() : action);
+        fixed.scoredIntervention());
   }
 
   /** 评估此刻是否需要介入。 */
   public static Decision evaluate(Input in, DriverConfig config) {
-    return evaluate(in, config, 0);
+    return evaluate(in, config, 0, in.serviceLatched());
   }
 
-  private static Decision evaluate(Input in, DriverConfig config, double transition) {
+  private static Decision evaluate(
+      Input in, DriverConfig config, double transition, boolean scoredLatch) {
     double v = Math.max(0.0, in.speedBps());
     DriverDirective d = in.directive();
     if (d == null) {
@@ -348,10 +354,18 @@ public final class DriverProtection {
           iv = Intervention.EMERGENCY;
         } else if (atStopCurve
             || v > permitted + tolerance
-            || (in.serviceStopRequested() && v > 0.0)
-            || (in.serviceLatched()
-                && v > Math.max(0.0, permitted - config.serviceReleaseHysteresisBps()))) {
+            || (in.serviceStopRequested() && v > 0.0)) {
           iv = Intervention.SERVICE;
+        } else if (in.serviceLatched()
+            && v > Math.max(0.0, permitted - config.serviceReleaseHysteresisBps())) {
+          // 仅由上一拍的保持回差维持 B4，不能把纯跟驰制动在下一拍补扣成超速。
+          return new Decision(
+              Intervention.SERVICE,
+              permitted,
+              true,
+              handback,
+              Double.POSITIVE_INFINITY,
+              scoredLatch ? Intervention.SERVICE : Intervention.NONE);
         }
       }
     }

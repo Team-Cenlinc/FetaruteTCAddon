@@ -464,9 +464,38 @@ class DriverLinkTest {
     assertTrue(hold.tractionInhibited());
     assertEquals(0, hold.sectionCapBps());
     assertEquals(Intervention.NONE, hold.intervention());
+    assertEquals(0, link.serviceInterventions());
+    assertEquals(0, link.emergencyInterventions());
+    assertEquals(0, link.forcedStops());
+    assertEquals(100, link.liveResult(OptionalLong.empty()).points());
+  }
+
+  /** 上拍跟驰介入的 B4 保持在物理层，下一拍回差不能误记一次固定侧超速。 */
+  @Test
+  void followingHysteresisDoesNotCreateAnOverspeedPenalty() {
+    var config = DriverConfig.defaults();
+    var green = directive(SignalAspect.PROCEED);
+    link.observeSection(
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(39, 10.45))),
+        () -> true);
+    for (int i = 0; i < 3; i++) {
+      var input =
+          new DriverProtection.Input(
+              10, false, green, 0, 0, 1.4, 20, 0.5, false, link.serviceLatched());
+      var decision = link.supervise(input, config, clock.incrementAndGet());
+      assertEquals(Intervention.SERVICE, decision.intervention());
+      assertEquals(Intervention.NONE, decision.scoredIntervention());
+    }
+    assertEquals(0, link.serviceInterventions());
+    for (double speed : new double[] {11.5, 15}) {
+      var fast =
+          new DriverProtection.Input(
+              speed, false, green, 0, 0, 1.4, 20, 0.5, false, link.serviceLatched());
+      link.supervise(fast, config, clock.incrementAndGet());
+    }
     assertEquals(1, link.serviceInterventions());
     assertEquals(1, link.emergencyInterventions());
-    assertEquals(0, link.forcedStops());
+    assertEquals(93, link.liveResult(OptionalLong.empty()).points());
   }
 
   /** 停车余量内的手动车仍被切断牵引，前车拉开或退出共享后才能恢复卡住计时。 */
