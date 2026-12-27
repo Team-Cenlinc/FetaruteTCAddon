@@ -128,6 +128,11 @@ public interface RuntimeTrainHandle {
     stop();
   }
 
+  /** 共享区保护要求立即停住。接入驾驶会话的句柄须保留停车原因，其他句柄沿用同等强度的硬停车。 */
+  default void stopForSection() {
+    stopHard();
+  }
+
   /**
    * 在列车静止时发车；实现应自行处理“正在移动时跳过”的保护。
    *

@@ -50,6 +50,32 @@ class TrainLaunchManagerDriverGateTest {
   }
 
   @Test
+  @DisplayName("共享限速归零时硬停并保留跟驰原因")
+  void sectionLimitStopsMovingTrainWithoutOrdinaryHardStop() {
+    var properties = properties("drv-section");
+    var train = train(properties, 8.0);
+    var authority = new RecordingControlAuthority().control(properties);
+    var manager = new TrainLaunchManager(new SpeedLimitRamp(), authority);
+    manager.setSectionLimit(name -> 0);
+    var result =
+        manager.applyControl(
+            train,
+            properties,
+            SignalAspect.PROCEED,
+            12.0,
+            config,
+            true,
+            OptionalLong.empty(),
+            Optional.empty(),
+            runtimeSettings());
+    assertEquals("section_stop", result.finalLimiterSource());
+    verify(properties).setSpeedLimit(0);
+    verify(train).stopForSection();
+    verify(train, never()).stopHard();
+    assertTrue(authority.directives().isEmpty());
+  }
+
+  @Test
   @DisplayName("PROCEED：发布指令，不写限速、不发车，并报告发车已接受")
   void proceedPublishesDirectiveWithoutTouchingTheTrain() {
     TrainProperties properties = properties("drv-1");

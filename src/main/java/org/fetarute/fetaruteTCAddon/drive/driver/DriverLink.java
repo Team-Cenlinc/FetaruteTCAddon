@@ -441,11 +441,13 @@ public final class DriverLink {
     return decision;
   }
 
-  /** 记下保护包络的结论，并按介入方式由轻到重的变化计数。 */
+  /** 保存实际制动供控车和显示使用。只按计分等级的上升计次，避免共享强停掩盖随后发生的固定侧越界。 */
   public void recordDecision(DriverProtection.Decision decision) {
     DriverProtection.Intervention previous =
-        lastDecision == null ? DriverProtection.Intervention.NONE : lastDecision.intervention();
-    DriverProtection.Intervention current = decision.intervention();
+        lastDecision == null
+            ? DriverProtection.Intervention.NONE
+            : lastDecision.scoredIntervention();
+    DriverProtection.Intervention current = decision.scoredIntervention();
     if (current != previous && current.ordinal() > previous.ordinal()) {
       switch (current) {
         case SERVICE -> serviceInterventions++;
@@ -467,7 +469,7 @@ public final class DriverLink {
         && lastDecision.intervention() == DriverProtection.Intervention.SERVICE;
   }
 
-  /** 记一次立即停住（调度层的瞬间归零也算）。 */
+  /** 记录调度要求的普通强停。共享区的保护停车不计入驾驶成绩。 */
   public void countForcedStop() {
     forcedStops++;
   }
@@ -760,6 +762,22 @@ public final class DriverLink {
     return Optional.ofNullable(lastStop);
   }
 
+  /**
+   * 本车是否因跟驰界限或监督锁闭无法起步。人工驾驶还要看最近一拍的实际牵引上限，停车余量内即使剩余距离为正也不能走。 解除共享、前车限制撤销或切到 ATO 后，不再沿用人工驾驶的停车余量。
+   */
+  public boolean heldBySection() {
+    var current = section();
+    if (current.isEmpty()) {
+      return false;
+    }
+    var indication = current.orElseThrow();
+    return indication.prohibitsMovement()
+        || (controlsPhysically()
+            && indication.limit().isPresent()
+            && lastDecision != null
+            && lastDecision.sectionCapBps() <= 0);
+  }
+
   /** 走过这么远算有进展。 */
   private static final double PROGRESS_BLOCKS = 2.0;
 
@@ -775,6 +793,10 @@ public final class DriverLink {
       stuckTicks = 0L;
       heldTicks = 0L;
       ladderStage = DriverRescueLadder.Stage.NONE;
+      return;
+    }
+    // 跟驰等待没有固定时限，既不累计驾驶员卡住时间，也不消耗调度扣车的交还时限。
+    if (heldBySection()) {
       return;
     }
     if (held) {
@@ -1198,7 +1220,8 @@ public final class DriverLink {
    * @return 这一次新到达的档位；没有新档位时为 {@link DriverCongestion.Stage#NONE}
    */
   public DriverCongestion.Stage updateBlocking(long seconds, DriverRecovery recovery) {
-    blockingSeconds = Math.max(0L, seconds);
+    // 拥堵采样与驾驶监督并非同一时刻。等待前车时不沿用上次采样的挡车时长。
+    blockingSeconds = seconds > 0 && !heldBySection() ? seconds : 0L;
     DriverCongestion.Stage stage = DriverCongestion.stage(blockingSeconds, recovery);
     if (stage == DriverCongestion.Stage.NONE) {
       congestionStage = DriverCongestion.Stage.NONE;

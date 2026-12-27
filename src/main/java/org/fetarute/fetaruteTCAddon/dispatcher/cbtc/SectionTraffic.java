@@ -294,7 +294,7 @@ final class SectionTraffic {
           }
           var handle = new TrainCartsRuntimeHandle(group);
           var head = TrainObservations.existingCart(group.head()).getUUID();
-          // 等待首帧时，已停稳的驾驶动作自己锁住牵引，不重复给司机记强停。
+          // 等待首帧时，已停稳的驾驶动作自己锁住牵引，无须重复下发停车。
           var cab = cabs.get(member.name());
           boolean waiting =
               armed

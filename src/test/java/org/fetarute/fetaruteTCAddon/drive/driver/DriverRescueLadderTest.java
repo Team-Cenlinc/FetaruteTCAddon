@@ -4,8 +4,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -57,6 +59,52 @@ class DriverRescueLadderTest {
     link.tickStuck(false);
     assertEquals(0, link.stuckSeconds());
     assertEquals(DriverRescueLadder.Stage.NONE, link.ladderStage());
+  }
+
+  /** 跟驰等待超过调度扣车的交还上限也不得触发救援，恢复正许可后照常监督。 */
+  @Test
+  void followingWaitDoesNotAccumulateEitherRescueTimer() {
+    var link = new DriverLink(UUID.randomUUID(), "T", null, () -> 0, () -> 0L);
+    var stop = new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(0, 0)));
+    link.observeSection(stop, () -> true);
+    for (int i = 0; i < 12_100; i++) {
+      link.tickStuck(false);
+      link.tickStuck(true);
+    }
+    assertEquals(0, link.stuckSeconds());
+    assertEquals(0, link.heldSeconds());
+    assertEquals(
+        DriverRescueLadder.Stage.NONE,
+        DriverRescueLadder.stage(link.stuckSeconds(), DriverRecovery.defaults()));
+    link.observeSection(
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(60, 10))),
+        () -> true);
+    for (int i = 0; i < 1200; i++) {
+      link.tickStuck(false);
+    }
+    assertEquals(
+        DriverRescueLadder.Stage.WARN,
+        DriverRescueLadder.stage(link.stuckSeconds(), DriverRecovery.defaults()));
+  }
+
+  @Test
+  @DisplayName("在岗 ATO 与监督锁闭也暂停计时，首车有许可时恢复")
+  void atoWaitResumesWhenLeading() {
+    var link = new DriverLink(UUID.randomUUID(), "T", null, () -> 0, () -> 0L);
+    link.enterAto();
+    var zero = new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(10, 0)));
+    for (var indication : List.of(zero, zero.freeze())) {
+      link.observeSection(indication, () -> true);
+      for (int i = 0; i < 20; i++) {
+        link.tickStuck(false);
+      }
+    }
+    assertEquals(0, link.stuckSeconds());
+    link.observeSection(new SectionIndication(1, 2, false, Optional.empty()), () -> true);
+    for (int i = 0; i < 20; i++) {
+      link.tickStuck(false);
+    }
+    assertEquals(1, link.stuckSeconds());
   }
 
   @Test

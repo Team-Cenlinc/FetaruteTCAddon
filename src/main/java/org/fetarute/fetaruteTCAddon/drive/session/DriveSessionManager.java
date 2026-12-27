@@ -3523,7 +3523,8 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     boolean stopRequest =
         interrupt == DriverInterrupt.SERVICE_STOP
             || interrupt == DriverInterrupt.EMERGENCY
-            || interrupt == DriverInterrupt.EMERGENCY_INSTANT;
+            || interrupt == DriverInterrupt.EMERGENCY_INSTANT
+            || interrupt == DriverInterrupt.SECTION_STOP;
     if (stopRequest && session.isAto()) {
       // ATO 下只有扣着等换端时才按驾驶员控制处理，此时列车本就停着：不改手柄、不记强制停车，解除后由自动运行接着控车。
       return;
@@ -3538,11 +3539,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         link.latchEmergency();
         session.forceEmergency();
       }
-      case EMERGENCY_INSTANT -> {
-        session.resetSpeed(0.0);
-        session.forceEmergency();
-        link.countForcedStop();
-      }
+      case EMERGENCY_INSTANT, SECTION_STOP -> session.stopImmediately(interrupt);
       case RELEASE_FOR_DESTROY -> handback(session, DriveSession.EndReason.DISPATCH_ABORT);
       case END_OF_SERVICE -> endOfService(session);
       case HANDBACK_REQUIRED -> requestHandback(session, "dispatch");
@@ -4132,9 +4129,11 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return limit > 0 && skipped >= limit;
   }
 
-  /** 驾驶员此刻不必为挡住后车负责：表定停站、被调度扣住、终点站等开出下一趟（自动运行同样会停着等）。 */
+  /** 表定停站、调度扣车、跟驰等待和折返待发时，后车排队不归责于本车驾驶员。 */
   private boolean blockingExcused(DriveSession session, DriverLink link) {
-    return link.turnbackPending() || heldByDispatch(session, link, link.currentTrainName());
+    return link.turnbackPending()
+        || link.heldBySection()
+        || heldByDispatch(session, link, link.currentTrainName());
   }
 
   /** 此刻是不是表定停站或被调度扣住（不算驾驶员卡住）；开关门、起步是驾驶员的事，照算。 */
@@ -5194,7 +5193,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       tasks.tickRescues(now, this::sendTaskChat);
     }
     if (tickCounter % PROTECTION_TICKS == 0 && !driverRegistry.isEmpty()) {
-      // 只有此刻要为挡车负责的驾驶员列车计时：表定停站、被调度扣住、终点站等开出下一趟时，自动运行同样会停着等。
+      // 在计算直接阻挡和全网拥堵前统一排除无权起步的驾驶员列车。
       Set<String> drivers = new HashSet<>();
       for (DriverLink link : driverRegistry.links()) {
         DriveSession session = sessionOf(link);

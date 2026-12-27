@@ -10867,7 +10867,7 @@ public final class RuntimeDispatchService {
     var properties = train.properties();
     String name = properties.getTrainName();
     if (train instanceof TrainCartsRuntimeHandle tc && tc.hasDriver()) {
-      train.stopHard();
+      train.stopForSection();
     }
     applySafetyStateUnavailableStop(
         train, properties, name, null, -1, clockNow(), "cbtc-section", "fresh-section-authority");

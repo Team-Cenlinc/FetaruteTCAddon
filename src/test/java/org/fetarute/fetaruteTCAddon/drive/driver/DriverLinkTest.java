@@ -464,6 +464,67 @@ class DriverLinkTest {
     assertTrue(hold.tractionInhibited());
     assertEquals(0, hold.sectionCapBps());
     assertEquals(Intervention.NONE, hold.intervention());
+    assertEquals(1, link.serviceInterventions());
+    assertEquals(1, link.emergencyInterventions());
+    assertEquals(0, link.forcedStops());
+  }
+
+  /** 停车余量内的手动车仍被切断牵引，前车拉开或退出共享后才能恢复卡住计时。 */
+  @Test
+  void manualStopMarginExcusesWaitingOnlyWhileTractionIsBlocked() {
+    var config = DriverConfig.defaults();
+    var rest =
+        new DriverProtection.Input(
+            0, true, directive(SignalAspect.PROCEED), 0, 0, 1.4, 0, 0.5, false, false);
+    var limit = new SectionIndication.Limit(config.stopMarginBlocks(), 1);
+    link.observeSection(new SectionIndication(2, 2, false, Optional.of(limit)), () -> true);
+    assertEquals(0, link.supervise(rest, config, clock.incrementAndGet()).sectionCapBps());
+    assertTrue(link.heldBySection());
+    link.observeSection(
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(50, 5))),
+        () -> true);
+    link.supervise(rest, config, clock.incrementAndGet());
+    assertFalse(link.heldBySection());
+    link.observeSection(new SectionIndication(2, 2, false, Optional.of(limit)), () -> false);
+    assertTrue(link.heldBySection());
+    link.releaseSection();
+    assertFalse(link.heldBySection());
+  }
+
+  /** 同一趟中共享保护失效可以连续停车，随后真正越过固定许可时仍须计分。 */
+  @Test
+  void sectionClampDoesNotChargeOrMaskAnIndependentFixedStop() {
+    var config = DriverConfig.defaults();
+    var proceed =
+        new DriverProtection.Input(
+            10, false, directive(SignalAspect.PROCEED), 0, 0, 1.4, 20, 0.5, false, false);
+    var section =
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(19, 10)));
+    link.observeSection(section, () -> true);
+    assertEquals(
+        Intervention.CLAMP,
+        link.supervise(proceed, config, clock.incrementAndGet()).intervention());
+    link.observeSection(section, () -> false);
+    assertEquals(
+        Intervention.CLAMP,
+        link.supervise(proceed, config, clock.incrementAndGet()).intervention());
+    assertEquals(100, link.liveResult(OptionalLong.empty()).points());
+    assertEquals(0, link.forcedStops());
+
+    var red =
+        new DriverDirective(
+            SignalAspect.STOP,
+            StopControlMode.BRAKING_TO_PLANNED_STOP,
+            0,
+            10,
+            false,
+            OptionalLong.of(10),
+            null);
+    var overrun = new DriverProtection.Input(10, false, red, 0, 0, 1.4, 20, 0.5, false, false);
+    link.supervise(overrun, config, clock.incrementAndGet());
+    link.supervise(overrun, config, clock.incrementAndGet());
+    assertEquals(85, link.liveResult(OptionalLong.empty()).points());
+    assertEquals(1, link.finalizeScore().forcedStops());
   }
 
   @Test

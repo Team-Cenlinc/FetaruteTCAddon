@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.function.DoubleUnaryOperator;
 import org.bukkit.inventory.ItemStack;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignalLookahead;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
@@ -789,6 +790,15 @@ public final class DriveSession implements DriveDoors.Cab {
   /** 会话累计走过的距离（格），按积分速度计。 */
   public double odometerBlocks() {
     return odometerBlocks;
+  }
+
+  /** 调度要求立即停住时同步归零积分速度并锁住手柄。共享区保护停车可以逐帧重发，只有普通强停计分。 */
+  void stopImmediately(DriverInterrupt reason) {
+    resetSpeed(0.0);
+    forceEmergency();
+    if (reason == DriverInterrupt.EMERGENCY_INSTANT && driverLink != null) {
+      driverLink.countForcedStop();
+    }
   }
 
   /** 立即施加紧急制动（停稳前不能缓解）。 */

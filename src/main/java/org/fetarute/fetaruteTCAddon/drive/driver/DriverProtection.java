@@ -98,13 +98,15 @@ public final class DriverProtection {
    * @param tractionInhibited 是否切断牵引
    * @param handbackRequested 指令长时间中断，应停车交还自动运行
    * @param sectionCapBps 本次动力学积分的共享硬上限，常用制动曲线只用于提前干预
+   * @param scoredIntervention 用于计分的介入等级。共享保护要求立即停住时，仍按同拍独立的固定侧判定计分
    */
   public record Decision(
       Intervention intervention,
       double permittedBps,
       boolean tractionInhibited,
       boolean handbackRequested,
-      double sectionCapBps) {
+      double sectionCapBps,
+      Intervention scoredIntervention) {
     /** 固定闭塞没有额外的移动界限。 */
     public Decision(
         Intervention intervention,
@@ -116,7 +118,8 @@ public final class DriverProtection {
           permittedBps,
           tractionInhibited,
           handbackRequested,
-          Double.POSITIVE_INFINITY);
+          Double.POSITIVE_INFINITY,
+          intervention);
     }
   }
 
@@ -208,7 +211,8 @@ public final class DriverProtection {
           0,
           true,
           fixed.handbackRequested(),
-          0);
+          0,
+          fixed.scoredIntervention());
     }
     if (section.limit().isEmpty()) {
       return fixed;
@@ -238,7 +242,8 @@ public final class DriverProtection {
         Math.min(fixed.permittedBps(), allowed),
         fixed.tractionInhibited() || action != Intervention.NONE || speed >= allowed,
         fixed.handbackRequested(),
-        in.stopped() && allowed <= 0 ? 0 : Math.min(limit.capBps(), remaining * 20.0));
+        in.stopped() && allowed <= 0 ? 0 : Math.min(limit.capBps(), remaining * 20.0),
+        action == Intervention.CLAMP ? fixed.scoredIntervention() : action);
   }
 
   /** 评估此刻是否需要介入。 */

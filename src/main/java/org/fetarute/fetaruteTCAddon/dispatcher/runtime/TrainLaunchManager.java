@@ -256,7 +256,7 @@ public final class TrainLaunchManager {
       if (train == null || train.isMoving() || !authority.holdsForSection(properties)) {
         properties.setSpeedLimit(0);
         if (train != null) {
-          train.stopHard();
+          train.stopForSection();
         }
       }
       return new ControlApplicationResult(targetBps, OptionalDouble.of(0), 0, "section_stop");

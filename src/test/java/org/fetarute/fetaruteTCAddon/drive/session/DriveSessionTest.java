@@ -14,6 +14,7 @@ import java.util.UUID;
 import org.bukkit.inventory.ItemStack;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
@@ -36,6 +37,24 @@ import org.junit.jupiter.api.Test;
 class DriveSessionTest {
 
   private final DriveConfig config = DriveConfig.defaults();
+
+  /** 共享区调度可重复收紧到零速。控车动作立即停住，成绩只记录之后独立发生的普通强停。 */
+  @Test
+  void repeatedSectionStopsKeepEmergencyBrakeWithoutChargingDriver() {
+    var session = newSession();
+    var link = new DriverLink(session.playerId(), "T1", null, session::odometerBlocks, () -> 1L);
+    session.attachDriverLink(link);
+    session.resetSpeed(10);
+    session.stopImmediately(DriverInterrupt.SECTION_STOP);
+    assertTrue(session.isStopped());
+    assertEquals(Notch.EB, session.notch());
+    session.stopImmediately(DriverInterrupt.SECTION_STOP);
+    assertEquals(100, link.liveResult(OptionalLong.empty()).points());
+    session.resetSpeed(10);
+    session.stopImmediately(DriverInterrupt.EMERGENCY_INSTANT);
+    assertTrue(session.isStopped());
+    assertEquals(1, link.forcedStops());
+  }
 
   @Test
   void onlyStoppedTrainingTrainLatchesTerminalBrake() {
