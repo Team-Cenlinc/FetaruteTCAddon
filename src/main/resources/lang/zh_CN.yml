@@ -2896,6 +2896,9 @@ pids:
         dwelling: "停站"
         held: "扣车 <seconds> 秒"
       # 由系统代排的车：<status> 为上面的状态
+      cbtc-leading: "共享首车"
+      cbtc-following: "跟驰界限 <distance> m"
+      cbtc-locked: "区间锁闭"
       auto-routed: "<status>（代排）"
       # 已令越站的车：<status> 为原状态，<station> 为被越的站名
       skipping: "<status> · 越站<station>"
@@ -3346,6 +3349,9 @@ drive:
     prepare-limit: "<yellow>准备减速至 <limit_kmh> km/h</yellow> <white><distance></white> <gray>米</gray>"
     prepare-station: "<yellow>准备停车</yellow> <aqua><station></aqua> <white><distance></white> <gray>米</gray>"
     prepare-stop: "<yellow>准备停车</yellow> <red>停车信号</red> <white><distance></white> <gray>米</gray>"
+    cbtc-locked: "<red>CBTC 区间锁闭</red>"
+    cbtc-prepare: "<yellow>准备减速</yellow> <gray>距跟驰界限</gray> <white><distance> 米</white>"
+    cbtc-limit: "<aqua>CBTC</aqua> <gray>距跟驰界限</gray> <white><distance> 米</white>"
     unconfirmed: "<yellow>下一信号未确定</yellow>"
     caution: "<yellow>预计减速至 <limit_kmh> km/h</yellow> <white><distance></white> <gray>米</gray>"
     risk: "<yellow>前方风险</yellow> <white><distance></white> <gray>米</gray> <yellow>预备减速</yellow>"
@@ -3433,6 +3439,8 @@ drive:
     label:
       power: "受电"
       current-signal: "当前信号"
+      cbtc: "CBTC"
+      cbtc-distance: "距跟驰界限"
       next-signal: "下一信号"
       change-distance: "距变化点"
       next-distance: "距下一边"
@@ -3474,9 +3482,14 @@ drive:
         announced-either: "<yellow>任一端驾驶室</yellow>"
       next-trip: "<white>开往 <destination></white> <gray><time></gray>"
       next-trip-code: "<white><trip></white> <gray><time></gray>"
+      cbtc:
+        leading: "<aqua>首车 <position>/<count></aqua>"
+        following: "<aqua>跟驰 <position>/<count></aqua>"
+        locked: "<red>锁闭 <position>/<count></red>"
       signal:
         proceed: "<green>● 允许</green> <white><limit_kmh></white> <gray>km/h</gray>"
         unknown: "<gray>未确定</gray>"
+        cbtc-locked: "<red>禁止移动</red>"
         no-distance: "<gray>—</gray>"
         distance: "<white><distance></white> <gray>米</gray>"
         limit: "<yellow>限速</yellow> <white><limit_kmh></white> <gray>km/h</gray>"
@@ -5138,6 +5151,7 @@ drive:
       done: "<prefix> <yellow>已收回 <player> 的驾驶任务</yellow>"
       none: "<prefix> <red><player> 没有未完成的驾驶任务</red>"
     mode:
+      cbtc: "<prefix> <yellow>CBTC 保护中，请在交接完成后切换驾驶方式</yellow>"
       not-dispatch: "<prefix> <red>只有驾驶调度列车时才能切换 ATO</red>"
       need-stop: "<prefix> <red>列车停稳后才能切换驾驶方式</red>"
       cab-change: "<prefix> <red>折返换端期间不得切换驾驶方式</red>"

@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.drive.cab.AirSystem;
 import org.fetarute.fetaruteTCAddon.drive.cab.BrakePipe;
 import org.fetarute.fetaruteTCAddon.drive.cab.CabConfig;
@@ -95,11 +96,22 @@ public final class DriveSidebarRows {
     DriverLink link = session.driverLink();
     if (link != null) {
       cabChangeRow(session.cabChange(), session.pendingCabSeat().isPresent()).ifPresent(rows::add);
-      rows.add(
-          session.isAto()
-              ? new Row(
-                  "drive.sidebar.label.current-signal", "drive.sidebar.value.signal.ato", Map.of())
-              : signalRow(link, session.hasFreshDirective()));
+      var section = link.section();
+      if (section.filter(SectionIndication::prohibitsMovement).isPresent()) {
+        rows.add(
+            new Row(
+                "drive.sidebar.label.current-signal",
+                "drive.sidebar.value.signal.cbtc-locked",
+                Map.of()));
+      } else {
+        rows.add(
+            session.isAto()
+                ? new Row(
+                    "drive.sidebar.label.current-signal",
+                    "drive.sidebar.value.signal.ato",
+                    Map.of())
+                : signalRow(link, session.hasFreshDirective()));
+      }
       link.skipOrder()
           .ifPresent(
               station ->
@@ -126,7 +138,9 @@ public final class DriveSidebarRows {
       }
       // 终点站等开出下一趟：刚跑完那一趟的下一站、表定时刻与通过站已无意义（晚点会一直往上涨），只留“下一趟”。终到停站的操作提示照常显示。
       boolean awaitingNextTrip = link.turnbackPending();
-      if (!session.isAto()
+      if (section.isPresent()) {
+        addSection(rows, section.get());
+      } else if (!session.isAto()
           && !awaitingNextTrip
           && !inspectorProtecting
           && !signallerWaiting
@@ -240,7 +254,33 @@ public final class DriveSidebarRows {
     }
   }
 
-  /** 行车许可：信号与此刻的容许速度。 */
+  /** 共享时由正式车序和跟驰界限占用原来的两行预告。 */
+  private static void addSection(List<Row> rows, SectionIndication indication) {
+    String phase =
+        indication.locked() ? "locked" : indication.limit().isPresent() ? "following" : "leading";
+    rows.add(
+        new Row(
+            "drive.sidebar.label.cbtc",
+            "drive.sidebar.value.cbtc." + phase,
+            Map.of(
+                "position",
+                String.valueOf(indication.position()),
+                "count",
+                String.valueOf(indication.count()))));
+    indication
+        .limit()
+        .ifPresent(
+            limit ->
+                rows.add(
+                    new Row(
+                        "drive.sidebar.label.cbtc-distance",
+                        "drive.sidebar.value.signal.distance",
+                        Map.of(
+                            "distance",
+                            DriverStationHint.formatDistance(
+                                limit.capBps() <= 0 ? 0 : limit.blocks())))));
+  }
+
   private static Row signalRow(DriverLink link, boolean fresh) {
     String label = "drive.sidebar.label.current-signal";
     DriverDirective directive = link.directive();
@@ -276,7 +316,8 @@ public final class DriveSidebarRows {
           case RISK -> "risk";
           case STOP_SIGNAL -> "stop-ahead";
           case SPEED_LIMIT -> "limit";
-          case STATION -> throw new IllegalArgumentException("站停不是下一信号");
+          case STATION, MOVING_LIMIT, SECTION_LOCKED -> throw new IllegalArgumentException(
+              "非固定信号目标");
         };
     String distance =
         switch (target.kind()) {

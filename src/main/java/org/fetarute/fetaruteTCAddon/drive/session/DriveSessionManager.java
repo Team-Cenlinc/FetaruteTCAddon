@@ -624,6 +624,23 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     }
   }
 
+  /** 只认登记在当前实体上的在岗会话。共享监督热路径不按车名遍历全服或重新查座位。 */
+  public Optional<DriverLink> sectionDriver(TrainProperties properties, boolean joining) {
+    if (!config.driver().enabled() || !config.driver().cbtcSharing()) {
+      return Optional.empty();
+    }
+    return driverRegistry
+        .sectionDriver(properties)
+        .filter(
+            link -> {
+              DriveSession session = active.get(link.playerId());
+              return session != null
+                  && session.driverLink() == link
+                  && session.sectionReady()
+                  && (!joining || session.isStopped());
+            });
+  }
+
   /** 调度层经它判断列车是否由驾驶员控制。 */
   public ControlAuthority controlAuthority() {
     return driverRegistry;
@@ -3367,6 +3384,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       return TakeoverCheck.refused(StartOutcome.MANAGED_TRAIN);
     }
     String name = group.getProperties().getTrainName();
+    if (plugin
+        .getRuntimeDispatchService()
+        .filter(runtime -> runtime.isSectionProtected(name))
+        .isPresent()) {
+      return TakeoverCheck.refused(StartOutcome.TRAIN_IN_USE);
+    }
     // 分行后改驾解下的一段、联挂后交还驾驶：原来就在值乘这列车，不另要任务，也不要求停站计时已经开始
     boolean switching = splitChoices.switchTo(player.getUniqueId(), name).isPresent();
     boolean ownClaim = tasks.claimFor(player.getUniqueId(), name).isPresent() || switching;
@@ -4199,6 +4222,9 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     }
     if (!session.isStopped()) {
       return "drive.command.mode.need-stop";
+    }
+    if (session.driverLink().section().isPresent()) {
+      return "drive.command.mode.cbtc";
     }
     if (session.cabChange().stage() != CabChange.Stage.IDLE) {
       // 转 ATO 会让自动运行立即发车，驾驶员却还在去另一端的路上。

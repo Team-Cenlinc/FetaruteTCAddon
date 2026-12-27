@@ -462,6 +462,7 @@ class DriverProtectionTest {
     DriverConfig tight =
         new DriverConfig(
             CONFIG.enabled(),
+            CONFIG.cbtcSharing(),
             CONFIG.hotHandover(),
             CONFIG.overspeedToleranceBps(),
             CONFIG.serviceReleaseHysteresisBps(),

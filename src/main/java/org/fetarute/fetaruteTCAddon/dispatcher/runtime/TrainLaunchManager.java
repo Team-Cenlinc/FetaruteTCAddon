@@ -252,9 +252,12 @@ public final class TrainLaunchManager {
     }
     if (sectionLimit(properties) <= 0) {
       releaseSpeedRamp(train);
-      properties.setSpeedLimit(0);
-      if (train != null) {
-        train.stopHard();
+      // 已停稳且驾驶动作也锁住牵引时，不能把本帧的零速误写成长期线路限速。
+      if (train == null || train.isMoving() || !authority.holdsForSection(properties)) {
+        properties.setSpeedLimit(0);
+        if (train != null) {
+          train.stopHard();
+        }
       }
       return new ControlApplicationResult(targetBps, OptionalDouble.of(0), 0, "section_stop");
     }

@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -13,6 +14,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpeedCurveType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
@@ -29,6 +31,36 @@ class TrainLaunchManagerSpeedRampTest {
   /** 进站窗口内的进站限速：保持约束，固定为 {@code bps}。 */
   private static SpeedEnvelope approachHold(double bps) {
     return SpeedEnvelope.empty().withHold(traveled -> bps);
+  }
+
+  /** 停稳等首帧期间不改写司机的线路限速，列车仍在移动时零速仍要生效。 */
+  @Test
+  void manualHoldDoesNotBecomePermanentLineSpeed() {
+    var limit = RampTestSupport.speedLimitStore(.5);
+    var authority =
+        new ControlAuthority() {
+          @Override
+          public boolean isDriverControlled(TrainProperties properties) {
+            return true;
+          }
+
+          @Override
+          public boolean holdsForSection(TrainProperties properties) {
+            return true;
+          }
+        };
+    var manager = new TrainLaunchManager(new SpeedLimitRamp(tick -> () -> {}), authority);
+    manager.setSectionLimit(name -> 0);
+    var train = new RampTestSupport.MovingTrain(limit.properties(), 0);
+    train.moving = false;
+    var blocked = contextFreeProceed(manager, train, limit, 22);
+    assertEquals(0, blocked.finalTargetBps());
+    assertEquals(.5, limit.properties().getSpeedLimit());
+    train.moving = true;
+    train.speedBpt = .2;
+    contextFreeProceed(manager, train, limit, 22);
+    assertEquals(0, train.speedBpt);
+    assertEquals(0, limit.properties().getSpeedLimit());
   }
 
   /** 同一 tick 较晚的信号、推进点和补牵引不得覆盖共享上界。失联要清除旧斜坡并硬停。 */

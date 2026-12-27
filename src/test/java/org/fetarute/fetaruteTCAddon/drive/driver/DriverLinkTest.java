@@ -4,11 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Decision;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Intervention;
@@ -398,5 +400,83 @@ class DriverLinkTest {
             false,
             true));
     assertEquals(0, approaching.finalizeScore().stopCount());
+  }
+
+  @Test
+  void movingAuthorityCanOnlyTightenAndNeverRenewsFixedPermission() {
+    link.acceptDirective(directive(SignalAspect.PROCEED));
+    var permit =
+        new SectionIndication(2, 3, false, Optional.of(new SectionIndication.Limit(39, 10.45)));
+    var input =
+        new DriverProtection.Input(10, false, link.directive(), 0, 0, 1.4, 20, 0.5, false, false);
+    link.observeSection(permit, () -> clock.get() < 103);
+    var decision = link.supervise(input, DriverConfig.defaults(), clock.get());
+    assertEquals(Intervention.SERVICE, decision.intervention());
+    assertTrue(decision.permittedBps() < 10);
+    odometer[0] += 2;
+    assertEquals(37, link.section().orElseThrow().limit().orElseThrow().blocks());
+    clock.set(103);
+    assertEquals(
+        Intervention.CLAMP,
+        link.supervise(input, DriverConfig.defaults(), clock.get()).intervention());
+    assertTrue(link.section().orElseThrow().locked());
+    assertTrue(link.section().orElseThrow().limit().isEmpty());
+    var stopped =
+        new DriverProtection.Input(0, true, link.directive(), 3, 2, 1.4, 0, 0.5, false, false);
+    var hold = link.supervise(stopped, DriverConfig.defaults(), clock.get());
+    assertTrue(hold.tractionInhibited());
+    assertEquals(Intervention.NONE, hold.intervention());
+    link.observeSection(new SectionIndication(1, 2, false, Optional.empty()), () -> true);
+    assertEquals(3, link.ticksSinceDirective());
+    var red =
+        new DriverProtection.Input(
+            0, true, directive(SignalAspect.STOP), 0, 0, 1.4, 0, 0.5, false, false);
+    assertTrue(link.supervise(red, DriverConfig.defaults(), clock.get()).tractionInhibited());
+    link.releaseSection();
+    assertTrue(link.section().isEmpty());
+  }
+
+  @Test
+  void hardLimitLeavesSpaceForServiceBeforeEmergencyAndClamp() {
+    var input =
+        new DriverProtection.Input(
+            10, false, directive(SignalAspect.PROCEED), 0, 0, 1.4, 20, 0.5, false, false);
+    for (double distance : new double[] {39, 20.25, 19}) {
+      link.observeSection(
+          new SectionIndication(
+              2, 2, false, Optional.of(new SectionIndication.Limit(distance, 10.45))),
+          () -> true);
+      var result = link.supervise(input, DriverConfig.defaults(), clock.incrementAndGet());
+      assertEquals(10.45, result.sectionCapBps());
+      assertEquals(
+          distance > 21
+              ? Intervention.SERVICE
+              : distance > 20 ? Intervention.EMERGENCY : Intervention.CLAMP,
+          result.intervention());
+    }
+    link.observeSection(
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(0, 0))),
+        () -> true);
+    var atRest =
+        new DriverProtection.Input(
+            0, true, directive(SignalAspect.PROCEED), 0, 0, 1.4, 0, 0.5, false, false);
+    var hold = link.supervise(atRest, DriverConfig.defaults(), clock.incrementAndGet());
+    assertTrue(hold.tractionInhibited());
+    assertEquals(0, hold.sectionCapBps());
+    assertEquals(Intervention.NONE, hold.intervention());
+  }
+
+  @Test
+  void invalidDistanceRequiresAnotherFrame() {
+    var permit =
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(19, 6)));
+    odometer[0] = 15;
+    link.observeSection(permit, () -> true);
+    odometer[0] = 0;
+    assertTrue(link.section().orElseThrow().locked());
+    odometer[0] = 15;
+    assertTrue(link.section().orElseThrow().locked());
+    link.observeSection(permit, () -> true);
+    assertEquals(permit, link.section().orElseThrow());
   }
 }

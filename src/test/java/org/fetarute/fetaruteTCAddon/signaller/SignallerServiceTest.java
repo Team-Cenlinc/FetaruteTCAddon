@@ -23,6 +23,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerGate;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerPlatformDesk;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerTrainDesk;
@@ -1801,6 +1802,34 @@ class SignallerServiceTest {
     assertEquals(1, shifts.get(0).callsWrong());
   }
 
+  @Test
+  void callerSeesTheSharedOrderButMustWaitWhenSupervisionIsLost() {
+    goOnDuty();
+    service.admit("T1", entering(), now);
+    var section =
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(45.9, 8)));
+    world.sections.put("T1", section);
+    world.claims.add(
+        claim(
+            "T2", OccupancyResource.forEdge(EdgeId.undirected(YardFixtures.SW1, YardFixtures.T1))));
+    tick++;
+    var row =
+        state().rows().stream().filter(r -> r.trainName().equals("T1")).findFirst().orElseThrow();
+    assertEquals(SignalboxState.RowStatus.WAITING, row.status());
+    assertEquals(45, row.section().orElseThrow().metres().orElseThrow());
+    driverCall("T1");
+    press(new ConsoleTarget.CallBadge());
+    press(new ConsoleTarget.Answer(SignalboxState.Reply.ROUTE_SETTING));
+    assertEquals(Optional.of(SignalboxState.NoticeKind.REPLY_SENT), noticeKind());
+    world.claims.clear();
+    world.sections.put("T1", section.freeze());
+    tick++;
+    driverCall("T1");
+    press(new ConsoleTarget.CallBadge());
+    press(new ConsoleTarget.Answer(SignalboxState.Reply.WAIT));
+    assertEquals(Optional.of(SignalboxState.NoticeKind.REPLY_SENT), noticeKind());
+  }
+
   /** 信号前等候按实况判：前方区内空着、车没被扣，该回“进路正在排列”；前方有车占着，该回“前方有车，请等待”。真人呼叫也这样判。 */
   @Test
   void aSignalCallIsJudgedByWhetherTheRouteCanBeSetNow() {
@@ -3111,6 +3140,19 @@ class SignallerServiceTest {
     RailGraph graph = YardFixtures.graph();
     final Map<String, Zone> zones = new HashMap<>();
     final FakeTrainDesk trains = new FakeTrainDesk();
+    final Map<String, SectionIndication> sections = new HashMap<>();
+
+    @Override
+    public Optional<SectionIndication> section(String train) {
+      return Optional.ofNullable(sections.get(train));
+    }
+
+    @Override
+    public boolean sharedClaim(String train, OccupancyClaim claim) {
+      return section(train).filter(indication -> !indication.locked()).isPresent()
+          && "T2".equals(claim.trainName());
+    }
+
     final List<OccupancyClaim> claims = new ArrayList<>();
     final Map<String, RouteProgressRegistry.RouteProgressEntry> progress = new HashMap<>();
     final List<String> reevaluated = new ArrayList<>();

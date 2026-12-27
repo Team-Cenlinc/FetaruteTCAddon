@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -22,12 +23,15 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationPurpose;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.DirectedTraversalContext;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverLink;
+import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -57,6 +61,10 @@ class SharedSectionTest {
   private final SharedSection gate = new SharedSection(roster, clock::get);
 
   private ShadowFrame.Train train(int id, double head) {
+    return train(id, head, 10);
+  }
+
+  private ShadowFrame.Train train(int id, double head, double speed) {
     return new ShadowFrame.Train(
         "T" + id,
         List.of(new UUID(1, id)),
@@ -67,7 +75,7 @@ class SharedSectionTest {
         1,
         head,
         head - 64,
-        10,
+        speed,
         1,
         2,
         SignalAspect.PROCEED);
@@ -288,7 +296,8 @@ class SharedSectionTest {
     var guard = mock(TickSupervision.class);
     var observations = mock(TrainObservations.class);
     assertTrue(ledger.acquire(forward("T1")).allowed());
-    traffic.arm(roster, ledger.version(), new TrainObservations.Budget(clock.get(), clock::get));
+    traffic.arm(
+        roster, ledger.version(), new TrainObservations.Budget(clock.get(), clock::get), Map.of());
     traffic.finish();
     assertEquals(roster, new SectionRoster.Journal(directory).read().orElseThrow());
 
@@ -503,5 +512,68 @@ class SharedSectionTest {
     assertEquals(2, journal.read().orElseThrow().members().size());
     journal.replace(Optional.empty());
     assertTrue(journal.read().isEmpty());
+  }
+
+  @Test
+  void joiningRequiresStoppedAttendedDriverAndPinsControl(@TempDir Path directory) {
+    var plugin = mock(FetaruteTCAddon.class);
+    when(plugin.getDataFolder()).thenReturn(directory.toFile());
+    var drive = mock(DriveSessionManager.class);
+    when(plugin.getDriveSessionManager()).thenReturn(drive);
+    var traffic = new SectionTraffic(plugin, ledger, mock(RuntimeDispatchService.class));
+    var observations = mock(TrainObservations.class);
+    var handle = mock(TrainCartsRuntimeHandle.class);
+    var properties = mock(TrainProperties.class);
+    when(handle.hasDriver()).thenReturn(true);
+    when(handle.isValid()).thenReturn(true);
+    when(handle.properties()).thenReturn(properties);
+    when(properties.getTrainName()).thenReturn("T2");
+    var stopped = train(2, 500, 0);
+    var items = List.of(trains.getFirst(), stopped, trains.getLast());
+    when(observations.handle(any())).thenReturn(mock(TrainCartsRuntimeHandle.class));
+    when(observations.handle(stopped)).thenReturn(handle);
+    var budget = new TrainObservations.Budget(clock.get(), clock::get);
+    var batch = publish(gate, 1, items);
+    assertThrows(IllegalArgumentException.class, () -> traffic.admit(batch, observations, budget));
+    var link = new DriverLink(UUID.randomUUID(), "T2", properties, () -> 0, clock::get);
+    when(drive.sectionDriver(properties, true)).thenReturn(Optional.of(link));
+    when(handle.isMoving()).thenReturn(true);
+    assertThrows(IllegalArgumentException.class, () -> traffic.admit(batch, observations, budget));
+    when(handle.isMoving()).thenReturn(false);
+    var admitted = traffic.admit(batch, observations, budget);
+    assertEquals(1, admitted.size());
+    var cab = admitted.get("T2");
+    assertTrue(cab.manual());
+    assertTrue(cab.current(link));
+    assertFalse(
+        cab.current(new DriverLink(link.playerId(), "T2", properties, () -> 0, clock::get)));
+    link.enterAto();
+    assertFalse(cab.current(link));
+    assertFalse(traffic.admit(batch, observations, budget).get("T2").manual());
+  }
+
+  @Test
+  void deskReadsOnlyLiveMembersAndKeepsOrderOnFreeze() {
+    assertTrue(gate.indication("T1").orElseThrow().locked());
+    start();
+    assertTrue(gate.indication("T1").orElseThrow().limit().isEmpty());
+    var following = gate.indication("T2").orElseThrow();
+    assertEquals(2, following.position());
+    assertEquals(3, following.count());
+    assertEquals(gate.speed("T2"), following.limit().orElseThrow().capBps());
+    assertEquals(173, following.limit().orElseThrow().blocks());
+    assertTrue(gate.indication("T2~1").orElseThrow().locked());
+    assertTrue(gate.indication("other").isEmpty());
+    var claim = ledger.claimsOn(edge).iterator().next();
+    assertTrue(gate.sharedClaim("T2", claim));
+    assertFalse(gate.sharedClaim("other", claim));
+    var next = new SharedSection(roster.following(), clock::get);
+    next.inherit(gate);
+    var leader = next.indication("T2").orElseThrow();
+    assertEquals(1, leader.position());
+    assertEquals(following.limit(), leader.limit());
+    clock.addAndGet(BrakeTrial.MAX_GAP_NANOS);
+    assertEquals(following.freeze(), gate.indication("T2").orElseThrow());
+    assertFalse(gate.sharedClaim("T2", claim));
   }
 }

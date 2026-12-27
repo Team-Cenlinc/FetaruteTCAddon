@@ -9,6 +9,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.drive.crew.CallReason;
 import org.fetarute.fetaruteTCAddon.drive.crew.CallerRole;
 
@@ -238,6 +239,7 @@ public record SignalboxState(
    * @param autoPass 这列车要走的进路此刻设了自动通过（选中车的这一项决定自动通过按钮写“设置”还是“取消”）
    * @param autoRouted 这列车的许可是等候超时由系统代排的
    * @param skipping 已令越过的那一站的站码；没有越站令时为空
+   * @param section 正式共享车序与取整后的跟驰距离，不含预览数据
    */
   public record TrainRow(
       String trainName,
@@ -250,8 +252,10 @@ public record SignalboxState(
       double autoProgress,
       boolean autoPass,
       boolean autoRouted,
-      Optional<String> skipping) {
+      Optional<String> skipping,
+      Optional<Section> section) {
     public TrainRow {
+      Objects.requireNonNull(section);
       Objects.requireNonNull(trainName, "trainName");
       Objects.requireNonNull(label, "label");
       Objects.requireNonNull(status, "status");
@@ -259,6 +263,34 @@ public record SignalboxState(
       destination = destination == null ? Optional.empty() : destination;
       delaySeconds = delaySeconds == null ? OptionalLong.empty() : delaySeconds;
       skipping = skipping == null ? Optional.empty() : skipping;
+    }
+
+    /** 普通固定互斥区间，没有共享车序。 */
+    public TrainRow(
+        String trainName,
+        String label,
+        Optional<Integer> lineColor,
+        Optional<String> destination,
+        RowStatus status,
+        long seconds,
+        OptionalLong delaySeconds,
+        double autoProgress,
+        boolean autoPass,
+        boolean autoRouted,
+        Optional<String> skipping) {
+      this(
+          trainName,
+          label,
+          lineColor,
+          destination,
+          status,
+          seconds,
+          delaySeconds,
+          autoProgress,
+          autoPass,
+          autoRouted,
+          skipping,
+          Optional.empty());
     }
 
     /** 没有越站令。 */
@@ -285,6 +317,25 @@ public record SignalboxState(
           autoPass,
           autoRouted,
           Optional.empty());
+    }
+  }
+
+  /** 控制台按整格显示附加跟驰界限。首车没有附加约束，封锁时不保留旧距离。 */
+  public record Section(int position, int count, boolean locked, OptionalInt metres) {
+    public static Section from(SectionIndication indication) {
+      var distance =
+          indication
+              .limit()
+              .map(
+                  limit ->
+                      OptionalInt.of(limit.capBps() <= 0 ? 0 : (int) Math.floor(limit.blocks())))
+              .orElseGet(OptionalInt::empty);
+      return new Section(indication.position(), indication.count(), indication.locked(), distance);
+    }
+
+    /** 站场图和列车表共用同一短标记。 */
+    public String badge() {
+      return "C" + position;
     }
   }
 

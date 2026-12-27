@@ -6,6 +6,7 @@ import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCeiling;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCurve;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignalLookahead;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 
@@ -35,7 +36,11 @@ public final class DriverGuidance {
     /** 前方车站停车点。 */
     STATION,
     /** 停车信号的授权末端。 */
-    STOP_SIGNAL
+    STOP_SIGNAL,
+    /** 到前车保守尾界之前的跟驰界限。 */
+    MOVING_LIMIT,
+    /** 未建立或已失去共享监督。 */
+    SECTION_LOCKED
   }
 
   /**
@@ -127,6 +132,20 @@ public final class DriverGuidance {
       DriverGuidanceConfig config,
       Optional<DriverSignalPreview.Indication> preview,
       double leadSeconds) {
+    return evaluate(in, config, preview, leadSeconds, Optional.empty());
+  }
+
+  /** 跟驰距离已经从车头量起，与停车、线路限速及站台引导共同择严。 */
+  public static Advice evaluate(
+      Input in,
+      DriverGuidanceConfig config,
+      Optional<DriverSignalPreview.Indication> preview,
+      double leadSeconds,
+      Optional<SectionIndication> section) {
+    if (section.filter(SectionIndication::locked).isPresent()) {
+      return new Advice(
+          new Target(TargetKind.SECTION_LOCKED, 0, 0), 0, false, false, Optional.empty());
+    }
     Objects.requireNonNull(in, "in");
     Objects.requireNonNull(config, "config");
     double permitted = finiteOr(in.permittedBps(), 0.0);
@@ -218,8 +237,23 @@ public final class DriverGuidance {
         }
       }
     }
+    var following = section.flatMap(SectionIndication::limit);
+    if (following.isPresent()) {
+      var limit = following.get();
+      double distance =
+          limit.capBps() <= 0 ? 0 : Math.max(0, limit.blocks() - in.stopMarginBlocks());
+      double curve =
+          Math.min(
+              limit.capBps(), curveBps(distance, 0, cruise, decel, in.reactionSeconds(), speed));
+      if (best.kind() == TargetKind.CLEAR || closer(curve, distance, bestCurve, best)) {
+        best = new Target(TargetKind.MOVING_LIMIT, limit.capBps() <= 0 ? 0 : limit.blocks(), 0);
+        bestCurve = curve;
+      }
+      next = Optional.empty();
+    }
     double suggested = Math.max(0.0, Math.min(cap, bestCurve));
-    boolean binding = bestCurve < cap;
+    boolean binding =
+        bestCurve < cap || (best.kind() == TargetKind.MOVING_LIMIT && bestCurve <= cap);
     double threshold = in.wasAdvising() ? suggested : suggested + config.brakeAdviceToleranceBps();
     boolean brake = !in.stopped() && binding && speed > MOVING_BPS && speed > threshold;
     // 只对最终目标检查一次。投影速度只决定黄色准备提示，不能替代当前建议速度或更改防护曲线。
@@ -232,7 +266,9 @@ public final class DriverGuidance {
             && speed > best.endSpeedBps()
             && speed
                 > curveBps(
-                    best.distanceBlocks(),
+                    best.kind() == TargetKind.MOVING_LIMIT
+                        ? Math.max(0, best.distanceBlocks() - in.stopMarginBlocks())
+                        : best.distanceBlocks(),
                     best.endSpeedBps(),
                     cruise,
                     decel,

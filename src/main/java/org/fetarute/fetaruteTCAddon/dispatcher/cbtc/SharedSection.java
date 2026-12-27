@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.function.LongSupplier;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationPurpose;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
@@ -22,7 +23,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.TrainNameNorma
  * 和令牌提交才能发车。 丢失任一车的证据就冻结整批，关闭会话和删除 claim 均不会解除封锁。
  */
 final class SharedSection implements SectionFence {
-  private record Permit(ShadowFrame.Train train, int first, double speed) {}
+  private record Permit(ShadowFrame.Train train, int first, double speed, double room) {}
 
   private record Frame(long at, long tick, Map<String, Permit> permits) {}
 
@@ -31,6 +32,7 @@ final class SharedSection implements SectionFence {
   private final Map<EdgeId, Integer> offsets = new HashMap<>();
   private final Set<String> names;
   private final Set<String> logical;
+  private final Map<String, Integer> positions = new HashMap<>();
   private final Set<String> followers;
   private final Set<OccupancyResource> edges = new java.util.HashSet<>();
   private final Set<OccupancyResource> resources;
@@ -50,6 +52,9 @@ final class SharedSection implements SectionFence {
         names.stream()
             .map(TrainNameNormalizer::normalizeKey)
             .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    for (var member : roster.members()) {
+      positions.put(TrainNameNormalizer.normalizeKey(member.name()), positions.size() + 1);
+    }
     followers =
         roster.members().stream()
             .skip(1)
@@ -190,9 +195,10 @@ final class SharedSection implements SectionFence {
           throw new IllegalArgumentException("section-edge");
         }
         double speed = Double.POSITIVE_INFINITY;
+        double room = 0;
         if (i > 0) {
           var p = source.predict(t, Optional.of(front), ahead, SignalAspect.PROCEED);
-          double room = Math.max(0, p.remaining() - source.stopMargin());
+          room = Math.max(0, p.remaining() - source.stopMargin());
           speed =
               p.aspect() == SignalAspect.STOP
                   ? 0
@@ -201,7 +207,7 @@ final class SharedSection implements SectionFence {
             throw new IllegalArgumentException("section-brake");
           }
         }
-        permits.put(t.name(), new Permit(t, first, speed));
+        permits.put(t.name(), new Permit(t, first, speed, room));
         ahead = g.tail();
         front = t.name();
       }
@@ -216,6 +222,36 @@ final class SharedSection implements SectionFence {
         freeze();
       }
     }
+  }
+
+  /** 仅向本区成员展示正式车序。别名或过期帧只能显示封锁，不外推前车位置。 */
+  Optional<SectionIndication> indication(String name) {
+    Integer position = positions.get(TrainNameNormalizer.normalizeKey(name));
+    if (position == null) {
+      return Optional.empty();
+    }
+    var permit = live.filter(frame -> fresh()).map(frame -> frame.permits().get(name));
+    Optional<SectionIndication.Limit> limit =
+        permit
+            .filter(p -> Double.isFinite(p.speed()))
+            .map(p -> new SectionIndication.Limit(p.room(), p.speed()));
+    return Optional.of(new SectionIndication(position, positions.size(), permit.isEmpty(), limit));
+  }
+
+  /** 控制台只对当前两列车都在正式车序内、且实际允许共用的内部资源消除重复占用提示。 */
+  boolean sharedClaim(String train, OccupancyClaim claim) {
+    return fresh()
+        && member(train)
+        && member(claim.trainName())
+        && protects(claim.resource())
+        && shareable(claim.role());
+  }
+
+  private static boolean shareable(ClaimRole role) {
+    return role == ClaimRole.MOVEMENT_REQUIRED
+        || role == ClaimRole.PROTECTIVE_RETAIN
+        || role == ClaimRole.PHYSICAL_FOOTPRINT
+        || role == ClaimRole.HOLD_ONLY;
   }
 
   /** 每次下发时再夹紧，不能被同 tick 稍后的周期下发或健康监控重发覆盖。 */
@@ -307,10 +343,7 @@ final class SharedSection implements SectionFence {
         && member(other.trainName())
         && !request.trainName().equals(other.trainName())
         && other.resource().equals(resource)
-        && (other.role() == ClaimRole.MOVEMENT_REQUIRED
-            || other.role() == ClaimRole.PROTECTIVE_RETAIN
-            || other.role() == ClaimRole.PHYSICAL_FOOTPRINT
-            || other.role() == ClaimRole.HOLD_ONLY)
+        && shareable(other.role())
         && request.intentFor(resource).hardAuthority()
         && fresh();
   }

@@ -9,6 +9,7 @@ import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerPlatformDesk;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerTrainDesk;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
@@ -27,6 +28,16 @@ interface SignallerWorld {
   /** 一个世界当前的调度图快照（闸每次都要问，不复制整张表）。 */
   default Optional<RailGraph> graph(UUID worldId) {
     return Optional.ofNullable(graphs().get(worldId));
+  }
+
+  /** 信号楼只读已经生效的区间监督，不发起查险或授权。 */
+  default Optional<SectionIndication> section(String train) {
+    return Optional.empty();
+  }
+
+  /** 查询这条实际持有能否和本车已经获得的行车权限共存。 */
+  default boolean sharedClaim(String train, OccupancyClaim other) {
+    return false;
   }
 
   /** 全部占用。 */

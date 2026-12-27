@@ -234,6 +234,9 @@ drive:
     prepare-limit: "<yellow>Prepare for <limit_kmh> km/h</yellow> in <white><distance></white> <gray>m</gray>"
     prepare-station: "<yellow>Prepare to stop</yellow> <aqua><station></aqua> <white><distance></white> <gray>m</gray>"
     prepare-stop: "<yellow>Prepare to stop</yellow> <red>Signal</red> <white><distance></white> <gray>m</gray>"
+    cbtc-locked: "<red>CBTC section locked</red>"
+    cbtc-prepare: "<yellow>Prepare to slow</yellow> <white><distance> m</white> <gray>to following limit</gray>"
+    cbtc-limit: "<aqua>CBTC</aqua> <white><distance> m</white> <gray>to following limit</gray>"
     unconfirmed: "<yellow>Next signal unconfirmed</yellow>"
     caution: "<yellow>Expect <limit_kmh> km/h</yellow> in <white><distance></white> <gray>m</gray>"
     risk: "<yellow>Prepare to slow</yellow> <gray>· Risk in</gray> <white><distance></white> <gray>m</gray>"
@@ -321,6 +324,8 @@ drive:
     label:
       power: "Power"
       current-signal: "Current signal"
+      cbtc: "CBTC"
+      cbtc-distance: "To limit"
       next-signal: "Next signal"
       change-distance: "To change"
       next-distance: "To next edge"
@@ -362,9 +367,14 @@ drive:
         announced-either: "<yellow>cab at either end</yellow>"
       next-trip: "<white>to <destination></white> <gray><time></gray>"
       next-trip-code: "<white><trip></white> <gray><time></gray>"
+      cbtc:
+        leading: "<aqua>Leading <position>/<count></aqua>"
+        following: "<aqua>Following <position>/<count></aqua>"
+        locked: "<red>Locked <position>/<count></red>"
       signal:
         proceed: "<green>● Proceed</green> <white><limit_kmh></white> <gray>km/h</gray>"
         unknown: "<gray>Unconfirmed</gray>"
+        cbtc-locked: "<red>No movement</red>"
         no-distance: "<gray>—</gray>"
         distance: "<white><distance></white> <gray>m</gray>"
         limit: "<yellow>Limit</yellow> <white><limit_kmh></white> <gray>km/h</gray>"
@@ -2024,6 +2034,7 @@ drive:
       done: "<prefix> <yellow>Revoked the driving task of <player></yellow>"
       none: "<prefix> <red><player> has no unfinished driving task</red>"
     mode:
+      cbtc: "<prefix> <yellow>Wait for CBTC handover before changing driving mode</yellow>"
       not-dispatch: "<prefix> <red>ATO is only available when driving a dispatched train</red>"
       need-stop: "<prefix> <red>Stop the train before switching the driving mode</red>"
       cab-change: "<prefix> <red>The driving mode cannot be switched while changing ends</red>"
@@ -3205,6 +3216,9 @@ pids:
         dwelling: "Dwelling"
         held: "Held <seconds> s"
       # Auto-routed trains: <status> is the status above
+      cbtc-leading: "Leading"
+      cbtc-following: "Follow limit <distance> m"
+      cbtc-locked: "Section locked"
       auto-routed: "<status> (auto)"
       skipping: "<status> · skip <station>"
       # Area handed to a staffed nested zone; <zone> is its name, <name> its signaller

@@ -624,6 +624,17 @@ public final class DriveSession implements DriveDoors.Cab {
     return driverLink != null;
   }
 
+  /** 共享准入和每帧续期只接受仍在座的同一驾驶员。离座、换端、交还、紧急扣车时不自动换控制方。 */
+  boolean sectionReady() {
+    return attended()
+        && driverLink != null
+        && !driverLink.cabHold()
+        && !driverLink.handbackRequested()
+        && !driverLink.turnbackPending()
+        && !driverLink.emergencyLatched()
+        && tutorialDrive.isEmpty();
+  }
+
   /** ATO：自动运行操纵列车，驾驶员只确认发车，可拉 EB 转为人工驾驶。 */
   public boolean isAto() {
     return driverLink != null && !driverLink.controlsPhysically();
@@ -702,7 +713,8 @@ public final class DriveSession implements DriveDoors.Cab {
                 adviceBraking),
             guidance,
             link.signalPreview().next(directive),
-            leadSeconds);
+            leadSeconds,
+            link.section());
     if (!physically && advice.brake()) {
       advice =
           new DriverGuidance.Advice(
@@ -1235,6 +1247,8 @@ public final class DriveSession implements DriveDoors.Cab {
                 station != null && link.terminalAhead()),
             config.driver(),
             nowTick);
+    // 与这一拍的制动判定共用同一份跟驰距离，不再读取或写入 TC 限速属性。
+    lastCapBps = Math.min(lastCapBps, decision.sectionCapBps());
     if (decision.handbackRequested()) {
       link.requestHandback("directive-stale");
     }

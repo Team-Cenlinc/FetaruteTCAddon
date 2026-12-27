@@ -7,12 +7,14 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopAlignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopWindow;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
@@ -45,6 +47,10 @@ public final class DriverLink {
   private long lastSignalRequest = Long.MIN_VALUE;
   private final DriverProtection protection = new DriverProtection();
   private DriverProtection.Decision lastDecision;
+
+  private Optional<SectionIndication> section = Optional.empty();
+  private BooleanSupplier sectionCurrent = () -> false;
+  private double sectionOdometer;
 
   private DriverStationStop stationStop;
   private NodeId completedStopNode;
@@ -160,6 +166,47 @@ public final class DriverLink {
     this.odometer = Objects.requireNonNull(odometer, "odometer");
     this.clock = Objects.requireNonNull(clock, "clock");
     this.signalPreview = new DriverSignalPreview(odometer, clock);
+  }
+
+  /** 每一监督帧单独记录里程。此处不刷新固定许可的时效、信号确认或超速记录。 */
+  public void observeSection(SectionIndication indication, BooleanSupplier current) {
+    section = Optional.of(indication);
+    sectionCurrent = Objects.requireNonNull(current);
+    sectionOdometer = odometer.getAsDouble();
+  }
+
+  /** 只有正式交还固定闭塞后才能撤去附加约束。 */
+  public void releaseSection() {
+    section = Optional.empty();
+    sectionCurrent = () -> false;
+  }
+
+  /** 监督在两次动力学积分之间也可能失效。无有效帧时保留锁闭，不退回普通绿灯。 */
+  public Optional<SectionIndication> section() {
+    if (section.isEmpty()) {
+      return section;
+    }
+    var sample = section.orElseThrow();
+    if (sample.locked()) {
+      return section;
+    }
+    double travelled = odometer.getAsDouble() - sectionOdometer;
+    if (!sectionCurrent.getAsBoolean() || !Double.isFinite(travelled) || travelled < 0) {
+      section = Optional.of(sample.freeze());
+      return section;
+    }
+    if (sample.limit().isEmpty() || travelled <= 0) {
+      return section;
+    }
+    var limit = sample.limit().orElseThrow();
+    return Optional.of(
+        new SectionIndication(
+            sample.position(),
+            sample.count(),
+            false,
+            Optional.of(
+                new SectionIndication.Limit(
+                    Math.max(0, limit.blocks() - travelled), limit.capBps()))));
   }
 
   public UUID playerId() {
@@ -386,6 +433,10 @@ public final class DriverLink {
         config.cautionLeadSeconds(),
         config.directiveStaleTicks());
     DriverProtection.Decision decision = protection.evaluateTick(input, config, nowTick);
+    var shared = section();
+    if (shared.isPresent()) {
+      decision = DriverProtection.restrict(decision, input, config, shared.get());
+    }
     recordDecision(decision);
     return decision;
   }

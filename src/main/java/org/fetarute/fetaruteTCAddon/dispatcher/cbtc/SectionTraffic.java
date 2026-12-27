@@ -3,7 +3,9 @@ package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 import com.bergerkiller.bukkit.tc.properties.CartPropertiesStore;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -14,11 +16,14 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager.MovementOwnership;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverLink;
 
 /**
  * 与正式占用管理器同寿命，不依赖玩家在线或诊断计时器存活。后台只串行保存不可变的名单。 启动先封锁后水合；任何失败只撤销运动资格。看门狗只在有名单时运行，失联时按车辆 UUID
@@ -34,6 +39,19 @@ final class SectionTraffic {
   private CompletableFuture<Void> storage = CompletableFuture.completedFuture(null);
   private boolean armed;
   private boolean frontClear;
+
+  /** 会话和控制方式都是准入身份的一部分。只在本次共享存活，不跨重启恢复。 */
+  record Cab(DriverLink link, boolean manual) {
+    boolean sameMode() {
+      return link.controlsPhysically() == manual;
+    }
+
+    boolean current(DriverLink candidate) {
+      return candidate == link && sameMode();
+    }
+  }
+
+  private final Map<String, Cab> cabs = new HashMap<>();
   private final Set<UUID> stopped = new HashSet<>();
 
   SectionTraffic(
@@ -94,8 +112,82 @@ final class SectionTraffic {
             });
   }
 
+  /** 确认期间需要先封锁并持久化名单，人工或在岗 ATO 只能从停稳状态加入。 */
+  Map<String, Cab> admit(
+      MovingAuthority.Batch batch,
+      TrainObservations observations,
+      TrainObservations.Budget budget) {
+    Map<String, Cab> admitted = new HashMap<>();
+    for (var grant : batch.grants()) {
+      budget.check();
+      var handle = observations.handle(grant.train());
+      if (!handle.hasDriver()) {
+        continue;
+      }
+      if (handle.isMoving()
+          || grant.train().speed() > 0
+          || !handle.isValid()
+          || !grant.train().name().equals(handle.properties().getTrainName())) {
+        throw new IllegalArgumentException("section-moving-driver");
+      }
+      var link = driver(handle, true);
+      admitted.put(grant.train().name(), new Cab(link, link.controlsPhysically()));
+    }
+    return Map.copyOf(admitted);
+  }
+
+  private DriverLink driver(TrainCartsRuntimeHandle handle, boolean joining) {
+    return Optional.ofNullable(plugin.getDriveSessionManager())
+        .flatMap(drive -> drive.sectionDriver(handle.properties(), joining))
+        .orElseThrow(() -> new IllegalArgumentException("section-driver"));
+  }
+
+  private boolean sameControl(TrainCartsRuntimeHandle handle, String name) {
+    var cab = cabs.get(name);
+    return cab == null
+        ? !handle.hasDriver()
+        : handle.hasDriver() && cab.current(driver(handle, false));
+  }
+
+  /** 同一主线程批次内发布，任何一帧被撤销后，驾驶动作下次取值直接看到锁闭。 */
+  private void publishCabs(SharedSection gate) {
+    cabs.forEach(
+        (name, cab) ->
+            cab.link()
+                .observeSection(
+                    gate.indication(name).orElseThrow(), () -> cab.sameMode() && gate.fresh()));
+  }
+
+  /** 只有账本交接成功后才能解除离区车辆的附加限制。其余车辆沿用本帧。 */
+  private void handoverCabs(Optional<SharedSection> next) {
+    cabs.entrySet()
+        .removeIf(
+            entry -> {
+              if (next.isPresent() && next.get().member(entry.getKey())) {
+                return false;
+              }
+              entry.getValue().link().releaseSection();
+              return true;
+            });
+    next.ifPresent(this::publishCabs);
+  }
+
+  Optional<SectionIndication> indication(String train) {
+    return section.flatMap(gate -> gate.indication(train));
+  }
+
+  /** 控制台只跳过已实际共用的硬占用。预览和未获批的申请仍按原路径查占。 */
+  boolean sharedClaim(String train, OccupancyClaim claim) {
+    return section.filter(gate -> gate.sharedClaim(train, claim)).isPresent()
+        && ledger.movementOwnership(claim.resource(), train) == MovementOwnership.REQUIRED;
+  }
+
   /** 先登记禁止放行，落盘成功且收到下一份完整帧才可共享。重启恢复要求原名单、同服同图同方向。 */
-  void arm(SectionRoster proposal, long stamp, TrainObservations.Budget budget) {
+  void arm(
+      SectionRoster proposal,
+      long stamp,
+      TrainObservations.Budget budget,
+      Map<String, Cab> admitted) {
     if (!storage.isDone() || storage.isCompletedExceptionally()) {
       throw new IllegalArgumentException("section-storage");
     }
@@ -123,6 +215,9 @@ final class SectionTraffic {
     }
     boolean first = section.isEmpty();
     install(Optional.of(gate), stamp);
+    cabs.clear();
+    cabs.putAll(admitted);
+    publishCabs(gate);
     if (first) {
       persist(Optional.of(proposal));
     }
@@ -199,9 +294,25 @@ final class SectionTraffic {
           }
           var handle = new TrainCartsRuntimeHandle(group);
           var head = TrainObservations.existingCart(group.head()).getUUID();
-          if (!stopped.contains(head)
-              || handle.isMoving()
-              || handle.properties().getSpeedLimit() > 0) {
+          // 等待首帧时，已停稳的驾驶动作自己锁住牵引，不重复给司机记强停。
+          var cab = cabs.get(member.name());
+          boolean waiting =
+              armed
+                  && !section.get().revoked()
+                  && !storage.isCompletedExceptionally()
+                  && cab != null
+                  && cab.manual()
+                  && !handle.isMoving()
+                  && handle.properties() == cab.link().properties()
+                  && handle.hasDriver()
+                  && Optional.ofNullable(plugin.getDriveSessionManager())
+                      .flatMap(drive -> drive.sectionDriver(handle.properties(), false))
+                      .filter(cab::current)
+                      .isPresent();
+          if (!waiting
+              && (!stopped.contains(head)
+                  || handle.isMoving()
+                  || handle.properties().getSpeedLimit() > 0)) {
             runtime.stopSectionTrain(handle);
             stopped.add(head);
           }
@@ -248,7 +359,7 @@ final class SectionTraffic {
       budget.check();
       var h = observations.handle(grant.train());
       if (!h.isValid()
-          || h.hasDriver()
+          || !sameControl(h, grant.train().name())
           || !h.worldId().equals(gate.roster().world())
           || !h.properties().getTrainName().equals(grant.train().name())) {
         throw new IllegalArgumentException("section-control");
@@ -260,6 +371,7 @@ final class SectionTraffic {
     }
     gate.bind(current);
     gate.renew(source, batch, fraction, budget);
+    publishCabs(gate);
     stopped.clear();
     for (int i = 0; i < handles.size(); i++) {
       budget.check();
@@ -269,11 +381,13 @@ final class SectionTraffic {
       if (!gate.fresh() || batch.version() != ledger.version()) {
         throw new IllegalArgumentException("section-invalidated");
       }
+      var cab = cabs.get(train.name());
+      boolean manual = cab != null && cab.manual();
       if (limit <= 0) {
-        if (h.isMoving() || h.properties().getSpeedLimit() > 0) {
+        if (h.isMoving() || (!manual && h.properties().getSpeedLimit() > 0)) {
           runtime.stopSectionTrain(h);
         }
-      } else if (h.properties().getSpeedLimit() > limit / 20) {
+      } else if (!manual && h.properties().getSpeedLimit() > limit / 20) {
         h.properties().setSpeedLimit(limit / 20);
       }
     }
@@ -313,6 +427,7 @@ final class SectionTraffic {
       throw new IllegalStateException("section-exit");
     }
     attach(next);
+    handoverCabs(next);
     armed = next.isPresent();
     frontClear = false;
     persist(next.map(SharedSection::roster));

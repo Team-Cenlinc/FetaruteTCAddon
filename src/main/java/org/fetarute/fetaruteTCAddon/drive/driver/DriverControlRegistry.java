@@ -14,6 +14,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ShuntingRegistry;
 import org.fetarute.fetaruteTCAddon.drive.guard.GuardLink;
 
 /**
@@ -79,6 +81,25 @@ public final class DriverControlRegistry implements ControlAuthority {
   /** 这列车的控制链路；没有绑定时为空。 */
   public Optional<DriverLink> linkOf(TrainProperties properties) {
     return Optional.ofNullable(resolve(properties));
+  }
+
+  @Override
+  public boolean holdsForSection(TrainProperties properties) {
+    var link = byProperties.get(properties);
+    return link != null
+        && link.controlsPhysically()
+        && link.section().filter(SectionIndication::prohibitsMovement).isPresent();
+  }
+
+  /** 车掌或站台扣车的车辆不得通过驾驶员身份加入共享。 */
+  public Optional<DriverLink> sectionDriver(TrainProperties properties) {
+    if (ShuntingRegistry.isShunting(properties.getTrainName())
+        || platformHeld(properties.getTrainName())
+        || guardOf(properties).filter(GuardLink::holdsTrain).isPresent()) {
+      return Optional.empty();
+    }
+    // 普通驾驶允许凭车名与标签重绑。共享期必须持有当前实体的直接登记。
+    return Optional.ofNullable(byProperties.get(properties));
   }
 
   /** 全部控制链路。 */

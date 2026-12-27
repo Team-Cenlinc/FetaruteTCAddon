@@ -25,6 +25,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGra
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.SpeedLimitRamp;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
 import org.fetarute.fetaruteTCAddon.interlink.ServerIdentity;
 
@@ -47,6 +49,16 @@ public final class SectionDiagnostics {
   /** 正式共享区的跟驰列车，按逻辑车名归一化。旁路推演和限速试验不会写入。 */
   public Set<String> followingTrains() {
     return traffic.isEmpty() ? Set.of() : traffic.get().followers();
+  }
+
+  /** 信号楼按车读取车序与跟驰距离，禁止以推演帧替代正式许可。 */
+  public Optional<SectionIndication> indication(String train) {
+    return traffic.flatMap(active -> active.indication(train));
+  }
+
+  /** 仅供进路提示和呼叫判定使用，不改变实际占用和信号。 */
+  public boolean sharedClaim(String train, OccupancyClaim claim) {
+    return traffic.filter(active -> active.sharedClaim(train, claim)).isPresent();
   }
 
   /** 共享区间有实占或待恢复封锁时，禁止改写相应的节点身份。 */
@@ -322,12 +334,9 @@ public final class SectionDiagnostics {
           && batch.grants().getFirst().train().tail() > proposal.ends().get(proposal.exit() - 1)) {
         throw new IllegalArgumentException("section-exit");
       }
-      for (var grant : batch.grants()) {
-        if (session.observations.handle(grant.train()).hasDriver()) {
-          throw new IllegalArgumentException("section-driver");
-        }
-      }
-      traffic.orElseThrow().arm(proposal, batch.version(), budget);
+      var active = traffic.orElseThrow();
+      var cabs = active.admit(batch, session.observations, budget);
+      active.arm(proposal, batch.version(), budget, cabs);
       session.sharing = true;
       tell(sender, "share-started", Map.of());
     } catch (IllegalArgumentException | IllegalStateException ex) {

@@ -85,10 +85,14 @@ public record DriverBossBarView(
       String stationLabel,
       double rangeBlocks) {
     Objects.requireNonNull(advice, "advice");
-    if (stationHint.isPresent() && stationHint.get().atStation()) {
+    if (advice.target().kind() != DriverGuidance.TargetKind.SECTION_LOCKED
+        && stationHint.isPresent()
+        && stationHint.get().atStation()) {
       return atStation(stationHint.get(), dwellTotalTicks, dwellRemainingTicks, ato);
     }
-    if (!ato && !hasDirective) {
+    if (!ato
+        && !hasDirective
+        && advice.target().kind() != DriverGuidance.TargetKind.SECTION_LOCKED) {
       return new DriverBossBarView(
           "drive.bossbar.no-signal", Map.of(), OptionalInt.empty(), false, false, Tone.WHITE, 1.0);
     }
@@ -126,6 +130,18 @@ public record DriverBossBarView(
       }
     }
     return switch (target.kind()) {
+      case SECTION_LOCKED -> new DriverBossBarView(
+          "drive.bossbar.cbtc-locked", Map.of(), OptionalInt.empty(), false, ato, Tone.RED, 0);
+      case MOVING_LIMIT -> new DriverBossBarView(
+          advice.prepare() ? "drive.bossbar.cbtc-prepare" : "drive.bossbar.cbtc-limit",
+          Map.of("distance", distance),
+          suggestion,
+          advice.brake(),
+          ato,
+          target.distanceBlocks() < STOP_HERE_BLOCKS
+              ? Tone.RED
+              : advice.prepare() || advice.brake() ? Tone.YELLOW : Tone.BLUE,
+          progress);
       case STOP_SIGNAL -> new DriverBossBarView(
           target.distanceBlocks() < STOP_HERE_BLOCKS
               ? "drive.bossbar.stop-signal-here"

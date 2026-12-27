@@ -65,6 +65,15 @@ final class PluginControlAuthority implements ControlAuthority {
   }
 
   @Override
+  public boolean holdsForSection(TrainProperties properties) {
+    try {
+      return delegate().holdsForSection(properties);
+    } catch (RuntimeException | LinkageError unavailable) {
+      return false;
+    }
+  }
+
+  @Override
   public boolean isDriverControlled(TrainProperties properties) {
     try {
       return properties != null

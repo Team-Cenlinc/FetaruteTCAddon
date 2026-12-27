@@ -20,6 +20,7 @@ import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
 import org.fetarute.fetaruteTCAddon.drive.cab.CabConfig;
@@ -387,5 +388,31 @@ class DriveSidebarRowsTest {
                 org.fetarute.fetaruteTCAddon.drive.setup.PowerSupply.PTG5,
                 java.util.Optional.empty())
             .isEmpty());
+  }
+
+  @Test
+  void sharedTrainShowsItsOrderAndLosesGreenOnFreeze() {
+    var session = session(CabSystems.disabled());
+    DriverLink link = new DriverLink(UUID.randomUUID(), "T1", null, () -> 0, () -> 1);
+    session.attachDriverLink(link);
+    link.acceptDirective(
+        new DriverDirective(SignalAspect.PROCEED, null, 22, 22, true, OptionalLong.empty(), null));
+    var permit =
+        new SectionIndication(2, 3, false, Optional.of(new SectionIndication.Limit(87, 12)));
+    link.observeSection(permit, () -> true);
+    var rows = DriveSidebarRows.build(session, 1, false);
+    assertEquals("drive.sidebar.value.cbtc.following", row(rows, "cbtc").valueKey());
+    assertEquals(Map.of("position", "2", "count", "3"), row(rows, "cbtc").values());
+    assertEquals("87", row(rows, "cbtc-distance").values().get("distance"));
+    link.observeSection(permit, () -> false);
+    var frozen = DriveSidebarRows.build(session, 1, false);
+    assertEquals(
+        "drive.sidebar.value.signal.cbtc-locked", row(frozen, "current-signal").valueKey());
+    assertTrue(frozen.stream().noneMatch(r -> r.labelKey().endsWith("cbtc-distance")));
+    var advice = session.updateGuidance(DriverGuidanceConfig.defaults()).orElseThrow();
+    var boss =
+        DriverBossBarView.of(
+            Optional.empty(), advice, OptionalLong.empty(), 0, false, true, true, "", 400);
+    assertEquals("drive.bossbar.cbtc-locked", boss.titleKey());
   }
 }

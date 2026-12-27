@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.drive.driver;
 
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 
 /**
@@ -96,12 +97,28 @@ public final class DriverProtection {
    * @param permittedBps 此刻的容许速度
    * @param tractionInhibited 是否切断牵引
    * @param handbackRequested 指令长时间中断，应停车交还自动运行
+   * @param sectionCapBps 本次动力学积分的共享硬上限，常用制动曲线只用于提前干预
    */
   public record Decision(
       Intervention intervention,
       double permittedBps,
       boolean tractionInhibited,
-      boolean handbackRequested) {}
+      boolean handbackRequested,
+      double sectionCapBps) {
+    /** 固定闭塞没有额外的移动界限。 */
+    public Decision(
+        Intervention intervention,
+        double permittedBps,
+        boolean tractionInhibited,
+        boolean handbackRequested) {
+      this(
+          intervention,
+          permittedBps,
+          tractionInhibited,
+          handbackRequested,
+          Double.POSITIVE_INFINITY);
+    }
+  }
 
   private double previousProceedBps;
   private CautionBraking caution;
@@ -180,6 +197,48 @@ public final class DriverProtection {
           Math.min(limit, brakingCurveBps(remaining, in.serviceDecelBps2(), in.reactionSeconds()));
     }
     return limit;
+  }
+
+  /** 固定侧判定后再叠加移动界限。前车拉开时只撤去跟驰限制，不能解除信号停车、站停或超速制动。 司机反应时间只用于预告，实际保护只扣尚未建立的制动力。监督失效必须当拍禁止移动。 */
+  static Decision restrict(
+      Decision fixed, Input in, DriverConfig config, SectionIndication section) {
+    if (section.locked()) {
+      return new Decision(
+          in.stopped() ? fixed.intervention() : Intervention.CLAMP,
+          0,
+          true,
+          fixed.handbackRequested(),
+          0);
+    }
+    if (section.limit().isEmpty()) {
+      return fixed;
+    }
+    var limit = section.limit().orElseThrow();
+    double remaining = limit.blocks();
+    double curve =
+        brakingCurveBps(
+            remaining - config.stopMarginBlocks(), in.serviceDecelBps2(), in.reactionSeconds());
+    double allowed = Math.min(curve, limit.capBps());
+    double speed = in.speedBps();
+    Intervention action = fixed.intervention();
+    if (!in.stopped()) {
+      if (limit.capBps() <= 0 || remaining <= 0 || in.emergencyDistanceBlocks() >= remaining) {
+        action = Intervention.CLAMP;
+      } else if (action.ordinal() < Intervention.EMERGENCY.ordinal()
+          && in.emergencyDistanceBlocks() + speed / 20.0 >= remaining) {
+        action = Intervention.EMERGENCY;
+      } else if (action == Intervention.NONE
+          && (speed >= allowed
+              || (in.serviceLatched() && speed > allowed - config.serviceReleaseHysteresisBps()))) {
+        action = Intervention.SERVICE;
+      }
+    }
+    return new Decision(
+        action,
+        Math.min(fixed.permittedBps(), allowed),
+        fixed.tractionInhibited() || action != Intervention.NONE || speed >= allowed,
+        fixed.handbackRequested(),
+        in.stopped() && allowed <= 0 ? 0 : Math.min(limit.capBps(), remaining * 20.0));
   }
 
   /** 评估此刻是否需要介入。 */

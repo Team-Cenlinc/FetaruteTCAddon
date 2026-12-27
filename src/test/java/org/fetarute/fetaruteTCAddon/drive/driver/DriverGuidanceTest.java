@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.List;
 import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignalLookahead;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.junit.jupiter.api.Test;
@@ -257,5 +258,38 @@ class DriverGuidanceTest {
             120.0 - speed * reaction);
     assertEquals(
         expected, DriverGuidance.curveBps(120.0, 0.0, cruise, 1.2, reaction, speed), 1.0e-9);
+  }
+
+  @Test
+  void movingLimitWarnsBeforeBrakingAndYieldsToCloserFixedStops() {
+    var clear = input(10, 10, Double.NaN, Double.NaN, List.of(), 0, false);
+    var follow =
+        new SectionIndication(2, 3, false, Optional.of(new SectionIndication.Limit(100, 14)));
+    var early = DriverGuidance.evaluate(clear, CONFIG, Optional.empty(), 5.25, Optional.of(follow));
+    assertEquals(DriverGuidance.TargetKind.MOVING_LIMIT, early.target().kind());
+    assertTrue(early.prepare());
+    assertFalse(early.brake());
+    assertEquals(10, early.suggestedBps());
+    var close =
+        new SectionIndication(2, 3, false, Optional.of(new SectionIndication.Limit(55, 11)));
+    assertTrue(
+        DriverGuidance.evaluate(clear, CONFIG, Optional.empty(), 5.25, Optional.of(close)).brake());
+    var red = input(10, 10, 24, Double.NaN, List.of(), 0, false);
+    assertEquals(
+        DriverGuidance.TargetKind.STOP_SIGNAL,
+        DriverGuidance.evaluate(red, CONFIG, Optional.empty(), 5.25, Optional.of(close))
+            .target()
+            .kind());
+    var station = input(10, 10, Double.NaN, 21, List.of(), 0, false);
+    assertEquals(
+        DriverGuidance.TargetKind.STATION,
+        DriverGuidance.evaluate(station, CONFIG, Optional.empty(), 5.25, Optional.of(close))
+            .target()
+            .kind());
+    var frozen =
+        DriverGuidance.evaluate(
+            clear, CONFIG, Optional.empty(), 5.25, Optional.of(follow.freeze()));
+    assertEquals(DriverGuidance.TargetKind.SECTION_LOCKED, frozen.target().kind());
+    assertEquals(0, frozen.suggestedBps());
   }
 }

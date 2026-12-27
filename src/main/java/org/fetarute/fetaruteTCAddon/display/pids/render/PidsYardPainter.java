@@ -66,6 +66,11 @@ final class PidsYardPainter {
     /** 什么都不叠。 */
     Overlay NONE = new Overlay() {};
 
+    /** 控制台提供已完成避让的点击框，避免绘制与点击各自排版。 */
+    default Optional<List<Describer>> plannedDescribers() {
+      return Optional.empty();
+    }
+
     /** 空闲轨道画好之后、占用标记之前。 */
     default void routes(YardGeometry geometry) {}
 
@@ -92,7 +97,21 @@ final class PidsYardPainter {
    * @param width 宽
    * @param height 高
    */
-  record Describer(YardPicture.TrainMark train, String text, int x, int y, int width, int height) {}
+  record Describer(
+      YardPicture.TrainMark train,
+      String text,
+      int x,
+      int y,
+      int width,
+      int height,
+      Optional<Badge> badge) {
+    Describer(YardPicture.TrainMark train, String text, int x, int y, int width, int height) {
+      this(train, text, x, y, width, height, Optional.empty());
+    }
+  }
+
+  /** 共享车次窗尾部的车序色块，宽度已计入点击框。 */
+  record Badge(String text, int width, boolean locked) {}
 
   void draw(PidsLayout.Yard yard, PidsYardView view) {
     draw(yard, view, Overlay.NONE);
@@ -128,7 +147,21 @@ final class PidsYardPainter {
         drawBody(train);
       }
       List<Describer> describers =
-          describers(yard, view.picture().trains(), geometry.get().platforms(), p.measure());
+          overlay
+              .plannedDescribers()
+              .orElseGet(
+                  () ->
+                      describers(
+                          yard, view.picture().trains(), geometry.get().platforms(), p.measure()));
+      for (var item : describers) {
+        if (item.badge().isPresent()) {
+          var head = item.train().anchor();
+          int x = Math.max(item.x() + 2, Math.min(item.x() + item.width() - 3, head.x()));
+          int y = head.y() > item.y() ? item.y() + item.height() : item.y();
+          p.line(head.x(), head.y(), x, y, 1, theme.muted());
+          p.fill(head.x() - 1, head.y() - 1, 3, 3, theme.red());
+        }
+      }
       describers.forEach(describer -> drawDescriber(yard, describer));
       overlay.top(geometry.get(), describers);
       view.note()
@@ -526,6 +559,16 @@ final class PidsYardPainter {
           case SEVERELY_LATE -> theme.red();
         };
     p.text(describer.text(), yard.labelSize(), x + STRIP + 2, y + 2, color);
+    describer
+        .badge()
+        .ifPresent(
+            badge -> {
+              int left = x + describer.width() - badge.width();
+              int background =
+                  badge.locked() ? theme.red() : PidsSignalboxPainter.previewColor(theme);
+              p.fill(left, y, badge.width(), describer.height(), background);
+              p.text(badge.text(), yard.labelSize(), left + 2, y + 2, PidsTheme.textOn(background));
+            });
   }
 
   private static boolean overlaps(List<int[]> placed, int x, int y, int width, int height) {

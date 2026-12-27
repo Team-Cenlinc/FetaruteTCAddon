@@ -17,6 +17,11 @@ public interface ControlAuthority {
   /** 全部列车都由自动运行控制。 */
   ControlAuthority NONE = properties -> false;
 
+  /** 这辆已停稳的车是否已由人工驾驶动作执行共享零速限制。未绑定或控制权不明时仍由调度强停。 */
+  default boolean holdsForSection(TrainProperties properties) {
+    return false;
+  }
+
   /** 仅人工驾驶接收只读预告。调车、自动运行和单独扣车均不扩大查询范围。 */
   default Optional<DriverSignalPreview> driverPreview(TrainProperties properties) {
     return Optional.empty();
