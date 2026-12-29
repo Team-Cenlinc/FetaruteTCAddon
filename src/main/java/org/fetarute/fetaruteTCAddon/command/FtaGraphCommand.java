@@ -504,8 +504,8 @@ public final class FtaGraphCommand {
             .permission("fetarute.graph.sign")
             .required(
                 "id",
-                StringParser.greedyStringParser(),
-                CommandSuggestionProviders.placeholder("<nodeId>"))
+                StringParser.quotedStringParser(),
+                CommandSuggestionProviders.placeholder("\"<nodeId>\""))
             .handler(
                 ctx -> {
                   Player player = (Player) ctx.sender();
@@ -532,8 +532,8 @@ public final class FtaGraphCommand {
             .permission("fetarute.graph.sign")
             .required(
                 "id",
-                StringParser.greedyStringParser(),
-                CommandSuggestionProviders.placeholder("<nodeId>"))
+                StringParser.quotedStringParser(),
+                CommandSuggestionProviders.placeholder("\"<nodeId>\""))
             .handler(
                 ctx -> {
                   Player player = (Player) ctx.sender();
@@ -559,8 +559,8 @@ public final class FtaGraphCommand {
             .permission("fetarute.graph.sign")
             .required(
                 "id",
-                StringParser.greedyStringParser(),
-                CommandSuggestionProviders.placeholder("<nodeId>"))
+                StringParser.quotedStringParser(),
+                CommandSuggestionProviders.placeholder("\"<nodeId>\""))
             .handler(
                 ctx -> {
                   Player player = (Player) ctx.sender();
@@ -4222,17 +4222,13 @@ public final class FtaGraphCommand {
                               CommandUx.actions(
                                   CommandUx.runAction(
                                       "[路径]",
-                                      "/fta graph path "
-                                          + CommandUx.quoteCommandArgument(from.value())
-                                          + " "
-                                          + CommandUx.quoteCommandArgument(to.value()),
+                                      CommandUx.quotedCommand(
+                                          "/fta graph path", from.value(), to.value()),
                                       "查看分页最短路"),
                                   CommandUx.runAction(
                                       "[区间详情]",
-                                      "/fta graph edge get path "
-                                          + CommandUx.quoteCommandArgument(from.value())
-                                          + " "
-                                          + CommandUx.quoteCommandArgument(to.value()),
+                                      CommandUx.quotedCommand(
+                                          "/fta graph edge get path", from.value(), to.value()),
                                       "查看路径 edge 详情"))));
                 }));
 
@@ -5225,18 +5221,8 @@ public final class FtaGraphCommand {
   private SuggestionProvider<CommandSender> graphNodeIdSuggestions(String placeholder) {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix = input != null ? input.lastRemainingToken() : "";
-          prefix = prefix.trim();
-          if (!prefix.isEmpty() && (prefix.charAt(0) == '"' || prefix.charAt(0) == '\'')) {
-            prefix = prefix.substring(1);
-          }
-          if (!prefix.isEmpty()
-              && (prefix.charAt(prefix.length() - 1) == '"'
-                  || prefix.charAt(prefix.length() - 1) == '\'')) {
-            prefix = prefix.substring(0, prefix.length() - 1);
-          }
-          prefix = prefix.trim().toLowerCase(Locale.ROOT);
-
+          String prefix =
+              CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
           List<String> suggestions = new ArrayList<>();
           if (prefix.isBlank() && placeholder != null && !placeholder.isBlank()) {
             suggestions.add(placeholder);
@@ -5255,21 +5241,8 @@ public final class FtaGraphCommand {
             return suggestions;
           }
 
-          List<String> nodeIds = new ArrayList<>();
-          for (RailNode node : snapshotOpt.get().graph().nodes()) {
-            if (node == null || node.id() == null) {
-              continue;
-            }
-            String raw = node.id().value();
-            if (raw == null) {
-              continue;
-            }
-            String lower = raw.toLowerCase(Locale.ROOT);
-            if (prefix.isBlank() || lower.startsWith(prefix)) {
-              nodeIds.add('"' + raw + '"');
-            }
-          }
-          nodeIds.stream().distinct().sorted().limit(20).forEach(suggestions::add);
+          suggestions.addAll(
+              CommandSuggestionProviders.nodeIds(snapshotOpt.get().graph(), prefix, 20));
           return suggestions;
         });
   }
@@ -5728,46 +5701,12 @@ public final class FtaGraphCommand {
     sender.sendMessage(buildPathNav(locale, path, effectivePage, totalPages));
   }
 
-  /** 构建 {@code /fta graph path} 的分页导航（上一页/下一页）。 */
-  private Component buildPathNav(
+  /** 路径分页和查询结果的入口使用相同的起终点引用规则，保留路径方向。 */
+  static Component buildPathNav(
       LocaleManager locale, RailGraphPath path, int page, int totalPages) {
-    net.kyori.adventure.text.Component pageText =
-        net.kyori.adventure.text.Component.text("")
-            .append(locale.component("command.graph.path.nav.hint"));
-
-    net.kyori.adventure.text.Component prev =
-        page > 1
-            ? locale
-                .component("command.graph.path.nav.prev")
-                .clickEvent(
-                    net.kyori.adventure.text.event.ClickEvent.runCommand(
-                        "/fta graph path "
-                            + path.from().value()
-                            + " "
-                            + path.to().value()
-                            + " "
-                            + (page - 1)))
-            : locale.component("command.graph.path.nav.prev-disabled");
-    net.kyori.adventure.text.Component next =
-        page < totalPages
-            ? locale
-                .component("command.graph.path.nav.next")
-                .clickEvent(
-                    net.kyori.adventure.text.event.ClickEvent.runCommand(
-                        "/fta graph path "
-                            + path.from().value()
-                            + " "
-                            + path.to().value()
-                            + " "
-                            + (page + 1)))
-            : locale.component("command.graph.path.nav.next-disabled");
-
-    return net.kyori.adventure.text.Component.empty()
-        .append(prev)
-        .append(net.kyori.adventure.text.Component.space())
-        .append(next)
-        .append(net.kyori.adventure.text.Component.space())
-        .append(pageText);
+    String command =
+        CommandUx.quotedCommand("/fta graph path", path.from().value(), path.to().value());
+    return CommandUx.pageNavigation(locale, "command.graph.path.nav", command, page, totalPages);
   }
 
   /**

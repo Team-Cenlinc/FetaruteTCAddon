@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.company.api.OperatorRenameService;
+import org.fetarute.fetaruteTCAddon.company.api.ServiceRecode;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
 import org.fetarute.fetaruteTCAddon.display.pids.bulletin.PidsBulletin;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsFacing;
@@ -180,6 +181,53 @@ class OperatorPidsRenameTest {
       var plan = new OperatorRenameService(db.provider()).preview(op.id(), "NEW");
       assertFalse(plan.canApply(true));
       assertTrue(plan.conflicts().contains("PIDS:" + screen.id()));
+    }
+  }
+
+  /** 裸线路码只跟随本屏运营商，限定线路跨屏迁移。任一步回滚时，屏、公告与线路一起恢复。 */
+  @Test
+  void lineFiltersFollowTheirOwnOperatorAndRollBackTogether(@TempDir Path dir) throws Exception {
+    try (var db = TransitTestStorage.open(dir)) {
+      var op = db.operator(db.company("A"), "OLD", null);
+      db.operator(db.company("B"), "SIB", null);
+      var line = db.line(op, "OLD", "OLD", null);
+      var p = db.provider();
+      var own =
+          screen(1, "OLD")
+              .withOperator("OLD", Set.of("OLD", "SIB:OLD"), NOW)
+              .withZone(Optional.of("WEST"), NOW);
+      var other =
+          screen(2, "SIB")
+              .withOperator("SIB", Set.of("OLD", "OLD:OLD"), NOW)
+              .withRotation(List.of("SIB", "OLD"), NOW);
+      var b = bulletin(op.companyId());
+      p.pidsScreens().save(own);
+      p.pidsScreens().save(other);
+      p.pidsBulletins().save(b);
+      var service = new ServiceRecode(p, Optional.empty());
+      var plan = service.preview(line.id(), Optional.empty(), "New");
+      assertTrue(plan.external());
+      assertEquals(2, plan.screens().size());
+      assertFalse(plan.allowed(false));
+      try (var tx = p.transactionManager().begin()) {
+        service.commit(plan, true);
+        assertEquals("New", p.lines().findById(line.id()).orElseThrow().code());
+        tx.rollback();
+      }
+      assertEquals("OLD", p.lines().findById(line.id()).orElseThrow().code());
+      assertEquals(Set.of(own, other), Set.copyOf(p.pidsScreens().listAll()));
+      assertEquals(List.of(b), p.pidsBulletins().listAll());
+      service.commit(plan, true);
+      var changed = p.pidsScreens().findById(own.id()).orElseThrow();
+      assertEquals(Set.of("NEW", "SIB:OLD"), changed.lines());
+      assertEquals(own.zone(), changed.zone());
+      var rotated = p.pidsScreens().findById(other.id()).orElseThrow();
+      assertEquals(Set.of("OLD", "OLD:NEW"), rotated.lines());
+      assertEquals(other.rotation(), rotated.rotation());
+      var updated = p.pidsBulletins().listAll().getFirst();
+      assertEquals(Set.of("NEW"), updated.lines());
+      assertEquals(b.title(), updated.title());
+      assertEquals(b.body(), updated.body());
     }
   }
 }

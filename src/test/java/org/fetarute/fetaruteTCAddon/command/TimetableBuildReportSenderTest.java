@@ -9,11 +9,14 @@ import org.junit.jupiter.api.Test;
 /** 编表报告：可点命令的写法与快车被卡合计。 */
 class TimetableBuildReportSenderTest {
 
-  /** 可点命令里几条线要加引号：客户端不认不带引号的逗号，整条命令标红发不出去。 */
+  /** 编表的所有字符串参数逐个引用，线路列表合为一个参数。 */
   @Test
-  void severalLinesAreQuotedInClickableCommands() {
-    assertEquals("\"MT,WS\"", TimetableBuildReportSender.lineCommandArgument("MT,WS"));
-    assertEquals("MT", TimetableBuildReportSender.lineCommandArgument("MT"));
+  void timetableArgumentsQuoteEachCodeExactlyOnce() {
+    assertEquals(
+        "\"甲 公司\" \"OP:1\" \"MT,WS\" \"工作日 1\"",
+        CommandUx.quotedArguments("甲 公司", "OP:1", "MT,WS", "工作日 1"));
+    assertEquals(
+        "\"FTAS\" \"SURC\" \"MT\" \"A\"", CommandUx.quotedArguments("FTAS", "SURC", "MT", "A"));
   }
 
   @Test

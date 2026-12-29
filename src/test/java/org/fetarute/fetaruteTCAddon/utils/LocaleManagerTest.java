@@ -166,6 +166,16 @@ public final class LocaleManagerTest {
     assertTrue(yaml.isString("drive.guard.command.player-only"));
   }
 
+  /** 临时封锁到期会缩短预览有效期，两种语言都要显示实际剩余秒数和确认命令。 */
+  @ParameterizedTest
+  @ValueSource(strings = {"zh_CN", "en_US"})
+  void localGraphConfirmationShowsRemainingSecondsAndCommand(String localeTag) throws Exception {
+    String prompt = builtIn(localeTag).getString("command.graph.local.confirm");
+    assertNotNull(prompt, localeTag);
+    assertTrue(prompt.contains("<seconds>"), localeTag);
+    assertTrue(prompt.contains("<command>"), localeTag);
+  }
+
   /** 缺道岔牌子的提示两种语言都有，并指明补设命令。 */
   @ParameterizedTest
   @ValueSource(strings = {"zh_CN", "en_US"})

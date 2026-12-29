@@ -94,6 +94,7 @@
 | --- | --- | --- | --- |
 | `/fta line create <operator> <code> <name>` | 新建线路（1号线等） | OWNER/MANAGER | `LineRepository.save` |
 | `/fta line set <line> [--name --secondary --service-type --color --status --freq <sec>]` | 更新线路属性 | OWNER/MANAGER | `LineRepository.save` |
+| `/fta line recode <company> <operator> <line> <newCode> [--confirm]` | 预览并修改本运营商下的线路代码 | OWNER 或管理员 | `ServiceRecode` |
 | `/fta line list <operator>` | 查看运营商下线路 | 成员 | `LineRepository.listByOperator` |
 | `/fta line delete <line>` | 删除线路（需确保无 active route） | OWNER/MANAGER | `LineRepository.delete` |
 
@@ -115,11 +116,35 @@
 | --- | --- | --- | --- |
 | `/fta route create <line> <code> <name> --tc <tcRoute>` | 新建 Route 并绑定 TC route ID | DISPATCHER/MANAGER | `RouteRepository.save` |
 | `/fta route set <route> [--name --pattern --tc --dist --runtime --spawn --spawn-clear]` | 更新 Route 属性 | DISPATCHER/MANAGER | `RouteRepository.save` |
+| `/fta route recode <company> <operator> <line> <route> <newCode> [--confirm]` | 预览并修改本线路下的交路代码 | OWNER 或管理员 | `ServiceRecode` |
 | `/fta route list <line>` | 列出线路下 Route | 成员 | `RouteRepository.listByLine` |
 | `/fta route stop add <route> <sequence> (--station <station> | --waypoint <node>) [--dwell <sec> --pass <type>]` | 插入停靠点 | DISPATCHER/MANAGER | `RouteStopRepository.save` |
 | `/fta route stop remove <route> <sequence>` | 移除停靠 | DISPATCHER/MANAGER | `RouteStopRepository.delete` |
 | `/fta route stop list <route>` | 查看停靠表 | 成员 | `RouteStopRepository.listByRoute` |
 | `/fta route validate <company> <operator> <line> [route]` | 校验停靠表结构与图可达性 | 成员 | `RouteStopRepository.listByRoute` |
+
+### 线路与交路改码
+
+在 `line info` 或 `route info` 点击「更改代码」，填入新码后先看预览。下例先改线路，再用新线路码定位交路。每次预览通过后，点「填入确认命令」可得到带引号的 UUID 参数，核对后由本人发送。也可以按下面的写法用当前代码确认。
+
+```text
+/fta line recode "A" "OP" "L1" L2
+/fta line recode "A" "OP" "L1" L2 --confirm
+/fta route recode "A" "OP" "L2" "EXP-01" EXP-02
+/fta route recode "A" "OP" "L2" "EXP-01" EXP-02 --confirm
+```
+
+- 仅玩家可用。公司所有者可处理本公司范围内的改码。影响其他公司的交路、屏幕或邻表时，需要 `fetarute.admin`。先备份数据库和成就目录，等待涉及的列车、派发任务和值守结束。
+- 新码限 1–64 个英文字母、数字、下划线或短横线，保留 `ALL`。线路在运营商下、交路在线路下检查重码，忽略大小写。跨线重名导致运行计划书的裸交路码无法区分时先处理定点歧义。
+- 预览在后台读取引用，不写库。每类命令保留本人最近一次预览，3600 tick 后失效。确认时重新检查权限、运行状态和存储实例，并在事务中复核引用清单。原值、引用或目标改变后重新预览。若提示已提交但刷新失败，先重启再恢复运营，勿重复确认。
+
+| 改动 | 随之迁移的引用 |
+| --- | --- |
+| Line | 换线动作 `CHANGE:OP:L1`、出入库走行引用的线路段、运行计划书的限定组键、邻表路径、PIDS 线路筛选与公告、护照线路印章及成就的线路白名单 |
+| Route | 出入库走行引用的交路段、运行计划书的定点、时刻表中按基础交路 UUID 识别的各车型方案 |
+| 两者 | 发车快照按对应的 UUID 更新，重新载入交路、时刻表及显示缓存。计划书原有分页、注释和换行保留 |
+
+改码保留线路和交路 UUID、显示名、节点牌、站台号、交路组、班次号、计划时刻、股道安排、历史结算和运营晚点。线路改码不会连带改写看起来带有旧线路前缀的交路码。玩家手里的书和外部脚本需自行核对。恢复运营前用新码执行 `line info`、`route info` 和 `route validate`，确认运行计划与站牌筛选。
 
 ## Depot 命令
 | 命令 | 说明 | 角色 | DAO |

@@ -3,6 +3,8 @@ package org.fetarute.fetaruteTCAddon.command;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.incendo.cloud.context.CommandInput;
 import org.incendo.cloud.suggestion.SuggestionProvider;
 
@@ -14,6 +16,26 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
 public final class CommandSuggestionProviders {
 
   private CommandSuggestionProviders() {}
+
+  /** 在筛选完原值后再按客户端输入方式引用候选。同一批只检查一次输入是否已经起了双引号。 */
+  static java.util.function.UnaryOperator<String> quoteSuggestions(CommandInput input) {
+    boolean quoted = input != null && CommandUx.startsQuoted(input.lastRemainingToken());
+    return value -> CommandUx.suggestion(value, quoted);
+  }
+
+  /** 图、ETA、占用和区间限速共用节点候选。对原值匹配和排序，只转义最终要发给客户端的节点。 */
+  static List<String> nodeIds(RailGraph graph, String prefix, int limit) {
+    return graph.nodes().stream()
+        .filter(node -> node != null && node.id() != null)
+        .map(RailNode::id)
+        .map(id -> id.value())
+        .filter(value -> value != null && value.regionMatches(true, 0, prefix, 0, prefix.length()))
+        .distinct()
+        .sorted()
+        .limit(limit)
+        .map(CommandUx::quoteCommandArgument)
+        .toList();
+  }
 
   /** 返回一个只输出占位符的补全提供者（用于 flag value 或自由输入参数）。 */
   public static <C> SuggestionProvider<C> placeholder(String placeholder) {

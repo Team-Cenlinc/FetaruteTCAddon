@@ -30,7 +30,6 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.SpeedSettingStickCo
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.SpeedSettingStickListener;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
-import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.incendo.cloud.CommandManager;
@@ -650,10 +649,10 @@ public final class FtaSpeedCommand {
   private SuggestionProvider<CommandSender> nodeIdSuggestions() {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix = input != null ? input.lastRemainingToken() : "";
-          String normalized = normalizeNodeIdArg(prefix).toLowerCase(Locale.ROOT);
+          String prefix =
+              CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
           List<String> suggestions = new ArrayList<>();
-          if (normalized.isBlank()) {
+          if (prefix.isBlank()) {
             suggestions.add("\"<nodeId>\"");
           }
           Optional<World> worldOpt = resolveWorld(ctx.sender());
@@ -666,17 +665,10 @@ public final class FtaSpeedCommand {
           if (snapshotOpt.isEmpty()) {
             return suggestions;
           }
-          for (RailNode node : snapshotOpt.get().graph().nodes()) {
-            if (node == null || node.id() == null) {
-              continue;
-            }
-            String raw = node.id().value();
-            if (raw != null
-                && (normalized.isBlank() || raw.toLowerCase(Locale.ROOT).startsWith(normalized))) {
-              suggestions.add('"' + raw + '"');
-            }
-          }
-          return suggestions.stream().distinct().sorted().limit(20).toList();
+          suggestions.addAll(
+              CommandSuggestionProviders.nodeIds(
+                  snapshotOpt.get().graph(), prefix, 20 - suggestions.size()));
+          return suggestions;
         });
   }
 

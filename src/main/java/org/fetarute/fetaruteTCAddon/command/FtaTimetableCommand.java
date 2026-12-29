@@ -1541,9 +1541,7 @@ public final class FtaTimetableCommand {
     return current.getMessage() == null ? error.getMessage() : current.getMessage();
   }
 
-  /**
-   * 几条线的写法：逗号分隔、不加引号，用于提示文字；填进可点命令时由 {@link TimetableBuildReportSender#lineCommandArgument} 加引号。
-   */
+  /** 几条线的写法：逗号分隔、不加引号，用于提示文字；填进可点命令时由 {@link CommandUx#quotedArguments} 加引号。 */
   private static String lineArgumentOf(List<ResolvedLine> lines) {
     List<String> codes = new ArrayList<>();
     for (ResolvedLine line : lines) {
@@ -1967,11 +1965,8 @@ public final class FtaTimetableCommand {
     List<SpawnGroup> groups = LineSpawnMetadata.parseGroups(line.metadata());
     // 命令参数认的是 code 不是 name，与报告里的重建命令同一口径。
     String scope =
-        resolved.company().code()
-            + " "
-            + resolved.operator().code()
-            + " "
-            + CommandUx.quoteCommandArgument(line.code());
+        CommandUx.quotedArguments(
+            resolved.company().code(), resolved.operator().code(), line.code());
     String buildPrefix = "/fta timetable build " + scope + " " + tableCode;
     String groupPrefix = "/fta route group set " + scope + " ";
 
@@ -3279,11 +3274,7 @@ public final class FtaTimetableCommand {
   private SuggestionProvider<CommandSender> groupHeadwaySuggestions() {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix = normalizePrefix(input);
-          if (prefix.startsWith("\"")) {
-            prefix = prefix.substring(1);
-          }
-          final String matchPrefix = prefix;
+          String matchPrefix = normalizePrefix(input);
           List<String> out = new ArrayList<>();
           if (matchPrefix.isBlank()) {
             out.add("<group>=<seconds>");
@@ -3306,6 +3297,9 @@ public final class FtaTimetableCommand {
           candidates.stream()
               .filter(candidate -> matches(candidate, matchPrefix))
               .limit(SUGGESTION_LIMIT)
+              // 数值仍待填写，保留开引号和等号，输入秒数后再闭合。
+              .map(CommandUx::quoteCommandArgument)
+              .map(value -> value.substring(0, value.length() - 1))
               .forEach(out::add);
           return out;
         });
@@ -3544,6 +3538,7 @@ public final class FtaTimetableCommand {
                           .map(Company::code)
                           .filter(code -> matches(code, prefix))
                           .limit(SUGGESTION_LIMIT)
+                          .map(CommandSuggestionProviders.quoteSuggestions(input))
                           .forEach(out::add));
           return out;
         });
@@ -3564,6 +3559,7 @@ public final class FtaTimetableCommand {
                           .map(Operator::code)
                           .filter(code -> matches(code, prefix))
                           .limit(SUGGESTION_LIMIT)
+                          .map(CommandSuggestionProviders.quoteSuggestions(input))
                           .forEach(out::add));
           return out;
         });
@@ -3630,6 +3626,7 @@ public final class FtaTimetableCommand {
             codes.stream()
                 .filter(code -> matches(code, prefix))
                 .limit(SUGGESTION_LIMIT)
+                .map(CommandSuggestionProviders.quoteSuggestions(input))
                 .forEach(out::add);
           }
           return out;
@@ -3723,7 +3720,7 @@ public final class FtaTimetableCommand {
   }
 
   private static String normalizePrefix(CommandInput input) {
-    return input == null ? "" : input.lastRemainingToken().trim().toLowerCase(Locale.ROOT);
+    return CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
   }
 
   static Component field(String key, String value) {

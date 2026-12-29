@@ -1370,8 +1370,8 @@ public final class FtaCompanyCommand {
       return;
     }
     String rolesText = String.join(",", roles.stream().map(Enum::name).toList());
-    String acceptCommand = "/fta company member accept " + companyCode;
-    String declineCommand = "/fta company member decline " + companyCode;
+    String acceptCommand = CommandUx.quotedCommand("/fta company member accept", companyCode);
+    String declineCommand = CommandUx.quotedCommand("/fta company member decline", companyCode);
 
     net.kyori.adventure.text.Component accept =
         locale

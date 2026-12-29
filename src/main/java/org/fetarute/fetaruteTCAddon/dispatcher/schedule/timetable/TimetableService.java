@@ -28,6 +28,7 @@ import java.util.function.Supplier;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.ScheduledDeparturePlan;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPresenceTracker;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopObserver;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
@@ -2458,6 +2459,59 @@ public final class TimetableService implements ScheduledDeparturePlan {
     return ledger.bindingOf(keyOf(trainName));
   }
 
+  /**
+   * 促成绑定的那次到站最早可以早于绑定多久。
+   *
+   * <p>车次在发车门控时才绑定，而这一站的到站发生在停站与按表等点（上限 150 秒）之前。 更早的记录属于上一趟车，不能拿来算本车次的偏差。
+   */
+  private static final Duration BIND_ARRIVAL_LOOKBACK = Duration.ofMinutes(10);
+
+  /**
+   * 与公开车次查询同口径的实际到发。偏差相对于原始计划时刻，保留提前量，不套用运营账本的到站停稳修正。 缺少计划时仍可展示最近停靠点。版本取自同一条事件，避免到发当拍把旧偏差和新版本拼在一起。
+   */
+  public record ActualStop(
+      UUID tripId, StationPresenceTracker.StopRecord stop, OptionalLong delaySeconds) {
+    /** 同一站到、发偏差即使相同也要分别结算，重复读取同一事件则保留本段余额。 */
+    public String stamp() {
+      return tripId
+          + "#"
+          + stop.stopIndex()
+          + (stop.arrival() ? "A" : "D")
+          + stop.at().toEpochMilli();
+    }
+  }
+
+  /** 直接读本车最近一次实际到发，不构造含 ETA 的车次视图。终点站运营账本结账后仍可供驾驶结算。 */
+  public Optional<ActualStop> lastActualStop(
+      TimetableAssignment a, StationPresenceTracker tracker) {
+    return tracker
+        .lastStop(a.trainName())
+        .filter(stop -> belongsToTrip(stop, a))
+        .map(
+            stop -> {
+              Optional<Instant> planned = plannedTime(a, stop.stopIndex(), stop.arrival());
+              OptionalLong delay =
+                  planned.isPresent()
+                      ? OptionalLong.of(Duration.between(planned.get(), stop.at()).getSeconds())
+                      : OptionalLong.empty();
+              return new ActualStop(a.tripId(), stop, delay);
+            });
+  }
+
+  /** 到发记录是否属于这个车次：同一交路，且发生在绑定之后，或正是促成绑定的那次到站。 */
+  private static boolean belongsToTrip(
+      StationPresenceTracker.StopRecord record, TimetableAssignment a) {
+    if (record.routeUuid().filter(a.routeId()::equals).isEmpty()) {
+      return false;
+    }
+    if (!record.at().isBefore(a.assignedAt())) {
+      return true;
+    }
+    return record.arrival()
+        && record.stopIndex() == a.assignedAtStopIndex()
+        && !record.at().isBefore(a.assignedAt().minus(BIND_ARRIVAL_LOOKBACK));
+  }
+
   /** 查询某辆车当前的车次绑定。 */
   public Optional<TimetableAssignment> assignmentOf(String trainName) {
     return matcher.get(keyOf(trainName));
@@ -2477,19 +2531,23 @@ public final class TimetableService implements ScheduledDeparturePlan {
     if (!settings.enabled()) {
       return Optional.empty();
     }
-    return assignmentOf(trainName).flatMap(assignment -> plannedDeparture(assignment, stopIndex));
+    return assignmentOf(trainName).flatMap(assignment -> plannedTime(assignment, stopIndex, false));
   }
 
-  private Optional<Instant> plannedDeparture(TimetableAssignment assignment, int stopIndex) {
+  /** 按给定绑定读取原始表定时刻。一次到发采样中不再查第二次车次绑定。 */
+  private Optional<Instant> plannedTime(
+      TimetableAssignment assignment, int stopIndex, boolean arrival) {
     return resolveTimetable(assignment)
         .flatMap(
-            timetable ->
-                timetable
+            table ->
+                table
                     .tripByCode(assignment.tripCode())
                     .flatMap(
                         trip ->
-                            timetable.scheduledDeparture(
-                                trip, stopIndex, assignment.serviceDate())));
+                            arrival
+                                ? table.scheduledArrival(trip, stopIndex, assignment.serviceDate())
+                                : table.scheduledDeparture(
+                                    trip, stopIndex, assignment.serviceDate())));
   }
 
   /**
@@ -2503,18 +2561,7 @@ public final class TimetableService implements ScheduledDeparturePlan {
     if (!settings.enabled()) {
       return Optional.empty();
     }
-    return assignmentOf(trainName)
-        .flatMap(
-            assignment ->
-                resolveTimetable(assignment)
-                    .flatMap(
-                        timetable ->
-                            timetable
-                                .tripByCode(assignment.tripCode())
-                                .flatMap(
-                                    trip ->
-                                        timetable.scheduledArrival(
-                                            trip, stopIndex, assignment.serviceDate()))));
+    return assignmentOf(trainName).flatMap(assignment -> plannedTime(assignment, stopIndex, true));
   }
 
   /**
@@ -2529,7 +2576,7 @@ public final class TimetableService implements ScheduledDeparturePlan {
     }
     return assignmentOf(event.trainName())
         .filter(assignment -> event.routeUuid().equals(Optional.of(assignment.routeId())))
-        .flatMap(assignment -> plannedDeparture(assignment, event.stopIndex()));
+        .flatMap(assignment -> plannedTime(assignment, event.stopIndex(), false));
   }
 
   /**

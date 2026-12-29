@@ -10,9 +10,15 @@ import org.fetarute.fetaruteTCAddon.company.model.Operator;
 /** 根据唯一代码迁移岗位记录和旧印章。带公司前缀的印章仍须核对公司，避免改到已注销公司的历史记录。 */
 record OperatorHistoryRename(Operator operator, String code) {
   String passport(String raw) {
+    return mapStamps(raw, java.util.List.of("stations", "lines", "operators"), this::stamp);
+  }
+
+  /** 按指定种类迁移印章。线路改码不能误改同名车站或运营商。 */
+  static String mapStamps(
+      String raw, java.util.List<String> fields, java.util.function.UnaryOperator<String> mapper) {
     var root = JsonParser.parseString(raw).getAsJsonObject();
     boolean changed = false;
-    for (String field : java.util.List.of("stations", "lines", "operators")) {
+    for (String field : fields) {
       if (!root.has(field)) {
         continue;
       }
@@ -20,7 +26,7 @@ record OperatorHistoryRename(Operator operator, String code) {
       boolean rewrite = false;
       for (var stamp : root.getAsJsonArray(field)) {
         String key = stamp.getAsString();
-        String replacement = stamp(key);
+        String replacement = mapper.apply(key);
         rewrite |= !replacement.equals(key);
         stamps.add(replacement);
       }

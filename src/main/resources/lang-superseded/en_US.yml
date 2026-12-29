@@ -1,4 +1,8 @@
 # 内置文案改写前的旧值（见 zh_CN.yml 的说明）。服务器上的 lang/en_US.yml 里某个键仍是这里列出的旧值之一时，加载时换成新的内置文案。
+command:
+  graph:
+    local:
+      confirm: ["<gray>Click to fill in this command and send within two minutes</gray> <aqua><command></aqua>"]
 drive:
   license:
     abandon:

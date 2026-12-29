@@ -331,13 +331,7 @@ final class TimetableBuildReportSender {
     ResolvedLine first = lines.get(0);
     String code = saved.get(0).code();
     String target =
-        first.company().code()
-            + " "
-            + first.operator().code()
-            + " "
-            + lineCommandArgument(lineArg)
-            + " "
-            + code;
+        CommandUx.quotedArguments(first.company().code(), first.operator().code(), lineArg, code);
     sender.sendMessage(
         Component.text(
                 (lines.size() > 1 ? "已保存草稿（" + lines.size() + " 张，互为基线）：" : "已保存草稿：")
@@ -355,13 +349,8 @@ final class TimetableBuildReportSender {
                         : "填入 publish 命令，回车后按表运行")));
     for (ResolvedLine line : lines) {
       String single =
-          first.company().code()
-              + " "
-              + first.operator().code()
-              + " "
-              + line.line().code()
-              + " "
-              + code;
+          CommandUx.quotedArguments(
+              first.company().code(), first.operator().code(), line.line().code(), code);
       sender.sendMessage(
           Component.text("  " + line.line().code() + " ", NamedTextColor.GRAY)
               .append(
@@ -393,24 +382,17 @@ final class TimetableBuildReportSender {
                 .append(
                     CommandUx.suggestAction(
                         "[写回 " + group.group() + " baseline " + group.effectiveSeconds() + "s]",
-                        "/fta route group set "
-                            + first.company().code()
-                            + " "
-                            + first.operator().code()
-                            + " "
-                            + lineCode
-                            + " "
-                            + CommandUx.quoteCommandArgument(groupName)
+                        CommandUx.quotedCommand(
+                                "/fta route group set",
+                                first.company().code(),
+                                first.operator().code(),
+                                lineCode,
+                                groupName)
                             + " --baseline "
                             + group.effectiveSeconds(),
                         "把这个交路组的 baselineSec 改成放宽后的间隔，下次不传 --headway 也是它")));
       }
     }
-  }
-
-  /** 线路参数在可点命令里的写法：几条线时加双引号，客户端不认不带引号的逗号，整条命令会标红发不出去。 */
-  static String lineCommandArgument(String lineArg) {
-    return lineArg.contains(",") ? CommandUx.quoteCommandArgument(lineArg) : lineArg;
   }
 
   /** 按放宽后的各组间隔重建的命令：显式给出各组 --group-headway，其余只带与默认值不同的参数。 */
@@ -421,14 +403,13 @@ final class TimetableBuildReportSender {
       TimetableBuildOptions options,
       TimetableBuildResult result) {
     StringBuilder command =
-        new StringBuilder("/fta timetable build ")
-            .append(first.company().code())
-            .append(' ')
-            .append(first.operator().code())
-            .append(' ')
-            .append(lineCommandArgument(lineArg))
-            .append(' ')
-            .append(timetable.code());
+        new StringBuilder(
+            CommandUx.quotedCommand(
+                "/fta timetable build",
+                first.company().code(),
+                first.operator().code(),
+                lineArg,
+                timetable.code()));
     for (TimetableBuildResult.GroupInterval group : result.groupIntervals()) {
       command
           .append(" --group-headway ")
@@ -440,10 +421,16 @@ final class TimetableBuildReportSender {
     if (options.serviceStartSecondOfDay() != TimetableBuildOptions.DEFAULT_SERVICE_START) {
       command
           .append(" --start ")
-          .append(TimetableCsvExporter.clock(options.serviceStartSecondOfDay()));
+          .append(
+              CommandUx.quoteCommandArgument(
+                  TimetableCsvExporter.clock(options.serviceStartSecondOfDay())));
     }
     if (options.serviceEndSecondOfDay() != TimetableBuildOptions.DEFAULT_SERVICE_END) {
-      command.append(" --end ").append(TimetableCsvExporter.clock(options.serviceEndSecondOfDay()));
+      command
+          .append(" --end ")
+          .append(
+              CommandUx.quoteCommandArgument(
+                  TimetableCsvExporter.clock(options.serviceEndSecondOfDay())));
     }
     if (options.defaultDwell().toSeconds() != TimetableBuildOptions.DEFAULT_DWELL_SECONDS) {
       command.append(" --dwell ").append(options.defaultDwell().toSeconds());
@@ -476,7 +463,7 @@ final class TimetableBuildReportSender {
       }
     }
     if (!options.tripCodePrefix().isBlank()) {
-      command.append(" --prefix ").append(options.tripCodePrefix());
+      command.append(" --prefix ").append(CommandUx.quoteCommandArgument(options.tripCodePrefix()));
     }
     if (!timetable.name().equals(timetable.code())) {
       command.append(" --name ").append(CommandUx.quoteCommandArgument(timetable.name()));

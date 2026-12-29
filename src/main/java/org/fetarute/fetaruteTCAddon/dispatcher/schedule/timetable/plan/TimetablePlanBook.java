@@ -94,6 +94,50 @@ public final class TimetablePlanBook {
     UNKNOWN
   }
 
+  /** 只替换时段组键的线路前缀或定点的交路码。沿用解析器的段头和注释规则， 直接在原文标记的位置替换，保留分页、换行、缩进和注释中的同名文字。 */
+  public static String mapCodes(
+      String body,
+      java.util.function.UnaryOperator<String> line,
+      java.util.function.UnaryOperator<String> route) {
+    Section section = Section.NONE;
+    Matcher rows = Pattern.compile("[^\\r\\n\\u000B\\f\\u0085\\u2028\\u2029]+").matcher(body);
+    StringBuilder out = new StringBuilder();
+    int last = 0;
+    while (rows.find()) {
+      String raw = rows.group();
+      String text = stripComment(raw);
+      if (text.isEmpty()) {
+        continue;
+      }
+      var title = header(text);
+      if (title.isPresent()) {
+        section = sectionOf(title.get());
+        continue;
+      }
+      String[] tokens = text.split("\\s+", 3);
+      String before;
+      String after;
+      int pos;
+      if (section == Section.BANDS && tokens[0].contains("/")) {
+        before = tokens[0].substring(0, tokens[0].indexOf('/'));
+        after = line.apply(before);
+        pos = 0;
+      } else if (section == Section.PINS && tokens.length >= 2) {
+        before = tokens[1];
+        after = route.apply(before);
+        pos = text.indexOf(before, tokens[0].length());
+      } else {
+        continue;
+      }
+      if (!before.equals(after)) {
+        int start = rows.start() + raw.indexOf(text) + pos;
+        out.append(body, last, start).append(after);
+        last = start + before.length();
+      }
+    }
+    return last == 0 ? body : out.append(body, last, body.length()).toString();
+  }
+
   /** 组键的两部分：限定线路（可无）与组名。 */
   private record GroupKey(Optional<String> line, String group) {}
 

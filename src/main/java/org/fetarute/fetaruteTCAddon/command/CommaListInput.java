@@ -26,9 +26,10 @@ record CommaListInput(String head, String prefix, boolean quoted) {
     String body = token == null ? "" : token.trim();
     boolean quoted = body.startsWith("\"");
     if (quoted) {
-      body = body.substring(1);
-    }
-    if (body.endsWith("\"")) {
+      body =
+          CommandUx.unquoteCommandArgument(
+              body.length() > 1 && body.endsWith("\"") ? body : body + "\"");
+    } else if (body.endsWith("\"")) {
       body = body.substring(0, body.length() - 1);
     }
     int comma = body.lastIndexOf(',');
@@ -54,15 +55,15 @@ record CommaListInput(String head, String prefix, boolean quoted) {
   }
 
   /**
-   * 补上这个值之后的候选：只有一个值、也没起引号时原样给出；否则带双引号，给收好引号的（{@code "MT,WS"}） 与接着写下一个的（{@code "MT,WS,}）两种。
+   * 补上这个值之后的候选：只有一个安全值、也没起引号时原样给出；否则带双引号，给收好引号的（{@code "MT,WS"}） 与接着写下一个的（{@code "MT,WS,}）两种。
    *
    * @param value 补上的值
    */
   List<String> complete(String value) {
-    if (head.isEmpty() && !quoted) {
+    if (head.isEmpty() && !quoted && CommandUx.unquotedSafe(value)) {
       return List.of(value);
     }
-    String list = head + value;
-    return List.of("\"" + list + "\"", "\"" + list + ",");
+    String list = CommandUx.quoteCommandArgument(head + value);
+    return List.of(list, list.substring(0, list.length() - 1) + ",");
   }
 }

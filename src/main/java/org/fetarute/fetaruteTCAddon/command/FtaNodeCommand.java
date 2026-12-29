@@ -36,7 +36,7 @@ public final class FtaNodeCommand {
 
   /** 注册 /fta node 相关命令。 */
   public void register(CommandManager<CommandSender> manager) {
-    SuggestionProvider<CommandSender> id = CommandSuggestionProviders.placeholder("<nodeId>");
+    SuggestionProvider<CommandSender> id = CommandSuggestionProviders.placeholder("\"<nodeId>\"");
     SuggestionProvider<CommandSender> doors =
         SuggestionProvider.blockingStrings((ctx, input) -> DOORS);
 
@@ -87,11 +87,13 @@ public final class FtaNodeCommand {
     manager.command(
         set(manager, "stopmark")
             .required(
-                "car", StringParser.stringParser(), CommandSuggestionProviders.placeholder("car:4"))
+                "car",
+                StringParser.quotedStringParser(),
+                CommandSuggestionProviders.placeholder("\"car:4\""))
             .optional(
                 "door",
-                StringParser.stringParser(),
-                CommandSuggestionProviders.placeholder("door:1"))
+                StringParser.quotedStringParser(),
+                CommandSuggestionProviders.placeholder("\"door:1\""))
             .handler(
                 ctx -> {
                   Player player = (Player) ctx.sender();

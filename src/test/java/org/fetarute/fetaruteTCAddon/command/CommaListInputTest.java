@@ -39,4 +39,13 @@ class CommaListInputTest {
     assertEquals("ws", closed.prefix());
     assertEquals(List.of("\"MT,WS\"", "\"MT,WS,"), closed.complete("WS"));
   }
+
+  @Test
+  void aSingleUnsafeValueAndItsContinuationAreEscapedOnlyOnce() {
+    String first = "OP:A\\B\"C";
+    List<String> choices = CommaListInput.of("").complete(first);
+    assertEquals("\"OP:A\\\\B\\\"C\"", choices.getFirst());
+    assertEquals(
+        "\"OP:A\\\\B\\\"C,WS\"", CommaListInput.of(choices.getLast()).complete("WS").getFirst());
+  }
 }
