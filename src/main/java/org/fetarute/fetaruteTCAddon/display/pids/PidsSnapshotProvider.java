@@ -25,6 +25,7 @@ import org.fetarute.fetaruteTCAddon.api.timetable.TimetableApi;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDirectory;
 
 /**
  * 站台屏快照：按车站缓存，有效期内同一车站的所有屏幕共用一次查询。
@@ -561,14 +562,8 @@ public final class PidsSnapshotProvider {
 
   /** 列车到本站时所属线路：本站及之前最后一次换线的目标，没有换线时为交路自身线路（与站牌同一口径）。 */
   private static String lineAt(RouteApi.RouteDetail route, int stopSequence) {
-    String line = route.info().lineCode();
-    List<RouteApi.StopInfo> stops = route.stops();
-    for (int i = 0; i <= stopSequence && i < stops.size(); i++) {
-      Optional<RouteApi.LineRef> change = stops.get(i).lineChange();
-      if (change.isPresent()) {
-        line = change.get().lineCode();
-      }
-    }
-    return line;
+    return PidsDirectory.lastChange(route.stops(), stopSequence, RouteApi.StopInfo::lineChange)
+        .map(RouteApi.LineRef::lineCode)
+        .orElse(route.info().lineCode());
   }
 }

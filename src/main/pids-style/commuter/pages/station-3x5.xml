@@ -1,6 +1,6 @@
 <screen name="通勤铁路 车站 3×5" rows="3" cols="5">
-  <text x="14" y="4" width="192" size="24" min-size="12">{station.primary}</text>
-  <text x="14" y="30" width="192" size="10" overflow="words" color="muted">{station.secondary}</text>
+  <text x="14" y="4" width="488" size="24" min-size="12">{station.primary}</text>
+  <text x="14" y="30" width="488" size="10" overflow="words" color="muted">{station.secondary}</text>
   <text x="514" y="10" width="112" size="24" align="right">{clock}</text>
   <line x="14" y="46" width="612" color="outline" />
   <line x="14" y="81" width="612" color="outline" />
@@ -12,10 +12,10 @@
   <text x="169" y="67" width="80" size="10" align="left" color="muted">{header.service.secondary}</text>
   <text x="255" y="53" width="156" size="12" align="left" color="muted">{header.destination.primary}</text>
   <text x="255" y="67" width="156" size="10" align="left" color="muted">{header.destination.secondary}</text>
-  <text x="416" y="53" width="107" size="12" align="right" color="muted">{header.status.primary}</text>
-  <text x="416" y="67" width="107" size="10" align="right" color="muted">{header.status.secondary}</text>
-  <text x="544" y="53" width="82" size="12" align="center" color="muted">{header.platform.primary}</text>
-  <text x="544" y="67" width="82" size="10" align="center" color="muted">{header.platform.secondary}</text>
+  <text x="416" y="53" width="101" size="12" align="right" color="muted">{header.status.primary}</text>
+  <text x="416" y="67" width="101" size="10" align="right" color="muted">{header.status.secondary}</text>
+  <text x="528" y="53" width="98" size="12" align="center" color="muted">{header.platform.primary}</text>
+  <text x="528" y="67" width="98" size="10" align="center" color="muted">{header.platform.secondary}</text>
   <text x="14" y="195" width="612" align="center" size="24" when="empty">{empty.primary}</text>
   <text x="14" y="224" width="612" align="center" when="empty">{empty.secondary}</text>
   <repeat items="{departures}" y="82" height="50" limit="6">
@@ -30,9 +30,10 @@
     <text x="255" y="30" width="86" class="secondary" when="brand">{train.destination.secondary}</text>
     <text x="348" y="12" width="63" class="detail">{train.brand.primary}</text>
     <text x="348" y="30" width="63" class="secondary">{train.brand.secondary}</text>
-    <text x="416" y="8" width="107" class="right next" color="{train.status.color}">{train.status.primary}</text>
-    <text x="416" y="30" width="107" class="right secondary">{train.status.secondary}</text>
-    <text x="544" y="10" width="82" class="lead" align="center">{train.platform}</text>
+    <text x="416" y="8" width="101" class="right next" color="{train.status.color}">{train.status.primary}</text>
+    <text x="416" y="30" width="101" class="right secondary">{train.status.secondary}</text>
+    <text x="528" y="10" width="98" class="lead" align="center" when="single-station">{train.platform}</text>
+    <group-platform x="528" y="11" width="98" height="28" when="grouped" />
     <line x="14" y="49" width="612" color="outline" />
   </repeat>
 </screen>

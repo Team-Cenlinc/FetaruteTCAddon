@@ -1478,6 +1478,11 @@ command:
         cross-company-denied: "<prefix> <red>车站 <white><station></white> 隶属于公司 <white><company></white>，当前操作者不具备该公司的管理权限。</red><gray>跨公司添加成员须同时具备双方公司的管理权限，请联系对方公司管理员办理（邀请与确认流程暂未开放）</gray>"
         invalid-station: "<prefix> <red>车站 <white><station></white> 未关联有效的运营商，无法加入车站组</red>"
         invalid-type: "<prefix> <red>换乘方式无效：</red><white><type></white><gray>（可选值：SAME_PLATFORM、IN_STATION、OUT_OF_STATION）</gray>"
+      badge:
+        conflict: "<prefix> <red>车站组 <group> 的场标 [<badge>] 已由 <owner> 使用，请换一个字或先清除原场标。</red>"
+        set: "<prefix> <dark_aqua>车站组 <group> 的 <operator>/<station> 场标已设为</dark_aqua> <white>[<badge>]</white>"
+        cleared: "<prefix> <dark_aqua>已清除车站组 <group> 的 <operator>/<station> 场标</dark_aqua>"
+        invalid: "<prefix> <red>请输入一个汉字、字母或数字，或用 - 清除场标</red>"
       remove:
         success: "<prefix> <dark_aqua>车站</dark_aqua> <white><station></white> <dark_aqua>已从车站组</dark_aqua> <white><group></white> <dark_aqua>中移除</dark_aqua>"
         not-member: "<prefix> <red>车站 <white><station></white> 不是车站组 <white><group></white> 的成员</red>"
@@ -1566,6 +1571,7 @@ command:
       stick: "<gray>/fta pids stick</gray> <white>-</white> <dark_aqua>领取配置棍（右键菜单、左键信息、潜行左键拆除）</dark_aqua>"
       list: "<gray>/fta pids list <white>[页]</white></gray> <white>-</white> <dark_aqua>全部站台屏（需管理权限）</dark_aqua>"
       info: "<gray>/fta pids info|menu|remove <white><屏幕></white></gray> <white>-</white> <dark_aqua>按编号查看、配置或拆除</dark_aqua>"
+      group: "<gray>/fta pids set <white><屏幕></white> group on|off</gray> <white>-</white> <dark_aqua>车站统屏合并显示同组各站的到发</dark_aqua>"
       bulletin: "<gray>/fta pids bulletin</gray> <white>-</white> <dark_aqua>站台屏公告（发布、修改、撤下）</dark_aqua>"
     unavailable: "<prefix> <red>站台屏未启用</red> <gray>请检查 pids.yml 的 enabled 与存储状态</gray>"
     no-tools-permission: "<prefix> <red>你没有领取站台屏工具的权限</red> <gray>需要 fetarute.pids.manage 或公司成员身份</gray>"
@@ -1597,6 +1603,8 @@ command:
       zone-need-operator: "<prefix> <red>请先绑定车站或运营商，再选择控制区</red>"
       unknown-zone: "<prefix> <red>未找到控制区</red> <gray>(operator=<white><operator></white>, zone=<white><zone></white>)</gray>"
       rotate-line-status-only: "<prefix> <red>只有带线路运行状况页的屏幕可以按运营商轮播</red>"
+      invalid-platform-area: "<prefix> <red>请先开启合屏，使用 运营商:站台 选择分场。同一运营商有多个站时请用 运营商:站码:站台。</red>"
+      need-group: "<prefix> <red>请使用车站到发统屏，并绑定一个有其他成员的车站组内的车站</red>"
       rotate-need-operator: "<prefix> <red>请先绑定车站或运营商，再选择轮播的运营商</red>"
       rotate-other-company: "<prefix> <red>只能轮播与本屏运营商同一公司的运营商</red> <gray>(operator=<white><operator></white>)</gray>"
       need-platform: "<prefix> <red>站台屏须选定站台</red> <gray>站台号写在左上角，不能为空，也不能选全部；需要显示全部站台时请换用车站统屏布局</gray>"
@@ -1863,6 +1871,8 @@ enum:
 # 叫车：右键站台屏或 /fta call；回执只发给叫车的玩家
 call:
   dialog:
+    previous: "上一页"
+    next: "下一页"
     title: "叫车 · <station>"
     title-platforms: "叫车 · <station> <platforms> 站台"
     body: "<gray>请选择要叫的列车。到站时间为估计值，请以站台屏为准。</gray>"
@@ -3173,6 +3183,9 @@ pids:
     workstation-off: "否"
     workstation-hint: "<dark_gray>大区有人值守时，后来的人在此上岗，自动分到一片车站</dark_gray>"
     actions: "<gray>操作</gray>"
+    scope: "<gray>到发范围</gray>"
+    single: "仅本站"
+    group-inactive: "<gray>当前无法合屏，暂用本站</gray>"
     station-manual: "手动指定…"
     all: "全部"
     appearance-auto: "自动"

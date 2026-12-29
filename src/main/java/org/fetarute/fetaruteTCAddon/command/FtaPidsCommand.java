@@ -18,7 +18,6 @@ import org.fetarute.fetaruteTCAddon.company.api.ControlZoneDirectory;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsAccess;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsComposer;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsNearby;
-import org.fetarute.fetaruteTCAddon.display.pids.PidsPlatformNode;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsPlatformSelection;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsScreenPages;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsService;
@@ -194,6 +193,12 @@ public final class FtaPidsCommand {
             .required("operator", StringParser.quotedStringParser(), operatorSuggestions())
             .handler(this::setOperator));
     if (scope == Scope.PIDS) {
+      registerSet(
+          manager,
+          screens,
+          "group",
+          SuggestionProvider.suggestingStrings("on", "off"),
+          this::changeStationGroup);
       registerSet(manager, screens, "platform", platformSuggestions(), this::togglePlatform);
       registerSet(manager, screens, "line", lineSuggestions(), this::toggleLine);
       registerSet(manager, screens, "rotate", rotateSuggestions(), this::toggleRotate);
@@ -278,7 +283,7 @@ public final class FtaPidsCommand {
       }
       return;
     }
-    for (String key : List.of("header", "give", "stick", "list", "info", "bulletin")) {
+    for (String key : List.of("header", "give", "stick", "list", "info", "group", "bulletin")) {
       sender.sendMessage(locale.component("command.pids.help." + key));
     }
   }
@@ -497,13 +502,45 @@ public final class FtaPidsCommand {
         });
   }
 
+  /** 可随时关闭已失效的合屏。开启前确认绑定站仍有其他组员，权限沿用屏幕管理权限。 */
+  private Optional<PidsScreen> changeStationGroup(
+      CommandSender sender, PidsService service, PidsScreen screen, String value) {
+    if ("off".equalsIgnoreCase(value)) {
+      return Optional.of(screen.withStationGroup(false, service.now()));
+    }
+    if (!"on".equalsIgnoreCase(value)) {
+      sender.sendMessage(
+          locale().component("command.pids.set.invalid-value", Map.of("value", value)));
+      return Optional.empty();
+    }
+    if (service.stationGroupOf(screen).isEmpty()) {
+      sender.sendMessage(locale().component("command.pids.set.need-group"));
+      return Optional.empty();
+    }
+    return Optional.of(screen.withStationGroup(true, service.now()));
+  }
+
   /** 按布局规则换选或增删站台（见 {@link PidsPlatformSelection}）。 */
   private Optional<PidsScreen> togglePlatform(
       CommandSender sender, PidsService service, PidsScreen screen, String value) {
-    String platform =
-        PidsScreen.ALL.equalsIgnoreCase(value.trim())
-            ? PidsScreen.ALL
-            : PidsPlatformNode.normalize(value);
+    var group = service.stationGroupOf(screen).filter(ignored -> screen.stationGroup());
+    var resolved =
+        PidsPlatformSelection.resolve(value, group.map(g -> g.members()).orElse(List.of()));
+    // 已离组或图中已移除的股道也允许从菜单取消。
+    if (resolved.isEmpty() && screen.platforms().contains(value)) {
+      resolved = Optional.of(value);
+    }
+    if (resolved.isEmpty()) {
+      sender.sendMessage(locale().component("command.pids.set.invalid-platform-area"));
+      return Optional.empty();
+    }
+    String platform = resolved.get();
+    if (group.isPresent()) {
+      var next =
+          PidsPlatformSelection.toggleGroup(
+              screen.platforms(), platform, () -> service.groupPlatforms(screen, group.get()));
+      return Optional.of(screen.withBinding(screen.station(), next, screen.lines(), service.now()));
+    }
     OptionalInt limit = service.platformLimit(screen);
     PidsPlatformSelection.Result result =
         PidsPlatformSelection.select(screen.platforms(), platform, limit);
@@ -1011,15 +1048,10 @@ public final class FtaPidsCommand {
           screenOf(ctx)
               .ifPresent(
                   pair ->
-                      pair.screen()
-                          .station()
-                          .ifPresent(
-                              station ->
-                                  suggestions.addAll(
-                                      CommandUx.suggestions(
-                                          pair.service()
-                                              .platformsOf(pair.screen().worldId(), station),
-                                          input.lastRemainingToken()))));
+                      suggestions.addAll(
+                          CommandUx.suggestions(
+                              pair.service().filterablePlatforms(pair.screen()),
+                              input.lastRemainingToken())));
           return suggestions;
         });
   }

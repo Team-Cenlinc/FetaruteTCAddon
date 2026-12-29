@@ -16,6 +16,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.fetarute.fetaruteTCAddon.api.graph.GraphApi;
@@ -56,6 +57,7 @@ public final class ApiPidsDirectory implements PidsDirectory {
   /** 线路与运营商都没有颜色时的色牌颜色。 */
   static final int DEFAULT_LINE_COLOR = 0x696969;
 
+  private final Supplier<Map<UUID, CompanyLabel>> companyNames;
   private final OperatorApi operators;
   private final LineApi lines;
   private final StationApi stations;
@@ -89,6 +91,19 @@ public final class ApiPidsDirectory implements PidsDirectory {
       RouteApi routes,
       GraphApi graph,
       Consumer<String> warn) {
+    this(operators, lines, stations, routes, graph, Map::of, warn);
+  }
+
+  /** 公司名称只在目录后台刷新时批量读取。站台按成员站所属运营商查公司，不能拿车站组的创建公司代替。 */
+  public ApiPidsDirectory(
+      OperatorApi operators,
+      LineApi lines,
+      StationApi stations,
+      RouteApi routes,
+      GraphApi graph,
+      Supplier<Map<UUID, CompanyLabel>> companyNames,
+      Consumer<String> warn) {
+    this.companyNames = Objects.requireNonNull(companyNames, "companyNames");
     this.graph = graph;
     this.operators = Objects.requireNonNull(operators, "operators");
     this.lines = Objects.requireNonNull(lines, "lines");
@@ -122,8 +137,26 @@ public final class ApiPidsDirectory implements PidsDirectory {
   }
 
   @Override
+  public Optional<StationGroup> stationGroup(PidsStationKey station) {
+    return Optional.ofNullable(index.groups.get(station));
+  }
+
+  @Override
   public List<LineChip> linesServing(PidsStationKey station) {
     return index.stationLines.getOrDefault(key(station.toString()), List.of());
+  }
+
+  /** 合屏线路选择按运营商限定，从同一版索引取颜色和代码，避免目录刷新时两份列表错位。 */
+  public List<LineChip> groupLines(PidsStationKey station) {
+    Index current = index;
+    return current.stationLineRefs.getOrDefault(key(station.toString()), List.of()).stream()
+        .map(ref -> PidsDirectory.lineKey(ref.operatorCode(), ref.lineCode()))
+        .map(
+            code -> {
+              var line = current.lines.get(code);
+              return new LineChip(code, line.style().color(), line.names());
+            })
+        .toList();
   }
 
   @Override
@@ -273,9 +306,10 @@ public final class ApiPidsDirectory implements PidsDirectory {
           Optional.ofNullable(lineIndex.get(key(serving.operatorCode(), serving.lineCode())))
               .ifPresent(
                   line -> {
-                    if (chips.putIfAbsent(line.style().code(), line.chip()) == null) {
+                    String lineKey = key(serving.operatorCode(), serving.lineCode());
+                    if (chips.putIfAbsent(lineKey, line.chip()) == null) {
                       refs.put(
-                          line.style().code(),
+                          lineKey,
                           new RouteApi.LineRef(serving.operatorCode(), serving.lineCode()));
                     }
                   });
@@ -285,6 +319,42 @@ public final class ApiPidsDirectory implements PidsDirectory {
       }
       stationLines.put(stationKey, List.copyOf(chips.values()));
       stationLineRefs.put(stationKey, List.copyOf(refs.values()));
+    }
+    Map<PidsStationKey, StationGroup> groups = new HashMap<>();
+    var stationGroups = stations.listStationGroups();
+    var names = stationGroups.isEmpty() ? Map.<UUID, CompanyLabel>of() : companyNames.get();
+    for (var group : stationGroups) {
+      List<PidsStationKey> members = new ArrayList<>();
+      Map<String, CompanyLabel> owners = new HashMap<>();
+      Map<PidsStationKey, PidsView.PlatformBadge> badges = new HashMap<>();
+      for (var member : group.members()) {
+        var operator = operatorsById.get(member.operatorId());
+        var station = new PidsStationKey(member.operatorCode(), member.stationCode());
+        if (operator == null || !stationIndex.containsKey(key(station.toString()))) {
+          continue;
+        }
+        members.add(station);
+        var company = names.get(operator.companyId());
+        owners.put(
+            station.operatorCode(),
+            company == null || company.name().isBlank()
+                ? new CompanyLabel(operator.name(), "")
+                : company);
+        member
+            .badge()
+            .ifPresent(
+                label ->
+                    badges.put(
+                        station,
+                        new PidsView.PlatformBadge(
+                            label, parseColor(operator.colorTheme()).orElse(DEFAULT_LINE_COLOR))));
+      }
+      var board =
+          new StationGroup(
+              new Names(group.name(), group.secondaryName().orElse("")), members, owners, badges);
+      if (board.members().size() > 1) {
+        board.members().forEach(member -> groups.put(member, board));
+      }
     }
     Map<String, RouteApi.OperationType> serviceTypes = new HashMap<>();
     Map<String, RouteApi.RouteStage> stages = new HashMap<>();
@@ -359,7 +429,8 @@ public final class ApiPidsDirectory implements PidsDirectory {
         Map.copyOf(routeLines),
         Map.copyOf(stationLineRefs),
         Map.copyOf(stages),
-        Map.copyOf(operatorCompanies));
+        Map.copyOf(operatorCompanies),
+        Map.copyOf(groups));
   }
 
   /** 各运营商的线路，按代码排序；断开的区间按显示代码对上。 */
@@ -650,10 +721,12 @@ public final class ApiPidsDirectory implements PidsDirectory {
       Map<UUID, RouteApi.LineRef> routeLines,
       Map<String, List<RouteApi.LineRef>> stationLineRefs,
       Map<String, RouteApi.RouteStage> stages,
-      Map<String, UUID> operatorCompanies) {
+      Map<String, UUID> operatorCompanies,
+      Map<PidsStationKey, StationGroup> groups) {
     static final Index EMPTY =
         new Index(
             Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
-            Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+            Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(),
+            Map.of());
   }
 }

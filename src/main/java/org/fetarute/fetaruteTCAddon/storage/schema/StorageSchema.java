@@ -400,6 +400,7 @@ public final class StorageSchema {
                     transfer_type %s NOT NULL DEFAULT 'IN_STATION',
                     walk_secs %s,
                     sort_order %s NOT NULL DEFAULT 0,
+                    badge %s,
                     PRIMARY KEY (group_id, station_id),
                     FOREIGN KEY (group_id) REFERENCES %s(id) ON DELETE CASCADE,
                     FOREIGN KEY (station_id) REFERENCES %s(id) ON DELETE CASCADE
@@ -411,6 +412,7 @@ public final class StorageSchema {
         dialect.stringType(),
         dialect.intType(),
         dialect.intType(),
+        dialect.stringType(),
         table("station_groups"),
         table("stations"));
   }
@@ -860,6 +862,7 @@ public final class StorageSchema {
                     rotation_operators %s,
                     zone_code %s,
                     workstation %s,
+                    station_group %s,
                     appearance %s NOT NULL,
                     mode %s NOT NULL,
                     created_at %s NOT NULL,
@@ -884,6 +887,7 @@ public final class StorageSchema {
         dialect.jsonType(),
         dialect.jsonType(),
         dialect.stringType(),
+        dialect.intType(),
         dialect.intType(),
         dialect.stringType(),
         dialect.stringType(),

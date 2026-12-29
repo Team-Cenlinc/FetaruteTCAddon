@@ -14,6 +14,7 @@ import org.fetarute.fetaruteTCAddon.company.model.StationGroupMember;
 import org.fetarute.fetaruteTCAddon.company.model.StationTransferType;
 import org.fetarute.fetaruteTCAddon.company.repository.StationGroupRepository;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
+import org.fetarute.fetaruteTCAddon.storage.dialect.MySqlDialect;
 import org.fetarute.fetaruteTCAddon.storage.dialect.SqlDialect;
 
 /**
@@ -27,7 +28,7 @@ public final class JdbcStationGroupRepository extends JdbcRepositorySupport
   private static final String GROUP_COLUMNS =
       "id, company_id, code, name, secondary_name, metadata, created_at, updated_at";
   private static final String MEMBER_COLUMNS =
-      "group_id, station_id, transfer_type, walk_secs, sort_order";
+      "group_id, station_id, transfer_type, walk_secs, sort_order, badge";
 
   public JdbcStationGroupRepository(
       DataSource dataSource,
@@ -194,12 +195,23 @@ public final class JdbcStationGroupRepository extends JdbcRepositorySupport
 
   @Override
   public List<StationGroupMember> listMembers(UUID groupId) {
+    return listMembers(groupId, false);
+  }
+
+  @Override
+  public List<StationGroupMember> listMembersForUpdate(UUID groupId) {
+    return listMembers(groupId, true);
+  }
+
+  /** SQLite 使用单连接事务，MySQL 在同一事务内锁定本组成员直至写入完成。 */
+  private List<StationGroupMember> listMembers(UUID groupId, boolean forUpdate) {
     String sql =
         "SELECT "
             + MEMBER_COLUMNS
             + " FROM "
             + table("station_group_members")
-            + " WHERE group_id = ? ORDER BY sort_order ASC";
+            + " WHERE group_id = ? ORDER BY sort_order ASC"
+            + (forUpdate && dialect instanceof MySqlDialect ? " FOR UPDATE" : "");
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
       setUuid(statement, 1, groupId);
@@ -266,14 +278,14 @@ public final class JdbcStationGroupRepository extends JdbcRepositorySupport
     String update =
         "UPDATE "
             + table("station_group_members")
-            + " SET transfer_type = ?, walk_secs = ?, sort_order = ?"
+            + " SET transfer_type = ?, walk_secs = ?, sort_order = ?, badge = ?"
             + " WHERE group_id = ? AND station_id = ?";
     String insert =
         "INSERT INTO "
             + table("station_group_members")
             + " ("
             + MEMBER_COLUMNS
-            + ") VALUES (?, ?, ?, ?, ?)";
+            + ") VALUES (?, ?, ?, ?, ?, ?)";
     try {
       return inTransaction(
           connection -> {
@@ -281,8 +293,9 @@ public final class JdbcStationGroupRepository extends JdbcRepositorySupport
               statement.setString(1, member.transferType().name());
               setNullableInt(statement, 2, member.walkSeconds());
               statement.setInt(3, member.sortOrder());
-              setUuid(statement, 4, member.groupId());
-              setUuid(statement, 5, member.stationId());
+              statement.setString(4, member.badge().orElse(null));
+              setUuid(statement, 5, member.groupId());
+              setUuid(statement, 6, member.stationId());
               if (statement.executeUpdate() > 0) {
                 return member;
               }
@@ -293,6 +306,7 @@ public final class JdbcStationGroupRepository extends JdbcRepositorySupport
               statement.setString(3, member.transferType().name());
               setNullableInt(statement, 4, member.walkSeconds());
               statement.setInt(5, member.sortOrder());
+              statement.setString(6, member.badge().orElse(null));
               statement.executeUpdate();
             }
             return member;
@@ -348,6 +362,7 @@ public final class JdbcStationGroupRepository extends JdbcRepositorySupport
         requireUuid(rs, "station_id"),
         type,
         Optional.ofNullable(readNullableInteger(rs, "walk_secs")),
-        sortOrder == null ? 0 : sortOrder);
+        sortOrder == null ? 0 : sortOrder,
+        Optional.ofNullable(rs.getString("badge")).filter(StationGroupMember::validBadge));
   }
 }

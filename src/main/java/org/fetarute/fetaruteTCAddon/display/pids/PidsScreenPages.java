@@ -32,6 +32,14 @@ public final class PidsScreenPages {
     return !PidsPlatformSelection.hasCarousel(layout) && layout.yard().isEmpty();
   }
 
+  /** 车站到发统屏才合并同组各站，轮到线路状况页时仍按运营商显示。 */
+  public static boolean stationBoard(PidsLayout layout) {
+    return combinable(layout)
+        && layout.lineStatus().isEmpty()
+        && !layout.signalbox()
+        && layout.rowCapacity() > 0;
+  }
+
   /**
    * 屏幕实际轮流显示的布局：主布局在前（不存在或尺寸不符时退回同尺寸的内置布局），其后是有效的翻页布局，按屏幕记录的顺序、不重复； 没绑车站时翻页里的到发页不算。
    *

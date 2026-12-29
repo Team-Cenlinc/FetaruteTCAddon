@@ -88,6 +88,9 @@ class PidsComposerTest {
   private Instant now = NOW;
   private List<PidsRow> rows = rows();
   private int snapshotCalls;
+  private List<PidsDirectory.RouteStop> routeStops = List.of();
+  private Optional<PidsDirectory.StationGroup> group = Optional.empty();
+  private final java.util.Map<PidsStationKey, List<PidsRow>> memberRows = new java.util.HashMap<>();
 
   /** 运营商在大都会线、浦蓝线之外另有几条线路。 */
   private int extraLines;
@@ -126,7 +129,7 @@ class PidsComposerTest {
             layouts,
             station -> {
               snapshotCalls++;
-              return new PidsSnapshot(station, NOW, rows);
+              return new PidsSnapshot(station, NOW, memberRows.getOrDefault(station, rows));
             },
             new PidsViewBuilder(directory, new PidsVocabulary(key -> lang.getString(key, key))),
             directory,
@@ -174,6 +177,276 @@ class PidsComposerTest {
             "车站：新笛矢 · 壑湖（HHU）· 站台 3",
             "屏幕编号：" + PidsComposer.shortId(screen.id())),
         card.lines());
+  }
+
+  /** 同名线路只按运营商限定时才分开，切回单站或成员移除后不再取其他站的快照。 */
+  @Test
+  void groupBoardsMergeBeforeLimitingAndKeepStationIdentity() throws Exception {
+    var other = new PidsStationKey("SURN", "HHU");
+    var title = new Names("壑湖", "Hor Huu");
+    group =
+        Optional.of(
+            new PidsDirectory.StationGroup(
+                title,
+                List.of(other, HHU, other),
+                Map.of(
+                    "SURN",
+                    new PidsDirectory.CompanyLabel("生存北方铁路", "NC"),
+                    "SURC",
+                    new PidsDirectory.CompanyLabel("生存中部铁路", "SC"))));
+    memberRows.put(other, List.of(row("SURN", "MT", 15), row("SURN", "KL", 60)));
+    var board = registerPaged(PidsScreen.Mode.LIVE, "metro--station-3x5");
+    assertEquals(3, stationBoard(board).rows().size());
+    assertEquals(1, snapshotCalls);
+    var combined = board.withStationGroup(true, NOW);
+    var view = stationBoard(combined);
+    assertEquals(Optional.of(title), view.station());
+    assertEquals(
+        List.of("SURN", "SURN", "SURC", "SURC", "SURC"),
+        view.rows().stream().map(r -> r.badge().operator().orElseThrow()).toList());
+    assertEquals(
+        List.of("MT", "KL", "WS", "MT", "WS"),
+        view.rows().stream().map(r -> r.badge().code()).toList());
+    assertEquals(3, snapshotCalls);
+    assertEquals(
+        1,
+        stationBoard(combined.withBinding(board.station(), Set.of("3"), Set.of("SURN:MT"), NOW))
+            .rows()
+            .size());
+    assertEquals(
+        2,
+        stationBoard(combined.withBinding(board.station(), Set.of(), Set.of("MT"), NOW))
+            .rows()
+            .size());
+    assertTrue(
+        stationBoard(combined.withBinding(board.station(), Set.of("1"), Set.of(), NOW))
+            .rows()
+            .isEmpty());
+    var output = Files.createDirectories(Path.of("build/reports/pids/group"));
+    memberRows.put(
+        other,
+        List.of(
+            hallRow("SURN", "MT", "TPC", "3", 60),
+            hallRow("SURN", "KL", "NPT", "2", 240),
+            hallRow("SURC", "WS", "AIR", "1", 540)));
+    rows =
+        List.of(
+            hallRow("SURC", "WS", "AIR", "3", 120),
+            hallRow("SURC", "DS", "SHB", "5", 360),
+            hallRow("SURC", "MT", "TPC", "12", 720),
+            hallRow("SURC", "WS", "AIR", "4", 960));
+    for (String id : List.of("station-3x5", "commuter--station-3x5", "metro--station-3x5")) {
+      var changed = combined.withLayout(id, NOW);
+      var merged = stationBoard(changed);
+      assertEquals(6, merged.rows().size());
+      assertEquals("MT", merged.rows().getFirst().badge().code());
+      assertTrue(merged.callHint().isEmpty());
+      assertEquals(
+          List.of("生存北方铁路", "生存中部铁路", "生存北方铁路", "生存中部铁路", "生存北方铁路", "生存中部铁路"),
+          merged.rows().stream().map(r -> r.platform().owner().orElseThrow().company()).toList());
+      assertEquals(
+          List.of("3", "3", "2", "5", "1", "12"),
+          merged.rows().stream().map(r -> r.platform().number()).toList());
+      assertEquals("SURN", merged.rows().get(4).platform().owner().orElseThrow().area());
+      assertEquals("SURC", merged.rows().get(4).badge().operator().orElseThrow());
+      var image = composer.content(Optional.of(changed.id()), 640, 384).orElseThrow().image().get();
+      ImageIO.write(image, "png", output.resolve(id + ".png").toFile());
+      registry.put(changed.withAppearance(PidsScreen.Appearance.DARK, NOW));
+      var dark = composer.content(Optional.of(changed.id()), 640, 384).orElseThrow().image().get();
+      ImageIO.write(dark, "png", output.resolve(id + "-dark.png").toFile());
+      assertFalse(stationBoard(changed.withStationGroup(false, NOW)).grouped());
+    }
+    group = Optional.empty();
+    assertEquals(stationBoard(board), stationBoard(combined));
+  }
+
+  /** 自动失去合屏范围不能把仅选外场的屏扩大为本站全部。只有管理员主动关闭才重置筛选。 */
+  @Test
+  void groupLossKeepsTheSelectedAreaUntilExplicitlyDisabled() {
+    var north = new PidsStationKey("SURN", "DPB");
+    group =
+        Optional.of(
+            new PidsDirectory.StationGroup(
+                new Names("深湾", "Deep Bay"), List.of(HHU, north), Map.of()));
+    var screen =
+        registerPaged(PidsScreen.Mode.LIVE, "station-3x5")
+            .withStationGroup(true, NOW)
+            .withBinding(Optional.of(HHU), Set.of("SURN:DPB:1"), Set.of(), NOW);
+    rows = List.of(hallRow("SURC", "WS", "AIR", "3", 120), hallRow("SURC", "DS", "SHB", "1", 180));
+    memberRows.put(north, List.of(hallRow("SURN", "KL", "NPT", "1", 60)));
+    var original = group;
+    assertEquals("KL", stationBoard(screen).rows().getFirst().badge().code());
+    group = Optional.empty();
+    assertTrue(stationBoard(screen).rows().isEmpty());
+    var mixed =
+        screen.withBinding(screen.station(), Set.of("SURC:HHU:3", "SURN:DPB:1"), Set.of(), NOW);
+    assertEquals(
+        List.of("WS"), stationBoard(mixed).rows().stream().map(row -> row.badge().code()).toList());
+    assertEquals(2, stationBoard(screen.withStationGroup(false, NOW)).rows().size());
+    group = original;
+    assertEquals("KL", stationBoard(screen).rows().getFirst().badge().code());
+  }
+
+  /** 分场按实际停靠站过滤，线路运营商与站台公司可以不同。超长名称要在固定站台列内留出股道号。 */
+  @Test
+  void groupSelectsOnlyRequestedTracksAndFitsLongNames() throws Exception {
+    var other = new PidsStationKey("SURN", "DPB");
+    var members = List.of(HHU, other);
+    var companies =
+        Map.of(
+            "SURC", new PidsDirectory.CompanyLabel("南城都市圈轨道交通运营管理有限公司", "SC Rail"),
+            "SURN", new PidsDirectory.CompanyLabel("北城城际铁路客运股份有限公司", "NC Rail"));
+    group =
+        Optional.of(
+            new PidsDirectory.StationGroup(
+                new Names("深湾国际铁路客运枢纽", "Deep Bay International Railway Interchange"),
+                members,
+                companies));
+    var board = registerPaged(PidsScreen.Mode.LIVE, "station-3x5").withStationGroup(true, NOW);
+    var filters =
+        Set.of(
+            PidsPlatformSelection.resolve("surc:03", members).orElseThrow(),
+            PidsPlatformSelection.resolve("SURN:1", members).orElseThrow());
+    rows = List.of(hallRow("SURC", "DS", "SHB", "1", 30), hallRow("SURC", "WS", "AIR", "3", 120));
+    memberRows.put(
+        other,
+        List.of(hallRow("SURN", "MT", "TPC", "3", 60), hallRow("SURC", "KL", "NPT", "1", 240)));
+    var output = Files.createDirectories(Path.of("build/reports/pids/group"));
+    for (String id : List.of("station-3x5", "commuter--station-3x5", "metro--station-3x5")) {
+      var changed =
+          board
+              .withLayout(id, NOW)
+              .withBinding(board.station(), filters, Set.of(), NOW)
+              .withAppearance(PidsScreen.Appearance.DARK, NOW);
+      var selected = stationBoard(changed);
+      assertEquals(
+          List.of("SURC:3", "SURN:1"),
+          selected.rows().stream()
+              .map(
+                  item ->
+                      item.platform().owner().orElseThrow().area() + ":" + item.platform().number())
+              .toList());
+      assertEquals(
+          List.of("WS", "KL"), selected.rows().stream().map(item -> item.badge().code()).toList());
+      var image = composer.content(Optional.of(changed.id()), 640, 384).orElseThrow().image().get();
+      ImageIO.write(image, "png", output.resolve(id + "-filtered.png").toFile());
+      // 长公司名应与直接用登记代码渲染逐像素相同。
+      var original = group;
+      group =
+          Optional.of(
+              new PidsDirectory.StationGroup(
+                  original.orElseThrow().name(),
+                  members,
+                  Map.of(
+                      "SURC", new PidsDirectory.CompanyLabel("SC Rail", "SC Rail"),
+                      "SURN", new PidsDirectory.CompanyLabel("NC Rail", "NC Rail"))));
+      var compact =
+          composer.content(Optional.of(changed.id()), 640, 384).orElseThrow().image().get();
+      org.junit.jupiter.api.Assertions.assertArrayEquals(
+          image.getRGB(0, 0, 640, 384, null, 0, 640),
+          compact.getRGB(0, 0, 640, 384, null, 0, 640),
+          id);
+      group =
+          Optional.of(
+              new PidsDirectory.StationGroup(
+                  original.orElseThrow().name(),
+                  members,
+                  Map.of(
+                      "SURC", new PidsDirectory.CompanyLabel("生存中部铁路", "SURC"),
+                      "SURN", new PidsDirectory.CompanyLabel("生存北方铁路", "SURN")),
+                  Map.of(
+                      HHU,
+                      new PidsView.PlatformBadge("中", 0x007e83),
+                      other,
+                      new PidsView.PlatformBadge("北", 0x9d4859))));
+      assertEquals(
+          List.of("中", "北"),
+          stationBoard(changed).rows().stream()
+              .map(item -> item.platform().owner().orElseThrow().badge().orElseThrow().label())
+              .toList());
+      var marked =
+          composer.content(Optional.of(changed.id()), 640, 384).orElseThrow().image().get();
+      ImageIO.write(marked, "png", output.resolve(id + "-badge.png").toFile());
+      for (int color : List.of(0x007e83, 0x9d4859)) {
+        assertTrue(
+            java.util.Arrays.stream(marked.getRGB(380, 82, 250, 150, null, 0, 250))
+                    .filter(pixel -> (pixel & 0xffffff) == color)
+                    .count()
+                > 250,
+            id);
+      }
+      // 同一班 WS 在单站和合屏的线路栏应逐像素一致，合屏不额外标运营商，也不缩小线路标。
+      registry.put(changed.withStationGroup(false, NOW));
+      var single =
+          composer.content(Optional.of(changed.id()), 640, 384).orElseThrow().image().get();
+      org.junit.jupiter.api.Assertions.assertArrayEquals(
+          firstLineBadge(id, single), firstLineBadge(id, marked), id);
+      group = original;
+    }
+    var one = board.withBinding(board.station(), Set.of("SURN:DPB:1"), Set.of(), NOW);
+    assertEquals(1, stationBoard(one).rows().size());
+    assertEquals(
+        Set.of("3"),
+        board
+            .withBinding(board.station(), filters, Set.of(), NOW)
+            .withStationGroup(false, NOW)
+            .platforms());
+    assertEquals(
+        2,
+        stationBoard(board.withBinding(board.station(), Set.of("3"), Set.of(), NOW)).rows().size());
+    assertTrue(
+        stationBoard(board.withBinding(board.station(), Set.of("SURN:OLD:1"), Set.of(), NOW))
+            .rows()
+            .isEmpty());
+  }
+
+  /** 截取第一班的完整线路栏，包含色牌下方及右侧的留白。 */
+  private static int[] firstLineBadge(String layout, BufferedImage image) {
+    return switch (layout) {
+      case "station-3x5" -> image.getRGB(4, 118, 124, 42, null, 0, 124);
+      case "commuter--station-3x5" -> image.getRGB(97, 82, 54, 50, null, 0, 54);
+      case "metro--station-3x5" -> image.getRGB(12, 82, 54, 50, null, 0, 54);
+      default -> throw new IllegalArgumentException(layout);
+    };
+  }
+
+  /** 直通换线后，旧运营商同码线路不应抢走新运营商的班次。 */
+  @Test
+  void throughServiceUsesTheOperatorAtThisStop() {
+    var other = new PidsStationKey("SURN", "SUB");
+    group =
+        Optional.of(
+            new PidsDirectory.StationGroup(
+                new Names("壑湖", ""),
+                List.of(HHU, other),
+                Map.of(
+                    "SURN",
+                    new PidsDirectory.CompanyLabel("北城铁路", "NC"),
+                    "SURC",
+                    new PidsDirectory.CompanyLabel("南城铁路", "SC"))));
+    memberRows.put(other, List.of());
+    rows = List.of(row("SURC", "MT", 60));
+    var change = new RouteApi.LineRef("SURN", "MT");
+    var plain = new PidsDirectory.RouteStop(Optional.empty(), true, Optional.empty());
+    routeStops =
+        List.of(
+            plain, new PidsDirectory.RouteStop(Optional.empty(), true, Optional.of(change)), plain);
+    var screen = registerPaged(PidsScreen.Mode.LIVE, "station-3x5").withStationGroup(true, NOW);
+    var view = stationBoard(screen.withBinding(screen.station(), Set.of(), Set.of("SURN:MT"), NOW));
+    assertEquals(Optional.of("SURN"), view.rows().getFirst().badge().operator());
+    assertEquals(
+        new PidsView.PlatformOwner("南城铁路", "SURC", "SC"),
+        view.rows().getFirst().platform().owner().orElseThrow());
+    assertTrue(
+        stationBoard(screen.withBinding(screen.station(), Set.of(), Set.of("SURC:MT"), NOW))
+            .rows()
+            .isEmpty());
+  }
+
+  private PidsView stationBoard(PidsScreen board) {
+    registry.put(board);
+    var content = composer.content(Optional.of(board.id()), 640, 384).orElseThrow();
+    return assertInstanceOf(PidsComposer.LiveKey.class, content.key()).view();
   }
 
   @Test
@@ -700,6 +973,18 @@ class PidsComposerTest {
         PidsNotice.PASSING,
         assertInstanceOf(PidsComposer.NoticeKey.class, content.key()).view().notice());
     assertEquals(256, content.image().get().getHeight());
+  }
+
+  /** 3 站台满屏，4 站台无车，叫车服务只应收到 4 站台的查询。 */
+  @Test
+  void islandCallAvailabilityIsCheckedOnlyOnTheSideWithSpace() {
+    var screen = register(PidsScreen.Mode.LIVE, Set.of(), "metro--island-1x3", 1, 3);
+    registry.put(screen.withBinding(screen.station(), Set.of("3", "4"), Set.of(), NOW));
+    var asked = new java.util.ArrayList<Set<String>>();
+    composer.setCalls(
+        side -> new PidsViewBuilder.Calls(() -> asked.add(side.platforms()), Set.of()));
+    composer.content(Optional.of(screen.id()), 384, 128).orElseThrow().image().get();
+    assertEquals(List.of(Set.of("4")), asked);
   }
 
   /** 各种屏幕什么时候判定能不能叫车（要排车源）：站台屏排满了班次不问、有空行才问；停站屏最下一行写提示，每次都问；车站统屏不写提示，从不问。 */
@@ -1925,13 +2210,22 @@ class PidsComposerTest {
   }
 
   private static PidsRow row(String line, int seconds) {
+    return row("SURC", line, seconds);
+  }
+
+  private static PidsRow row(String operator, String line, int seconds) {
+    return hallRow(operator, line, "TPC", "3", seconds);
+  }
+
+  private static PidsRow hallRow(
+      String operator, String line, String destination, String track, int seconds) {
     return new PidsRow(
         PidsRow.Status.EN_ROUTE,
         line,
-        "SURC:" + line + ":R1",
-        "TPC",
-        Optional.of("SURC:TPC"),
-        "3",
+        operator + ":" + line + ":R1",
+        destination,
+        Optional.of("SURC:" + destination),
+        track,
         NOW.plusSeconds(seconds),
         OptionalLong.of(0),
         2,
@@ -1943,17 +2237,38 @@ class PidsComposerTest {
 
   private final class Directory implements PidsDirectory {
     @Override
+    public List<RouteStop> stops(String routeId) {
+      return routeStops;
+    }
+
+    @Override
+    public Optional<StationGroup> stationGroup(PidsStationKey station) {
+      return group.filter(value -> value.members().contains(station));
+    }
+
+    @Override
     public Optional<Names> stationName(String stationId) {
       return switch (stationId) {
         case "SURC:HHU" -> Optional.of(new Names("新笛矢 · 壑湖", "Neo Fueya - Hor Huu"));
         case "SURC:TPC" -> Optional.of(new Names("大港城", "The Port City"));
+        case "SURC:AIR" -> Optional.of(new Names("机场总站", "Airport Terminal"));
+        case "SURC:NPT" -> Optional.of(new Names("北码头", "North Pier"));
+        case "SURC:SHB" -> Optional.of(new Names("南湾", "South Bay"));
         default -> Optional.empty();
       };
     }
 
     @Override
     public Optional<LineStyle> line(String operatorCode, String lineCode) {
-      return Optional.of(new LineStyle(lineCode, "MT".equals(lineCode) ? 0xD920D9 : 0x70DEEE));
+      return Optional.of(
+          new LineStyle(
+              lineCode,
+              switch (lineCode) {
+                case "MT" -> 0xD920D9;
+                case "KL" -> 0xF9801D;
+                case "DS" -> 0x00A04C;
+                default -> 0x70DEEE;
+              }));
     }
 
     @Override

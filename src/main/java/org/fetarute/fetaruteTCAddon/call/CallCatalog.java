@@ -21,9 +21,11 @@ import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLineChanges;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnDirectiveParser;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDirectory;
 
 /**
  * 一个车站（及屏幕绑定的站台）上能叫的车：按“线路 + 运营类型 + 开往 + 站台”分方向，每个方向列出能跑这一趟的交路。
@@ -71,13 +73,13 @@ public final class CallCatalog {
   /**
    * 一个可叫车的方向。
    *
-   * @param key 方向的稳定标识（线路、运营类型、开往、站台）
-   * @param operatorCode 线路所属运营商
-   * @param lineId 线路 UUID
-   * @param lineCode 线路代码
+   * @param key 方向的稳定标识（管理线路、运营类型、开往、有效股道、上车站的乘客线路）
+   * @param operatorCode 本站向乘客展示的线路运营商
+   * @param lineId 管理线路 UUID，用于叫车开关与车数上限，不随直通换线变化
+   * @param lineCode 本站向乘客展示的线路代码
    * @param pattern 运营类型（各停、快速等）
    * @param destination 开往的车站
-   * @param platforms 在本站停的站台（股道号）；DYNAMIC 停靠不限股道时为空
+   * @param platforms 在本站停靠且符合筛选的股道；DYNAMIC 和屏幕都不限股道时为空
    * @param routes 能跑这一趟的交路
    */
   public record CallDirection(
@@ -157,50 +159,40 @@ public final class CallCatalog {
         if (!stationKeyAt(entry, stops, stations, i).filter(station::equals).isPresent()) {
           continue;
         }
-        if (DynamicStopMatcher.isDynamicStop(stop)
-            && DynamicStopMatcher.parseDynamicSpec(stop).isEmpty()) {
+        var dynamic = DynamicStopMatcher.parseDynamicSpec(stop);
+        if (DynamicStopMatcher.isDynamicStop(stop) && dynamic.isEmpty()) {
           continue;
         }
-        Set<String> platforms =
-            platformsOf(stop, entry.definition().waypoints().get(i).value(), screen);
-        if (!screen.isEmpty()
-            && DynamicStopMatcher.parseDynamicSpec(stop)
-                .filter(spec -> !spec.unbounded())
-                .isPresent()
-            && platforms.isEmpty()) {
+        var shown = platformsOf(dynamic, entry.definition().waypoints().get(i).value(), screen);
+        if (!screen.isEmpty() && shown.isEmpty()) {
           continue;
         }
-        Set<String> shown = platforms;
-        if (!screen.isEmpty() && !platforms.isEmpty()) {
-          shown = new TreeSet<>(platforms);
-          shown.retainAll(screen);
-          if (shown.isEmpty()) {
-            continue;
-          }
-        }
+        // 即使交路不限股道，屏幕指定的股道也决定了两张待派单是否属于同一方向。
+        String platformKey = String.join("/", sortedPlatforms(shown));
         Line line = entry.record().line();
+        var managed = new RouteLineChanges.LineRef(entry.record().operator().code(), line.code());
+        var shownLine = RouteLineChanges.lineAt(stops, i, managed);
         RoutePatternType pattern = entry.record().route().patternType();
         String key =
-            line.id()
-                + "|"
-                + pattern.name()
-                + "|"
-                + destination.get()
-                + "|"
-                + String.join("/", sortedPlatforms(shown));
-        Set<String> finalShown = shown;
+            String.join(
+                "|",
+                line.id().toString(),
+                pattern.name(),
+                destination.get().toString(),
+                platformKey,
+                PidsDirectory.lineKey(shownLine.operatorCode(), shownLine.lineCode()));
         byKey
             .computeIfAbsent(
                 key,
                 ignored ->
                     new Builder(
                         key,
-                        entry.record().operator().code(),
+                        shownLine.operatorCode(),
                         line.id(),
-                        line.code(),
+                        shownLine.lineCode(),
                         pattern,
                         destination.get(),
-                        finalShown))
+                        shown))
             .routes
             .add(
                 new CallRoute(
@@ -324,15 +316,15 @@ public final class CallCatalog {
 
   /** 停靠点的站台：DYNAMIC 停靠取股道范围（不限股道时为空），否则取节点的股道号。 */
   static Set<String> platformsOf(RouteStop stop, String nodeId) {
-    return platformsOf(stop, nodeId, Set.of());
+    return platformsOf(DynamicStopMatcher.parseDynamicSpec(stop), nodeId, Set.of());
   }
 
   /** 屏幕已限定股道时直接做成员判断；全站目录最多展示 20 个声明值，不展开巨大区间。 */
-  private static Set<String> platformsOf(RouteStop stop, String nodeId, Set<String> screen) {
-    Optional<DynamicStopMatcher.DynamicSpec> dynamic = DynamicStopMatcher.parseDynamicSpec(stop);
+  private static Set<String> platformsOf(
+      Optional<DynamicStopMatcher.DynamicSpec> dynamic, String nodeId, Set<String> screen) {
     if (dynamic.isPresent()) {
       var tracks = dynamic.get().tracks();
-      if (tracks.isUnbounded()) {
+      if (tracks.isUnbounded() && screen.isEmpty()) {
         return Set.of();
       }
       if (!screen.isEmpty()) {
@@ -353,7 +345,9 @@ public final class CallCatalog {
           .collect(java.util.stream.Collectors.toCollection(TreeSet::new));
     }
     String platform = RouteTerminals.platformOf(nodeId);
-    return "-".equals(platform) ? Set.of() : Set.of(platform);
+    return "-".equals(platform) || (!screen.isEmpty() && !screen.contains(platform))
+        ? Set.of()
+        : Set.of(platform);
   }
 
   /** 站台号统一写法：数字去掉前导零，其余转大写。 */

@@ -139,15 +139,37 @@ public record PidsLayout(
 
   /** XML 与原生列都能声明站台号。待定班次的提示由站台列或状态栏中的一处承担。 */
   public boolean hasPlatformColumn() {
+    return hasPlatformColumn(false);
+  }
+
+  /** 仅合屏出现的站台列不能遮掉单站模式下的站台待定提示。 */
+  public boolean hasPlatformColumn(boolean grouped) {
     return departures().flatMap(table -> table.columns().platform()).isPresent()
-        || binds("train.platform");
+        || (grouped
+            && widgets.stream()
+                .anyMatch(
+                    widget ->
+                        widget instanceof PidsElement element
+                            && element.content() == PidsElement.Content.GROUP_PLATFORM))
+        || binds(
+            "train.platform",
+            element ->
+                element.condition()
+                    != (grouped
+                        ? PidsElement.Condition.SINGLE_STATION
+                        : PidsElement.Condition.GROUPED));
   }
 
   /** 只有引用经由字段的模板才需要查找首班的经由站。 */
   public boolean binds(String field) {
+    return binds(field, element -> true);
+  }
+
+  private boolean binds(String field, java.util.function.Predicate<PidsElement> visible) {
     return widgets.stream()
         .filter(PidsElement.class::isInstance)
         .map(PidsElement.class::cast)
+        .filter(visible)
         .flatMap(e -> e.text().stream())
         .flatMap(t -> t.parts().stream())
         .anyMatch(part -> part.field() && field.equals(part.value()));

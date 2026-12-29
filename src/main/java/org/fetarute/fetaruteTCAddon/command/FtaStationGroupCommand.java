@@ -42,7 +42,8 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
  * <ul>
  *   <li>create：建组（需要所属公司的管理权限）
  *   <li>add：加入/更新成员；加入其他公司的车站需要同时能管理两家公司
- *   <li>remove：移除成员（组所在公司或车站所属公司的管理者均可）
+ *   <li>badge：设置本组成员的单字场标，传入 - 清除
+ *   <li>remove：移除成员（需要组所在公司的管理权限）
  *   <li>info：成员、各成员停靠线路、换乘方式
  *   <li>list：列出车站组
  *   <li>delete：删组（需要 --confirm）
@@ -129,11 +130,26 @@ public final class FtaStationGroupCommand {
             .commandBuilder("fta")
             .literal("station")
             .literal("group")
+            .literal("badge")
+            .required("group", StringParser.stringParser(), groupSuggestions)
+            .required("operator", StringParser.stringParser(), memberOperatorSuggestions)
+            .required("station", StringParser.quotedStringParser(), memberStationSuggestions)
+            .required(
+                "badge",
+                StringParser.stringParser(),
+                SuggestionProvider.blockingStrings(this::suggestBadges))
+            .handler(ctx -> handleMemberEdit(ctx, Optional.of(ctx.<String>get("badge")))));
+
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("station")
+            .literal("group")
             .literal("remove")
             .required("group", StringParser.stringParser(), groupSuggestions)
             .required("operator", StringParser.stringParser(), memberOperatorSuggestions)
             .required("station", StringParser.quotedStringParser(), memberStationSuggestions)
-            .handler(this::handleRemove));
+            .handler(ctx -> handleMemberEdit(ctx, Optional.empty())));
 
     manager.command(
         manager
@@ -286,7 +302,7 @@ public final class FtaStationGroupCommand {
     }
   }
 
-  private void handleRemove(CommandContext<CommandSender> ctx) {
+  private void handleMemberEdit(CommandContext<CommandSender> ctx, Optional<String> raw) {
     CommandSender sender = ctx.sender();
     Optional<StorageProvider> providerOpt = readyProvider(sender);
     if (providerOpt.isEmpty()) {
@@ -306,10 +322,51 @@ public final class FtaStationGroupCommand {
       return;
     }
     Station station = stationOpt.get();
-    StationGroupService.Result result =
-        service.removeMember(group, station, canManage(sender, provider));
-    Map<String, String> placeholders = Map.of("group", group.code(), "station", station.code());
+    Optional<String> badge = raw.filter(value -> !value.equals("-"));
+    var result =
+        raw.isPresent()
+            ? service.setBadge(group, station, badge, canManage(sender, provider))
+            : service.removeMember(group, station, canManage(sender, provider));
+    Map<String, String> placeholders =
+        Map.of(
+            "group",
+            group.code(),
+            "station",
+            station.code(),
+            "operator",
+            ctx.get("operator"),
+            "badge",
+            badge.orElse("-"));
     switch (result.status()) {
+      case UPDATED -> {
+        result.change().ifPresent(plugin::notifyStationGroupChanged);
+        sender.sendMessage(
+            locale.component(
+                badge.isPresent()
+                    ? "command.station.group.badge.set"
+                    : "command.station.group.badge.cleared",
+                placeholders));
+      }
+      case BADGE_CONFLICT -> {
+        var ownerId = result.member().orElseThrow().stationId();
+        String owner =
+            provider
+                .stations()
+                .findById(ownerId)
+                .map(
+                    other ->
+                        provider
+                            .operators()
+                            .findById(other.operatorId())
+                            .map(op -> op.code() + ":" + other.code())
+                            .orElse(other.code()))
+                .orElse(ownerId.toString());
+        sender.sendMessage(
+            locale.component(
+                "command.station.group.badge.conflict",
+                Map.of("group", group.code(), "badge", badge.orElseThrow(), "owner", owner)));
+      }
+      case INVALID -> sender.sendMessage(locale.component("command.station.group.badge.invalid"));
       case REMOVED -> {
         result.change().ifPresent(plugin::notifyStationGroupChanged);
         sender.sendMessage(locale.component("command.station.group.remove.success", placeholders));
@@ -405,7 +462,10 @@ public final class FtaStationGroupCommand {
                   "index",
                   String.valueOf(index++),
                   "operator",
-                  operatorCode,
+                  member
+                      .badge()
+                      .map(value -> "[" + value + "] " + operatorCode)
+                      .orElse(operatorCode),
                   "station",
                   station.code(),
                   "name",
@@ -789,6 +849,50 @@ public final class FtaStationGroupCommand {
       }
     }
     return out;
+  }
+
+  /** 让管理者从公司、运营商名称中挑一个字，允许手输其他单字，不替不同的枢纽猜简称。 */
+  private List<String> suggestBadges(CommandContext<CommandSender> ctx, CommandInput input) {
+    var ready = CommandStorageProviders.providerIfReady(plugin);
+    if (ready.isEmpty()) {
+      return List.of();
+    }
+    var provider = ready.get();
+    var managed =
+        contextGroup(ctx, provider)
+            .filter(
+                group ->
+                    CompanyAccessChecker.canManageCompanyNoCreateIdentity(
+                        ctx.sender(), provider, group.companyId()));
+    if (managed.isEmpty()) {
+      return List.of();
+    }
+    var operator = contextOperator(ctx, provider);
+    if (operator.isEmpty()) {
+      return List.of();
+    }
+    var op = operator.get();
+    var current =
+        new CompanyQueryService(provider)
+            .findStationIgnoreCase(op.id(), ctx.get("station"))
+            .map(Station::id);
+    var others =
+        provider.stationGroups().listMembers(managed.get().id()).stream()
+            .filter(member -> current.filter(member.stationId()::equals).isEmpty())
+            .toList();
+    String company = provider.companies().findById(op.companyId()).map(Company::name).orElse("");
+    String prefix = normalizeLowerPrefix(input);
+    return java.util.stream.Stream.concat(
+            java.util.stream.Stream.of("-"),
+            (company + op.name())
+                .codePoints()
+                .filter(Character::isLetterOrDigit)
+                .mapToObj(Character::toString))
+        .filter(value -> others.stream().noneMatch(member -> member.usesBadge(value)))
+        .filter(value -> value.toLowerCase(Locale.ROOT).startsWith(prefix))
+        .distinct()
+        .limit(SUGGESTION_LIMIT)
+        .toList();
   }
 
   private Optional<StationGroup> contextGroup(

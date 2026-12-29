@@ -31,6 +31,7 @@ import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.company.model.Station;
+import org.fetarute.fetaruteTCAddon.company.model.StationGroupMember;
 import org.fetarute.fetaruteTCAddon.company.repository.CompanyMemberRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.CompanyRepository;
 import org.fetarute.fetaruteTCAddon.company.repository.LineRepository;
@@ -656,6 +657,41 @@ final class JdbcRepositoryTest {
     assertEquals("", snapshot.nodeSignature());
   }
 
+  /** 老库的成员没有场标。迁移后保留原排序和换乘时间，仍可单独设置场标。 */
+  @Test
+  void shouldMigrateStationGroupMembersWithoutBadge() throws Exception {
+    Path dbFile = Path.of("test/data/migration-group-badge.sqlite").toAbsolutePath();
+    UUID group = UUID.randomUUID();
+    UUID station = UUID.randomUUID();
+    try (var connection = DriverManager.getConnection("jdbc:sqlite:" + dbFile);
+        var statement = connection.createStatement()) {
+      statement.execute(
+          "CREATE TABLE fta_station_group_members (group_id TEXT, station_id TEXT UNIQUE,"
+              + " transfer_type TEXT, walk_secs INTEGER, sort_order INTEGER, PRIMARY KEY(group_id, station_id))");
+      try (var insert =
+          connection.prepareStatement(
+              "INSERT INTO fta_station_group_members VALUES (?, ?, 'IN_STATION', 20, 2)")) {
+        insert.setString(1, group.toString());
+        insert.setString(2, station.toString());
+        insert.executeUpdate();
+      }
+    }
+    var members = setupProvider(dbFile).stationGroups();
+    var member = members.findMemberByStation(station).orElseThrow();
+    assertTrue(member.badge().isEmpty());
+    assertEquals(Optional.of(20), member.walkSeconds());
+    assertEquals(2, member.sortOrder());
+    members.saveMember(
+        new StationGroupMember(
+            group,
+            station,
+            member.transferType(),
+            member.walkSeconds(),
+            member.sortOrder(),
+            Optional.of("中")));
+    assertEquals(Optional.of("中"), members.findMemberByStation(station).orElseThrow().badge());
+  }
+
   @Test
   void shouldMigratePidsScreensWithoutPageLayoutsColumn() throws Exception {
     Path dbFile = Path.of("test/data/migration-pids-screens.sqlite").toAbsolutePath();
@@ -686,6 +722,7 @@ final class JdbcRepositoryTest {
     StorageProvider provider = setupProvider(dbFile);
     var screen = provider.pidsScreens().findById(screenId).orElseThrow();
     assertEquals(List.of("station-3x5"), screen.layoutIds());
+    assertFalse(screen.stationGroup(), "旧屏幕保持单站");
 
     var combined = screen.withLayouts(List.of("station-3x5", "status-3x5"), Instant.EPOCH);
     provider.pidsScreens().save(combined);

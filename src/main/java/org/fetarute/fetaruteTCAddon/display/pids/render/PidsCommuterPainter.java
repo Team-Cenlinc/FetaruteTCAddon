@@ -421,8 +421,16 @@ public final class PidsCommuterPainter {
         }
         return;
       }
+      view.callHint().ifPresent(hint -> pair(hint, x + 8, 96, half - 16, 12, t.info(), false));
       if (view.rows().isEmpty()) {
-        pair(view.emptyMessages().getFirst(), x + 8, 65, half - 16, 12, t.muted(), false);
+        pair(
+            view.emptyMessages().getFirst(),
+            x + 8,
+            view.callHint().isPresent() ? 48 : 65,
+            half - 16,
+            12,
+            t.muted(),
+            false);
         return;
       }
       var first = view.rows().getFirst();
@@ -531,6 +539,7 @@ public final class PidsCommuterPainter {
         }
         return;
       }
+      view.callHint().ifPresent(hint -> pair(hint, x + 7, 97, half - 14, 12, t.text(), false));
       if (view.rows().isEmpty()) {
         pair(view.emptyMessages().get(0), left, 25, room, 12, t.muted(), false);
         return;

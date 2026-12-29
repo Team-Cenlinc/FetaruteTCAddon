@@ -21,6 +21,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.render.PidsTheme;
  * @param labels 固定文案
  * @param pageNumber 当前到发页，从 1 起算
  * @param pageCount 过滤后的总页数，空屏也为 1
+ * @param callHint 可用空位里的独立叫车提示，供紧凑横屏和双站台分栏使用
  * @param emptyMessages 到发表空行依次写的话：第一个空行写第一条，以此类推，写完为止；缺省只写“暂无后续列车”。 开放叫车时，没有车写“暂无后续列车”与叫车提示，
  *     后面还有车可乘时空行只写叫车提示，只剩终到、通过的车时写“暂无后续列车，可右键本屏叫车”
  */
@@ -35,7 +36,8 @@ public record PidsView(
     Labels labels,
     List<Names> emptyMessages,
     int pageNumber,
-    int pageCount) {
+    int pageCount,
+    Optional<Names> callHint) {
 
   public PidsView(
       PidsTheme theme,
@@ -47,7 +49,19 @@ public record PidsView(
       List<Row> rows,
       Labels labels,
       List<Names> emptyMessages) {
-    this(theme, clock, platforms, station, lines, bandColors, rows, labels, emptyMessages, 1, 1);
+    this(
+        theme,
+        clock,
+        platforms,
+        station,
+        lines,
+        bandColors,
+        rows,
+        labels,
+        emptyMessages,
+        1,
+        1,
+        Optional.empty());
   }
 
   public PidsView {
@@ -59,6 +73,7 @@ public record PidsView(
     bandColors = List.copyOf(bandColors);
     rows = List.copyOf(rows);
     Objects.requireNonNull(labels, "labels");
+    Objects.requireNonNull(callHint, "callHint");
     emptyMessages =
         emptyMessages == null || emptyMessages.isEmpty()
             ? List.of(labels.noMoreTrains())
@@ -76,6 +91,11 @@ public record PidsView(
       List<Row> rows,
       Labels labels) {
     this(theme, clock, platforms, station, lines, bandColors, rows, labels, List.of());
+  }
+
+  /** 仅合屏有班次时展示场区列，空屏无需单独占用列头。 */
+  public boolean grouped() {
+    return !rows.isEmpty() && rows.getFirst().platform().owner().isPresent();
   }
 
   /** 文字色调。 */
@@ -166,6 +186,7 @@ public record PidsView(
    * @param lineColor 屏底色带使用的原线路色，不随工程车警示色变化
    * @param hollow 空心（取消、回库）
    * @param secondaryType 用于副语言行的种别名，未指定时为空串
+   * @param operator 合屏时的线路运营商代码，供自定义样式区分同号线路，内置样式不显示
    */
   public record Badge(
       String code,
@@ -173,7 +194,18 @@ public record PidsView(
       int color,
       boolean hollow,
       int lineColor,
-      String secondaryType) {
+      String secondaryType,
+      Optional<String> operator) {
+    public Badge(
+        String code,
+        Optional<String> type,
+        int color,
+        boolean hollow,
+        int lineColor,
+        String secondaryType) {
+      this(code, type, color, hollow, lineColor, secondaryType, Optional.empty());
+    }
+
     public Badge(String code, Optional<String> type, int color, boolean hollow, int lineColor) {
       this(code, type, color, hollow, lineColor, "");
     }
@@ -187,6 +219,7 @@ public record PidsView(
       Objects.requireNonNull(code, "code");
       type = type == null ? Optional.empty() : type;
       Objects.requireNonNull(secondaryType, "secondaryType");
+      Objects.requireNonNull(operator, "operator");
     }
   }
 
@@ -335,17 +368,34 @@ public record PidsView(
     }
   }
 
+  /** 单字场标沿用成员站运营商的主题色，独立于本班列车的线路色。 */
+  public record PlatformBadge(String label, int color) {}
+
+  /** 站台所属公司和场区。指定场标后，代码与全名仅留给配置菜单和自定义样式。 */
+  public record PlatformOwner(
+      String company, String area, String companyCode, Optional<PlatformBadge> badge) {
+    public PlatformOwner(String company, String area, String companyCode) {
+      this(company, area, companyCode, Optional.empty());
+    }
+  }
+
   /**
    * 站台。
    *
    * @param number 站台号；未知或待定为“-”
    * @param hollow 空心（取消、站台待定）
    * @param changed 站台变更过（方块用琥珀色）
+   * @param owner 仅合屏显示，按停靠站确定，与班次的线路归属独立
    */
-  public record PlatformCell(String number, boolean hollow, boolean changed) {
+  public record PlatformCell(
+      String number, boolean hollow, boolean changed, Optional<PlatformOwner> owner) {
+    public PlatformCell(String number, boolean hollow, boolean changed) {
+      this(number, hollow, changed, Optional.empty());
+    }
 
     public PlatformCell {
       Objects.requireNonNull(number, "number");
+      Objects.requireNonNull(owner, "owner");
     }
 
     /** 没有变更的站台。 */

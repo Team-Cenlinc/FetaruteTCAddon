@@ -39,6 +39,7 @@ import org.fetarute.fetaruteTCAddon.api.event.TimetableTripCancelledEvent;
 import org.fetarute.fetaruteTCAddon.api.event.TrainPlatformAssignedEvent;
 import org.fetarute.fetaruteTCAddon.api.graph.GraphApi;
 import org.fetarute.fetaruteTCAddon.company.api.ControlZoneDirectory;
+import org.fetarute.fetaruteTCAddon.company.model.Company;
 import org.fetarute.fetaruteTCAddon.dispatcher.cbtc.SectionDiagnostics;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.runtime.TrainRuntimeSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.GraphWorker;
@@ -196,7 +197,24 @@ public final class PidsService {
     this.api = Objects.requireNonNull(api, "api");
     this.directory =
         new ApiPidsDirectory(
-            api.operators(), api.lines(), api.stations(), api.routes(), api.graph(), logger::warn);
+            api.operators(),
+            api.lines(),
+            api.stations(),
+            api.routes(),
+            api.graph(),
+            () ->
+                storage
+                    .map(
+                        provider ->
+                            provider.companies().listAll().stream()
+                                .collect(
+                                    java.util.stream.Collectors.toUnmodifiableMap(
+                                        Company::id,
+                                        company ->
+                                            new PidsDirectory.CompanyLabel(
+                                                company.name(), company.code()))))
+                    .orElseGet(Map::of),
+            logger::warn);
     this.controlZones =
         plugin instanceof FetaruteTCAddon addon
             ? addon.getControlZoneDirectory()
@@ -282,7 +300,7 @@ public final class PidsService {
                                       new PidsViewBuilder.Calls(
                                           () ->
                                               calls.callableAt(
-                                                  station, screen.platforms(), screen.lines()),
+                                                  station, screen.localPlatforms(), screen.lines()),
                                           calls.calledTrainNames(),
                                           calls.extraTrainNames())))
                   .orElse(PidsViewBuilder.Calls.NONE));
@@ -849,6 +867,37 @@ public final class PidsService {
         .orElse(List.of());
   }
 
+  /** 仅车站到发页允许合屏。站台、控制台和线路状况页继续使用原绑定。 */
+  public Optional<PidsDirectory.StationGroup> stationGroupOf(PidsScreen screen) {
+    if (pagesOf(screen).stream().noneMatch(PidsScreenPages::stationBoard)) {
+      return Optional.empty();
+    }
+    return screen.station().flatMap(directory::stationGroup);
+  }
+
+  /** 菜单和命令补全共用一次图查询，保留同号站台所属的成员站。 */
+  public List<PidsPlatformNode> groupPlatforms(
+      PidsScreen screen, PidsDirectory.StationGroup group) {
+    return api.graph()
+        .getSnapshot(screen.worldId())
+        .map(snapshot -> PidsNearby.groupPlatforms(snapshot.nodes(), group.members()))
+        .orElse(List.of());
+  }
+
+  /** 单站沿用裸号，合屏按场区补全。 */
+  public List<String> filterablePlatforms(PidsScreen screen) {
+    var group = stationGroupOf(screen).filter(ignored -> screen.stationGroup());
+    if (group.isEmpty()) {
+      return screen
+          .station()
+          .map(station -> platformsOf(screen.worldId(), station))
+          .orElse(List.of());
+    }
+    return groupPlatforms(screen, group.get()).stream()
+        .map(node -> group.get().owner(node.station()).area() + ":" + node.platform())
+        .toList();
+  }
+
   /** 屏幕的主布局（不存在时退回同尺寸内置布局）。 */
   public Optional<PidsLayout> layoutOf(PidsScreen screen) {
     return layouts.resolve(screen.layoutId(), screen.tileRows(), screen.tileCols());
@@ -876,6 +925,9 @@ public final class PidsService {
           .operatorCode()
           .map(operator -> PidsLineStatusViews.operatorLineChips(directory, operator))
           .orElse(List.of());
+    }
+    if (screen.stationGroup() && stationGroupOf(screen).isPresent()) {
+      return directory.groupLines(screen.station().orElseThrow());
     }
     return screen.station().map(directory::linesServing).orElse(List.of());
   }

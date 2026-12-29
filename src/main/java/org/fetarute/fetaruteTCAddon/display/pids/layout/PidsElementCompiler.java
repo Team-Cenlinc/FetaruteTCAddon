@@ -13,6 +13,7 @@ final class PidsElementCompiler {
   private static final Set<String> TAGS =
       Set.of(
           "arrival-cell",
+          "group-platform",
           "line-badge",
           "text",
           "rect",
@@ -149,9 +150,14 @@ final class PidsElementCompiler {
       var content =
           switch (tag) {
             case "line-badge" -> PidsElement.Content.LINE_BADGE;
+            case "group-platform" -> PidsElement.Content.GROUP_PLATFORM;
             case "arrival-cell" -> PidsElement.Content.ARRIVAL_CELL;
             default -> PidsElement.Content.BASIC;
           };
+      if (content == PidsElement.Content.GROUP_PLATFORM
+          && (index < 0 || width < 80 || height < 28 || attrs.containsKey("color"))) {
+        throw new IllegalArgumentException("group-platform 仅用于到发循环，至少 80×28，颜色由场标和主题提供");
+      }
       if (content == PidsElement.Content.ARRIVAL_CELL
           && (index < 0 || width < 48 || height < 24 || attrs.containsKey("color"))) {
         throw new IllegalArgumentException("arrival-cell 仅用于到发循环，至少 48×24，颜色由主题提供");
@@ -212,8 +218,12 @@ final class PidsElementCompiler {
       var when =
           PidsElement.Condition.valueOf(
               value(attrs, "when", "always").toUpperCase(Locale.ROOT).replace('-', '_'));
+      boolean boardCondition =
+          when == PidsElement.Condition.EMPTY || when == PidsElement.Condition.OCCUPIED;
+      boolean anyScope =
+          when == PidsElement.Condition.GROUPED || when == PidsElement.Condition.SINGLE_STATION;
       if (when != PidsElement.Condition.ALWAYS
-          && (slide.isPresent() || (index < 0) != (when == PidsElement.Condition.EMPTY))) {
+          && (slide.isPresent() || (!anyScope && (index < 0) != boardCondition))) {
         throw new IllegalArgumentException("条件与绑定范围不符 " + when);
       }
       target.add(

@@ -58,7 +58,7 @@ class PidsViewBuilderTest {
               false,
               Optional.of(new PidsViewBuilder.Placement(WORLD, right, 0)),
               right == 1);
-      var sides = builder.sides(request);
+      var sides = builder.sides(request, track -> request.calls());
       assertTrue(sides.stream().allMatch(side -> side.remarks() == request.remarks()));
       int east = right == 1 ? 1 : 0;
       assertEquals(List.of("3"), sides.get(east).platformLabels());
@@ -840,6 +840,10 @@ class PidsViewBuilderTest {
     PidsViewBuilder.Calls callable = new PidsViewBuilder.Calls(true, Set.of());
     PidsRow terminating = loaded(PidsRow.Status.BOARDING, true, List.of());
 
+    assertEquals(
+        Optional.of(names("call-hint")),
+        builder.build(withCalls(callable, terminating)).callHint());
+    assertTrue(builder.build(withCalls(PidsViewBuilder.Calls.NONE)).callHint().isEmpty());
     assertEquals(
         List.of(names("no-more-trains"), names("call-hint")),
         builder.build(withCalls(callable)).emptyMessages());

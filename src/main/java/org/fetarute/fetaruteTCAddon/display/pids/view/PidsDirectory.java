@@ -1,12 +1,17 @@
 package org.fetarute.fetaruteTCAddon.display.pids.view;
 
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import org.fetarute.fetaruteTCAddon.api.graph.GraphApi;
 import org.fetarute.fetaruteTCAddon.api.line.LineApi;
 import org.fetarute.fetaruteTCAddon.api.route.RouteApi;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
 
 /**
@@ -22,6 +27,46 @@ public interface PidsDirectory {
    * @param stationId {@code 运营商:站码}
    */
   Optional<PidsView.Names> stationName(String stationId);
+
+  /** 公司全名与登记代码。内置布局按当前字体的实际像素宽度选择显示内容。 */
+  record CompanyLabel(String name, String code) {}
+
+  /** 能合屏的车站组。成员按组内顺序排列，同一时刻到达时按此顺序显示。 */
+  record StationGroup(
+      PidsView.Names name,
+      List<PidsStationKey> members,
+      Map<String, CompanyLabel> companies,
+      Map<PidsStationKey, PidsView.PlatformBadge> badges) {
+    public StationGroup(
+        PidsView.Names name, List<PidsStationKey> members, Map<String, CompanyLabel> companies) {
+      this(name, members, companies, Map.of());
+    }
+
+    public StationGroup {
+      badges = Map.copyOf(badges);
+      members = List.copyOf(new LinkedHashSet<>(members));
+      companies = Map.copyOf(companies);
+    }
+
+    /** 同一运营商有多个成员站时，场区也要带站码。公司名缺失时仍保留场区代码。 */
+    public PidsView.PlatformOwner owner(PidsStationKey station) {
+      var operator = station.operatorCode();
+      boolean shared =
+          members.stream()
+              .anyMatch(other -> !other.equals(station) && other.operatorCode().equals(operator));
+      var company = companies.getOrDefault(operator, new CompanyLabel("", ""));
+      return new PidsView.PlatformOwner(
+          company.name(),
+          shared ? station.toString() : operator,
+          company.code(),
+          Optional.ofNullable(badges.get(station)));
+    }
+  }
+
+  /** 无组、仅有一个可识别成员或尚未加载目录时为空。 */
+  default Optional<StationGroup> stationGroup(PidsStationKey station) {
+    return Optional.empty();
+  }
 
   /**
    * 线路的显示代码与颜色。
@@ -91,6 +136,26 @@ public interface PidsDirectory {
    */
   default List<RouteStop> stops(String routeId) {
     return List.of();
+  }
+
+  /** 与站牌共用到站时的线路归属。交路跨运营商换线后，色牌、运营商标注与线路筛选都认新运营商。 */
+  default String lineOperator(PidsRow row) {
+    return lastChange(stops(row.routeId()), row.stopSequence(), RouteStop::lineChange)
+        .filter(line -> line.lineCode().equalsIgnoreCase(row.lineName()))
+        .map(RouteApi.LineRef::operatorCode)
+        .orElseGet(row::routeOperator);
+  }
+
+  /** 从本站往前找最近的换线标记，兼容时刻表的原始停靠点与显示目录的停靠点。 */
+  static <T> Optional<RouteApi.LineRef> lastChange(
+      List<T> stops, int sequence, Function<T, Optional<RouteApi.LineRef>> change) {
+    for (int i = Math.min(sequence, stops.size() - 1); i >= 0; i--) {
+      var target = change.apply(stops.get(i));
+      if (target.isPresent()) {
+        return target;
+      }
+    }
+    return Optional.empty();
   }
 
   /**
@@ -178,6 +243,16 @@ public interface PidsDirectory {
    */
   static String lineKey(String operatorCode, String lineCode) {
     return (operatorCode.trim() + ":" + lineCode.trim()).toUpperCase(Locale.ROOT);
+  }
+
+  /** 到发、叫车提示和叫车选项共用的线路筛选。裸码跨运营商匹配，限定码按本站的乘客线路匹配。 */
+  static boolean matchesLine(Set<String> filters, String operatorCode, String lineCode) {
+    if (filters.isEmpty()) {
+      return true;
+    }
+    String qualified = lineKey(operatorCode, lineCode);
+    return filters.stream()
+        .anyMatch(value -> value.equalsIgnoreCase(lineCode) || value.equalsIgnoreCase(qualified));
   }
 
   /**

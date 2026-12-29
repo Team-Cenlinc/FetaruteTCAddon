@@ -22,11 +22,61 @@
 
 **车站到发屏默认只有一页。** Classic、Commuter 和 Metro 按屏幕容量显示当前筛选范围内最近的班次，列表随到发数据更新，不自动切到远期班次。手动组合不同布局、线路状况和停站表等组件的翻页各自独立。
 
+## 同组车站合屏
+
+在 Classic、Commuter 或 Metro 的 3×5 到发统屏上，用配置棍绑定其中一个成员站，在「到发范围」选择组名。附近有重名车站时，菜单用运营商代码区分。点「仅本站」恢复单站。命令也可以直接切换。
+
+```text
+/fta pids set <屏幕> group on
+/fta pids set <屏幕> group off
+```
+
+- 只有目录中至少有两个有效成员时才提供合屏选项。标题使用组名。内置统屏的线路标与单站模式一致，均不附加运营商代码。先合并各成员站实时快照，再按到站时刻取最近的班次，同一时刻按组内顺序排列。各站的广播、改台事件和缓存仍各自独立。
+- **分场站台**。Classic、Commuter 和 Metro 的站台栏都按实际停靠的成员站显示场标。设好场标后，站台栏只保留站台号和单字方块，不加英文代码。例如 SURC 的 KL 线列车停靠 SURN 1 站台时，线路栏显示 KL，站台栏显示 1 和 SURN 的场标。
+- 线路按钮带运营商，例如 `/fta pids set <屏幕> line SURC:WS` 只选 SURC 的 WS，裸代码 `WS` 匹配各运营商同码线路。筛选项再次点击即可取消，也可分别用 `line all` 和 `platform all` 恢复全部。
+- 原绑定站决定管理权限。右键[叫车](player-call.md)按本屏的站台和线路筛选列出各场方向。站台屏、站场图、信号员控制台和线路状况页不合并到发。组合翻页里的线路状况页仍按原有运营商轮播设置显示。
+- `pids_screens.station_group` 只保存开关，旧屏幕默认关闭。成员随 PIDS 目录刷新，通常在一分钟内生效。改绑其他车站或仅绑定运营商时关闭开关。
+
+### 给枢纽的成员站设单字场标
+
+由车站组管理者在 [车站组命令](station-management.md) 中指定。示例中两个成员站的站码均为 DPB，组代码为 BAY。请按实际组代码和站码替换。
+
+```text
+/fta station group badge BAY SURC DPB 中
+/fta station group badge BAY SURN DPB 北
+/fta station group info BAY
+```
+
+最后一个参数可从公司名和运营商名的单字补全中选，也能手输一个汉字、字母或数字。比如生存中部铁路选「中」。同组场标不能重复，英文字母不区分大小写。Tab 会跳过其他场已占用的字。手输冲突时会提示占用方的运营商和站码，原场标保持不变。传 `-` 清除。颜色取该站运营商的主题色，缺省为灰色。所有展示此组的合屏共用设置，单站屏不受影响。
+
+### 只看指定场区的站台
+
+在配置棍的「到发范围」选择车站组，点站台「全部」清空旧筛选，再分别点 SURC 行的 3 和 SURN 行的 1。青色加粗表示选中，再点一次取消。线路筛选仍然生效。等价命令如下。
+
+```text
+/fta pids set <屏幕> group on
+/fta pids set <屏幕> platform all
+/fta pids set <屏幕> platform SURC:3
+/fta pids set <屏幕> platform SURN:1
+```
+
+- 组内同一运营商有多个站时使用 `SURC:HHU:3`。配置棍和存储始终带完整站码，组成员调整不会把原选择扩大到新站。图中消失的股道仍能取消。
+- 裸号 `3` 覆盖各场 3 站台。此时点某一场的 3 会只取消该场，其他已建图的 3 站台保持选中。取消最后一项即恢复全部。
+- 直通、待定站台和改台都按各成员站单独判定。合屏只勾选其他场时，右键也只列该场的叫车方向。
+- 组解散、仅剩本站或目录暂时不可用时，保留原筛选。本站只显示选中的股道，若只选了外场则到发列表为空，不能从屏幕叫车。组恢复后原选择重新生效。管理员主动切回「仅本站」时才清除外场选择，此时若未选本站股道则显示本站全部。
+- 未设场标时，显示公司名和场区代码。公司名缺失时用运营商名。公司全名先按像素缩字，缩到 10 像素仍放不下时，优先使用能完整显示的公司代码，否则省略过长的名称。场区代码另起一行，过长时保留首尾。配置棍悬停在场区或站台上可看完整公司名和站名。
+
+## 横屏叫车提示
+
+Commuter 和 Metro 的 1×3、1×4 站台屏在能叫车时显示双语右键提示。空屏保留「暂无后续列车」，已有班次时用最后一个空位，满屏不挤掉班次。双站台屏按两侧各自的股道判断，通过、禁乘等警示优先。2×1 停站屏沿用底行提示，车站统屏沿用右键入口，不显示站台叫车提示。
+
 ## Metro 城市地铁
 
 [Metro 源文件](../../src/main/pids-style/metro/)随插件打包。用配置棍选择「样式」中的 Metro，再点所需布局，也可以用 `/fta pids give metro--platform-1x3` 领取安装纸。已有屏幕用 `/fta pids set <屏幕> layout metro--platform-1x3` 切换。安装包可用 `./gradlew metroStyle` 单独生成，输出为 `build/pids/metro.zip`。
 
-地铁屏的线路号按实际着色的圆形边界居中。相同直径共用字号上限，放不下的长代码才缩字。实心圆和取消班次的空心圆分别取边界，按原始地图像素验收时，同一轴两边留白最多相差 1 像素。地铁屏省去经由信息和各停、快速等车种标签。仅双站台屏常驻显示站台号，号码分别靠近对应股道。站台绑定仍用于过滤班次和判定安全提示。终点与运营状态保留双语，倒计时取预计到站时间。即使有表定发车时间，右侧仍显示剩余分钟。到发页省去准点、晚点和计划标签。已关联在途列车的分钟数左上角显示实时标记，圆点贴近数字，两道波纹朝左上方展开，计划、已出票待发和缺少列车关联的预测使用灰色分钟。载客列车进站和停靠时，整行铺本班线路色，圆标与双语文字按亮度选用深色或浅色，状态靠右。双站台只铺对应股道的班次行，停站屏只铺顶部线路与到站信息行。取消时显示红字和空心线路标。线路运行状况页仍报告延误。昼夜切换保留线路原色，禁乘列车沿用黄黑提示。礼仪、通过、公告、宣传、空位和分行页使用包内的 [副页模板](../../src/main/pids-style/metro/slides/)。
+Metro 单站台横屏后两班的英文终点栏在 1×3 上为 108 像素，在 1×4 上为 194 像素。长站名先缩字，再按单词边界省略。首班与后两班保留相同的 112 像素到站栏。
+
+地铁屏的线路号按实际着色的圆形边界居中。相同直径共用字号上限，放不下的长代码才缩字。实心圆和取消班次的空心圆分别取边界，按原始地图像素验收时，同一轴两边留白最多相差 1 像素。地铁屏省去经由信息和各停、快速等车种标签。双站台屏的号码分别靠近对应股道。3×5 车站统屏合屏时增加分场站台列，单站模式保留原布局。站台绑定仍用于过滤班次和判定安全提示。终点与运营状态保留双语，倒计时取预计到站时间。即使有表定发车时间，右侧仍显示剩余分钟。到发页省去准点、晚点和计划标签。已关联在途列车的分钟数左上角显示实时标记，圆点贴近数字，两道波纹朝左上方展开，计划、已出票待发和缺少列车关联的预测使用灰色分钟。载客列车进站和停靠时，整行铺本班线路色，圆标与双语文字按亮度选用深色或浅色，状态靠右。双站台只铺对应股道的班次行，停站屏只铺顶部线路与到站信息行。取消时显示红字和空心线路标。线路运行状况页仍报告延误。昼夜切换保留线路原色，禁乘列车沿用黄黑提示。礼仪、通过、公告、宣传、空位和分行页使用包内的 [副页模板](../../src/main/pids-style/metro/slides/)。
 
 | 屏幕 | 布局 ID | 显示内容 |
 | --- | --- | --- |
@@ -212,20 +262,23 @@ clock { size: 20px; }
 - 在 `repeat` 上设置 `arrival-fill="line"`，并在行首放置覆盖整行的 `rect`（颜色为 `background` 或 `panel`）。载客进站时这些底色随线路切换，文字与线路标自动使用对比色，分隔线沿用原色。默认 `none` 保持原有行配色。
 - `arrival-cell` 在到发循环中绘制剩余分钟及双语单位，例如 `<arrival-cell x="264" y="10" width="112" height="56" />`。最小 48×24，颜色由主题提供。载客进站时使用线路色底，主副语言按字形右缘对齐，停靠时默认使用主题提示色底，取消时改写状态。包根 `pack.xml` 设置 `boarding-fill="line"` 后，载客停靠与进站共用线路色，配合 `arrival-fill="line"` 可铺满整行。省略或填 `theme` 保留默认行为。宽度达到 108 像素可并排显示提示和分钟，窄格优先显示提示，计划班次从 76 像素起可同时显示分钟。
 - 包根 `pack.xml` 设置 `timing="countdown"` 可省略到发数据中的正晚点标签，保留通过、改站、计划等提示，并在停站屏使用同款分钟格。`timing="signal"` 以信号角标标记实时倒计时，省去计划标签，其他运营提示优先。默认 `full` 保留正晚点。圆标与此选项可分别启用。
+- `group-platform` 用于到发循环，至少 80×28 像素。建议加 `when="grouped"`，组件同时排版站台号和场标，未设场标时自动改用公司名和场区码。
 - `line-badge` 用于到发循环，指定 width 和 height（均至少 20 像素），自动读取线路码与班次颜色，取消时改画空心。包根 `pack.xml` 的 `<style line-badge="circle" … />` 让它与停站、线路状态、空位、分行等原生组件统一使用圆形标，按短边确定直径，字号随代码宽度缩小。省略属性保留矩形。
 - `rect` 指定 width 和 height，`line` 省略一个维度时该维度为 1 像素。color 可用 #RRGGBB、text、muted、background、panel、outline、amber、red、info、green。行内还可绑定 train.line.color、train.badge.color、train.badge.ink 和 train.status.color，用单层花括号包围。线路色与工程车的黄黑警示色可独立取用。动态颜色在 XML 属性中写。
 - `row`、`column`、`stack` 分别横排、竖排和层叠。子组件使用容器内的坐标。row 与 column 按子组件尺寸推进，可设 gap，spacer 占用固定宽或高。声明容器尺寸时子元素须放得下。repeat 的 height 是单行高度，子元素相对每行左上角定位。
 - `repeat` 只支持一层，集合为 `{departures}`，变量固定为 train，limit 为 1–32。`offset` 从 0 起算，跳过前面若干班，offset + limit 最多 32。分页时 offset 必须为 0，只允许一个 repeat，不能与原生 departures 同页。单页展开最多 1024 个节点。基础组件用于到发屏，可以和原生时钟、站台号等平级混排。停站表、线路状态屏、站场图和控制台使用各自的原生组件。基础组件不支持 mirror 镜像。
-- text、rect、line 的 `when` 默认 always。行外支持 empty，行内支持 brand、no-brand、cancelled、countdown、no-countdown、scheduled、unscheduled，后两项按是否存在本站表定发车时刻判断。行内的 `mixed-lines` 和 `single-line` 按本页所有可见班次判断是否混线，适用于文字和线路标。没有对应班次时整行不画。明确绑定单股道后，该股道有已确定站台的禁乘列车进站或停车时，原生安全提示优先。
+- text、rect、line 的 `when` 默认 always。行内外均支持 grouped（当前有合屏班次）和 single-station（未显示合屏班次）。行外支持 empty（没有班次）和 occupied（至少一班），行内支持 brand、no-brand、cancelled、countdown、no-countdown、scheduled、unscheduled，后两项按是否存在本站表定发车时刻判断。行内的 `mixed-lines` 和 `single-line` 按本页所有可见班次判断是否混线，适用于文字和线路标。没有对应班次时整行不画。明确绑定单股道后，该股道有已确定站台的禁乘列车进站或停车时，原生安全提示优先。
 
 ### 数据字段
 
 | 作用域 | 可用字段 |
 | --- | --- |
 | 全屏 | clock、platforms、page.number、page.count |
-| 全屏双语 | station、minutes、empty、header.arrival |
-| 每班 | train.line.code、train.platform、train.departure、train.departure-or-eta、train.eta.minutes、train.eta.short |
+| 全屏双语 | station、minutes、empty、call、header.arrival |
+| 每班 | train.operator、train.line.code、train.platform、train.platform.company、train.platform.area、train.departure、train.departure-or-eta、train.eta.minutes、train.eta.short |
 | 每班双语 | train.type、train.destination、train.brand、train.status、train.via |
+
+`{train.operator}` 在合屏时给出线路运营商代码。`{train.platform.company}` 和 `{train.platform.area}` 按班次数据的来源站给出站台所属公司和场区，单站时均为空。可在 repeat 外独立放置 `{call.primary}` 与 `{call.secondary}`，仅在站台屏有空位且可叫车时有值。
 
 `train.departure` 为表定发车时间，缺失时为空。`train.departure-or-eta` 用于发车栏，本站终到返回「—」，其他班次优先用表定发车时间，缺失时回退到 `train.eta.short`。`train.eta.short` 为数字与本地化分钟单位，非倒计时状态为 `--`。双语字段加 `.primary` 或 `.secondary`，例如 `{train.brand.secondary}`。名称来自站点主数据、语言文件和 [特急配置](pids-special-services.md)，不会自动翻译。副名缺失时返回空串。终点和特急爱称分别取值，禁乘车的终点格使用用途文案。没有倒计时的状态下 train.eta.minutes 为空，建议用 countdown 条件包住单位。绑定只读本站当前过滤后的视图，不执行脚本或反射。错误的绑定会阻止整个新包加载。
 

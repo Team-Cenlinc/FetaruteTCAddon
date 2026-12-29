@@ -194,8 +194,31 @@ class PidsScreenRepositoryTest {
               .filter(sql -> sql.contains("CREATE TABLE IF NOT EXISTS fta_pids_screens ("))
               .findFirst()
               .orElseThrow();
+      assertTrue(table.contains("station_group "), table);
       assertTrue(table.contains("UNIQUE (world_id, x, y, z, facing)"), table);
     }
+  }
+
+  @Test
+  void groupBindingSurvivesReloadAndClearsWhenRebound() {
+    var station = Optional.of(new PidsStationKey("SURC", "HHU"));
+    var screen =
+        screen(5)
+            .withBinding(station, Set.of("SURC:HHU:3", "SURN:DPB:1"), Set.of(), now())
+            .withStationGroup(true, now());
+    screens.save(screen);
+    var loaded = screens.findById(screen.id()).orElseThrow();
+    assertTrue(loaded.stationGroup());
+    assertEquals(screen.platforms(), loaded.platforms());
+    assertEquals(Set.of("3"), loaded.localPlatforms());
+    assertEquals(Set.of("SURC:HHU:3", "N:DPB:1"), loaded.renameOperator("SURN", "N").platforms());
+    screens.save(loaded.withAppearance(PidsScreen.Appearance.DARK, now()));
+    assertTrue(screens.findById(screen.id()).orElseThrow().stationGroup());
+    assertTrue(loaded.renameOperator("SURC", "A").stationGroup());
+    assertFalse(loaded.withOperator("SURC", Set.of(), now()).stationGroup());
+    screens.save(
+        loaded.withBinding(Optional.of(new PidsStationKey("A", "HHU")), Set.of(), Set.of(), now()));
+    assertFalse(screens.findById(screen.id()).orElseThrow().stationGroup());
   }
 
   /** 控制台的工位标记存得下来；换了别的设置也不丢。 */

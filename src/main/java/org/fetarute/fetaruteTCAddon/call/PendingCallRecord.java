@@ -43,9 +43,11 @@ public record PendingCallRecord(
     etaSeconds = etaSeconds == null ? OptionalInt.empty() : etaSeconds;
   }
 
-  /** 方向键的第三段是独立的终点，直通车可能只需改这一段。加开只动库名，原样保留车型等选项。 */
+  /** 方向键第三段是终点，新单的第五段是上车站的乘客线路。加开只动库名，保留车型等选项。 */
   public PendingCallRecord mapReferences(
-      UnaryOperator<PidsStationKey> stationMapper, UnaryOperator<String> nodeMapper) {
+      UnaryOperator<PidsStationKey> stationMapper,
+      UnaryOperator<String> nodeMapper,
+      UnaryOperator<String> operatorMapper) {
     String key = directionKey;
     var extra = ExtraTrips.Key.parse(key);
     if (extra.isPresent()) {
@@ -55,16 +57,27 @@ public record PendingCallRecord(
           key.substring(0, start) + nodeMapper.apply(depot) + key.substring(start + depot.length());
     } else {
       String[] parts = key.split("\\|", -1);
-      if (parts.length == 4 && parts[0].equalsIgnoreCase(lineId.toString())) {
+      if ((parts.length == 4 || parts.length == 5)
+          && parts[0].equalsIgnoreCase(lineId.toString())) {
+        if (parts.length == 5) {
+          int colon = parts[4].indexOf(':');
+          if (colon > 0) {
+            parts[4] =
+                operatorMapper
+                        .apply(parts[4].substring(0, colon))
+                        .toUpperCase(java.util.Locale.ROOT)
+                    + parts[4].substring(colon);
+          }
+        }
         String[] destination = parts[2].split(":", -1);
         if (destination.length == 2 && !destination[0].isBlank() && !destination[1].isBlank()) {
           var before = new PidsStationKey(destination[0], destination[1]);
           var after = stationMapper.apply(before);
           if (!before.equals(after)) {
             parts[2] = after.toString();
-            key = String.join("|", parts);
           }
         }
+        key = String.join("|", parts);
       }
     }
     return new PendingCallRecord(

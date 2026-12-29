@@ -75,12 +75,22 @@ public record PidsNearby(List<Platform> platforms) {
    */
   public static List<String> platformsOf(
       Collection<GraphApi.ApiNode> nodes, PidsStationKey station) {
+    return groupPlatforms(nodes, List.of(station)).stream()
+        .map(PidsPlatformNode::platform)
+        .toList();
+  }
+
+  /** 一次扫描图节点，按组内顺序、站台号排序。不同成员站的同号股道各有一个按钮。 */
+  public static List<PidsPlatformNode> groupPlatforms(
+      Collection<GraphApi.ApiNode> nodes, List<PidsStationKey> members) {
+    var stations = java.util.Set.copyOf(members);
     return nodes.stream()
         .flatMap(node -> PidsPlatformNode.parse(node.id()).stream())
-        .filter(node -> node.station().equals(station))
-        .map(PidsPlatformNode::platform)
+        .filter(node -> stations.contains(node.station()))
         .distinct()
-        .sorted(PidsPlatformNode.PLATFORM_ORDER)
+        .sorted(
+            Comparator.comparingInt((PidsPlatformNode node) -> members.indexOf(node.station()))
+                .thenComparing(PidsPlatformNode::platform, PidsPlatformNode.PLATFORM_ORDER))
         .toList();
   }
 
