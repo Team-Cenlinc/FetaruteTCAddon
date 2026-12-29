@@ -3,7 +3,6 @@ package org.fetarute.fetaruteTCAddon.command;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -11,7 +10,6 @@ import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,11 +17,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.logging.Logger;
-import java.util.stream.Collectors;
-import org.bukkit.Server;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
-import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
@@ -52,7 +47,6 @@ import org.fetarute.fetaruteTCAddon.storage.api.StorageTransactionManager;
 import org.fetarute.fetaruteTCAddon.storage.api.TransactionCallback;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 
 /** refresh 的作废道岔剪枝：核对时只记下作废节点，随刷新结果一起写库；刷新没写成时节点表与生效图都不动，也不触发图失效。 */
 final class FtaGraphCommandSwitcherPruningTest {
@@ -67,7 +61,7 @@ final class FtaGraphCommandSwitcherPruningTest {
 
     fixture
         .command()
-        .finishRefresh(
+        .startRefreshSwitch(
             fixture.sender(),
             fixture.world(),
             loaded,
@@ -76,17 +70,17 @@ final class FtaGraphCommandSwitcherPruningTest {
             0,
             System.nanoTime(),
             fixture.locale(),
+            FtaGraphCommandApplyBuildSuccessTest.registerTask(fixture.command(), fixture.world()),
             fixture.graph().captureTrackSource(fixture.world().getUID()));
+    fixture.scheduled().runAll();
 
-    @SuppressWarnings("unchecked")
-    ArgumentCaptor<Collection<RailNodeRecord>> written = ArgumentCaptor.forClass(Collection.class);
-    verify(fixture.nodes()).replaceWorld(eq(fixture.world().getUID()), written.capture());
-    assertEquals(Set.of(fixture.waypoint().nodeId()), ids(written.getValue()));
+    verify(fixture.nodes(), never()).replaceWorld(any(), any());
+    verify(fixture.nodes()).delete(fixture.world().getUID(), fixture.switcher().nodeId());
+    verify(fixture.nodes(), never()).upsert(any());
     RailGraph served = fixture.graph().getSnapshot(fixture.world()).orElseThrow().graph();
     assertTrue(served.findNode(fixture.switcher().nodeId()).isEmpty());
     assertTrue(served.findNode(fixture.waypoint().nodeId()).isPresent());
     assertTrue(fixture.graph().getStaleState(fixture.world()).isEmpty(), "剪枝不让图先进入失效状态");
-    verify(fixture.nodes(), never()).delete(any(), any());
   }
 
   @Test
@@ -98,7 +92,7 @@ final class FtaGraphCommandSwitcherPruningTest {
 
     fixture
         .command()
-        .finishRefresh(
+        .startRefreshSwitch(
             fixture.sender(),
             fixture.world(),
             loaded,
@@ -107,7 +101,9 @@ final class FtaGraphCommandSwitcherPruningTest {
             0,
             System.nanoTime(),
             fixture.locale(),
+            FtaGraphCommandApplyBuildSuccessTest.registerTask(fixture.command(), fixture.world()),
             fixture.graph().captureTrackSource(fixture.world().getUID()));
+    fixture.scheduled().runAll();
 
     assertEquals(2, fixture.stored().size());
     assertEquals(before, fixture.graph().getSnapshot(fixture.world()).orElseThrow().graph());
@@ -124,7 +120,7 @@ final class FtaGraphCommandSwitcherPruningTest {
 
     fixture
         .command()
-        .finishRefresh(
+        .startRefreshSwitch(
             fixture.sender(),
             fixture.world(),
             loaded,
@@ -133,7 +129,9 @@ final class FtaGraphCommandSwitcherPruningTest {
             0,
             System.nanoTime(),
             fixture.locale(),
+            FtaGraphCommandApplyBuildSuccessTest.registerTask(fixture.command(), fixture.world()),
             fixture.graph().captureTrackSource(fixture.world().getUID()));
+    fixture.scheduled().runAll();
 
     verify(fixture.nodes(), never()).replaceWorld(any(), any());
     verify(fixture.locale()).component("command.graph.refresh.nodes-changed");
@@ -169,10 +167,6 @@ final class FtaGraphCommandSwitcherPruningTest {
   /** 没有可走的锚点：本轮探索不出新区间，刷新结果只由节点表与旧图决定。 */
   private static NodeToNodeEdgeExplorer emptyExplorer(Fixture fixture) {
     return new NodeToNodeEdgeExplorer(fixture.world(), Map.of(), message -> {});
-  }
-
-  private static Set<NodeId> ids(Collection<RailNodeRecord> records) {
-    return records.stream().map(RailNodeRecord::nodeId).collect(Collectors.toSet());
   }
 
   private static final SwitcherNodeAudit.ChunkAccess ALL_LOADED =
@@ -273,12 +267,12 @@ final class FtaGraphCommandSwitcherPruningTest {
     when(plugin.getStorageManager()).thenReturn(storage);
     when(plugin.getRailGraphService()).thenReturn(graph);
     when(plugin.getLogger()).thenReturn(Logger.getLogger("test"));
-    Server server = mock(Server.class);
-    when(plugin.getServer()).thenReturn(server);
-    when(server.getScheduler()).thenReturn(mock(BukkitScheduler.class));
+    FtaGraphCommandApplyBuildSuccessTest.trackWrites(provider);
+    var scheduled = FtaGraphCommandApplyBuildSuccessTest.scheduled(plugin);
     TrainCartsRailBlockAccess access = mock(TrainCartsRailBlockAccess.class);
     when(access.hasOnlyConditionalSwitchers(pos)).thenReturn(true);
     return new Fixture(
+        scheduled,
         new FtaGraphCommand(plugin),
         world,
         access,
@@ -292,6 +286,7 @@ final class FtaGraphCommandSwitcherPruningTest {
   }
 
   private record Fixture(
+      FtaGraphCommandApplyBuildSuccessTest.Scheduled scheduled,
       FtaGraphCommand command,
       World world,
       TrainCartsRailBlockAccess access,

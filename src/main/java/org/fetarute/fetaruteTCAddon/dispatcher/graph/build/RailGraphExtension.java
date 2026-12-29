@@ -19,7 +19,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.ExploredRailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphComponentIndex;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
@@ -253,30 +253,27 @@ public final class RailGraphExtension {
   }
 
   /**
-   * 增补后连通分量键变了、且旧键上挂着运维限速的分量。
+   * 增补改变归属的分量键。保留新旧键，供写库前和发布前核对实时限速。
    *
    * <p>分量键取分量内最小的节点 ID；新节点 ID 更小、或把两个分量连成一个时键会变，按旧键存的分量限速会悄悄失效。
    */
-  public static Set<String> componentKeysLosingCautions(
-      RailGraph before, RailGraph after, Collection<NodeId> touched, Set<String> cautionedKeys) {
-    if (cautionedKeys.isEmpty()) {
-      return Set.of();
-    }
-    RailGraphComponentIndex beforeIndex = RailGraphComponentIndex.fromGraph(before);
-    RailGraphComponentIndex afterIndex = RailGraphComponentIndex.fromGraph(after);
-    Set<String> lost = new LinkedHashSet<>();
+  public static Set<String> changedComponentKeys(
+      RailGraph before, RailGraph after, Collection<NodeId> touched) {
+    var beforeIndex = RailGraphService.componentIndexOf(before);
+    var afterIndex = RailGraphService.componentIndexOf(after);
+    Set<String> changed = new LinkedHashSet<>();
     for (NodeId node : componentOf(after, touched)) {
       if (before.findNode(node).isEmpty()) {
         continue;
       }
       String oldKey = beforeIndex.componentKey(node);
-      if (oldKey != null
-          && cautionedKeys.contains(oldKey)
-          && !oldKey.equals(afterIndex.componentKey(node))) {
-        lost.add(oldKey);
+      String newKey = afterIndex.componentKey(node);
+      if (oldKey != null && newKey != null && !oldKey.equals(newKey)) {
+        changed.add(oldKey);
+        changed.add(newKey);
       }
     }
-    return lost;
+    return Set.copyOf(changed);
   }
 
   private static Set<NodeId> componentOf(RailGraph graph, Collection<NodeId> seeds) {

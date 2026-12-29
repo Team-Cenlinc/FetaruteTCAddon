@@ -29,6 +29,28 @@ public final class GraphSignParsers {
         .or(() -> portalsEnabled ? PortalSignDefinitionParser.parse(tracked) : Optional.empty());
   }
 
+  /** 区间重建以本次查到的 TC 关联和实际牌面为准。失效的跟踪项不能当成已经拆牌。 */
+  public static Optional<SignNodeDefinition> parseSection(
+      TrackedSign tracked, String world, RailBlockPos rail) {
+    return SwitcherSignDefinitionParser.readCurrent(
+            tracked,
+            GraphSignParsers::parse,
+            (sign, side) -> {
+              if (PortalSignDefinitionParser.hasPortalHeader(sign)) {
+                throw new IllegalStateException("区间含传送门");
+              }
+              if (SwitcherSignDefinitionParser.kindOf(sign, side)
+                  == SwitcherSignDefinitionParser.Kind.PATHFINDING) {
+                return Optional.of(
+                    SwitcherSignDefinitionParser.definitionOf(
+                        SwitcherSignDefinitionParser.nodeIdForRail(world, rail)));
+              }
+              return NodeSignDefinitionParser.parseFromSide(sign, side);
+            },
+            Optional.<Optional<SignNodeDefinition>>empty())
+        .orElseThrow(() -> new IllegalStateException("无法核对当前区间牌面 " + rail));
+  }
+
   /** 解析真实牌子。 */
   public static Optional<SignNodeDefinition> parse(Sign sign) {
     return NodeSignDefinitionParser.parse(sign)

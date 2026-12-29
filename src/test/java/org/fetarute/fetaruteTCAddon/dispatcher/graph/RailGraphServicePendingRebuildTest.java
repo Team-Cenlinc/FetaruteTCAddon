@@ -90,12 +90,29 @@ class RailGraphServicePendingRebuildTest {
     assertEquals(version, service.snapshotVersion(), "TCC 拖动时同一位置会连续触发，不该每次都让下游重算");
   }
 
+  private static boolean release(RailGraphService service, Optional<RailGraph> explored) {
+    var graph = service.getSnapshot(WORLD).orElseThrow().graph();
+    var released =
+        RailGraphService.planReleases(graph, explored, service.pendingRebuildCells(WORLD));
+    service.applyReleases(WORLD, released);
+    return !released.isEmpty();
+  }
+
+  @Test
+  void walkingOnlyOneOperatorAtACrossingKeepsTheOtherBlocked() {
+    var next = graph(Map.of(AB, cells(0, 9), CD, cells(5, 14)), A, B, C, D);
+    var one = graph(Map.of(AB, cells(0, 9)), A, B);
+    var pending = Set.of(trackEdit(5));
+    assertTrue(RailGraphService.planReleases(next, Optional.of(one), pending).isEmpty());
+    assertEquals(pending, RailGraphService.planReleases(next, Optional.of(next), pending));
+  }
+
   @Test
   void rebuildThatWalkedTheCellUnblocksIt() {
     RailGraphService service = serviceWith(twoEdges());
     service.markPendingRebuild(WORLD, Set.of(trackEdit(5)));
 
-    assertTrue(service.resolvePendingRebuild(WORLD, Optional.of(twoEdges())));
+    assertTrue(release(service, Optional.of(twoEdges())));
 
     assertTrue(service.pendingRebuildBlockedEdges(WORLD).isEmpty());
     assertFalse(service.edgeOverrides(WORLD).containsKey(AB));
@@ -107,7 +124,7 @@ class RailGraphServicePendingRebuildTest {
     service.markPendingRebuild(WORLD, Set.of(trackEdit(5)));
 
     // 本次只重新走了 C–D：A–B 上的改动没被走到，继续封锁。
-    service.resolvePendingRebuild(WORLD, Optional.of(graph(Map.of(CD, cells(20, 29)), C, D)));
+    release(service, Optional.of(graph(Map.of(CD, cells(20, 29)), C, D)));
 
     assertEquals(Set.of(AB), service.pendingRebuildBlockedEdges(WORLD));
   }
@@ -119,7 +136,7 @@ class RailGraphServicePendingRebuildTest {
     // 局部删除去掉了 A–B：改动处不再封锁任何区间。
     service.putSnapshot(world(), graph(Map.of(CD, cells(20, 29)), C, D), NOW.plusSeconds(1));
 
-    service.resolvePendingRebuild(WORLD, Optional.empty());
+    release(service, Optional.empty());
 
     // 以后在原处重新铺的轨道不能被这条旧记录误封。
     service.putSnapshot(world(), twoEdges(), NOW.plusSeconds(2));
@@ -131,7 +148,7 @@ class RailGraphServicePendingRebuildTest {
     RailGraphService service = serviceWith(twoEdges());
     service.markPendingRebuild(WORLD, Set.of(trackEdit(5)));
 
-    assertFalse(service.resolvePendingRebuild(WORLD, Optional.empty()));
+    assertFalse(release(service, Optional.empty()));
 
     assertEquals(Set.of(AB), service.pendingRebuildBlockedEdges(WORLD));
   }
@@ -202,7 +219,8 @@ class RailGraphServicePendingRebuildTest {
     RailGraphService service = serviceWith(withUnindexedEdge());
     service.markPendingRebuild(WORLD, Set.of(trackEdit(105)));
 
-    service.resolvePendingRebuild(WORLD, Optional.empty());
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> release(service, Optional.empty()));
 
     // 判不了的不能当成"与图无关"丢掉，否则 E–F 就被悄悄放行了。
     assertEquals(Set.of(trackEdit(105)), service.pendingRebuildCells(WORLD));

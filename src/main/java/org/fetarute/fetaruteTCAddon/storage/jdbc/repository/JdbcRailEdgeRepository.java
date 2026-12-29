@@ -63,23 +63,77 @@ public final class JdbcRailEdgeRepository extends JdbcRepositorySupport
       return;
     }
 
-    String insert =
-        "INSERT INTO "
-            + table("rail_edges")
-            + " (world_id, node_a, node_b, length_blocks, base_speed_limit, bidirectional,"
-            + " footprint_json, geometry_json)"
-            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
-
+    String insert = insertSql();
     try (var connection = openConnection();
         var statement = connection.prepareStatement(insert)) {
       for (RailEdgeRecord edge : edges) {
-        writeRow(statement, edge);
+        writeRow(statement, edge.encode());
         statement.addBatch();
       }
       statement.executeBatch();
       connection.commitIfNecessary();
     } catch (SQLException ex) {
       throw new StorageException("写入 rail_edges 失败", ex);
+    }
+  }
+
+  private String insertSql() {
+    return "INSERT INTO "
+        + table("rail_edges")
+        + " (world_id, node_a, node_b, length_blocks, base_speed_limit, bidirectional,"
+        + " footprint_json, geometry_json)"
+        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+  }
+
+  @Override
+  public void applyChanges(
+      UUID worldId, Collection<EdgeId> removed, Collection<RailEdgeRecord.Encoded> upserts) {
+    Objects.requireNonNull(worldId, "worldId");
+    if (upserts.stream().anyMatch(edge -> !worldId.equals(edge.row().worldId()))) {
+      throw new IllegalArgumentException("区间不属于本次维护的世界");
+    }
+    if (removed.isEmpty() && upserts.isEmpty()) {
+      return;
+    }
+    String delete =
+        "DELETE FROM " + table("rail_edges") + " WHERE world_id=? AND node_a=? AND node_b=?";
+    String upsert =
+        dialect.applyUpsert(
+            insertSql(),
+            List.of("world_id", "node_a", "node_b"),
+            List.of(
+                "length_blocks",
+                "base_speed_limit",
+                "bidirectional",
+                "footprint_json",
+                "geometry_json"));
+    try {
+      inTransaction(
+          connection -> {
+            if (!removed.isEmpty()) {
+              try (var statement = connection.prepareStatement(delete)) {
+                for (EdgeId id : removed) {
+                  setUuid(statement, 1, worldId);
+                  statement.setString(2, id.a().value());
+                  statement.setString(3, id.b().value());
+                  statement.addBatch();
+                }
+                executeCheckedBatch(statement, removed.size());
+              }
+            }
+            if (!upserts.isEmpty()) {
+              try (var statement = connection.prepareStatement(upsert)) {
+                for (var edge : upserts) {
+                  writeRow(statement, edge);
+                  statement.addBatch();
+                }
+                statement.executeBatch();
+              }
+            }
+            return null;
+          });
+    } catch (SQLException ex) {
+      throw new StorageException("局部更新 rail_edges 失败", ex);
     }
   }
 
@@ -97,7 +151,9 @@ public final class JdbcRailEdgeRepository extends JdbcRepositorySupport
     }
   }
 
-  private void writeRow(PreparedStatement statement, RailEdgeRecord edge) throws SQLException {
+  private void writeRow(PreparedStatement statement, RailEdgeRecord.Encoded encoded)
+      throws SQLException {
+    var edge = encoded.row();
     EdgeId id = edge.edgeId();
     setUuid(statement, 1, edge.worldId());
     statement.setString(2, id.a().value());
@@ -105,12 +161,8 @@ public final class JdbcRailEdgeRepository extends JdbcRepositorySupport
     statement.setInt(4, edge.lengthBlocks());
     statement.setDouble(5, edge.baseSpeedLimit());
     statement.setInt(6, edge.bidirectional() ? 1 : 0);
-    statement.setString(7, RailEdgeFootprintCodec.encode(edge.footprintCells()));
-    statement.setString(
-        8,
-        edge.trackGeometry().isEmpty()
-            ? null
-            : RailTrackGeometryCodec.encode(edge.trackGeometry()));
+    statement.setString(7, encoded.footprint());
+    statement.setString(8, encoded.geometry().orElse(null));
   }
 
   private RailEdgeRecord mapRow(ResultSet rs) throws SQLException {

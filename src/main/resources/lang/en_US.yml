@@ -2857,8 +2857,24 @@ command:
         status:
           geometry_unverified: "Track geometry not verified"
     help:
+      entry-section: "<gray>/fta graph rebuild section</gray> <white>-</white> <dark_aqua>Preview a section rebuild</dark_aqua>"
+      hover-section: "<gray>Stand between the two unchanged endpoints or select a rail with --tcc</gray>"
+      entry-node-delete: "<gray>/fta graph delete node</gray> <white>-</white> <dark_aqua>Preview removal of one node and its edges</dark_aqua>"
+      hover-node-delete: "<gray>Leaves the physical sign in place and the two sides disconnected</gray>"
       entry-rebuild: "<gray>/fta graph rebuild list</gray> <white>-</white> <dark_aqua>Rebuild and geometry verification details</dark_aqua>"
       hover-rebuild: "<gray>Show sections, positions, causes and first recorded times</gray>"
+    local:
+      preview: "<prefix> <yellow>Preview</yellow> <white><world> / <operator></white> <gray>Nodes to remove</gray> <red><removed></red>"
+      before: "<gray>Original edges (blocks)</gray> <red><edges></red>"
+      after: "<gray>Measured edges (blocks)</gray> <green><edges></green>"
+      disconnect: "<yellow>Removing a node disconnects its adjacent edges. A future build can rediscover a sign left in place.</yellow>"
+      confirm: "<gray>Click to fill in this command and send within two minutes</gray> <aqua><command></aqua>"
+      retry: "<prefix> <yellow>Preview expired or permission missing. Preview again.</yellow>"
+      cancelling: "<prefix> <yellow>Cancellation requested. Wait for the transaction to finish before starting another build in this world.</yellow>"
+      reverted: "<prefix> <yellow>Conditions changed or the task was cancelled. The graph changes were reverted. Try again.</yellow>"
+      undo-failed: "<prefix> <red>Could not safely revert the graph changes. Ask an admin to compare the stored and active graphs and check the console.</red>"
+      post-failed: "<prefix> <red>The graph is active, but follow-up work failed. Check sign registrations, restrictions and the console.</red>"
+      applied: "<prefix> <green>Updated the local rail graph in <world>.</green>"
     rebuild:
       empty: "<prefix> <gray>No sections are awaiting a rebuild or verification</gray>"
       header: "<prefix> <dark_aqua>Rebuild and verification report</dark_aqua> <gray>(<count> entries, page <page>/<pages>)</gray>"

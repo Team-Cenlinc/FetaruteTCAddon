@@ -27,6 +27,18 @@ public final class SignNodeRegistry {
   private final ConcurrentMap<BlockKey, SignNodeInfo> definitions = new ConcurrentHashMap<>();
   private final Consumer<String> debugLogger;
   private volatile Runnable changeListener = () -> {};
+  private final java.util.concurrent.atomic.AtomicLong revision =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** 后台核对牌子登记后，主线程凭修订号判定核对结果是否仍然可用。 */
+  public long revision() {
+    return revision.get();
+  }
+
+  private void changed() {
+    revision.incrementAndGet();
+    changeListener.run();
+  }
 
   private Optional<BlockKey> renaming = Optional.empty();
 
@@ -92,7 +104,7 @@ public final class SignNodeRegistry {
     definitions.put(
         new BlockKey(worldId, x, y, z),
         new SignNodeInfo(definition, worldId, safeWorldName, x, y, z));
-    changeListener.run();
+    changed();
   }
 
   private static final List<BlockFace> SIDES =
@@ -185,7 +197,18 @@ public final class SignNodeRegistry {
                           || actual.z() != info.z());
                 });
     if (removed) {
-      changeListener.run();
+      changed();
+    }
+  }
+
+  /** 局部维护发布后，精确注销本世界已移除的编号；同格已经换好的其他牌子不受影响。 */
+  public void removeNodes(UUID worldId, java.util.Set<NodeId> removed) {
+    if (definitions
+        .values()
+        .removeIf(
+            info ->
+                worldId.equals(info.worldId()) && removed.contains(info.definition().nodeId()))) {
+      changed();
     }
   }
 
@@ -195,7 +218,7 @@ public final class SignNodeRegistry {
     if (removed != null) {
       debugLogger.accept(
           "移除节点注册 " + removed.definition().nodeId().value() + " @ " + formatLocation(block));
-      changeListener.run();
+      changed();
     }
     return Optional.ofNullable(removed).map(SignNodeInfo::definition);
   }
@@ -227,7 +250,7 @@ public final class SignNodeRegistry {
 
   public void clear() {
     definitions.clear();
-    changeListener.run();
+    changed();
   }
 
   /** 删除指定世界的所有注册项（不会触发区块加载）。 */
@@ -236,7 +259,7 @@ public final class SignNodeRegistry {
     definitions
         .entrySet()
         .removeIf(entry -> entry != null && worldId.equals(entry.getValue().worldId()));
-    changeListener.run();
+    changed();
   }
 
   /**

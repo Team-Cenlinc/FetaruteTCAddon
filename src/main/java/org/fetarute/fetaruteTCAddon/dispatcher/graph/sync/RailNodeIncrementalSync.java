@@ -323,44 +323,16 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
     return persisted;
   }
 
-  /**
-   * 换上新图之后的待重建状态。
-   *
-   * @param blockedEdges 仍因待重建而封锁的区间数（运维视角）
-   * @param evicted 有位置可能落在足迹没进索引的区间上，整张图已失效
-   */
-  public record PendingRebuildStatus(int blockedEdges, boolean evicted) {}
-
-  /**
-   * 激活新图之后整理待重建的位置：解封本次重新走过的（见 {@link RailGraphService#resolvePendingRebuild}），有变化时写进库；
-   * 仍有封锁时把图重新标为失效（继续使用），判不了时让整张图失效。
-   *
-   * <p>激活会撤掉失效状态、按新图重写库里的快照签名；本次没有重新走到的位置若不重新标出，图就显得已经恢复。
-   *
-   * @param explored 本次重新走过的部分（合并前的探索结果）；没有重新走任何轨道时为空
-   */
-  public PendingRebuildStatus settleAfterActivation(World world, Optional<RailGraph> explored) {
-    Objects.requireNonNull(world, "world");
-    Objects.requireNonNull(explored, "explored");
-    UUID worldId = world.getUID();
-    Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
-    if (snapshot.isEmpty()) {
-      return new PendingRebuildStatus(0, false);
-    }
-    if (railGraphService.resolvePendingRebuild(worldId, explored)) {
-      persistPendingRebuild(world);
-    }
-    Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
-    if (!railGraphService.pendingRebuildLocatable(worldId)) {
-      persistUnsyncedOnce(world, existing);
-      railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, false));
-      return new PendingRebuildStatus(0, true);
-    }
-    int blocked = railGraphService.pendingRebuildBlockedOperatorEdges(worldId).size();
+  /** 已确认剩余位置都可定位。仅在内存标记仍受封锁的图，异步维护已在后台按键写入解封清单。 */
+  public int retainPendingBlocks(World world) {
+    int blocked = railGraphService.pendingRebuildBlockedOperatorEdges(world.getUID()).size();
     if (blocked > 0) {
-      railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, true));
+      railGraphService.markStale(
+          world,
+          unsyncedStaleState(
+              railGraphService.getStaleState(world), railGraphService.getSnapshot(world), true));
     }
-    return new PendingRebuildStatus(blocked, false);
+    return blocked;
   }
 
   /**
@@ -722,6 +694,11 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
   }
 
   private void runCheck(UUID worldId) {
+    // 改牌照常入库并使待提交结果失效。签名核对等到这次换图或撤销完成，不能用过渡快照解除封锁。
+    if (railGraphService.deferUntilGraphWriteDone(
+        worldId, () -> checkScheduler.accept(() -> runCheck(worldId)))) {
+      return;
+    }
     PendingCheck pending = pendingChecks.remove(worldId);
     if (pending == null) {
       return;

@@ -35,6 +35,8 @@ import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
  */
 public final class RouteDefinitionCache {
 
+  private final java.util.concurrent.atomic.AtomicLong revision =
+      new java.util.concurrent.atomic.AtomicLong();
   private final Consumer<String> debugLogger;
   private final Consumer<String> invalidDefinitionLogger;
   private final ConcurrentMap<UUID, RouteDefinition> cache = new ConcurrentHashMap<>();
@@ -366,7 +368,13 @@ public final class RouteDefinitionCache {
     }
   }
 
+  /** 每次发布变更递增。后台预览只在同一缓存实例、同一修订号上生效，确认时无需重新散列全体交路。 */
+  public long revision() {
+    return revision.get();
+  }
+
   private void fireChanged() {
+    revision.incrementAndGet();
     for (Runnable listener : changeListeners) {
       try {
         listener.run();

@@ -7,6 +7,8 @@ import java.util.TreeMap;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.InterlockingZoneInfo;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingCoverage;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingEdgeSignature;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 
 /**
  * 一个世界的稀疏物理联锁持久化快照。
@@ -26,6 +28,27 @@ public record RailInterlockingSnapshotRecord(
     String edgeSignature,
     RailInterlockingCoverage coverage,
     Map<String, InterlockingZoneInfo> zones) {
+
+  /** 只保存稀疏联锁目录，逐边足迹由区间表持有。 */
+  public static RailInterlockingSnapshotRecord fromState(
+      UUID worldId, RailInterlockingState state) {
+    if (!state.available()) {
+      throw new IllegalStateException("图快照缺少可持久化的世界级稀疏联锁状态");
+    }
+    return new RailInterlockingSnapshotRecord(
+        worldId,
+        CURRENT_FORMAT_VERSION,
+        RailInterlockingEdgeSignature.of(state.expectedEdges()),
+        state.coverage(),
+        state.exactZones());
+  }
+
+  /** 后台生成的完整单行数据，避免在换图时重新序列化全世界的联锁目录。 */
+  public record Encoded(UUID worldId, String json) {}
+
+  public Encoded encode() {
+    return new Encoded(worldId, RailInterlockingSnapshotCodec.encode(this));
+  }
 
   /** 当前运行时能够解释的稀疏快照格式。 */
   public static final int CURRENT_FORMAT_VERSION = 1;

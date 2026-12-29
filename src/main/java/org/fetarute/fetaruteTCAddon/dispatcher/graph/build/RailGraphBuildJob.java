@@ -9,7 +9,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.bukkit.World;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
@@ -65,10 +67,12 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
   private final int switcherAnchorSearchRadius;
   private final AutoBlockSettings autoBlockSettings;
   private final Set<RailBlockPos> seedRails;
+  private final Set<String> sectionEnds;
   private final Optional<RailGraphBuildContinuation> continuation;
   private final ChunkLoadOptions chunkLoadOptions;
   private final long tickBudgetNanos;
-  private final Consumer<RailGraphBuildOutcome> onFinish;
+  private final BiConsumer<Optional<RailGraphBuildContinuation>, Supplier<RailGraphBuildOutcome>>
+      onFinish;
   private final Consumer<Throwable> onFailure;
   private final Consumer<String> debugLogger;
 
@@ -100,7 +104,38 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       int signAnchorSearchRadius,
       int switcherAnchorSearchRadius,
       AutoBlockSettings autoBlockSettings,
-      Consumer<RailGraphBuildOutcome> onFinish,
+      BiConsumer<Optional<RailGraphBuildContinuation>, Supplier<RailGraphBuildOutcome>> onFinish,
+      Consumer<Throwable> onFailure,
+      Consumer<String> debugLogger) {
+    this(
+        plugin,
+        world,
+        mode,
+        seedRails,
+        tickBudgetMs,
+        chunkLoadOptions,
+        signAnchorSearchRadius,
+        switcherAnchorSearchRadius,
+        autoBlockSettings,
+        Set.of(),
+        onFinish,
+        onFailure,
+        debugLogger);
+  }
+
+  /** 向调用方交付延迟组图任务。主线程只采集轨道证据和释放区块票，续跑凭据先交给主线程管理，组图函数在后台调用一次。 非空的 section 必须是两个端点，且只能从区间内唯一的轨道起步。 */
+  public RailGraphBuildJob(
+      JavaPlugin plugin,
+      World world,
+      BuildMode mode,
+      Set<RailBlockPos> seedRails,
+      int tickBudgetMs,
+      ChunkLoadOptions chunkLoadOptions,
+      int signAnchorSearchRadius,
+      int switcherAnchorSearchRadius,
+      AutoBlockSettings autoBlockSettings,
+      Set<NodeId> section,
+      BiConsumer<Optional<RailGraphBuildContinuation>, Supplier<RailGraphBuildOutcome>> onFinish,
       Consumer<Throwable> onFailure,
       Consumer<String> debugLogger) {
     this.plugin = Objects.requireNonNull(plugin, "plugin");
@@ -120,6 +155,20 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       throw new IllegalArgumentException("tickBudgetMs 必须为正数");
     }
     this.tickBudgetNanos = tickBudgetMs * 1_000_000L;
+    if (!section.isEmpty()) {
+      if (section.size() != 2
+          || mode != BuildMode.HERE
+          || this.seedRails.size() != 1
+          || !this.chunkLoadOptions.enabled()) {
+        throw new IllegalArgumentException("请选择区间内部唯一的一段轨道");
+      }
+      sectionEnds =
+          section.stream()
+              .map(NodeId::value)
+              .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    } else {
+      sectionEnds = Set.of();
+    }
     this.onFinish = Objects.requireNonNull(onFinish, "onFinish");
     this.onFailure = Objects.requireNonNull(onFailure, "onFailure");
     this.debugLogger = debugLogger != null ? debugLogger : message -> {};
@@ -144,7 +193,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       int signAnchorSearchRadius,
       int switcherAnchorSearchRadius,
       AutoBlockSettings autoBlockSettings,
-      Consumer<RailGraphBuildOutcome> onFinish,
+      BiConsumer<Optional<RailGraphBuildContinuation>, Supplier<RailGraphBuildOutcome>> onFinish,
       Consumer<Throwable> onFailure,
       Consumer<String> debugLogger) {
     this.plugin = Objects.requireNonNull(plugin, "plugin");
@@ -164,6 +213,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       throw new IllegalArgumentException("tickBudgetMs 必须为正数");
     }
     this.tickBudgetNanos = tickBudgetMs * 1_000_000L;
+    this.sectionEnds = Set.of();
     this.onFinish = Objects.requireNonNull(onFinish, "onFinish");
     this.onFailure = Objects.requireNonNull(onFailure, "onFailure");
     this.debugLogger = debugLogger != null ? debugLogger : message -> {};
@@ -204,6 +254,9 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
         ConnectedRailNodeDiscoverySession discovery =
             new ConnectedRailNodeDiscoverySession(
                 world, seedRails, access, debugLogger, chunkLoadOptions, plugin);
+        if (!sectionEnds.isEmpty()) {
+          discovery.limitToSection(sectionEnds);
+        }
         discovery.loadPassThroughChunks(autoBlockSettings.enabled());
         this.connectedDiscovery = discovery;
       } else {
@@ -308,27 +361,11 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       synchronized (this) {
         allNodeAnchorsResolved = status != null && status.nodesMissingAnchors() == 0;
       }
-      Map<EdgeId, ExploredRailEdge> publishedEdges =
-          applyBuildCompletion(exploredEdges, completion, allNodeAnchorsResolved);
-      RailGraph graph =
-          buildGraph(
-              world.getUID(),
-              currentFinalNodes,
-              publishedEdges,
-              currentNodeExplorer.trackGeometry());
-      List<RailNodeRecord> resultNodes =
-          withAutoBlockNodes(world.getUID(), currentFinalNodes, graph);
-      Instant builtAt = Instant.now();
-      String signature = RailGraphSignature.signatureForNodes(resultNodes);
+      var worldId = world.getUID();
+      var geometry = currentNodeExplorer.trackGeometry();
+      var missing = currentNodeExplorer.missingSwitcherJunctions();
+      var logger = plugin.getLogger();
       cancel();
-      RailGraphBuildResult result =
-          new RailGraphBuildResult(
-              graph,
-              builtAt,
-              signature,
-              resultNodes,
-              currentNodeExplorer.missingSwitcherJunctions(),
-              currentDuplicateNodeIds);
       Optional<RailGraphBuildContinuation> nextContinuation = Optional.empty();
       if (mode == BuildMode.HERE && connectedDiscovery != null && connectedDiscovery.isPaused()) {
         nextContinuation =
@@ -341,19 +378,37 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
       }
       List<UnterminatedDirection> unterminatedDirections =
           currentNodeExplorer.unterminatedDirections();
-      // 少切汇报只是诊断：算不出来也不能让这次建图失败
-      List<AutoBlockShortfallReport> autoBlockShortfalls;
-      try {
-        autoBlockShortfalls = AutoBlockShortfallReport.collect(publishedEdges, graph);
-      } catch (RuntimeException ex) {
-        if (plugin != null) {
-          plugin.getLogger().warning("调度图构建：自动闭塞少切汇报失败: " + ex);
-        }
-        autoBlockShortfalls = List.of();
-      }
+      var continuationSnapshot = nextContinuation;
       onFinish.accept(
-          new RailGraphBuildOutcome(
-              result, completion, nextContinuation, unterminatedDirections, autoBlockShortfalls));
+          continuationSnapshot,
+          () -> {
+            var publishedEdges =
+                applyBuildCompletion(exploredEdges, completion, allNodeAnchorsResolved);
+            var graph = buildGraph(worldId, currentFinalNodes, publishedEdges, geometry);
+            var resultNodes = withAutoBlockNodes(worldId, currentFinalNodes, graph);
+            var result =
+                new RailGraphBuildResult(
+                    graph,
+                    Instant.now(),
+                    RailGraphSignature.signatureForNodes(resultNodes),
+                    resultNodes,
+                    missing,
+                    currentDuplicateNodeIds);
+            // 少切汇报只是诊断：算不出来也不能让这次建图失败
+            List<AutoBlockShortfallReport> autoBlockShortfalls;
+            try {
+              autoBlockShortfalls = AutoBlockShortfallReport.collect(publishedEdges, graph);
+            } catch (RuntimeException ex) {
+              logger.warning("调度图构建：自动闭塞少切汇报失败: " + ex);
+              autoBlockShortfalls = List.of();
+            }
+            return new RailGraphBuildOutcome(
+                result,
+                completion,
+                continuationSnapshot,
+                unterminatedDirections,
+                autoBlockShortfalls);
+          });
     } catch (Throwable ex) {
       cancel();
       onFailure.accept(ex);
@@ -441,10 +496,18 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
         return;
       }
 
+      if (!sectionEnds.isEmpty()
+          && (computeCompletion() != RailGraphBuildCompletion.COMPLETE
+              || !nodesById.keySet().containsAll(sectionEnds))) {
+        throw new IllegalStateException("未完整到达指定的两个端点，请核对区块配额、选轨和牌面");
+      }
       Set<RailBlockPos> visitedRails = currentConnectedDiscovery.visitedRails();
       List<RailNodeRecord> discovered = new ArrayList<>(nodesById.values());
       ComponentNodeAnchors filtered =
           filterNodesInComponent(discovered, visitedRails, currentAccess);
+      if (!sectionEnds.isEmpty() && filtered.nodes().size() != discovered.size()) {
+        throw new IllegalStateException("区间内存在无法定位的牌子");
+      }
       debugLogger.accept(
           "HERE 节点过滤: discovered="
               + discovered.size()
@@ -590,6 +653,9 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
             autoBlockSettings,
             new TrainCartsAutoBlockTrackProbe(currentAccess));
 
+    if (!sectionEnds.isEmpty()) {
+      explorer.limitToRails(connectedDiscovery.visitedRails());
+    }
     // 添加所有节点作为探索起点
     for (Map.Entry<NodeId, Set<RailBlockPos>> entry : anchorsByNode.entrySet()) {
       explorer.addNode(entry.getKey(), entry.getValue());
