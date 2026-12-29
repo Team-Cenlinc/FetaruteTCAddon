@@ -757,18 +757,46 @@ public final class PidsComposer {
     return id.toString().substring(0, 8);
   }
 
-  private PidsContent live(
-      PidsScreen screen, PidsLayout layout, PidsStationKey station, OptionalLong round) {
-    PidsSnapshot snapshot = snapshots.apply(station);
-    if (!screen.lines().isEmpty()) {
-      snapshot =
-          new PidsSnapshot(
-              snapshot.station(),
-              snapshot.takenAt(),
-              snapshot.rows().stream()
-                  .filter(row -> screen.lines().contains(row.lineName().toUpperCase(Locale.ROOT)))
-                  .toList());
+  /** 逐站筛选线路，保留每份快照的实际站点，直通车的线路归属不影响站台归属。 */
+  private PidsSnapshot departures(PidsScreen screen, PidsStationKey station) {
+    var board = snapshots.apply(station);
+    if (screen.lines().isEmpty()) {
+      return board;
     }
+    var rows =
+        board.rows().stream()
+            .filter(
+                row ->
+                    screen.lines().contains(row.lineName().toUpperCase(Locale.ROOT))
+                        || screen
+                            .lines()
+                            .contains(
+                                PidsDirectory.lineKey(directory.lineOperator(row), row.lineName())))
+            .toList();
+    return new PidsSnapshot(board.station(), board.takenAt(), rows);
+  }
+
+  private PidsContent live(
+      PidsScreen configured, PidsLayout layout, PidsStationKey station, OptionalLong round) {
+    var group =
+        configured.stationGroup() && PidsScreenPages.stationBoard(layout)
+            ? directory.stationGroup(station)
+            : Optional.<PidsDirectory.StationGroup>empty();
+    PidsScreen screen =
+        configured.stationGroup() && group.isEmpty()
+            ? configured.withStationGroup(false, configured.updatedAt())
+            : configured;
+    PidsSnapshot snapshot = departures(screen, station);
+    var combined =
+        group.map(
+            info ->
+                new PidsViewBuilder.GroupBoard(
+                    info,
+                    info.members().stream()
+                        .map(
+                            member ->
+                                member.equals(station) ? snapshot : departures(screen, member))
+                        .toList()));
     Instant now = clock.instant();
     List<String> platformLabels =
         screen.platforms().stream().sorted(PidsPlatformNode.PLATFORM_ORDER).toList();
@@ -782,13 +810,14 @@ public final class PidsComposer {
             screen.platforms(),
             platformLabels,
             layout.rowCapacity(),
-            layout.hasPlatformColumn(),
+            layout.hasPlatformColumn(combined.isPresent()),
             Optional.of(placement(screen)),
             !layout.has(PidsLayout.Commuter.ISLAND_ETA)
                 && PidsCarousel.remarks(station, now, settings.get().render(), rotating),
-            callsOf(screen, layout));
+            layout.island() ? PidsViewBuilder.Calls.NONE : callsOf(screen, layout));
     // 已确定股道的禁乘列车抢占单站台屏，包括自定义页面；多站台到发表保留其他班次。
-    if (!layout.island()
+    if (combined.isEmpty()
+        && !layout.island()
         && (rotating
             || layout.stopList().isPresent()
             || layout.widgets().stream().anyMatch(PidsElement.class::isInstance))
@@ -821,14 +850,16 @@ public final class PidsComposer {
         views.build(
             request,
             round,
-            layout.binds("train.via.primary") || layout.binds("train.via.secondary"));
+            layout.binds("train.via.primary") || layout.binds("train.via.secondary"),
+            combined);
     var render = settings.get().render();
     boolean translated =
         layout.has(PidsLayout.Commuter.ISLAND)
             && PidsCarousel.translatedService(station, now, render, rotating);
     var compact = new PidsCommuterPainter(renderer, layout, view.labels(), translated);
     if (rotating) {
-      var sides = island ? islandSides(screen, request) : List.<PidsCommuterPainter.Side>of();
+      var sides =
+          island ? islandSides(screen, layout, request) : List.<PidsCommuterPainter.Side>of();
       boolean alert = sides.stream().anyMatch(side -> !side.warning().isEmpty());
       List<Posting> postings = postings(screen, layout, station, now);
       var signals =
@@ -948,8 +979,16 @@ public final class PidsComposer {
 
   /** 按本侧站台独立判定禁乘与通过，临近另一侧的列车不会触发本侧警示。 */
   private List<PidsCommuterPainter.Side> islandSides(
-      PidsScreen screen, PidsViewBuilder.Request request) {
-    return views.sides(request).stream()
+      PidsScreen screen, PidsLayout layout, PidsViewBuilder.Request request) {
+    return views
+        .sides(
+            request,
+            track ->
+                callsOf(
+                    screen.withBinding(
+                        screen.station(), Set.of(track), screen.lines(), screen.updatedAt()),
+                    layout))
+        .stream()
         .map(
             side -> {
               var platform =

@@ -26,6 +26,11 @@ public record PidsPlatformNode(PidsStationKey station, String platform) {
     Objects.requireNonNull(platform, "platform");
   }
 
+  /** 合屏站台筛选的持久化键。即使同一运营商以后再加入一个站，原选择仍只属于这个站。 */
+  public String filterKey() {
+    return station + ":" + platform;
+  }
+
   /** 解析节点 ID；不是站台节点时为空。 */
   public static Optional<PidsPlatformNode> parse(String nodeId) {
     if (nodeId == null) {

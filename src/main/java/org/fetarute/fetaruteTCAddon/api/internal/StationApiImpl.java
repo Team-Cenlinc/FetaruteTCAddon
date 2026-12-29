@@ -221,7 +221,8 @@ public final class StationApiImpl implements StationApi {
                   member.station().name(),
                   toApi(member.member().transferType()),
                   toOptionalInt(member.member().walkSeconds()),
-                  member.member().sortOrder()));
+                  member.member().sortOrder(),
+                  member.member().badge()));
         }
         StationGroupInfo info =
             new StationGroupInfo(

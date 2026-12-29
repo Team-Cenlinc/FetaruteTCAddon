@@ -12,14 +12,35 @@ import java.util.UUID;
  * @param transferType 从组内其他车站换乘到本站的方式
  * @param walkSeconds 换乘步行秒数（可选）
  * @param sortOrder 组内排序，小的在前
+ * @param badge 本组为该成员指定的单字场标，未指定时由站牌按名称排版
  */
 public record StationGroupMember(
     UUID groupId,
     UUID stationId,
     StationTransferType transferType,
     Optional<Integer> walkSeconds,
-    int sortOrder) {
+    int sortOrder,
+    Optional<String> badge) {
+  public StationGroupMember(
+      UUID groupId,
+      UUID stationId,
+      StationTransferType transferType,
+      Optional<Integer> walkSeconds,
+      int sortOrder) {
+    this(groupId, stationId, transferType, walkSeconds, sortOrder, Optional.empty());
+  }
+
+  /** 按 Unicode 码点判断，避免把扩展区汉字误算成两个字符。 */
+  public static boolean validBadge(String value) {
+    return value.codePointCount(0, value.length()) == 1
+        && Character.isLetterOrDigit(value.codePointAt(0));
+  }
+
   public StationGroupMember {
+    Objects.requireNonNull(badge, "badge");
+    if (badge.isPresent() && !validBadge(badge.get())) {
+      throw new IllegalArgumentException("场标须为单个文字或数字");
+    }
     Objects.requireNonNull(groupId, "groupId");
     Objects.requireNonNull(stationId, "stationId");
     Objects.requireNonNull(transferType, "transferType");

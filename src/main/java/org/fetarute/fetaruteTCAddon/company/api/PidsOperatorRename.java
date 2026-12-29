@@ -32,7 +32,7 @@ final class PidsOperatorRename {
     return value.trim().toUpperCase(Locale.ROOT);
   }
 
-  /** 轮播和带前缀的线路选择也能间接引用改码运营商。不能让 OWNER 通过这些引用修改另一家公司的屏。 */
+  /** 轮播、分场站台和带前缀的线路选择也能间接引用改码运营商。不能让 OWNER 通过这些引用修改另一家公司的屏。 */
   boolean involvesOtherCompany(Set<PidsScreen> screens) {
     return screens.stream()
         .flatMap(s -> operators(s).stream())
@@ -44,7 +44,9 @@ final class PidsOperatorRename {
   private static Set<String> operators(PidsScreen screen) {
     var codes = new HashSet<>(screen.rotation());
     screen.operatorCode().ifPresent(codes::add);
-    for (String line : screen.lines()) {
+    for (String line :
+        java.util.stream.Stream.concat(screen.lines().stream(), screen.platforms().stream())
+            .toList()) {
       int colon = line.indexOf(':');
       if (colon > 0) {
         codes.add(upper(line.substring(0, colon)));

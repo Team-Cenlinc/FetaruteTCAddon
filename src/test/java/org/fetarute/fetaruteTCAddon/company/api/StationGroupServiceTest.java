@@ -93,6 +93,35 @@ class StationGroupServiceTest {
         service.create(surc, "A:B", "冒号", Optional.empty(), manages(surc)).status());
   }
 
+  /** 场标从属于成员关系。更新换乘信息须保留场标，清除或离组后不能沿用。 */
+  @Test
+  void badgesBelongToTheMembership() {
+    var group = create("PPK");
+    var mark = Optional.of("中");
+    assertEquals(Status.NOT_MEMBER, service.setBadge(group, surcPpk, mark, manages(surc)).status());
+    service.addMember(
+        group, surcPpk, StationTransferType.IN_STATION, Optional.of(15), manages(surc));
+    assertEquals(
+        Status.NO_PERMISSION, service.setBadge(group, surcPpk, mark, manages(fta)).status());
+    assertEquals(
+        Status.INVALID,
+        service.setBadge(group, surcPpk, Optional.of("中部"), manages(surc)).status());
+    var changed = service.setBadge(group, surcPpk, mark, manages(surc));
+    assertEquals(StationGroupChange.Kind.MEMBER_UPDATED, changed.change().orElseThrow().kind());
+    assertEquals(Optional.of(15), changed.member().orElseThrow().walkSeconds());
+    service.addMember(
+        group, surcPpk, StationTransferType.IN_STATION, Optional.of(30), manages(surc));
+    var repo = storage.provider().stationGroups();
+    assertEquals(mark, repo.listMembers(group.id()).getFirst().badge());
+    service.setBadge(group, surcPpk, Optional.empty(), manages(surc));
+    assertTrue(repo.listAllMembers().getFirst().badge().isEmpty());
+    service.setBadge(group, surcPpk, mark, manages(surc));
+    service.removeMember(group, surcPpk, manages(surc));
+    service.addMember(
+        create("OTHER"), surcPpk, StationTransferType.IN_STATION, Optional.empty(), manages(surc));
+    assertTrue(repo.findMemberByStation(surcPpk.id()).orElseThrow().badge().isEmpty());
+  }
+
   @Test
   void addsUpdatesAndRemovesMembers() {
     StationGroup group = create("PPK");

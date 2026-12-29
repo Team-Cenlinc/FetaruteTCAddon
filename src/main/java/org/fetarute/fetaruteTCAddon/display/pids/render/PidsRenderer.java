@@ -62,6 +62,9 @@ public final class PidsRenderer {
   /** 空心框、分隔线与删除线的粗细。 */
   private static final int STROKE = 2;
 
+  /** 场标与 Classic 的站台号方块等高。 */
+  private static final int PLATFORM_BADGE_SIZE = 28;
+
   /** 空心“计划”框的左右内边距。 */
   private static final int BOX_PADDING = 4;
 
@@ -1549,6 +1552,10 @@ public final class PidsRenderer {
           badge.hollow());
       return;
     }
+    if (element.content() == PidsElement.Content.GROUP_PLATFORM) {
+      p.groupPlatform(element, row.orElseThrow());
+      return;
+    }
     drawPrimitive(p, element, row, text -> text.resolve(view, row));
   }
 
@@ -1701,39 +1708,31 @@ public final class PidsRenderer {
 
   private void drawStationTitle(Painter p, PidsLayout.StationTitle title, Names names) {
     int baseline = title.y() + p.baseline(names.primary(), title.sizes().get(0));
-    Font secondary = p.font(names.secondary(), title.secondarySize());
-    for (int size : title.sizes()) {
-      int width = p.width(names.primary(), size);
-      int total =
-          names.secondary().isEmpty()
-              ? width
-              : width + title.gap() + p.regularWidth(names.secondary(), title.secondarySize());
-      if (total <= title.width()) {
-        p.textAtBaseline(
-            names.primary(),
-            p.font(names.primary(), size),
-            title.x(),
-            baseline,
-            p.theme.text(),
-            p.bold(size));
-        p.textAtBaseline(
-            names.secondary(),
-            secondary,
-            title.x() + width + title.gap(),
-            baseline,
-            p.theme.muted(),
-            false);
-        return;
-      }
-    }
-    int smallest = title.sizes().get(title.sizes().size() - 1);
+    int secondaryWidth = p.regularWidth(names.secondary(), title.secondarySize());
+    int gap = names.secondary().isEmpty() ? 0 : title.gap();
+    int size =
+        title.sizes().stream()
+            .filter(
+                candidate ->
+                    p.width(names.primary(), candidate) + gap + secondaryWidth <= title.width())
+            .findFirst()
+            .orElse(title.sizes().getLast());
+    String primary = p.ellipsize(names.primary(), size, title.width());
     p.textAtBaseline(
-        p.ellipsize(names.primary(), smallest, title.width()),
-        p.font(names.primary(), smallest),
-        title.x(),
-        baseline,
-        p.theme.text(),
-        p.bold(smallest));
+        primary, p.font(names.primary(), size), title.x(), baseline, p.theme.text(), p.bold(size));
+    // 长枢纽名先用尽主标题的候选字号，再缩小译名。余宽不足时按词截断，始终避开时钟。
+    int offset = p.width(primary, size) + gap;
+    int room = title.width() - offset;
+    if (!names.secondary().isBlank() && room > 0) {
+      int secondarySize = p.fittedSize(names.secondary(), room, title.secondarySize());
+      p.textAtBaseline(
+          p.ellipsizeWords(names.secondary(), secondarySize, room),
+          p.font(names.secondary(), secondarySize),
+          title.x() + offset,
+          baseline,
+          p.theme.muted(),
+          false);
+    }
   }
 
   private void drawLineStrip(Painter p, PidsLayout.LineStrip strip, List<PidsView.LineChip> lines) {
@@ -2088,7 +2087,13 @@ public final class PidsRenderer {
         x + style.box() / 2,
         y + (style.box() - style.size()) / 2,
         numberColor);
-    if (style.labelSize() > 0) {
+    if (platform.owner().isPresent()) {
+      var owner = platform.owner().get();
+      int left = x + style.box() + style.gap();
+      int room = cell.columnX(column) + column.width() - left - 4;
+      int center = cell.top + cell.height / 2;
+      p.platformOwner(owner, left, center, room, p.theme.text(), p.theme.muted());
+    } else if (style.labelSize() > 0) {
       // “站台”与方块底边对齐：像素字形的最后一行墨迹就在基线那一行，让它与方块最后一行同高。
       p.text(
           label.primary(),
@@ -2415,6 +2420,69 @@ public final class PidsRenderer {
     @Override
     public String ellipsizeWords(String text, int size, int maxWidth) {
       return fonts.ellipsizeWords(font(text, size), text, maxWidth);
+    }
+
+    /** XML 统屏把号码和方块一起居中。未设场标时把余宽全部留给公司名和场区码。 */
+    void groupPlatform(PidsElement element, PidsView.Row train) {
+      var platform = train.platform();
+      if (platform.owner().isEmpty()) {
+        return;
+      }
+      var owner = platform.owner().get();
+      int numberWidth = 32;
+      int offset = numberWidth + 6;
+      int inset =
+          owner.badge().isPresent() ? (element.width() - offset - PLATFORM_BADGE_SIZE) / 2 : 0;
+      int x = element.x() + inset;
+      int center = element.y() + element.height() / 2;
+      int ink = element.arrivalFill() ? train.arrival().inkOnHighlight(theme.text()) : theme.text();
+      int muted =
+          element.arrivalFill() ? train.arrival().inkOnHighlight(theme.muted()) : theme.muted();
+      centeredLine(platform.number(), x, center, numberWidth, 24, ink, 1);
+      platformOwner(owner, x + offset, center, element.width() - inset - offset, ink, muted);
+    }
+
+    /** 三种统屏共用场标。只画一个方块，沿用站台所属运营商配色，字形按着色边界居中。 */
+    void platformOwner(
+        PidsView.PlatformOwner owner, int x, int center, int room, int ink, int muted) {
+      if (owner.badge().isPresent()) {
+        var badge = owner.badge().get();
+        int side = PLATFORM_BADGE_SIZE;
+        fill(x, center - side / 2, side, side, badge.color());
+        outline(x, center - side / 2, side, side, ink);
+        centeredLine(badge.label(), x, center, side, 20, PidsTheme.textOn(badge.color()), 1);
+        return;
+      }
+      fit(companyLabel(owner, room, 10), x, center - 13, room, 12, ink, 0);
+      fit(areaLabel(owner, room, 10), x, center + 2, room, 10, muted, 0);
+    }
+
+    /** 全名缩至最小字号仍太长时，优先显示可完整放下的登记公司代码。 */
+    String companyLabel(PidsView.PlatformOwner owner, int room, int minimum) {
+      String code = owner.companyCode();
+      return !code.isBlank()
+              && width(owner.company(), minimum) > room
+              && width(code, minimum) <= room
+          ? code
+          : owner.company();
+    }
+
+    /** 超长场区码保留首尾，避免同前缀的两个场区截成相同文字。 */
+    String areaLabel(PidsView.PlatformOwner owner, int room, int minimum) {
+      String area = owner.area();
+      int count = area.codePointCount(0, area.length());
+      if (width(area, minimum) <= room) {
+        return area;
+      }
+      for (int keep = count - 1; keep >= 2; keep--) {
+        int head = area.offsetByCodePoints(0, keep / 2);
+        int tail = area.offsetByCodePoints(area.length(), -(keep - keep / 2));
+        String shortened = area.substring(0, head) + "…" + area.substring(tail);
+        if (width(shortened, minimum) <= room) {
+          return shortened;
+        }
+      }
+      return area;
     }
 
     void fit(String s, int x, int y, int w, int size, int color, int align) {

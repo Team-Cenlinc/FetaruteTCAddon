@@ -232,7 +232,8 @@ public final class StationGroupService {
                           station.id(),
                           transferType == null ? StationTransferType.IN_STATION : transferType,
                           walkSeconds,
-                          sortOrder);
+                          sortOrder,
+                          existing.flatMap(StationGroupMember::badge));
                   provider.stationGroups().saveMember(saved);
                   touch(group);
                   return saved;
@@ -247,6 +248,51 @@ public final class StationGroupService {
         Optional.of(member),
         stationCompany,
         Optional.of(StationGroupChange.of(group, kind, station.id())));
+  }
+
+  /** 设置或清除本站在本组的场标。由车站组管理者维护，只影响组内显示，不修改成员公司的主数据。 更新须保留换乘方式、步行时间和排序，不允许给未入组的站补建成员。 */
+  public Result setBadge(
+      StationGroup group, Station station, Optional<String> badge, Predicate<UUID> canManage) {
+    if (!canManage.test(group.companyId())) {
+      return Result.of(Status.NO_PERMISSION);
+    }
+    if (badge.isPresent() && !StationGroupMember.validBadge(badge.get())) {
+      return Result.of(Status.INVALID);
+    }
+    return provider
+        .transactionManager()
+        .execute(
+            () -> {
+              var existing =
+                  provider
+                      .stationGroups()
+                      .findMemberByStation(station.id())
+                      .filter(member -> member.groupId().equals(group.id()));
+              if (existing.isEmpty()) {
+                return Result.of(Status.NOT_MEMBER);
+              }
+              var member = existing.get();
+              var saved =
+                  provider
+                      .stationGroups()
+                      .saveMember(
+                          new StationGroupMember(
+                              group.id(),
+                              station.id(),
+                              member.transferType(),
+                              member.walkSeconds(),
+                              member.sortOrder(),
+                              badge));
+              touch(group);
+              return new Result(
+                  Status.UPDATED,
+                  Optional.of(group),
+                  Optional.of(saved),
+                  companyOfStation(station),
+                  Optional.of(
+                      StationGroupChange.of(
+                          group, StationGroupChange.Kind.MEMBER_UPDATED, station.id())));
+            });
   }
 
   /**

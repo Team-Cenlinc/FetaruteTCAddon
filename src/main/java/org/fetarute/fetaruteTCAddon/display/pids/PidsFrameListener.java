@@ -139,7 +139,8 @@ public final class PidsFrameListener implements Listener {
         .getCallService()
         .map(calls -> calls.dialogAllowed(player.getUniqueId(), Instant.now()))
         .orElse(true)) {
-      CallDialog.open(plugin, player, screen.get().station().get(), screen.get().platforms(), true);
+      CallDialog.open(
+          plugin, player, screen.get().station().get(), screen.get().localPlatforms(), true);
     }
   }
 

@@ -33,12 +33,16 @@ public record PidsElement(
   public enum Content {
     BASIC,
     LINE_BADGE,
+    GROUP_PLATFORM,
     ARRIVAL_CELL
   }
 
   public enum Condition {
     ALWAYS,
     EMPTY,
+    OCCUPIED,
+    GROUPED,
+    SINGLE_STATION,
     BRAND,
     NO_BRAND,
     CANCELLED,
@@ -110,8 +114,11 @@ public record PidsElement(
     STATION("station.primary"),
     STATION_SECONDARY("station.secondary"),
     PLATFORMS("platforms"),
+    CALL("call.primary"),
+    CALL_SECONDARY("call.secondary"),
     EMPTY("empty.primary"),
     EMPTY_SECONDARY("empty.secondary"),
+    OPERATOR("train.operator"),
     LINE("train.line.code"),
     TYPE("train.type.primary"),
     TYPE_SECONDARY("train.type.secondary"),
@@ -121,6 +128,8 @@ public record PidsElement(
     BRAND("train.brand.primary"),
     BRAND_SECONDARY("train.brand.secondary"),
     PLATFORM("train.platform"),
+    PLATFORM_COMPANY("train.platform.company"),
+    PLATFORM_AREA("train.platform.area"),
     DEPARTURE("train.departure"),
     DEPARTURE_OR_ETA("train.departure-or-eta"),
     ETA_SHORT("train.eta.short"),
@@ -172,10 +181,13 @@ public record PidsElement(
         case STATION -> view.station().map(Names::primary).orElse("");
         case STATION_SECONDARY -> view.station().map(Names::secondary).orElse("");
         case PLATFORMS -> String.join(" / ", view.platforms());
+        case CALL -> view.callHint().map(Names::primary).orElse("");
+        case CALL_SECONDARY -> view.callHint().map(Names::secondary).orElse("");
         case EMPTY -> view.rows().isEmpty() ? view.emptyMessages().get(0).primary() : "";
         case EMPTY_SECONDARY -> view.rows().isEmpty()
             ? view.emptyMessages().get(0).secondary()
             : "";
+        case OPERATOR -> train.orElseThrow().badge().operator().orElse("");
         case LINE -> train.orElseThrow().badge().code();
         case TYPE -> train.orElseThrow().badge().type().orElse("");
         case TYPE_SECONDARY -> train.orElseThrow().badge().secondaryType();
@@ -190,6 +202,18 @@ public record PidsElement(
             .map(Names::secondary)
             .orElse("");
         case PLATFORM -> train.orElseThrow().platform().number();
+        case PLATFORM_COMPANY -> train
+            .orElseThrow()
+            .platform()
+            .owner()
+            .map(PidsView.PlatformOwner::company)
+            .orElse("");
+        case PLATFORM_AREA -> train
+            .orElseThrow()
+            .platform()
+            .owner()
+            .map(PidsView.PlatformOwner::area)
+            .orElse("");
         case DEPARTURE -> train.orElseThrow().departure().orElse("");
         case DEPARTURE_OR_ETA -> train.orElseThrow().departureOrEta(view.labels().minutes());
         case ETA_SHORT -> train.map(row -> row.etaShort(view.labels().minutes())).orElse("--");
@@ -259,6 +283,9 @@ public record PidsElement(
     return switch (condition) {
       case ALWAYS -> true;
       case EMPTY -> view.rows().isEmpty();
+      case OCCUPIED -> !view.rows().isEmpty();
+      case GROUPED -> view.grouped();
+      case SINGLE_STATION -> !view.grouped();
       case MIXED_LINES -> view.mixedLines();
       case SINGLE_LINE -> !view.mixedLines();
       case BRAND -> row.orElseThrow().destination().brand().isPresent();

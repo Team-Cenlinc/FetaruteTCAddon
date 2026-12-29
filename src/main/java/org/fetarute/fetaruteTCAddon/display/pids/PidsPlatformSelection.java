@@ -3,6 +3,7 @@ package org.fetarute.fetaruteTCAddon.display.pids;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
@@ -39,6 +40,73 @@ public final class PidsPlatformSelection {
       Objects.requireNonNull(outcome, "outcome");
       platforms = Set.copyOf(platforms);
     }
+  }
+
+  /** 解析合屏站台。运营商在组内唯一时可省略站码，写库一律保留站码。裸号沿用全部场区的含义。 不依赖图中是否已找到股道，允许在重新建图之前手动配置。 */
+  public static Optional<String> resolve(String value, List<PidsStationKey> members) {
+    String token = value.trim();
+    int colon = token.lastIndexOf(':');
+    String track = PidsPlatformNode.normalize(token.substring(colon + 1));
+    if (track.isBlank()) {
+      return Optional.empty();
+    }
+    if (colon < 0) {
+      return Optional.of(PidsScreen.ALL.equalsIgnoreCase(track) ? PidsScreen.ALL : track);
+    }
+    String area = token.substring(0, colon);
+    var matches =
+        members.stream()
+            .filter(
+                station ->
+                    station.toString().equalsIgnoreCase(area)
+                        || station.operatorCode().equalsIgnoreCase(area))
+            .limit(2)
+            .toList();
+    return matches.size() == 1
+        ? Optional.of(new PidsPlatformNode(matches.getFirst(), track).filterKey())
+        : Optional.empty();
+  }
+
+  /** 投影到成员站的本地股道。原筛选非空而结果为空时，此成员站没有被选中。 */
+  public static Set<String> forStation(Set<String> filters, PidsStationKey station) {
+    if (filters.stream().noneMatch(entry -> entry.contains(":"))) {
+      return filters;
+    }
+    String prefix = station + ":";
+    Set<String> tracks = new LinkedHashSet<>();
+    for (String entry : filters) {
+      if (entry.startsWith(prefix)) {
+        tracks.add(entry.substring(prefix.length()));
+      } else if (!entry.contains(":")) {
+        tracks.add(entry);
+      }
+    }
+    return Set.copyOf(tracks);
+  }
+
+  /** 点选裸号覆盖的某一场时，将其余场的同号站台转为独立选项。改选裸号时合并同号的分场选项。 */
+  public static Set<String> toggleGroup(
+      Set<String> current,
+      String value,
+      java.util.function.Supplier<List<PidsPlatformNode>> choices) {
+    if (PidsScreen.ALL.equalsIgnoreCase(value)) {
+      return Set.of();
+    }
+    var next = new LinkedHashSet<>(current);
+    int colon = value.lastIndexOf(':');
+    String number = value.substring(colon + 1);
+    if (colon >= 0 && next.remove(number)) {
+      choices.get().stream()
+          .filter(choice -> choice.platform().equals(number))
+          .map(PidsPlatformNode::filterKey)
+          .filter(key -> !key.equals(value))
+          .forEach(next::add);
+      return Set.copyOf(next);
+    }
+    if (colon < 0) {
+      next.removeIf(entry -> entry.endsWith(":" + number));
+    }
+    return PidsScreen.toggle(next, value);
   }
 
   /** 布局对站台数的上限；车站统屏时为空，表示任意几个或全部。 */

@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsPlatformSelection;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
 
 /**
@@ -35,6 +36,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
  * @param mode 显示模式
  * @param createdAt 创建时刻
  * @param updatedAt 最后修改时刻
+ * @param stationGroup 车站统屏是否合并绑定站所属车站组的到发。只存开关，成员随目录更新。
  * @param workstation 控制台是中心工位：大区有人值守时，后来的人在这里上岗、分到一片临时小区，屏幕画在岗那位的区（见信号员模块的中心工位）
  */
 public record PidsScreen(
@@ -55,7 +57,8 @@ public record PidsScreen(
     Mode mode,
     Instant createdAt,
     Instant updatedAt,
-    boolean workstation) {
+    boolean workstation,
+    boolean stationGroup) {
 
   /** 多选切换里表示“全部”的取值。 */
   public static final String ALL = "all";
@@ -73,6 +76,7 @@ public record PidsScreen(
     }
     layoutIds = normalizeLayoutIds(layoutIds);
     station = station == null ? Optional.empty() : station;
+    stationGroup = stationGroup && station.isPresent();
     operator =
         station.isPresent() || operator == null
             ? Optional.empty()
@@ -93,6 +97,48 @@ public record PidsScreen(
     Objects.requireNonNull(mode, "mode");
     Objects.requireNonNull(createdAt, "createdAt");
     Objects.requireNonNull(updatedAt, "updatedAt");
+  }
+
+  /** 兼容仅绑定单站的屏幕。 */
+  public PidsScreen(
+      UUID id,
+      UUID worldId,
+      Position anchor,
+      PidsFacing facing,
+      int tileRows,
+      int tileCols,
+      List<String> layoutIds,
+      Optional<PidsStationKey> station,
+      Optional<String> operator,
+      Set<String> platforms,
+      Set<String> lines,
+      List<String> rotation,
+      Optional<String> zone,
+      Appearance appearance,
+      Mode mode,
+      Instant createdAt,
+      Instant updatedAt,
+      boolean workstation) {
+    this(
+        id,
+        worldId,
+        anchor,
+        facing,
+        tileRows,
+        tileCols,
+        layoutIds,
+        station,
+        operator,
+        platforms,
+        lines,
+        rotation,
+        zone,
+        appearance,
+        mode,
+        createdAt,
+        updatedAt,
+        workstation,
+        false);
   }
 
   /** 不是工位的屏幕。 */
@@ -299,7 +345,7 @@ public record PidsScreen(
     return station.map(PidsStationKey::operatorCode).or(() -> operator);
   }
 
-  /** 只显示的站台，按字典序；不可修改。 */
+  /** 只显示的站台，按字典序；裸号匹配各场，合屏可用「运营商:站码:站台」限定成员站。 */
   @Override
   public Set<String> platforms() {
     return Collections.unmodifiableSet(platforms);
@@ -361,16 +407,21 @@ public record PidsScreen(
     return facing.offset(anchor, row, col);
   }
 
-  /** 运营商本身改码，保留同一个控制区、站台、工位与地图编号。只替换限定线路的运营商段， 裸线路代码即使与原运营商同名也保持原样。传入的代码沿用 PIDS 的大写约定。 */
-  public PidsScreen renameOperator(String oldCode, String newCode) {
+  /** 只改分场站台和限定线路的运营商段，裸代码即使同名也保持原样。 */
+  private static Set<String> renameFilters(Set<String> values, String oldCode, String newCode) {
     Set<String> filters = new TreeSet<>();
-    for (String entry : lines) {
+    for (String entry : values) {
       int colon = entry.indexOf(':');
       filters.add(
           colon > 0 && entry.substring(0, colon).trim().equalsIgnoreCase(oldCode)
               ? newCode + entry.substring(colon)
               : entry);
     }
+    return filters;
+  }
+
+  /** 运营商本身改码，保留同一个控制区、站台、工位与地图编号。 */
+  public PidsScreen renameOperator(String oldCode, String newCode) {
     return new PidsScreen(
         id,
         worldId,
@@ -385,15 +436,16 @@ public record PidsScreen(
                     ? new PidsStationKey(newCode, key.stationCode())
                     : key),
         operator.map(code -> code.equals(oldCode) ? newCode : code),
-        platforms,
-        filters,
+        renameFilters(platforms, oldCode, newCode),
+        renameFilters(lines, oldCode, newCode),
         rotation.stream().map(code -> code.equals(oldCode) ? newCode : code).toList(),
         zone,
         appearance,
         mode,
         createdAt,
         updatedAt,
-        workstation);
+        workstation,
+        stationGroup);
   }
 
   /** 改绑车站与过滤；绑了车站就不再单独记运营商。运营商变了时控制区一并解绑。 */
@@ -419,7 +471,8 @@ public record PidsScreen(
         mode,
         createdAt,
         now,
-        workstation);
+        workstation,
+        stationGroup && this.station.equals(station));
   }
 
   /** 不绑车站、只绑运营商（线路运行状况屏、控制区站场图屏）：清掉车站与站台，换上新的线路过滤；运营商变了时控制区一并解绑。 */
@@ -442,7 +495,8 @@ public record PidsScreen(
         mode,
         createdAt,
         now,
-        workstation);
+        workstation,
+        stationGroup);
   }
 
   /** 换绑控制区（站场图屏用）；空表示不绑，只画绑定的车站。 */
@@ -465,7 +519,8 @@ public record PidsScreen(
         mode,
         createdAt,
         now,
-        workstation);
+        workstation,
+        stationGroup);
   }
 
   /** 改绑后的运营商是否不变：控制区按运营商记，换了运营商就不再绑。 */
@@ -499,7 +554,8 @@ public record PidsScreen(
         mode,
         createdAt,
         now,
-        workstation);
+        workstation,
+        stationGroup);
   }
 
   /** 换按运营商轮播的清单（见 {@link #toggleRotation}）；不再轮播的运营商在线路过滤里写的 {@code 运营商:线路} 一并去掉（屏幕所属运营商的保留）。 */
@@ -510,7 +566,7 @@ public record PidsScreen(
     for (String entry : lines) {
       int colon = entry.indexOf(':');
       String code = colon < 0 ? "" : entry.substring(0, colon).toUpperCase(java.util.Locale.ROOT);
-      if (colon < 0 || code.equals(own) || next.contains(code)) {
+      if (stationGroup || colon < 0 || code.equals(own) || next.contains(code)) {
         kept.add(entry);
       }
     }
@@ -532,7 +588,8 @@ public record PidsScreen(
         mode,
         createdAt,
         now,
-        workstation);
+        workstation,
+        stationGroup);
   }
 
   /** 换外观。 */
@@ -555,7 +612,8 @@ public record PidsScreen(
         mode,
         createdAt,
         now,
-        workstation);
+        workstation,
+        stationGroup);
   }
 
   /** 标记或取消中心工位。 */
@@ -578,7 +636,39 @@ public record PidsScreen(
         mode,
         createdAt,
         now,
-        workstation);
+        workstation,
+        stationGroup);
+  }
+
+  /** 原绑定站用于右键叫车及合屏失效时的单站回退。其他站的同号股道不参与。 */
+  public Set<String> localPlatforms() {
+    return station
+        .map(key -> PidsPlatformSelection.forStation(platforms(), key))
+        .orElseGet(Set::of);
+  }
+
+  /** 关闭合屏只保留原站选中的股道，只选了其他站时回到本站全部。 */
+  public PidsScreen withStationGroup(boolean stationGroup, Instant now) {
+    return new PidsScreen(
+        id,
+        worldId,
+        anchor,
+        facing,
+        tileRows,
+        tileCols,
+        layoutIds,
+        station,
+        operator,
+        stationGroup ? platforms : localPlatforms(),
+        lines,
+        rotation,
+        zone,
+        appearance,
+        mode,
+        createdAt,
+        now,
+        workstation,
+        stationGroup);
   }
 
   /** 换显示模式。 */
@@ -601,7 +691,8 @@ public record PidsScreen(
         mode,
         createdAt,
         now,
-        workstation);
+        workstation,
+        stationGroup);
   }
 
   /**
