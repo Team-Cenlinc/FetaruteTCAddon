@@ -48,6 +48,57 @@ class CallCatalogTest {
   private static final Line WS = line("WS");
   private static final Line MT = line("MT");
 
+  /** 同站、同股道、同终点的两趟车，换线后必须能分别筛选，待派单也应记住乘客线路。 */
+  @Test
+  void throughServicesKeepTheirPassengerLineAtTheBoardingStop() {
+    UUID id = UUID.randomUUID();
+    var nodes = List.of("SURC:S:AAA:1", "SURC:S:PPK:2", "SURC:S:NTA:1");
+    var direct = route(WS, "DIRECT", RoutePatternType.LOCAL, nodes.toArray(String[]::new));
+    var through =
+        entry(
+            id,
+            WS,
+            "THROUGH",
+            RoutePatternType.LOCAL,
+            nodes,
+            List.of(
+                stop(id, 0, nodes.get(0), RouteStopPassType.STOP),
+                new RouteStop(
+                    id,
+                    1,
+                    Optional.empty(),
+                    Optional.of(nodes.get(1)),
+                    Optional.empty(),
+                    RouteStopPassType.STOP,
+                    Optional.of("CHANGE:SURN:KL")),
+                stop(id, 2, nodes.get(2), RouteStopPassType.TERMINATE)));
+    var directions =
+        CallCatalog.directions(List.of(direct, through), null, line -> true, PPK, Set.of("2"));
+    assertEquals(2, directions.size());
+    var changed =
+        directions.stream().filter(d -> d.lineCode().equals("KL")).findFirst().orElseThrow();
+    assertEquals("SURN", changed.operatorCode());
+    assertEquals(WS.id(), changed.lineId());
+    String legacy =
+        directions.stream().filter(d -> d.lineCode().equals("WS")).findFirst().orElseThrow().key();
+    assertEquals(legacy + "|SURN:KL", changed.key());
+    assertEquals(Optional.of(changed), CallCatalog.restoreDirection(List.of(changed), legacy));
+    assertTrue(CallCatalog.restoreDirection(List.of(changed), WS.id().toString()).isEmpty());
+    var pending =
+        new PendingCallRecord(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            PPK,
+            Set.of("2"),
+            changed.key(),
+            WS.id(),
+            T,
+            java.util.OptionalInt.empty());
+    assertEquals(
+        legacy + "|NEW:KL",
+        pending.mapReferences(station -> station, node -> node, op -> "NEW").directionKey());
+  }
+
   /** 屏幕绑定允许股道才可叫车；大编号不会因展示预算被排除，也不会展开巨大区间。 */
   @Test
   void sparseAndLargeDynamicSetsFilterScreenEligibility() {

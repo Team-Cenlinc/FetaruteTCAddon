@@ -640,7 +640,7 @@ public record PidsScreen(
         stationGroup);
   }
 
-  /** 原绑定站用于右键叫车及合屏失效时的单站回退。其他站的同号股道不参与。 */
+  /** 原绑定站的本地股道用于单站提示及合屏失效时的单站回退。其他站的同号股道不参与。 */
   public Set<String> localPlatforms() {
     return station
         .map(key -> PidsPlatformSelection.forStation(platforms(), key))

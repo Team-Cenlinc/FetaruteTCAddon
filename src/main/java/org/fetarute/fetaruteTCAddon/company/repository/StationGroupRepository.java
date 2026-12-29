@@ -29,6 +29,9 @@ public interface StationGroupRepository {
   /** 组内成员，按 {@code sortOrder} 排序。 */
   List<StationGroupMember> listMembers(UUID groupId);
 
+  /** 在写事务内读取组内成员。并发设置场标时，同组的查重与保存须串行。 */
+  List<StationGroupMember> listMembersForUpdate(UUID groupId);
+
   /** 全部成员（内存索引一次性加载用）。 */
   List<StationGroupMember> listAllMembers();
 

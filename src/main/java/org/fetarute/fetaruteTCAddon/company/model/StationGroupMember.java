@@ -36,6 +36,11 @@ public record StationGroupMember(
         && Character.isLetterOrDigit(value.codePointAt(0));
   }
 
+  /** 字母大小写视为相同场标，避免在点阵屏上无法辨别。 */
+  public boolean usesBadge(String label) {
+    return badge.filter(label::equalsIgnoreCase).isPresent();
+  }
+
   public StationGroupMember {
     Objects.requireNonNull(badge, "badge");
     if (badge.isPresent() && !validBadge(badge.get())) {

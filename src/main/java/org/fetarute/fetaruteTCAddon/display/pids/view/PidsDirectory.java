@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import org.fetarute.fetaruteTCAddon.api.graph.GraphApi;
@@ -242,6 +243,16 @@ public interface PidsDirectory {
    */
   static String lineKey(String operatorCode, String lineCode) {
     return (operatorCode.trim() + ":" + lineCode.trim()).toUpperCase(Locale.ROOT);
+  }
+
+  /** 到发、叫车提示和叫车选项共用的线路筛选。裸码跨运营商匹配，限定码按本站的乘客线路匹配。 */
+  static boolean matchesLine(Set<String> filters, String operatorCode, String lineCode) {
+    if (filters.isEmpty()) {
+      return true;
+    }
+    String qualified = lineKey(operatorCode, lineCode);
+    return filters.stream()
+        .anyMatch(value -> value.equalsIgnoreCase(lineCode) || value.equalsIgnoreCase(qualified));
   }
 
   /**

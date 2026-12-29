@@ -347,6 +347,25 @@ public final class FtaStationGroupCommand {
                     : "command.station.group.badge.cleared",
                 placeholders));
       }
+      case BADGE_CONFLICT -> {
+        var ownerId = result.member().orElseThrow().stationId();
+        String owner =
+            provider
+                .stations()
+                .findById(ownerId)
+                .map(
+                    other ->
+                        provider
+                            .operators()
+                            .findById(other.operatorId())
+                            .map(op -> op.code() + ":" + other.code())
+                            .orElse(other.code()))
+                .orElse(ownerId.toString());
+        sender.sendMessage(
+            locale.component(
+                "command.station.group.badge.conflict",
+                Map.of("group", group.code(), "badge", badge.orElseThrow(), "owner", owner)));
+      }
       case INVALID -> sender.sendMessage(locale.component("command.station.group.badge.invalid"));
       case REMOVED -> {
         result.change().ifPresent(plugin::notifyStationGroupChanged);
@@ -839,12 +858,13 @@ public final class FtaStationGroupCommand {
       return List.of();
     }
     var provider = ready.get();
-    if (contextGroup(ctx, provider)
-        .filter(
-            group ->
-                CompanyAccessChecker.canManageCompanyNoCreateIdentity(
-                    ctx.sender(), provider, group.companyId()))
-        .isEmpty()) {
+    var managed =
+        contextGroup(ctx, provider)
+            .filter(
+                group ->
+                    CompanyAccessChecker.canManageCompanyNoCreateIdentity(
+                        ctx.sender(), provider, group.companyId()));
+    if (managed.isEmpty()) {
       return List.of();
     }
     var operator = contextOperator(ctx, provider);
@@ -852,6 +872,14 @@ public final class FtaStationGroupCommand {
       return List.of();
     }
     var op = operator.get();
+    var current =
+        new CompanyQueryService(provider)
+            .findStationIgnoreCase(op.id(), ctx.get("station"))
+            .map(Station::id);
+    var others =
+        provider.stationGroups().listMembers(managed.get().id()).stream()
+            .filter(member -> current.filter(member.stationId()::equals).isEmpty())
+            .toList();
     String company = provider.companies().findById(op.companyId()).map(Company::name).orElse("");
     String prefix = normalizeLowerPrefix(input);
     return java.util.stream.Stream.concat(
@@ -860,6 +888,7 @@ public final class FtaStationGroupCommand {
                 .codePoints()
                 .filter(Character::isLetterOrDigit)
                 .mapToObj(Character::toString))
+        .filter(value -> others.stream().noneMatch(member -> member.usesBadge(value)))
         .filter(value -> value.toLowerCase(Locale.ROOT).startsWith(prefix))
         .distinct()
         .limit(SUGGESTION_LIMIT)

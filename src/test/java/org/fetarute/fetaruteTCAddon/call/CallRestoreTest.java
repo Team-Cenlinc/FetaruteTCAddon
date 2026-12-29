@@ -110,6 +110,39 @@ class CallRestoreTest {
     bukkit.close();
   }
 
+  /** 直通车在北场上车。待派单的股道与发车票的上车站都必须属于北场。 */
+  @Test
+  void screenCallUsesBoardingAreaForTicketAndPendingRecord() {
+    useRoute(
+        List.of(
+            stop(0, "SURC:D:DEP:1", RouteStopPassType.PASS, "CRET SURC:D:DEP:1"),
+            stop(1, "SURN:S:DPB:1", RouteStopPassType.STOP, "DYNAMIC:SURN:S:DPB"),
+            stop(2, "SURC:S:NTA:1", RouteStopPassType.TERMINATE, null)));
+    var station = new PidsStationKey("SURN", "DPB");
+    var service = new CallService(plugin);
+    var scope = new CallService.Scope(station, Set.of("3"), Set.of("SURC:WS"));
+    var player = mock(org.bukkit.entity.Player.class);
+    when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+    var direction = service.options(scope, Optional.empty(), T).getFirst().direction();
+    assertEquals("3", direction.platformLabel());
+    assertTrue(
+        service
+            .options(
+                new CallService.Scope(station, Set.of("A"), scope.lines()), Optional.empty(), T)
+            .isEmpty());
+    var result = service.call(player, scope, direction.key());
+    assertEquals(CallService.Outcome.ISSUED, result.outcome());
+    var ticket = ArgumentCaptor.forClass(SpawnTicket.class);
+    verify(spawnManager).requeue(ticket.capture());
+    assertEquals(
+        Optional.of(new CallTag(result.callId().orElseThrow(), station).format()),
+        OnDemandTrip.callTagOf(ticket.getValue().serviceTripId()));
+    var saved = ArgumentCaptor.forClass(PendingCallRecord.class);
+    verify(stored).save(saved.capture());
+    assertEquals(station, saved.getValue().station());
+    assertEquals(Set.of("3"), saved.getValue().screenPlatforms());
+  }
+
   /** 票不在发车侧（重启）：按原编号重新出票，叫车标签与超时起点照旧，库里那一行重新写入。 */
   @Test
   void aStoredCallWhoseTicketIsGoneIsReissuedUnderItsOwnId() {

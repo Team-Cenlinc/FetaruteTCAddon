@@ -84,6 +84,12 @@ public final class PidsPlatformSelection {
     return Set.copyOf(tracks);
   }
 
+  /** 到发和叫车共用同一判定。外层空表示该场没有入选，内层空集合才表示该场全部站台。 */
+  public static Optional<Set<String>> selectedAt(Set<String> filters, PidsStationKey station) {
+    Set<String> tracks = forStation(filters, station);
+    return !filters.isEmpty() && tracks.isEmpty() ? Optional.empty() : Optional.of(tracks);
+  }
+
   /** 点选裸号覆盖的某一场时，将其余场的同号站台转为独立选项。改选裸号时合并同号的分场选项。 */
   public static Set<String> toggleGroup(
       Set<String> current,

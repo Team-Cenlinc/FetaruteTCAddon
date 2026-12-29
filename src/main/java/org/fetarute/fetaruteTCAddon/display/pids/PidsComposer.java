@@ -767,11 +767,8 @@ public final class PidsComposer {
         board.rows().stream()
             .filter(
                 row ->
-                    screen.lines().contains(row.lineName().toUpperCase(Locale.ROOT))
-                        || screen
-                            .lines()
-                            .contains(
-                                PidsDirectory.lineKey(directory.lineOperator(row), row.lineName())))
+                    PidsDirectory.matchesLine(
+                        screen.lines(), directory.lineOperator(row), row.lineName()))
             .toList();
     return new PidsSnapshot(board.station(), board.takenAt(), rows);
   }

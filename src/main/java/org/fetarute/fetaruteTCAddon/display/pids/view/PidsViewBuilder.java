@@ -164,23 +164,21 @@ public final class PidsViewBuilder {
 
     /** 改台、候选股道、进站状态都按本场的裸号判断，未选中的场不参与合并。 */
     Optional<Request> forMember(PidsSnapshot member) {
-      Set<String> local = PidsPlatformSelection.forStation(platforms, member.station());
-      if (!platforms.isEmpty() && local.isEmpty()) {
-        return Optional.empty();
-      }
-      return Optional.of(
-          new Request(
-              member,
-              now,
-              zone,
-              theme,
-              local,
-              platformLabels,
-              capacity,
-              platformColumn,
-              placement,
-              remarks,
-              calls));
+      return PidsPlatformSelection.selectedAt(platforms, member.station())
+          .map(
+              local ->
+                  new Request(
+                      member,
+                      now,
+                      zone,
+                      theme,
+                      local,
+                      platformLabels,
+                      capacity,
+                      platformColumn,
+                      placement,
+                      remarks,
+                      calls));
     }
 
     /** 同一要求，但不轮到备注（只取色牌、终点、到站的页用，免得备注轮换让内容标识跟着变）。 */

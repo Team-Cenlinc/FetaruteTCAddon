@@ -14,6 +14,7 @@ import org.fetarute.fetaruteTCAddon.company.model.StationGroupMember;
 import org.fetarute.fetaruteTCAddon.company.model.StationTransferType;
 import org.fetarute.fetaruteTCAddon.company.repository.StationGroupRepository;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
+import org.fetarute.fetaruteTCAddon.storage.dialect.MySqlDialect;
 import org.fetarute.fetaruteTCAddon.storage.dialect.SqlDialect;
 
 /**
@@ -194,12 +195,23 @@ public final class JdbcStationGroupRepository extends JdbcRepositorySupport
 
   @Override
   public List<StationGroupMember> listMembers(UUID groupId) {
+    return listMembers(groupId, false);
+  }
+
+  @Override
+  public List<StationGroupMember> listMembersForUpdate(UUID groupId) {
+    return listMembers(groupId, true);
+  }
+
+  /** SQLite 使用单连接事务，MySQL 在同一事务内锁定本组成员直至写入完成。 */
+  private List<StationGroupMember> listMembers(UUID groupId, boolean forUpdate) {
     String sql =
         "SELECT "
             + MEMBER_COLUMNS
             + " FROM "
             + table("station_group_members")
-            + " WHERE group_id = ? ORDER BY sort_order ASC";
+            + " WHERE group_id = ? ORDER BY sort_order ASC"
+            + (forUpdate && dialect instanceof MySqlDialect ? " FOR UPDATE" : "");
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
       setUuid(statement, 1, groupId);

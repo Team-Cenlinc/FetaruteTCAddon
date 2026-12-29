@@ -122,6 +122,34 @@ class StationGroupServiceTest {
     assertTrue(repo.findMemberByStation(surcPpk.id()).orElseThrow().badge().isEmpty());
   }
 
+  /** 同组跨公司查重，拒绝时不覆盖双方场标。自身重设、异组复用、清除后复用均允许。 */
+  @Test
+  void rejectsBadgeConflictsOnlyWithinTheSameGroup() {
+    var group = create("PPK");
+    var other = create("WYB");
+    var both = manages(surc, fta);
+    var mark = Optional.of("中");
+    service.addMember(group, surcPpk, StationTransferType.IN_STATION, Optional.empty(), both);
+    service.addMember(group, ftaPpk, StationTransferType.IN_STATION, Optional.empty(), both);
+    service.addMember(other, surcWyb, StationTransferType.IN_STATION, Optional.empty(), both);
+    assertEquals(Status.UPDATED, service.setBadge(group, surcPpk, mark, both).status());
+    assertEquals(Status.UPDATED, service.setBadge(group, surcPpk, mark, both).status());
+    assertEquals(Status.UPDATED, service.setBadge(other, surcWyb, mark, both).status());
+    service.setBadge(group, ftaPpk, Optional.of("北"), both);
+    var conflict = service.setBadge(group, ftaPpk, mark, both);
+    assertEquals(Status.BADGE_CONFLICT, conflict.status());
+    assertEquals(surcPpk.id(), conflict.member().orElseThrow().stationId());
+    assertTrue(conflict.change().isEmpty());
+    var repo = storage.provider().stationGroups();
+    assertEquals(Optional.of("北"), repo.findMemberByStation(ftaPpk.id()).orElseThrow().badge());
+    assertEquals(mark, repo.findMemberByStation(surcPpk.id()).orElseThrow().badge());
+    service.setBadge(group, surcPpk, Optional.empty(), both);
+    assertEquals(Status.UPDATED, service.setBadge(group, ftaPpk, mark, both).status());
+    service.setBadge(group, ftaPpk, Optional.of("A"), both);
+    assertEquals(
+        Status.BADGE_CONFLICT, service.setBadge(group, surcPpk, Optional.of("a"), both).status());
+  }
+
   @Test
   void addsUpdatesAndRemovesMembers() {
     StationGroup group = create("PPK");

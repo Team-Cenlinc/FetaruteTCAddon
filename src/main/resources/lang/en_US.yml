@@ -2678,10 +2678,16 @@ graph:
   tcc-command-denied-occupied: "<prefix> <red>This TCC operation cannot report the full extent of its track changes, and trains still hold occupancy or authority, so it was refused. Stop operation and make sure all trains have left first; rebuild the rail graph of the affected worlds afterwards.</red>"
   tcc-command-denied-persistence: "<prefix> <red>The rail graph invalidation mark could not be written to storage, so this TCC operation was cancelled. Restore storage and retry, then rebuild the rail graph.</red>"
 
+call:
+  dialog:
+    previous: "Previous page"
+    next: "Next page"
+
 command:
   station:
     group:
       badge:
+        conflict: "<prefix> <red>Badge [<badge>] in <group> is already used by <owner>. Choose another or clear it first.</red>"
         set: "<prefix> <dark_aqua>Set the badge for <operator>/<station> in <group> to</dark_aqua> <white>[<badge>]</white>"
         cleared: "<prefix> <dark_aqua>Cleared the badge for <operator>/<station> in <group></dark_aqua>"
         invalid: "<prefix> <red>Enter one letter, digit or Chinese character, or use - to clear the badge</red>"

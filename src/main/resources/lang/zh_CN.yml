@@ -1448,6 +1448,7 @@ command:
         invalid-station: "<prefix> <red>车站 <white><station></white> 未关联有效的运营商，无法加入车站组</red>"
         invalid-type: "<prefix> <red>换乘方式无效：</red><white><type></white><gray>（可选值：SAME_PLATFORM、IN_STATION、OUT_OF_STATION）</gray>"
       badge:
+        conflict: "<prefix> <red>车站组 <group> 的场标 [<badge>] 已由 <owner> 使用，请换一个字或先清除原场标。</red>"
         set: "<prefix> <dark_aqua>车站组 <group> 的 <operator>/<station> 场标已设为</dark_aqua> <white>[<badge>]</white>"
         cleared: "<prefix> <dark_aqua>已清除车站组 <group> 的 <operator>/<station> 场标</dark_aqua>"
         invalid: "<prefix> <red>请输入一个汉字、字母或数字，或用 - 清除场标</red>"
@@ -1839,6 +1840,8 @@ enum:
 # 叫车：右键站台屏或 /fta call；回执只发给叫车的玩家
 call:
   dialog:
+    previous: "上一页"
+    next: "下一页"
     title: "叫车 · <station>"
     title-platforms: "叫车 · <station> <platforms> 站台"
     body: "<gray>请选择要叫的列车。到站时间为估计值，请以站台屏为准。</gray>"
