@@ -260,6 +260,33 @@ class PidsComposerTest {
     assertEquals(stationBoard(board), stationBoard(combined));
   }
 
+  /** 自动失去合屏范围不能把仅选外场的屏扩大为本站全部。只有管理员主动关闭才重置筛选。 */
+  @Test
+  void groupLossKeepsTheSelectedAreaUntilExplicitlyDisabled() {
+    var north = new PidsStationKey("SURN", "DPB");
+    group =
+        Optional.of(
+            new PidsDirectory.StationGroup(
+                new Names("深湾", "Deep Bay"), List.of(HHU, north), Map.of()));
+    var screen =
+        registerPaged(PidsScreen.Mode.LIVE, "station-3x5")
+            .withStationGroup(true, NOW)
+            .withBinding(Optional.of(HHU), Set.of("SURN:DPB:1"), Set.of(), NOW);
+    rows = List.of(hallRow("SURC", "WS", "AIR", "3", 120), hallRow("SURC", "DS", "SHB", "1", 180));
+    memberRows.put(north, List.of(hallRow("SURN", "KL", "NPT", "1", 60)));
+    var original = group;
+    assertEquals("KL", stationBoard(screen).rows().getFirst().badge().code());
+    group = Optional.empty();
+    assertTrue(stationBoard(screen).rows().isEmpty());
+    var mixed =
+        screen.withBinding(screen.station(), Set.of("SURC:HHU:3", "SURN:DPB:1"), Set.of(), NOW);
+    assertEquals(
+        List.of("WS"), stationBoard(mixed).rows().stream().map(row -> row.badge().code()).toList());
+    assertEquals(2, stationBoard(screen.withStationGroup(false, NOW)).rows().size());
+    group = original;
+    assertEquals("KL", stationBoard(screen).rows().getFirst().badge().code());
+  }
+
   /** 分场按实际停靠站过滤，线路运营商与站台公司可以不同。超长名称要在固定站台列内留出股道号。 */
   @Test
   void groupSelectsOnlyRequestedTracksAndFitsLongNames() throws Exception {

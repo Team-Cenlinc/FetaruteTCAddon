@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -141,6 +142,88 @@ class CallRestoreTest {
     verify(stored).save(saved.capture());
     assertEquals(station, saved.getValue().station());
     assertEquals(Set.of("3"), saved.getValue().screenPlatforms());
+  }
+
+  /** 在限定线路的屏上叫车后，交路改为在上车站换线。重启时不得把同终点的其他线路当作原单。 */
+  @Test
+  void restoreRejectsChangedPassengerLine() {
+    var scope = new CallService.Scope(PPK, Set.of("1"), Set.of("SURC:WS"));
+    var service = new CallService(plugin);
+    var player = mock(org.bukkit.entity.Player.class);
+    when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+    var direction = service.options(scope, Optional.empty(), T).getFirst().direction();
+    var result = service.call(player, scope, direction.key());
+    assertEquals(CallService.Outcome.ISSUED, result.outcome());
+    var saved = ArgumentCaptor.forClass(PendingCallRecord.class);
+    verify(stored).save(saved.capture());
+    rows.add(saved.getValue());
+    clearInvocations(spawnManager, stored);
+
+    usePpkStop("CHANGE:SURN:KL");
+    var restarted = new CallService(plugin);
+    Instant now = saved.getValue().createdAt().plusSeconds(30);
+    assertTrue(restarted.options(scope, Optional.empty(), now).isEmpty());
+    restarted.restorePending(now);
+    verify(spawnManager, never()).requeue(any());
+    verify(stored, never()).save(any());
+    verify(stored).delete(saved.getValue().id());
+  }
+
+  /** 不限股道的交路在两块屏上分别指定 3、1 道。3 道的待派单只能挡住 3 道重复叫车。 */
+  @Test
+  void unboundedPendingCallOnlyBlocksTheSelectedTrack() {
+    usePpkStop("DYNAMIC:SURC:S:PPK");
+    var service = new CallService(plugin);
+    var third = new CallService.Scope(PPK, Set.of("3"), Set.of("SURC:WS"));
+    var first = new CallService.Scope(PPK, Set.of("1"), third.lines());
+    var player = mock(org.bukkit.entity.Player.class);
+    when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+    var key = service.options(third, Optional.empty(), T).getFirst().direction().key();
+    assertEquals(CallService.Outcome.ISSUED, service.call(player, third, key).outcome());
+    Instant now = Instant.now();
+    assertEquals(
+        CallRules.Outcome.ALREADY_CALLED,
+        service.options(third, Optional.empty(), now).getFirst().verdict().outcome());
+    var other = service.options(first, Optional.empty(), now).getFirst();
+    assertEquals(CallRules.Outcome.AVAILABLE, other.verdict().outcome());
+    assertEquals(CallService.Outcome.NOT_FOUND, service.call(player, first, key).outcome());
+  }
+
+  /** 旧四段键未写乘客线路，不限股道时也未写站台。原管理线路仍在时按原屏幕筛选恢复。 */
+  @Test
+  void legacyUnboundedCallRestoresTheOriginalTrackAndLine() {
+    usePpkStop("DYNAMIC:SURC:S:PPK");
+    var old = legacyCall("", "03");
+    new CallService(plugin).restorePending(T);
+    var saved = ArgumentCaptor.forClass(PendingCallRecord.class);
+    verify(stored).save(saved.capture());
+    assertEquals(old.id(), saved.getValue().id());
+    assertEquals(line.id() + "|LOCAL|SURC:NTA|3|SURC:WS", saved.getValue().directionKey());
+  }
+
+  /** 即使只剩一个同终点的直通方向，也不能用它替换旧单的管理线路。 */
+  @Test
+  void legacyCallCannotBeReissuedOnAnotherPassengerLine() {
+    var old = legacyCall("1", "1");
+    usePpkStop("CHANGE:SURN:KL");
+    new CallService(plugin).restorePending(T);
+    verify(spawnManager, never()).requeue(any());
+    verify(stored).delete(old.id());
+  }
+
+  private PendingCallRecord legacyCall(String keyTrack, String screenTrack) {
+    var old =
+        new PendingCallRecord(
+            UUID.randomUUID(),
+            UUID.randomUUID(),
+            PPK,
+            Set.of(screenTrack),
+            line.id() + "|LOCAL|SURC:NTA|" + keyTrack,
+            line.id(),
+            T.minusSeconds(30),
+            OptionalInt.empty());
+    rows.add(old);
+    return old;
   }
 
   /** 票不在发车侧（重启）：按原编号重新出票，叫车标签与超时起点照旧，库里那一行重新写入。 */
@@ -1045,10 +1128,14 @@ class CallRestoreTest {
 
   /** PPK 改成 DYNAMIC 停靠（1、2 道）。 */
   private void useDynamicPpk() {
+    usePpkStop("DYNAMIC:SURC:S:PPK:[1:2]");
+  }
+
+  private void usePpkStop(String notes) {
     useRoute(
         List.of(
             stop(0, "SURC:D:DEP:1", RouteStopPassType.PASS, "CRET SURC:D:DEP:1"),
-            stop(1, "SURC:S:PPK:1", RouteStopPassType.STOP, "DYNAMIC:SURC:S:PPK:[1:2]"),
+            stop(1, "SURC:S:PPK:1", RouteStopPassType.STOP, notes),
             stop(2, "SURC:S:NTA:1", RouteStopPassType.TERMINATE, null)));
   }
 

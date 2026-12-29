@@ -73,13 +73,13 @@ public final class CallCatalog {
   /**
    * 一个可叫车的方向。
    *
-   * @param key 方向的稳定标识（线路、运营类型、开往、站台）
+   * @param key 方向的稳定标识（管理线路、运营类型、开往、有效股道、上车站的乘客线路）
    * @param operatorCode 本站向乘客展示的线路运营商
    * @param lineId 管理线路 UUID，用于叫车开关与车数上限，不随直通换线变化
    * @param lineCode 本站向乘客展示的线路代码
    * @param pattern 运营类型（各停、快速等）
    * @param destination 开往的车站
-   * @param platforms 在本站停的站台（股道号）；DYNAMIC 停靠不限股道时为空
+   * @param platforms 在本站停靠且符合筛选的股道；DYNAMIC 和屏幕都不限股道时为空
    * @param routes 能跑这一趟的交路
    */
   public record CallDirection(
@@ -167,22 +167,20 @@ public final class CallCatalog {
         if (!screen.isEmpty() && shown.isEmpty()) {
           continue;
         }
-        // 不限股道的旧待派单使用空站台段。显示与判定仍采用屏幕指定的数字股道。
-        String platformKey =
-            dynamic.filter(spec -> spec.unbounded()).isPresent()
-                ? ""
-                : String.join("/", sortedPlatforms(shown));
+        // 即使交路不限股道，屏幕指定的股道也决定了两张待派单是否属于同一方向。
+        String platformKey = String.join("/", sortedPlatforms(shown));
         Line line = entry.record().line();
         var managed = new RouteLineChanges.LineRef(entry.record().operator().code(), line.code());
         var shownLine = RouteLineChanges.lineAt(stops, i, managed);
-        // 同一管理线路的交路在本站可能已经分属不同乘客线路。先分开，再筛选和排车源。
-        String suffix =
-            shownLine.sameLine(managed)
-                ? ""
-                : "|" + PidsDirectory.lineKey(shownLine.operatorCode(), shownLine.lineCode());
         RoutePatternType pattern = entry.record().route().patternType();
         String key =
-            line.id() + "|" + pattern.name() + "|" + destination.get() + "|" + platformKey + suffix;
+            String.join(
+                "|",
+                line.id().toString(),
+                pattern.name(),
+                destination.get().toString(),
+                platformKey,
+                PidsDirectory.lineKey(shownLine.operatorCode(), shownLine.lineCode()));
         byKey
             .computeIfAbsent(
                 key,
@@ -213,23 +211,6 @@ public final class CallCatalog {
             .thenComparing(d -> d.destination().toString())
             .thenComparing(CallDirection::platformLabel));
     return List.copyOf(out);
-  }
-
-  /** 旧待派单没有直通线路后缀。仅当旧键仍能唯一确定一个乘客方向时才恢复。 */
-  static Optional<CallDirection> restoreDirection(List<CallDirection> directions, String key) {
-    var exact = directions.stream().filter(direction -> direction.key().equals(key)).findFirst();
-    if (exact.isPresent()) {
-      return exact;
-    }
-    if (key.chars().filter(ch -> ch == '|').count() != 3) {
-      return Optional.empty();
-    }
-    var matches =
-        directions.stream()
-            .filter(direction -> direction.key().startsWith(key + "|"))
-            .limit(2)
-            .toList();
-    return matches.size() == 1 ? Optional.of(matches.getFirst()) : Optional.empty();
   }
 
   /**

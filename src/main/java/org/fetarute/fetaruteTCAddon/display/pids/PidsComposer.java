@@ -759,6 +759,11 @@ public final class PidsComposer {
 
   /** 逐站筛选线路，保留每份快照的实际站点，直通车的线路归属不影响站台归属。 */
   private PidsSnapshot departures(PidsScreen screen, PidsStationKey station) {
+    // 用原配置检查成员资格。目录失效时不能把“只选外场”投影成“本站全部”。
+    if (screen.stationGroup()
+        && PidsPlatformSelection.selectedAt(screen.platforms(), station).isEmpty()) {
+      return new PidsSnapshot(station, Instant.MIN, List.of());
+    }
     var board = snapshots.apply(station);
     if (screen.lines().isEmpty()) {
       return board;
@@ -783,7 +788,7 @@ public final class PidsComposer {
         configured.stationGroup() && group.isEmpty()
             ? configured.withStationGroup(false, configured.updatedAt())
             : configured;
-    PidsSnapshot snapshot = departures(screen, station);
+    PidsSnapshot snapshot = departures(configured, station);
     var combined =
         group.map(
             info ->

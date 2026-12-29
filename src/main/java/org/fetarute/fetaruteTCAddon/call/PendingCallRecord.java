@@ -43,7 +43,7 @@ public record PendingCallRecord(
     etaSeconds = etaSeconds == null ? OptionalInt.empty() : etaSeconds;
   }
 
-  /** 方向键第三段是终点，可选的第五段是直通换线后的乘客线路。加开只动库名，保留车型等选项。 */
+  /** 方向键第三段是终点，新单的第五段是上车站的乘客线路。加开只动库名，保留车型等选项。 */
   public PendingCallRecord mapReferences(
       UnaryOperator<PidsStationKey> stationMapper,
       UnaryOperator<String> nodeMapper,

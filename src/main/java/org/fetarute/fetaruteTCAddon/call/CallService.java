@@ -1507,7 +1507,7 @@ public final class CallService {
   /**
    * {@link #pinFor(CallCatalog.CallDirection, Set, CallPlanner.Plan)} 的判定部分。
    *
-   * @param directionPlatforms 方向在本站的站台（屏幕筛过的 DYNAMIC 股道范围；不限股道时为空）
+   * @param directionPlatforms 方向在本站的站台（屏幕筛过的 DYNAMIC 股道范围；双方均不限股道时为空）
    * @param stop 本站的停靠
    */
   static Optional<PlatformPin> pinFor(
@@ -1811,13 +1811,40 @@ public final class CallService {
     }
   }
 
+  /** 新单完整匹配乘客线路和股道。旧四段键只能按原管理线路恢复，不能凭同终点改派直通线路。 旧版不限股道的停靠把股道段留空，按订单另存的屏幕筛选补齐。 */
+  private boolean matchesPendingDirection(PendingCall call, CallCatalog.CallDirection direction) {
+    String key = call.directionKey();
+    if (direction.key().equals(key)) {
+      return true;
+    }
+    if (!direction.lineId().equals(call.lineId())
+        || key.chars().filter(ch -> ch == '|').count() != 3) {
+      return false;
+    }
+    if (key.endsWith("|") && !call.screenPlatforms().isEmpty()) {
+      if (!direction.platforms().equals(CallCatalog.normalizePlatforms(call.screenPlatforms()))) {
+        return false;
+      }
+      key += direction.platformLabel();
+    }
+    String legacy = key;
+    return plugin
+        .getRouteDefinitionCache()
+        .flatMap(cache -> cache.findRecord(direction.routes().getFirst().routeId()))
+        .map(record -> PidsDirectory.lineKey(record.operator().code(), record.line().code()))
+        .filter(managed -> direction.key().equals(legacy + "|" + managed))
+        .isPresent();
+  }
+
   /** 按原编号重新排车出票；方向没了（线路关了叫车、交路改了）或排不出车时为 false。 */
   private boolean reissue(PendingCall call, Instant now) {
     if (call.extra()) {
       return reissueExtra(call, now);
     }
-    var candidates = directions(new Scope(call.station(), call.screenPlatforms(), Set.of()));
-    var direction = CallCatalog.restoreDirection(candidates, call.directionKey());
+    var direction =
+        directions(new Scope(call.station(), call.screenPlatforms(), Set.of())).stream()
+            .filter(candidate -> matchesPendingDirection(call, candidate))
+            .findFirst();
     if (direction.isEmpty()) {
       return false;
     }
@@ -2946,7 +2973,7 @@ public final class CallService {
       List<PidsRow> rows,
       Instant now) {
     for (PendingCall call : pending.values()) {
-      if (call.station().equals(station) && call.directionKey().equals(direction.key())) {
+      if (call.station().equals(station) && matchesPendingDirection(call, direction)) {
         int remaining =
             call.etaSeconds().isPresent()
                 ? (int)

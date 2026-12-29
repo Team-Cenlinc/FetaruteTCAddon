@@ -79,11 +79,11 @@ class CallCatalogTest {
         directions.stream().filter(d -> d.lineCode().equals("KL")).findFirst().orElseThrow();
     assertEquals("SURN", changed.operatorCode());
     assertEquals(WS.id(), changed.lineId());
-    String legacy =
-        directions.stream().filter(d -> d.lineCode().equals("WS")).findFirst().orElseThrow().key();
-    assertEquals(legacy + "|SURN:KL", changed.key());
-    assertEquals(Optional.of(changed), CallCatalog.restoreDirection(List.of(changed), legacy));
-    assertTrue(CallCatalog.restoreDirection(List.of(changed), WS.id().toString()).isEmpty());
+    String prefix = WS.id() + "|LOCAL|SURC:NTA|2|";
+    var unchanged =
+        directions.stream().filter(d -> d.lineCode().equals("WS")).findFirst().orElseThrow();
+    assertEquals(prefix + "SURC:WS", unchanged.key());
+    assertEquals(prefix + "SURN:KL", changed.key());
     var pending =
         new PendingCallRecord(
             UUID.randomUUID(),
@@ -95,7 +95,7 @@ class CallCatalogTest {
             T,
             java.util.OptionalInt.empty());
     assertEquals(
-        legacy + "|NEW:KL",
+        prefix + "NEW:KL",
         pending.mapReferences(station -> station, node -> node, op -> "NEW").directionKey());
   }
 
