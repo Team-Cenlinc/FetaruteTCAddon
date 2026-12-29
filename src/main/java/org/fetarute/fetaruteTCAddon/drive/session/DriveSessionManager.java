@@ -2498,8 +2498,13 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
 
   /** 在动作栏给驾驶员一条提示，并让驾驶 HUD 暂停覆盖动作栏一小段时间，否则提示在下一次 HUD 刷新时就被盖掉，玩家看不到。 */
   private void notice(Player player, String key, Map<String, String> values) {
-    player.sendActionBar(plugin.getLocaleManager().component(key, values));
     DriveSession session = active.get(player.getUniqueId());
+    if (session != null
+        && "drive.driver.signal.acknowledged".equals(key)
+        && DriveHud.overridesNotice(session.driverLink())) {
+      return;
+    }
+    player.sendActionBar(plugin.getLocaleManager().component(key, values));
     if (session != null) {
       session.holdActionBar(Bukkit.getCurrentTick() + NOTICE_HOLD_TICKS);
     }
@@ -3826,7 +3831,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       } else {
         sidebar.hide(player);
       }
-      if (now >= session.actionBarHeldUntil()) {
+      if (now >= session.actionBarHeldUntil() || DriveHud.overridesNotice(crew)) {
         player.sendActionBar(DriveHud.render(plugin.getLocaleManager(), session, sidebarShown));
       }
       if (current.driver().stopMarker() && session.driverLink() != null) {
@@ -3855,7 +3860,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
    */
   private boolean tickDriverLink(Player player, DriveSession session, MinecartGroup group) {
     DriverLink link = session.driverLink();
-    link.trackDistance(session.isAto());
+    double blocks = link.trackDistance(session.isAto());
     if (!session.isStopped() && link.requestSignalRefresh(config.driver().directiveStaleTicks())) {
       plugin.requestSignalReevaluation(group.getProperties().getTrainName());
     }
@@ -3885,7 +3890,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         return true;
       }
     }
-    if (superviseTask(session, link, group, trainName, layover)) {
+    if (superviseTask(session, link, group, trainName, layover, blocks)) {
       return true;
     }
     // 停在终点站等开出下一趟（待命，或结算后还在原地）：派车放行那一拍按发车方向调头（自动运行由发车动作自己调头）。
@@ -3983,7 +3988,8 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       DriverLink link,
       MinecartGroup group,
       String trainName,
-      boolean layover) {
+      boolean layover,
+      double blocks) {
     DriveConfig current = config;
     DriverRecovery recovery = current.driver().recovery();
     long now = Bukkit.getCurrentTick();
@@ -4053,6 +4059,9 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
                   : dispatchWait(session, link, trainName));
     }
     boolean stopped = session.isStopped();
+    if (link.trackingFollowing()) {
+      link.trackFollowing(blocks, session.params().accelBps2(), now, wait, stopped);
+    }
     if (wait.excused() || link.score().trackingWait()) {
       link.trackDelayWait(wait, stopped, Instant.now());
     }
@@ -6954,11 +6963,16 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
    *
    * @param key 车次；为空时按列车当前绑定的车次
    */
-  private static OptionalLong delayOf(String trainName, TaskKey key) {
-    return DriverTaskManager.timetables()
-        .flatMap(api -> api.getAssignment(trainName))
-        .map(assignment -> DriverTaskManager.delayOfTrip(assignment, key))
-        .orElse(OptionalLong.empty());
+  private Optional<TimetableService.ActualStop> delayOf(String trainName, TaskKey key) {
+    return plugin
+        .getTimetableService()
+        .flatMap(
+            service ->
+                plugin
+                    .getStationPresence()
+                    .flatMap(
+                        tracker ->
+                            DriverTaskManager.delayOfTrip(service, tracker, trainName, key)));
   }
 
   /** 沿用接班和侧栏刷新取到的实际到发偏差。车库接车或改派尚未绑定时，以第一条有效记录为基准。 */
@@ -6967,14 +6981,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return observeDelay(session.driverLink().score(), trainName, key);
   }
 
-  /** 与信号员共用时刻表版本。只读本车绑定，结算时最后补采一次，覆盖两次侧栏刷新之间到达终点的情况。 */
+  /** 用同一条到发的原始偏差和版本刷新成绩，避免同一 tick 内的车次查询缓存吞掉刚到站的抵扣。 */
   private OptionalLong observeDelay(TaskScore score, String trainName, TaskKey key) {
-    OptionalLong delay = delayOf(trainName, key);
-    Optional<String> stamp =
-        delay.isPresent()
-            ? plugin.getTimetableService().flatMap(service -> service.delayStamp(trainName))
-            : Optional.empty();
-    score.observeDelay(delay, stamp, Instant.now());
+    var sample = delayOf(trainName, key);
+    OptionalLong delay =
+        sample.map(TimetableService.ActualStop::delaySeconds).orElse(OptionalLong.empty());
+    score.observeDelay(delay, sample.map(TimetableService.ActualStop::stamp), Instant.now());
     return delay;
   }
 
@@ -6992,7 +7004,9 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     score.setDelayAtEnd(
         score.hasDelayAtStart()
             ? observeDelay(score, session.trainName(), task.key())
-            : delayOf(session.trainName(), task.key()));
+            : delayOf(session.trainName(), task.key())
+                .map(TimetableService.ActualStop::delaySeconds)
+                .orElse(OptionalLong.empty()));
     // 中途结束、被收回的按已开的部分评级；卡住被收回、超过任务时限的最高 D。
     ScoreRules.Result result = ScoreRules.evaluate(score, task.state() != DriverTask.State.FAILED);
     String grade = result.grade().name();

@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Decision;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Intervention;
@@ -34,6 +35,161 @@ class DriverLinkTest {
         true,
         OptionalLong.empty(),
         null);
+  }
+
+  private Intervention driveAt(double speed) {
+    var input =
+        new DriverProtection.Input(
+            speed,
+            false,
+            link.directive(),
+            link.ticksSinceDirective(),
+            link.travelledSinceDirective(),
+            1.2,
+            speed * speed / 3,
+            1.0 / 3,
+            false,
+            false);
+    return link.supervise(input, DriverConfig.defaults(), clock.get()).intervention();
+  }
+
+  /** CSB 004 转绿时仍在 B4，上限从 36 放到 51，制动曲线允许 44。此时不能同时提示制动和提高建议。 */
+  @Test
+  void brakeDuringReleaseDoesNotRaiseThePreviousSuggestionOrDelayProtection() {
+    var target = new DriverGuidance.Target(DriverGuidance.TargetKind.CAUTION, 33, 10);
+    var next = Optional.of(target);
+    var coast = new DriverGuidance.Advice(target, 10, DriverGuidance.Action.COAST, next);
+    var brake = new DriverGuidance.Advice(target, 44 / 3.6, DriverGuidance.Action.BRAKE, next);
+    link.signalPreview().configureTraction(1.1, 22);
+    link.guideTraction(coast, 49 / 3.6, true);
+    clock.addAndGet(5);
+    var held = link.guideTraction(brake, 46 / 3.6, true);
+    assertTrue(held.brake());
+    assertEquals(next, held.nextSignal());
+    assertEquals(10, held.suggestedBps());
+    var tighter = new DriverGuidance.Advice(target, 8, DriverGuidance.Action.BRAKE, next);
+    assertEquals(tighter, link.guideTraction(tighter, 46 / 3.6, true));
+    link.enterAto();
+    link.enterManual();
+    assertEquals(brake, link.guideTraction(brake, 46 / 3.6, true));
+    link.guideTraction(coast, 46 / 3.6, true);
+    assertEquals(brake, link.guideTraction(brake, 46 / 3.6, false));
+    assertEquals(brake, link.guideTraction(brake, 46 / 3.6, true));
+  }
+
+  /** 按巡检与过牌两种先后顺序下发许可。简化黄灯有来源证明才可按 B4 降速。 */
+  @Test
+  void progressCautionRetainsItsSourceAndCannotEraseFullLimits() {
+    double line = 60 / 3.6;
+    var green =
+        new DriverDirective(
+            SignalAspect.PROCEED,
+            null,
+            line,
+            line,
+            true,
+            OptionalLong.empty(),
+            SpeedEnvelope.empty());
+    var signal = SpeedEnvelope.empty().withCautionCap(10, line);
+    var progress =
+        new DriverDirective(
+            SignalAspect.PROCEED_WITH_CAUTION,
+            null,
+            10,
+            10,
+            true,
+            OptionalLong.empty(),
+            signal.asProgress());
+    var slow =
+        new DriverDirective(
+            SignalAspect.CAUTION,
+            null,
+            10,
+            10,
+            true,
+            OptionalLong.of(100),
+            signal.with(distance -> 10.5));
+    for (int kmh : java.util.List.of(49, 50)) {
+      double speed = kmh / 3.6;
+      clock.incrementAndGet();
+      link.acceptDirective(green);
+      assertEquals(Intervention.NONE, driveAt(speed));
+      clock.incrementAndGet();
+      link.acceptDirective(progress);
+      assertEquals(Intervention.SERVICE, driveAt(speed));
+      for (boolean first : java.util.List.of(false, true)) {
+        clock.incrementAndGet();
+        link.acceptDirective(green);
+        assertEquals(Intervention.NONE, driveAt(speed));
+        clock.incrementAndGet();
+        link.acceptDirective(first ? progress : slow);
+        link.acceptDirective(first ? slow : progress);
+        assertEquals(OptionalLong.of(100), link.directive().distanceBlocks());
+        assertEquals(Intervention.EMERGENCY, driveAt(speed));
+      }
+    }
+  }
+
+  @Test
+  void simultaneousGreenEdgeAndProgressCautionRetainBothRestrictions() {
+    for (double edge : java.util.List.of(9.0, 10.0, 11.0)) {
+      clock.incrementAndGet();
+      link.acceptDirective(
+          new DriverDirective(
+              SignalAspect.PROCEED,
+              null,
+              edge,
+              edge,
+              true,
+              OptionalLong.empty(),
+              SpeedEnvelope.empty()));
+      link.acceptDirective(
+          new DriverDirective(
+              SignalAspect.PROCEED_WITH_CAUTION,
+              null,
+              10,
+              10,
+              true,
+              OptionalLong.empty(),
+              SpeedEnvelope.empty().withCautionCap(10, 17).asProgress()));
+      assertEquals(SignalAspect.PROCEED_WITH_CAUTION, link.directive().displayAspect());
+      assertEquals(Math.min(10, edge), link.directive().permittedBps());
+      assertEquals(edge, link.directive().envelope().cautionTransitionLimitBps(10, 0));
+    }
+  }
+
+  @Test
+  void sameTickProgressCannotReopenStopOrReleaseAuthority() {
+    var progress =
+        new DriverDirective(
+            SignalAspect.PROCEED,
+            null,
+            17,
+            17,
+            true,
+            OptionalLong.empty(),
+            SpeedEnvelope.empty().asProgress());
+    var limited =
+        new DriverDirective(
+            SignalAspect.CAUTION,
+            null,
+            10,
+            10,
+            true,
+            OptionalLong.of(45),
+            SpeedEnvelope.empty().withCautionCap(10, 11));
+    link.acceptDirective(limited);
+    link.acceptDirective(progress);
+    assertEquals(SignalAspect.CAUTION, link.directive().aspect());
+    assertEquals(OptionalLong.of(45), link.directive().distanceBlocks());
+    assertEquals(11, link.directive().envelope().cautionTransitionLimitBps(10, 0));
+    var stop = directive(SignalAspect.STOP);
+    link.acceptDirective(stop);
+    link.acceptDirective(progress);
+    assertEquals(stop, link.directive());
+    clock.incrementAndGet();
+    link.acceptDirective(progress);
+    assertEquals(progress, link.directive());
   }
 
   @Test
@@ -63,6 +219,23 @@ class DriverLinkTest {
     clock.incrementAndGet();
     assertTrue(link.requestSignalRefresh(40));
     assertEquals(1, link.ticksSinceDirective());
+
+    var preview = link.signalPreview();
+    preview.observe(OptionalLong.of(100), 12);
+    preview.caution(10);
+    clock.addAndGet(19);
+    link.acceptDirective(
+        new DriverDirective(
+            SignalAspect.CAUTION,
+            null,
+            10,
+            10,
+            true,
+            OptionalLong.empty(),
+            SpeedEnvelope.empty().withCautionCap(10, 18).asProgress()));
+    assertTrue(preview.next(green).isEmpty());
+    clock.incrementAndGet();
+    assertTrue(link.requestSignalRefresh(40));
   }
 
   @Test
@@ -568,5 +741,118 @@ class DriverLinkTest {
     assertTrue(link.section().orElseThrow().locked());
     link.observeSection(permit, () -> true);
     assertEquals(permit, link.section().orElseThrow());
+  }
+
+  /** HAS 过牌时先发简化绿灯，五拍后才收到 STOP。不能短暂提速，也不能重置前瞻原点。 */
+  @Test
+  void crossingANodeWaitsForAFullClearBeforeReleasingCaution() {
+    var yellow =
+        new DriverDirective(
+            SignalAspect.PROCEED_WITH_CAUTION,
+            null,
+            10,
+            10,
+            true,
+            OptionalLong.of(111),
+            SpeedEnvelope.empty().withCautionCap(10, 22).with(x -> 20 - x));
+    link.acceptDirective(yellow);
+    var preview = link.signalPreview();
+    preview.update(8, 1.2, 0.3, 5, 40);
+    preview.observeStopRisk(OptionalLong.of(95), 2);
+    clock.addAndGet(16);
+    odometer[0] = 6.5;
+    link.acceptDirective(
+        new DriverDirective(
+            SignalAspect.PROCEED,
+            null,
+            22,
+            22,
+            true,
+            OptionalLong.empty(),
+            SpeedEnvelope.empty().asProgress()));
+    assertEquals(SignalAspect.PROCEED_WITH_CAUTION, link.directive().aspect());
+    assertEquals(10, link.directive().permittedBps());
+    assertEquals(16, link.ticksSinceDirective());
+    assertEquals(6.5, link.travelledSinceDirective());
+    assertEquals(86.5, preview.next(link.directive()).orElseThrow().distanceBlocks());
+    assertFalse(preview.active(link.directive()));
+    assertEquals(
+        13.5,
+        link.directive().envelope().cautionTransitionLimitBps(10, link.travelledSinceDirective()));
+    clock.addAndGet(4);
+    assertTrue(link.requestSignalRefresh(40));
+    link.acceptDirective(
+        new DriverDirective(
+            SignalAspect.PROCEED,
+            null,
+            8,
+            8,
+            true,
+            OptionalLong.of(30),
+            SpeedEnvelope.empty().asProgress()));
+    assertEquals(8, link.directive().permittedBps());
+    assertEquals(36, link.directive().distanceBlocks().orElseThrow());
+    assertEquals(20, link.ticksSinceDirective());
+    clock.incrementAndGet();
+    link.acceptDirective(directive(SignalAspect.STOP));
+    assertTrue(preview.next(link.directive()).isEmpty());
+    assertTrue(link.directive().isStop());
+    var green = directive(SignalAspect.PROCEED);
+    link.acceptDirective(green);
+    assertEquals(green, link.directive());
+    assertEquals(0, link.ticksSinceDirective());
+  }
+
+  /** 黄灯下的停车风险只能来自当前巡检，不能泄漏到下一次绿灯或解除后的空样本。 */
+  @Test
+  void onlyFreshCautionCanShowAStopRisk() {
+    var preview = link.signalPreview();
+    var yellow = directive(SignalAspect.CAUTION);
+    preview.update(8, 1.2, 0.3, 5, 40);
+    preview.observeStopRisk(OptionalLong.of(46), 2);
+    assertTrue(preview.next(directive(SignalAspect.PROCEED)).isEmpty());
+    assertTrue(preview.next(directive(SignalAspect.STOP)).isEmpty());
+    assertTrue(preview.next(yellow).orElseThrow().riskOnly());
+    assertEquals(44, preview.next(yellow).orElseThrow().distanceBlocks());
+    clock.addAndGet(41);
+    assertTrue(preview.next(yellow).isEmpty());
+    preview.observeStopRisk(OptionalLong.of(2), 2);
+    assertTrue(preview.next(yellow).isEmpty());
+    preview.observeStopRisk(OptionalLong.of(46), 2);
+    preview.observeStopRisk(OptionalLong.empty(), 2);
+    assertTrue(preview.next(yellow).isEmpty());
+  }
+
+  /** 变灯位置、实际阻塞和黄灯可用授权是三个不同的位置，不能相互冒充或借下一次过牌续期。 */
+  @Test
+  void stopWarningIsBoundToTheMeasuredObstacleAndOriginalSample() {
+    var preview = link.signalPreview();
+    var green = directive(SignalAspect.PROCEED);
+    var yellow = directive(SignalAspect.CAUTION);
+    preview.update(10, 1.2, .3, 5, 40);
+    preview.observe(OptionalLong.of(170), 12);
+    preview.approachingWindow(15);
+    preview.caution(10);
+    assertTrue(preview.possibleStopBlocks(green).isEmpty());
+    preview.includeObstacle(OptionalLong.of(170), 2);
+    preview.includeObstacle(OptionalLong.of(180), 2);
+    assertEquals(15, preview.next(green).orElseThrow().distanceBlocks());
+    assertEquals(168, preview.possibleStopBlocks(green).orElseThrow());
+    odometer[0] = 16;
+    assertTrue(preview.next(green).isEmpty());
+    assertEquals(152, preview.possibleStopBlocks(green).orElseThrow());
+    assertTrue(preview.possibleStopBlocks(yellow).isEmpty());
+    preview.observeStopRisk(OptionalLong.of(2), OptionalLong.of(110), 2);
+    assertTrue(preview.next(yellow).isEmpty());
+    assertEquals(0, preview.possibleStopBlocks(yellow).orElseThrow());
+    preview.observeStopRisk(OptionalLong.of(10), OptionalLong.of(110), 2);
+    odometer[0] += 8.1;
+    assertTrue(preview.next(yellow).isEmpty());
+    assertEquals(0, preview.possibleStopBlocks(yellow).orElseThrow());
+    assertTrue(preview.possibleStopBlocks(green).isEmpty());
+    clock.addAndGet(41);
+    assertTrue(preview.possibleStopBlocks(yellow).isEmpty());
+    preview.observe(OptionalLong.empty(), 0);
+    assertTrue(preview.possibleStopBlocks(green).isEmpty());
   }
 }

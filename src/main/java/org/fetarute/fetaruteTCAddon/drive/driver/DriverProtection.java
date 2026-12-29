@@ -45,6 +45,7 @@ public final class DriverProtection {
    * @param stationRemainingBlocks 列车中心到前方停车点的距离（越过为负）；没有停车点时为 {@code NaN}
    * @param stationPrecise 停车点距离是站台按实际位置量出的（否则是估计，不据此强制停车）
    * @param stationTerminal 前方停车点是本交路的终点站：后面没有下一站可去，冲过头不能算越站继续开（尽头线再往前就出轨）
+   * @param fullBrakeSelected 本拍进入防护前已选 B4 或 EB，整格测距的预留量无需重复施加制动
    */
   public record Input(
       double speedBps,
@@ -59,7 +60,8 @@ public final class DriverProtection {
       boolean serviceLatched,
       double stationRemainingBlocks,
       boolean stationPrecise,
-      boolean stationTerminal) {
+      boolean stationTerminal,
+      boolean fullBrakeSelected) {
 
     /** 没有前方停车点。 */
     public Input(
@@ -85,6 +87,7 @@ public final class DriverProtection {
           serviceStopRequested,
           serviceLatched,
           Double.NaN,
+          false,
           false,
           false);
     }
@@ -123,6 +126,19 @@ public final class DriverProtection {
     }
   }
 
+  /** 上一物理拍合规的固定许可。突发停车介入期间只允许沿已在下降的车速延续同一次归责。 */
+  private double lastCompliantLimit = -1;
+
+  private long lastSupervisedTick = Long.MIN_VALUE;
+  private boolean brakingForSuddenStop;
+
+  /** 首拍必须已经超出停车曲线；同一次连续制动不因建压后曲线短暂抬高而改判。 */
+  private enum StopAttribution {
+    NORMAL,
+    FIRST,
+    CONTINUING
+  }
+
   private double previousProceedBps;
   private CautionBraking caution;
 
@@ -136,6 +152,13 @@ public final class DriverProtection {
 
   /** 交接控制权时清空前一段人工驾驶的信号历史。 */
   void reset() {
+    lastCompliantLimit = -1;
+    brakingForSuddenStop = false;
+    lastSupervisedTick = Long.MIN_VALUE;
+    clearCaution();
+  }
+
+  private void clearCaution() {
     previousProceedBps = 0;
     caution = null;
   }
@@ -148,17 +171,60 @@ public final class DriverProtection {
   /** 沿用上一拍的物理制动回差，只有固定侧自身触发的 B4 才沿用其计分等级。 */
   Decision evaluateTick(Input in, DriverConfig config, long nowTick, boolean scoredLatch) {
     DriverDirective d = in.directive();
+    boolean fresh =
+        d != null
+            && !in.stopped()
+            && !in.serviceStopRequested()
+            && in.ticksSinceDirective() <= config.directiveStaleTicks();
+    boolean sudden =
+        fresh
+            && d.isStop()
+            && d.stopMode() == StopControlMode.BRAKING_WITHIN_AUTHORITY
+            && nowTick == lastSupervisedTick + 1
+            && in.speedBps() <= lastCompliantLimit
+            && (brakingForSuddenStop || in.ticksSinceDirective() <= 1);
+    StopAttribution attribution =
+        !sudden
+            ? StopAttribution.NORMAL
+            : brakingForSuddenStop ? StopAttribution.CONTINUING : StopAttribution.FIRST;
+    Decision decision = evaluateFixed(in, config, nowTick, scoredLatch, attribution);
+    lastSupervisedTick = nowTick;
+    brakingForSuddenStop =
+        sudden
+            && decision.intervention() != Intervention.NONE
+            && decision.scoredIntervention() == Intervention.NONE;
+    lastCompliantLimit =
+        brakingForSuddenStop
+            ? in.speedBps()
+            : fresh
+                    && !d.isStop()
+                    && d.allowLaunch()
+                    && decision.intervention() == Intervention.NONE
+                    && in.speedBps() <= decision.permittedBps()
+                ? decision.permittedBps()
+                : -1;
+    return decision;
+  }
+
+  /** 黄灯过渡只影响紧急制动线，突发停车归责只影响计分，两者不能相互延长。 */
+  private Decision evaluateFixed(
+      Input in,
+      DriverConfig config,
+      long nowTick,
+      boolean scoredLatch,
+      StopAttribution attribution) {
+    DriverDirective d = in.directive();
     if (d == null
         || d.isStop()
         || in.stopped()
         || in.serviceStopRequested()
         || !d.allowLaunch()
         || in.ticksSinceDirective() > config.directiveStaleTicks()) {
-      reset();
-      return evaluate(in, config, 0, scoredLatch);
+      clearCaution();
+      return evaluate(in, config, 0, scoredLatch, attribution);
     }
     if (d.aspect() == SignalAspect.PROCEED) {
-      Decision decision = evaluate(in, config, 0, scoredLatch);
+      Decision decision = evaluate(in, config, 0, scoredLatch, StopAttribution.NORMAL);
       caution = null;
       previousProceedBps =
           decision.intervention() == Intervention.NONE ? decision.permittedBps() : 0;
@@ -166,7 +232,7 @@ public final class DriverProtection {
     }
     double transition = cautionLimit(in, config, nowTick);
     previousProceedBps = 0;
-    Decision decision = evaluate(in, config, transition, scoredLatch);
+    Decision decision = evaluate(in, config, transition, scoredLatch, StopAttribution.NORMAL);
     if (decision.intervention() != Intervention.SERVICE || transition <= decision.permittedBps()) {
       caution = null;
     }
@@ -224,11 +290,28 @@ public final class DriverProtection {
     }
     var limit = section.limit().orElseThrow();
     double remaining = limit.blocks();
-    double curve =
-        brakingCurveBps(
-            remaining - config.stopMarginBlocks(), in.serviceDecelBps2(), in.reactionSeconds());
-    double allowed = Math.min(curve, limit.capBps());
     double speed = in.speedBps();
+    double usable = remaining - config.stopMarginBlocks();
+    double curve = brakingCurveBps(usable, in.serviceDecelBps2(), in.reactionSeconds());
+    double allowed = Math.min(curve, limit.capBps());
+    // 和固定授权末端同样预留整格取整及下一拍位移。仅提前常用制动，硬限速、EB 和强停沿用实测余量。
+    if (allowed > 0) {
+      // 反推超过固定许可和松闸阈值后，再高的结果已经不能改变本拍判定。
+      // 必须严格超过车速，避免在恰好贴限速运行时凭空触发常用制动。
+      double ceiling =
+          Math.max(fixed.permittedBps(), Math.nextUp(speed + config.serviceReleaseHysteresisBps()));
+      allowed =
+          Math.min(
+              allowed,
+              DriverGuidance.curveBps(
+                  beforeNextSample(usable, speed),
+                  0,
+                  limit.capBps(),
+                  in.serviceDecelBps2(),
+                  in.reactionSeconds(),
+                  speed,
+                  ceiling));
+    }
     Intervention action = fixed.intervention();
     if (!in.stopped()) {
       if (limit.capBps() <= 0 || remaining <= 0 || in.emergencyDistanceBlocks() >= remaining) {
@@ -251,13 +334,22 @@ public final class DriverProtection {
         fixed.scoredIntervention());
   }
 
+  /** 整格许可刷新前最少还可用于常用制动的距离。 */
+  private static double beforeNextSample(double usable, double speed) {
+    return usable - 1.0 - speed / 20.0;
+  }
+
   /** 评估此刻是否需要介入。 */
   public static Decision evaluate(Input in, DriverConfig config) {
-    return evaluate(in, config, 0, in.serviceLatched());
+    return evaluate(in, config, 0, in.serviceLatched(), StopAttribution.NORMAL);
   }
 
   private static Decision evaluate(
-      Input in, DriverConfig config, double transition, boolean scoredLatch) {
+      Input in,
+      DriverConfig config,
+      double transition,
+      boolean scoredLatch,
+      StopAttribution attribution) {
     double v = Math.max(0.0, in.speedBps());
     DriverDirective d = in.directive();
     if (d == null) {
@@ -271,9 +363,12 @@ public final class DriverProtection {
     }
     double permitted = Math.max(0.0, d.permittedBps());
     double travelled = Math.max(0.0, in.travelledBlocks());
+    double independentLimit = Double.POSITIVE_INFINITY;
     if (d.envelope() != null && !d.envelope().isEmpty()) {
-      permitted = Math.min(permitted, d.envelope().limitBps(travelled));
+      independentLimit = d.envelope().limitBps(travelled);
+      permitted = Math.min(permitted, independentLimit);
     }
+    boolean unavoidable = false;
     double remaining = Double.NaN;
     boolean atStopCurve = false;
     if (d.isStop()) {
@@ -284,8 +379,26 @@ public final class DriverProtection {
                 remaining - config.stopMarginBlocks(), in.serviceDecelBps2(), in.reactionSeconds());
         // 到了必须开始常用制动的位置就施加 B4。继续等到超速会吃掉停车余量。
         atStopCurve = v >= stopCurve;
+        // 只看正式停车曲线和紧急制动距离。额外的一格和一拍预留不构成免责依据。
+        unavoidable =
+            attribution != StopAttribution.NORMAL
+                && remaining > 0
+                && in.serviceDecelBps2() > 0
+                && (attribution == StopAttribution.CONTINUING
+                    || v > stopCurve
+                    || in.emergencyDistanceBlocks() > remaining);
+        if (!atStopCurve
+            && !in.fullBrakeSelected()
+            && d.stopMode() == StopControlMode.BRAKING_WITHIN_AUTHORITY) {
+          // 授权沿途按整格重新测距。B4 提前留一格量化误差和下一物理拍的位移，避免末段刚缓解又被迫停车。
+          // 实际许可、紧急制动线和强停距离始终使用原始测距。
+          double usable = beforeNextSample(remaining - config.stopMarginBlocks(), v);
+          atStopCurve = v >= brakingCurveBps(usable, in.serviceDecelBps2(), in.reactionSeconds());
+        }
         permitted = Math.min(permitted, stopCurve);
       } else {
+        // 已无可验证的前方授权，低速也不能靠超速容差继续滑行。硬停仍由下方紧急制动优先处理。
+        atStopCurve = d.stopMode() == StopControlMode.BRAKING_WITHIN_AUTHORITY;
         permitted = 0.0;
       }
     }
@@ -305,6 +418,7 @@ public final class DriverProtection {
         distance = Math.max(0.0, in.stationRemainingBlocks()) + config.stopSkipBlocks();
       }
       double stationLimit = brakingCurveBps(distance, in.serviceDecelBps2(), in.reactionSeconds());
+      independentLimit = Math.min(independentLimit, stationLimit);
       permitted = Math.min(permitted, stationLimit);
       transition = Math.min(transition, stationLimit);
     }
@@ -374,6 +488,13 @@ public final class DriverProtection {
         iv != Intervention.NONE
             || (moving && v >= permitted)
             || (in.stopped() && (d.isStop() || !d.allowLaunch() || in.serviceStopRequested()));
+    // 真正的限速、终点越界和失效硬停仍独立归责。只改计分等级，保留本拍实际防护。
+    if (unavoidable
+        && v <= independentLimit
+        && (!Double.isFinite(terminalLeft) || terminalLeft >= in.emergencyDistanceBlocks())) {
+      return new Decision(
+          iv, permitted, inhibited, handback, Double.POSITIVE_INFINITY, Intervention.NONE);
+    }
     return new Decision(iv, permitted, inhibited, handback);
   }
 

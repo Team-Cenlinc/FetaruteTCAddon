@@ -513,13 +513,19 @@ final class SectionSurvey {
         continue;
       }
       var side = rail.offset(face.getModX(), 0, face.getModZ());
-      requireLoaded(side);
+      // 踏勘和轮检均已先检查半径两格内的区块，同一主线程步骤内不再逐列查询。
       for (int dy = -1; dy <= 1; dy++) {
         if (side.y() + dy < world.getMinHeight() || side.y() + dy >= world.getMaxHeight()) {
           continue;
         }
         var pos = side.offset(0, dy, 0);
-        if (world.getBlockAt(pos.x(), pos.y(), pos.z()).getBlockData() instanceof Rail other) {
+        var block = world.getBlockAt(pos.x(), pos.y(), pos.z());
+        if (done) {
+          // 已完整踏勘的侧线只比对原始轨形。增拆或改向立即失效，不能用新轨形覆盖旧证据。
+          if (watch.shapeChanged(pos, block)) {
+            throw problem("changed", pos);
+          }
+        } else if (block.getBlockData() instanceof Rail other) {
           if (feeds(shape, face, other.getShape(), dy)) {
             throw problem("branch", rail);
           }
@@ -552,13 +558,13 @@ final class SectionSurvey {
     for (int i = 0; i < Math.min(4, checkedRails.size()); i++) {
       budget.check();
       RailBlockPos rail = checkedRails.get(checkCursor % checkedRails.size());
-      watch.guard(rail, 2);
-      if (!(world.getBlockAt(rail.x(), rail.y(), rail.z()).getBlockData() instanceof Rail data)
-          || data.getShape() != shapes.get(rail)) {
+      watch.checkChunks(rail, 2, false);
+      Block block = world.getBlockAt(rail.x(), rail.y(), rail.z());
+      if (!(block.getBlockData() instanceof Rail data) || data.getShape() != shapes.get(rail)) {
         throw problem("changed", rail);
       }
       budget.check();
-      checkSigns(RailPiece.create(world.getBlockAt(rail.x(), rail.y(), rail.z())), rail);
+      checkSigns(RailPiece.create(block), rail);
       budget.check();
       checkSides(rail, data.getShape());
       checkCursor++;
@@ -571,12 +577,6 @@ final class SectionSurvey {
       throw new IllegalStateException("incomplete");
     }
     return index;
-  }
-
-  private void requireLoaded(RailBlockPos pos) {
-    if (!world.isChunkLoaded(pos.x() >> 4, pos.z() >> 4)) {
-      throw problem("unloaded", pos);
-    }
   }
 
   private static IllegalArgumentException problem(String reason, RailBlockPos pos) {

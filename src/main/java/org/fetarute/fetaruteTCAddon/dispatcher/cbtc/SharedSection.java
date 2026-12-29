@@ -13,6 +13,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ResourceIntent;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ResourceKind;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SectionFence;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
@@ -23,7 +24,14 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.TrainNameNorma
  * 和令牌提交才能发车。 丢失任一车的证据就冻结整批，关闭会话和删除 claim 均不会解除封锁。
  */
 final class SharedSection implements SectionFence {
-  private record Permit(ShadowFrame.Train train, int first, double speed, double room) {}
+  private record Permit(
+      ShadowFrame.Train train,
+      double tail,
+      int first,
+      double speed,
+      double room,
+      boolean coversNext,
+      boolean boundedByExit) {}
 
   private record Frame(long at, long tick, Map<String, Permit> permits) {}
 
@@ -36,10 +44,14 @@ final class SharedSection implements SectionFence {
   private final Set<String> followers;
   private final Set<OccupancyResource> edges = new java.util.HashSet<>();
   private final Set<OccupancyResource> resources;
+  private final Set<OccupancyResource> downstream = new java.util.HashSet<>();
+  private final NodeId exitNode;
   private volatile boolean revoked;
   private java.util.function.BooleanSupplier synchronizedFrame = () -> true;
   private final LongSupplier clock;
   private volatile Optional<Frame> live = Optional.empty();
+  // 仅用于阻止提前释放。锁闭时最后一次完整车位不能给速度、共享、授权或重新申请提供证据。
+  private volatile Map<String, Permit> lastPositions = Map.of();
 
   SharedSection(SectionRoster roster, LongSupplier clock) {
     this.roster = roster;
@@ -61,11 +73,16 @@ final class SharedSection implements SectionFence {
             .map(member -> TrainNameNormalizer.normalizeKey(member.name()))
             .collect(java.util.stream.Collectors.toUnmodifiableSet());
     var nodes = roster.nodes();
+    exitNode = NodeId.of(nodes.get(roster.exit()));
     for (int i = 0; i < roster.ends().size(); i++) {
       var from = NodeId.of(nodes.get(i));
       var edge = EdgeId.undirected(from, NodeId.of(nodes.get(i + 1)));
       offsets.put(edge, i);
       edges.add(OccupancyResource.forEdge(edge));
+      if (i >= roster.exit()) {
+        downstream.add(OccupancyResource.forEdge(edge));
+        downstream.add(OccupancyResource.forNode(NodeId.of(nodes.get(i + 1))));
+      }
       if (i > 0 && i < roster.exit()) {
         protectedOffsets.put(OccupancyResource.forEdge(edge), i);
       }
@@ -88,10 +105,28 @@ final class SharedSection implements SectionFence {
     }
     synchronizedFrame = old.synchronizedFrame;
     live = old.live;
+    lastPositions = old.lastPositions;
+  }
+
+  /** 原名单重新确认时，等待首帧的锁闭窗口也要保留车身，不继承任何行车许可。 */
+  SharedSection lockedReplacement() {
+    var replacement = new SharedSection(roster, clock);
+    replacement.lastPositions = lastPositions;
+    return replacement;
   }
 
   SectionRoster roster() {
     return roster;
+  }
+
+  /** 前车保守尾端尚未出清时，后车的移动界限必在独占出口之前。固定申请只需到出口节点，不能抢占出口边。站间共享另外受站界约束，直至交接均不得越站。失效帧不提供普通区间的裁剪依据。 */
+  Optional<NodeId> followingStop(String name) {
+    if (!followers.contains(TrainNameNormalizer.normalizeKey(name))) {
+      return Optional.empty();
+    }
+    return roster.stationSpan() || livePermit(name).filter(Permit::boundedByExit).isPresent()
+        ? Optional.of(exitNode)
+        : Optional.empty();
   }
 
   Set<OccupancyResource> resources() {
@@ -149,6 +184,20 @@ final class SharedSection implements SectionFence {
     return protectedOffsets.containsKey(resource);
   }
 
+  /** 固定窗口可能先于车尾跨过接缝。只复用本轮监督的保守尾端和实测车头，不把前方制动距离算作车体。 */
+  @Override
+  public boolean coversBody(String train, OccupancyResource resource) {
+    if (resource.kind() != ResourceKind.EDGE || !member(train)) {
+      return false;
+    }
+    var i = protectedOffsets.get(resource);
+    var permit = lastPositions.get(train);
+    return i != null
+        && permit != null
+        && permit.tail() <= roster.ends().get(i)
+        && permit.train().head() >= roster.ends().get(i - 1);
+  }
+
   /** 令牌未签发前只求同向跟驰的上界，不使用后车当前的红灯推断空间，也不预测前车会继续走。 */
   void renew(
       ShadowFrame source,
@@ -170,6 +219,22 @@ final class SharedSection implements SectionFence {
                           || batch.sampledAt() - f.at() >= BrakeTrial.MAX_GAP_NANOS)
               .isPresent()) {
         throw new IllegalArgumentException("section-continuity");
+      }
+      if (roster.stationSpan()) {
+        var frontGrant = batch.grants().getFirst();
+        var rearGrant = batch.grants().getLast();
+        double clearance =
+            Math.max(
+                    frontGrant.train().head() - frontGrant.train().tail(),
+                    rearGrant.train().head() - rearGrant.train().tail())
+                + 16;
+        double end = roster.ends().get(1) - clearance;
+        if (frontGrant.tail() <= roster.ends().getFirst() + clearance
+            || !(source.stationBoundary().orElseThrow() <= end)
+            || rearGrant.through() >= end
+            || rearGrant.train().head() >= end) {
+          throw new IllegalArgumentException("station-clearance");
+        }
       }
       var permits = new HashMap<String, Permit>();
       double ahead = Double.POSITIVE_INFINITY;
@@ -207,15 +272,26 @@ final class SharedSection implements SectionFence {
             throw new IllegalArgumentException("section-brake");
           }
         }
-        permits.put(t.name(), new Permit(t, first, speed, room));
-        ahead = g.tail();
+        // 首车前端可能已过牌，中心仍在入边。只缓存上一帧已有的覆盖证据，不提前推进进度。
+        boolean coversNext =
+            first + 1 < roster.exit()
+                && t.head() >= roster.ends().get(first)
+                && g.end() > roster.ends().get(first)
+                && t.fixed().requiresActiveMovementAuthority();
+        boolean boundedByExit =
+            i > 0 && (roster.stationSpan() || ahead <= roster.ends().get(roster.exit() - 1));
+        permits.put(
+            t.name(), new Permit(t, g.tail(), first, speed, room, coversNext, boundedByExit));
+        ahead = source.followingBoundary(g.tail());
         front = t.name();
       }
       budget.check();
-      live = Optional.of(new Frame(batch.sampledAt(), batch.sequence(), Map.copyOf(permits)));
+      var frame = new Frame(batch.sampledAt(), batch.sequence(), Map.copyOf(permits));
+      live = Optional.of(frame);
       if (!fresh()) {
         throw new IllegalArgumentException("section-stale");
       }
+      lastPositions = frame.permits();
       success = true;
     } finally {
       if (!success) {
@@ -230,7 +306,7 @@ final class SharedSection implements SectionFence {
     if (position == null) {
       return Optional.empty();
     }
-    var permit = live.filter(frame -> fresh()).map(frame -> frame.permits().get(name));
+    var permit = livePermit(name);
     Optional<SectionIndication.Limit> limit =
         permit
             .filter(p -> Double.isFinite(p.speed()))
@@ -261,8 +337,18 @@ final class SharedSection implements SectionFence {
           ? 0
           : Double.POSITIVE_INFINITY;
     }
-    var frame = live.orElse(null);
-    return frame != null && fresh() ? frame.permits().get(name).speed() : 0;
+    return livePermit(name).map(Permit::speed).orElse(0.0);
+  }
+
+  /** 监督下发一次读取同一帧的时效与车速。失效必须撤销整批，不能作为有效零速继续续期。 */
+  double requiredSpeed(String name) {
+    return livePermit(name)
+        .orElseThrow(() -> new IllegalArgumentException("section-invalidated"))
+        .speed();
+  }
+
+  private Optional<Permit> livePermit(String name) {
+    return live.filter(frame -> fresh()).map(frame -> frame.permits().get(name));
   }
 
   /** 正式窗口必须走本帧同一有向路径。分支、跳边、倒序、拆分别名和解锁申请均不获得共享资格。 */
@@ -284,11 +370,19 @@ final class SharedSection implements SectionFence {
       }
       return true;
     }
+    return matchesPath(request);
+  }
+
+  /** 正式申请和只读前瞻都必须与本帧的起点、方向和交路一致。只读请求本身没有可授权的资源。 */
+  private boolean matchesPath(OccupancyRequest request) {
+    String name = request.trainName();
     var frame = live.orElse(null);
     var ctx = request.directedContext().orElse(null);
     if (frame == null
         || !fresh()
-        || request.purpose() != AuthorizationPurpose.RUNTIME_MOVE
+        || (request.purpose() != AuthorizationPurpose.RUNTIME_MOVE
+            && !(roster.stationSpan()
+                && request.purpose() == AuthorizationPurpose.STATION_DEPARTURE))
         || ctx == null
         || ctx.directedEdges().isEmpty()
         || ctx.expandedPathNodes().size() != ctx.directedEdges().size() + 1
@@ -305,7 +399,35 @@ final class SharedSection implements SectionFence {
       return false;
     }
     var steps = ctx.directedEdges();
-    int count = Math.min(steps.size(), roster.ends().size() - permit.first());
+    int first = permit.first();
+    if (!roster.nodes().get(first).equals(steps.getFirst().fromNode().value())) {
+      // 过牌事件先于下一帧。申请起点、实际进度与上一帧已覆盖的紧邻内节点必须三者一致。
+      var from = steps.getFirst().fromNode();
+      if (!permit.coversNext()
+          || !roster.nodes().get(first + 1).equals(from.value())
+          || ctx.lastPassedGraphNode().filter(from::equals).isEmpty()
+          || ctx.effectiveFromNode().filter(from::equals).isEmpty()) {
+        return false;
+      }
+      first++;
+    }
+    if (request.purpose() == AuthorizationPurpose.STATION_DEPARTURE
+        && (ctx.lastPassedGraphNode().filter(steps.getFirst().fromNode()::equals).isEmpty()
+            || ctx.effectiveFromNode().filter(steps.getFirst().fromNode()::equals).isEmpty())) {
+      return false;
+    }
+    if (permit.boundedByExit() && followers.contains(ctx.trainKey())) {
+      // 预告可以描述后续进路。仅拒绝越过共享界限的硬申请，绝不豁免独占边。
+      if (first >= roster.exit()) {
+        return false;
+      }
+      for (var resource : request.resourceList()) {
+        if (downstream.contains(resource) && request.intentFor(resource).hardAuthority()) {
+          return false;
+        }
+      }
+    }
+    int count = Math.min(steps.size(), roster.ends().size() - first);
     // 路径离开试验区后绕回相同物理边，不能用第一次经过的证据再次申请。
     for (int j = count; j < steps.size(); j++) {
       if (offsets.containsKey(steps.get(j).edgeId())) {
@@ -314,7 +436,7 @@ final class SharedSection implements SectionFence {
     }
     for (int j = 0; j < count; j++) {
       var step = steps.get(j);
-      int i = permit.first() + j;
+      int i = first + j;
       if (!ctx.expandedPathNodes().get(j).equals(step.fromNode())
           || !ctx.expandedPathNodes().get(j + 1).equals(step.toNode())
           || offsets.getOrDefault(step.edgeId(), -1) != i
@@ -326,8 +448,8 @@ final class SharedSection implements SectionFence {
     for (var resource : request.resourceList()) {
       var i = protectedOffsets.get(resource);
       if (i != null && request.intentFor(resource).hardAuthority()) {
-        int end = permit.first() + count;
-        if (i < permit.first() || i > end || (i == end && resource.kind() == ResourceKind.EDGE)) {
+        int end = first + count;
+        if (i < first || i > end || (i == end && resource.kind() == ResourceKind.EDGE)) {
           return false;
         }
       }
@@ -344,7 +466,12 @@ final class SharedSection implements SectionFence {
         && !request.trainName().equals(other.trainName())
         && other.resource().equals(resource)
         && shareable(other.role())
-        && request.intentFor(resource).hardAuthority()
-        && fresh();
+        && fresh()
+        && (request.intentFor(resource).hardAuthority()
+            // 预告会把车尾保护也改写成 LOOKAHEAD_PREVIEW。后车压在同一段时，
+            // 不能把它再次当作前方零距离的固定障碍。实际间距仍由本帧移动界限约束。
+            || (request.intentFor(resource) == ResourceIntent.LOOKAHEAD_PREVIEW
+                && !request.hasMovementRequiredResources()
+                && matchesPath(request)));
   }
 }

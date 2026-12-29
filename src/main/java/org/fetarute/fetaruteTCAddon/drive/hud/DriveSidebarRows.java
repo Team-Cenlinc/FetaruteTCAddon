@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.cab.AirSystem;
 import org.fetarute.fetaruteTCAddon.drive.cab.BrakePipe;
 import org.fetarute.fetaruteTCAddon.drive.cab.CabConfig;
@@ -95,6 +96,11 @@ public final class DriveSidebarRows {
     List<Row> rows = new ArrayList<>();
     DriverLink link = session.driverLink();
     if (link != null) {
+      boolean currentStop =
+          session.hasFreshDirective()
+              && link.directive() != null
+              && (link.directive().displayAspect() == SignalAspect.STOP
+                  || (session.isStopped() && link.directive().isStop()));
       cabChangeRow(session.cabChange(), session.pendingCabSeat().isPresent()).ifPresent(rows::add);
       var section = link.section();
       if (section.filter(SectionIndication::prohibitsMovement).isPresent()) {
@@ -110,7 +116,12 @@ public final class DriveSidebarRows {
                     "drive.sidebar.label.current-signal",
                     "drive.sidebar.value.signal.ato",
                     Map.of())
-                : signalRow(link, session.hasFreshDirective()));
+                : currentStop
+                    ? new Row(
+                        "drive.sidebar.label.current-signal",
+                        "drive.sidebar.value.signal.stop",
+                        Map.of())
+                    : signalRow(link, session.hasFreshDirective()));
       }
       link.skipOrder()
           .ifPresent(
@@ -142,6 +153,7 @@ public final class DriveSidebarRows {
         addSection(rows, section.get());
       } else if (!session.isAto()
           && !awaitingNextTrip
+          && !currentStop
           && !inspectorProtecting
           && !signallerWaiting
           && link.directive() != null
@@ -314,16 +326,20 @@ public final class DriveSidebarRows {
           case CLEAR -> "proceed";
           case CAUTION -> "caution";
           case RISK -> "risk";
+          case STOP_RISK -> "stop-risk";
           case STOP_SIGNAL -> "stop-ahead";
           case SPEED_LIMIT -> "limit";
-          case STATION, MOVING_LIMIT, SECTION_LOCKED -> throw new IllegalArgumentException(
-              "非固定信号目标");
+          case STATION,
+              MOVING_LIMIT,
+              SECTION_LOCKED,
+              CAUTION_PENDING,
+              CAUTION_ACTIVE -> throw new IllegalArgumentException("非固定信号目标");
         };
     String distance =
         switch (target.kind()) {
           case CLEAR -> "next-distance";
           case STOP_SIGNAL -> "stop-distance";
-          case RISK -> "risk-distance";
+          case RISK, STOP_RISK -> "risk-distance";
           case SPEED_LIMIT -> "limit-distance";
           default -> "change-distance";
         };

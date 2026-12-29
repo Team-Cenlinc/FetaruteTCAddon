@@ -20,6 +20,36 @@ import org.junit.jupiter.api.Test;
 
 @DisplayName("成绩规则")
 class ScoreRulesTest {
+  @Test
+  @DisplayName("跟驰慢行与停稳等待合并后取整，只认本段增长，缺测或换站清账")
+  void mixedReliefOnlyAppliesToRecordedGrowth() {
+    var score = new TaskScore();
+    Instant now = Instant.EPOCH;
+    score.addFollowingLoss(20);
+    score.observeDelay(OptionalLong.of(0), Optional.of("A#1"), now);
+    for (int i = 0; i < 30; i++) {
+      score.addFollowingLoss(0.025);
+    }
+    score.observeDelay(OptionalLong.of(0), Optional.of("A#1"), now.plusSeconds(1));
+    score.trackWait(true, now.plusSeconds(2));
+    score.addFollowingLoss(20);
+    score.trackWait(false, now.plusMillis(3250));
+    score.observeDelay(OptionalLong.of(10), Optional.of("A#2"), now.plusSeconds(10));
+    assertEquals(2, score.delayReliefSeconds());
+    score.addFollowingLoss(15);
+    score.observeDelay(OptionalLong.of(11), Optional.of("A#3"), now.plusSeconds(30));
+    assertEquals(3, score.delayReliefSeconds());
+    score.addFollowingLoss(25);
+    score.observeDelay(OptionalLong.of(11), Optional.of("A#4"), now.plusSeconds(65));
+    score.observeDelay(OptionalLong.of(60), Optional.of("A#5"), now.plusSeconds(125));
+    assertEquals(3, score.delayReliefSeconds());
+    score.addFollowingLoss(35);
+    score.observeDelay(OptionalLong.empty(), Optional.empty(), now.plusSeconds(180));
+    score.observeDelay(OptionalLong.of(120), Optional.of("A#6"), now.plusSeconds(250));
+    assertEquals(3, score.delayReliefSeconds());
+    score.observeDelay(OptionalLong.of(1), Optional.of("A#7"), now.plusSeconds(300));
+    assertEquals(1, score.delayReliefSeconds());
+  }
 
   private static StopScore stop(
       StopAlignment.Outcome window, boolean wrongDoor, boolean takenOver) {

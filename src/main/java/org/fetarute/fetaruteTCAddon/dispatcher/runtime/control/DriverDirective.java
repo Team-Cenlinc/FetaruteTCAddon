@@ -46,6 +46,60 @@ public record DriverDirective(
     this(aspect, stopMode, requestedBps, permittedBps, allowLaunch, distanceBlocks, envelope, null);
   }
 
+  /** 同一拍先完成巡检又过牌时，推进放行只能收紧，不能抹掉停车指令、移动授权或慢速边。 两份决定使用同一车头里程，跨拍时不合并旧的距离样本。 */
+  public DriverDirective afterSameTick(DriverDirective previous) {
+    if (isStop() || !allowLaunch || envelope == null || !envelope.progressOnly()) {
+      return this;
+    }
+    if (previous.isStop() || !previous.allowLaunch()) {
+      return previous;
+    }
+    OptionalLong distance = previous.distanceBlocks();
+    if (distanceBlocks.isPresent()
+        && distanceBlocks.getAsLong() < distance.orElse(Long.MAX_VALUE)) {
+      distance = distanceBlocks;
+    }
+    SpeedEnvelope combined = envelope.withAll(previous.envelope());
+    if (previous.aspect() == SignalAspect.PROCEED || previous.envelope() == null) {
+      combined = combined.withSignalCap(previous.permittedBps());
+    }
+    if (aspect == SignalAspect.PROCEED) {
+      combined = combined.withSignalCap(permittedBps);
+    }
+    return new DriverDirective(
+        MovementAuthorityService.strictest(previous.aspect(), aspect),
+        previous.stopMode(),
+        Math.min(requestedBps, previous.requestedBps()),
+        Math.min(permittedBps, previous.permittedBps()),
+        true,
+        distance,
+        combined,
+        MovementAuthorityService.strictest(previous.displayAspect(), displayAspect));
+  }
+
+  /** 过牌只重新核对当前边。黄灯后的简化绿灯可以压低线路限速，解除黄灯仍要等完整巡检。 沿用上次取样的里程原点和有效期，避免短边连发把前方约束往后推。 */
+  public DriverDirective retainCaution(DriverDirective progress, double travelled) {
+    double cap = Math.min(progress.permittedBps(), progress.envelope().limitBps(0));
+    SpeedEnvelope retained = envelope == null ? SpeedEnvelope.empty() : envelope;
+    if (cap < retained.cautionTransitionLimitBps(permittedBps, travelled)) {
+      retained = retained.withSignalCap(cap);
+    }
+    OptionalLong distance = distanceBlocks;
+    if (progress.distanceBlocks().isPresent()
+        && progress.distanceBlocks().getAsLong() < distance.orElse(Long.MAX_VALUE) - travelled) {
+      distance = OptionalLong.of((long) (travelled + progress.distanceBlocks().getAsLong()));
+    }
+    return new DriverDirective(
+        aspect,
+        stopMode,
+        Math.min(requestedBps, progress.requestedBps()),
+        Math.min(permittedBps, cap),
+        allowLaunch,
+        distance,
+        retained,
+        displayAspect);
+  }
+
   /** 是否为停车信号。 */
   public boolean isStop() {
     return aspect == SignalAspect.STOP;

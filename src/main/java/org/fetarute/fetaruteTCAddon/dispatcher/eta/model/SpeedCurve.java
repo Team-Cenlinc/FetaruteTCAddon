@@ -81,6 +81,11 @@ public record SpeedCurve(double accelBps2, double decelBps2) {
    * @param targetBps 要加速到的速度（当前限速）
    */
   public double accelerationBps2(double speedBps, double phaseStartBps, double targetBps) {
+    return accelerationBps2(accelBps2, speedBps, phaseStartBps, targetBps);
+  }
+
+  private static double accelerationBps2(
+      double accelBps2, double speedBps, double phaseStartBps, double targetBps) {
     return accelBps2
         * shape(
             speedBps - phaseStartBps,
@@ -89,6 +94,25 @@ public record SpeedCurve(double accelBps2, double decelBps2) {
             END_SECONDS,
             END_FLOOR,
             END_LOG_PLUS_ONE);
+  }
+
+  /**
+   * 沿给定里程按运行曲线推进一个加速小步。编表和跟驰计分共用中点法，调用方再按该步终点的实际速度上限截断。
+   *
+   * @param accelBps2 车型满牵引加速度（格/秒²）
+   * @param speedBps 小步起点速度（格/秒）
+   * @param phaseStartBps 本段加速开始时的速度（格/秒）
+   * @param targetBps 加速目标速度（格/秒），用来决定何时收牵引
+   * @param blocks 本步走过的距离（格）
+   */
+  public static double acceleratedBps(
+      double accelBps2, double speedBps, double phaseStartBps, double targetBps, double blocks) {
+    double squared = speedBps * speedBps;
+    double half =
+        Math.sqrt(
+            squared + accelerationBps2(accelBps2, speedBps, phaseStartBps, targetBps) * blocks);
+    double accel = accelerationBps2(accelBps2, half, phaseStartBps, targetBps);
+    return Math.sqrt(squared + 2.0 * accel * blocks);
   }
 
   /**
@@ -114,15 +138,7 @@ public record SpeedCurve(double accelBps2, double decelBps2) {
     if (speedBps >= cap) {
       return cap;
     }
-    double accel =
-        accelBps2
-            * shape(
-                speedBps - phaseStartBps,
-                cap - speedBps,
-                accelBps2,
-                END_SECONDS,
-                END_FLOOR,
-                END_LOG_PLUS_ONE);
+    double accel = accelerationBps2(accelBps2, speedBps, phaseStartBps, cap);
     return Math.min(cap, speedBps + accel * seconds);
   }
 

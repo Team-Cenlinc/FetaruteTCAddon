@@ -15,6 +15,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopAlignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopWindow;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
@@ -44,12 +45,18 @@ public final class DriverLink {
   private boolean emergencyLatched;
   private String handbackReason;
   private final DriverSignalPreview signalPreview;
+  private final DriverGuidance.Recovery guidanceRecovery = new DriverGuidance.Recovery();
   private long lastSignalRequest = Long.MIN_VALUE;
   private final DriverProtection protection = new DriverProtection();
   private DriverProtection.Decision lastDecision;
+  private DriverProtection.Intervention brakeNotice = DriverProtection.Intervention.NONE;
+  private long brakeNoticeUntil;
+  private static final int BRAKE_NOTICE_TICKS = 20;
 
   private Optional<SectionIndication> section = Optional.empty();
   private BooleanSupplier sectionCurrent = () -> false;
+  private final FollowingDelay followingDelay = new FollowingDelay();
+  private double atoAccelBps2;
   private double sectionOdometer;
 
   private DriverStationStop stationStop;
@@ -173,6 +180,9 @@ public final class DriverLink {
     section = Optional.of(indication);
     sectionCurrent = Objects.requireNonNull(current);
     sectionOdometer = odometer.getAsDouble();
+    if (indication.locked() || (indication.limit().isEmpty() && !followingDelay.recovering())) {
+      followingDelay.clear();
+    }
   }
 
   /** 在账本正式移交前，即使车序为首车、许可为正或监督已经锁闭，也不能自动更换驾驶方式。 */
@@ -180,8 +190,11 @@ public final class DriverLink {
     return section.isPresent();
   }
 
-  /** 只有正式交还固定闭塞后才能撤去附加约束。 */
+  /** 交接只撤销共享控制。尚未恢复的速度差由固定许可下的行驶里程继续核销。 */
   public void releaseSection() {
+    if (!followingDelay.recovering()) {
+      followingDelay.clear();
+    }
     section = Optional.empty();
     sectionCurrent = () -> false;
   }
@@ -197,6 +210,7 @@ public final class DriverLink {
     }
     double travelled = odometer.getAsDouble() - sectionOdometer;
     if (!sectionCurrent.getAsBoolean() || !Double.isFinite(travelled) || travelled < 0) {
+      followingDelay.clear();
       section = Optional.of(sample.freeze());
       return section;
     }
@@ -252,6 +266,9 @@ public final class DriverLink {
   }
 
   void rebind(TrainProperties newProperties) {
+    if (properties != newProperties) {
+      followingDelay.clear();
+    }
     this.properties = newProperties;
   }
 
@@ -260,18 +277,24 @@ public final class DriverLink {
   }
 
   public void setMode(DrivingMode mode) {
+    if (this.mode != mode) {
+      followingDelay.clear();
+    }
     this.mode = Objects.requireNonNull(mode, "mode");
   }
 
   /** 转为人工驾驶：ATO 期间调度层不向驾驶员下发行车许可，旧许可的距离与包络早已过时，清掉后由下一条指令重新开始 （没有指令时防护按限制速度、停着不许起步）。 */
   public void enterManual() {
+    followingDelay.clear();
     mode = DrivingMode.MANUAL;
     markPresent();
     cabHold = false;
     directive = null;
     lastDecision = null;
+    brakeNotice = DriverProtection.Intervention.NONE;
     protection.reset();
     signalPreview.reset();
+    guidanceRecovery.reset();
     lastSignalRequest = Long.MIN_VALUE;
     signalAcknowledge.reset();
     clearDepartureHold();
@@ -284,10 +307,13 @@ public final class DriverLink {
 
   /** 转为 ATO：清掉人工驾驶时等着的信号确认与防护结论。 */
   public void enterAto() {
+    followingDelay.clear();
     mode = DrivingMode.ATO;
     lastDecision = null;
+    brakeNotice = DriverProtection.Intervention.NONE;
     protection.reset();
     signalPreview.reset();
+    guidanceRecovery.reset();
     lastSignalRequest = Long.MIN_VALUE;
     signalAcknowledge.reset();
   }
@@ -317,18 +343,50 @@ public final class DriverLink {
     return true;
   }
 
+  /** 在岗 ATO 仅旁听普通上限和原有斜坡包络，不能因此刷新人工驾驶许可。 */
+  void observeAtoCurve(double limitBps, double accelBps2, SpeedEnvelope envelope, int ttlTicks) {
+    atoAccelBps2 = accelBps2;
+    followingDelay.observe(
+        limitBps, envelope, odometer.getAsDouble(), clock.getAsLong() + ttlTicks);
+  }
+
   /** 收到调度层的新指令。 */
   public void acceptDirective(DriverDirective newDirective) {
-    this.directive = Objects.requireNonNull(newDirective, "directive");
+    Objects.requireNonNull(newDirective, "directive");
+    long tick = clock.getAsLong();
+    if (directive != null
+        && (directive.aspect() == SignalAspect.CAUTION
+            || directive.aspect() == SignalAspect.PROCEED_WITH_CAUTION)
+        && newDirective.aspect() == SignalAspect.PROCEED
+        && newDirective.allowLaunch()
+        && newDirective.envelope() != null
+        && newDirective.envelope().progressOnly()) {
+      directive = directive.retainCaution(newDirective, travelledSinceDirective());
+      return;
+    }
+    if (directive != null && directiveTick == tick) {
+      newDirective = newDirective.afterSameTick(directive);
+    }
+    this.directive = newDirective;
     // 变严后即使在同一巡检周期又放行，也不应恢复旧的下一信号。
     if (newDirective.aspect() != SignalAspect.PROCEED || !newDirective.allowLaunch()) {
-      signalPreview.observe(OptionalLong.empty(), 0);
+      signalPreview.clearIndication();
     }
-    this.directiveTick = clock.getAsLong();
+    this.directiveTick = tick;
     this.odometerAtDirective = odometer.getAsDouble();
     if (!newDirective.isStop() && handbackReason == null) {
       serviceStopRequested = false;
     }
+  }
+
+  /** 只平滑人工驾驶 HUD 的建议速度。无有效许可、停稳或关闭预告时，下一次引导从头开始。 */
+  public DriverGuidance.Advice guideTraction(
+      DriverGuidance.Advice advice, double speed, boolean enabled) {
+    if (!enabled) {
+      guidanceRecovery.reset();
+      return advice;
+    }
+    return guidanceRecovery.apply(advice, speed, clock.getAsLong(), signalPreview);
   }
 
   /** 驾驶室使用的预告，与实际行车许可分开。 */
@@ -431,6 +489,12 @@ public final class DriverLink {
   /** 将连续的防护判定和介入计数绑定到本次人工驾驶，调度重发指令不会重置制动进度。 */
   public DriverProtection.Decision supervise(
       DriverProtection.Input input, DriverConfig config, long nowTick) {
+    return supervise(input, config, nowTick, Double.POSITIVE_INFINITY);
+  }
+
+  /** 车辆自身更低的限速只用于收紧计分参照，不改变原有的防护判定。 */
+  public DriverProtection.Decision supervise(
+      DriverProtection.Input input, DriverConfig config, long nowTick, double vehicleCapBps) {
     signalPreview.update(
         input.stopped() ? 0 : input.speedBps(),
         input.serviceDecelBps2(),
@@ -443,6 +507,16 @@ public final class DriverLink {
     DriverProtection.Decision decision =
         protection.evaluateTick(input, config, nowTick, scoredLatch);
     var shared = section();
+    if (trackingFollowing()) {
+      // 停在跟驰界限上时调度可能不再下发普通指令。停车期间保留速度差，重新移动时必须有新鲜的固定许可。
+      if (input.directive() != null
+          && input.ticksSinceDirective() <= config.directiveStaleTicks()) {
+        double fixed = Math.min(vehicleCapBps, decision.permittedBps());
+        followingDelay.observe(fixed, SpeedEnvelope.empty(), 0, nowTick + 1);
+      } else if (!input.stopped()) {
+        followingDelay.clear();
+      }
+    }
     if (shared.isPresent()) {
       decision = DriverProtection.restrict(decision, input, config, shared.get());
     }
@@ -465,7 +539,30 @@ public final class DriverLink {
         default -> {}
       }
     }
+    var action = decision.intervention();
+    if (action.ordinal() >= DriverProtection.Intervention.EMERGENCY.ordinal()
+        && (lastDecision == null || action != lastDecision.intervention())
+        && action.ordinal() >= displayedIntervention().ordinal()) {
+      brakeNotice = action;
+      brakeNoticeUntil = Long.MAX_VALUE;
+    }
     lastDecision = decision;
+  }
+
+  /** 动作栏独立保留短促的强停和紧急制动。首帧真正呈现后才开始计时，绝不延长物理制动、回差或计分。 */
+  public DriverProtection.Intervention displayedIntervention() {
+    var live =
+        lastDecision == null ? DriverProtection.Intervention.NONE : lastDecision.intervention();
+    return brakeNotice.ordinal() > live.ordinal() && clock.getAsLong() < brakeNoticeUntil
+        ? brakeNotice
+        : live;
+  }
+
+  /** 仅在驾驶动作栏确实显示了防护提示时调用。持续介入由实时判定接续。 */
+  public void brakeNoticeShown() {
+    if (brakeNoticeUntil == Long.MAX_VALUE) {
+      brakeNoticeUntil = clock.getAsLong() + BRAKE_NOTICE_TICKS;
+    }
   }
 
   public DriverProtection.Decision lastDecision() {
@@ -512,6 +609,7 @@ public final class DriverLink {
 
   /** 站台交来一次停站。 */
   public void beginStationStop(DriverStationStop stop) {
+    followingDelay.clear();
     this.stationStop = Objects.requireNonNull(stop, "stop");
     stop.setWindow(stopWindow);
   }
@@ -724,6 +822,7 @@ public final class DriverLink {
         lateDepartures);
     TaskScore settled = score;
     score = new TaskScore();
+    followingDelay.clear();
     tripSkippedStops = 0;
     serviceInterventions = 0;
     emergencyInterventions = 0;
@@ -857,11 +956,12 @@ public final class DriverLink {
     this.ladderStage = Objects.requireNonNull(stage, "stage");
   }
 
-  /** 由驾驶会话每 tick 调用：把上次以来走过的距离记进本趟成绩，按此刻是 ATO 还是人工驾驶分开计。 */
-  public void trackDistance(boolean ato) {
+  /** 由驾驶会话每 tick 调用，按驾驶模式记里程。返回同一拍的里程增量（格），供跟驰计分复用。 */
+  public double trackDistance(boolean ato) {
     double now = odometer.getAsDouble();
+    double delta = 0;
     if (!Double.isNaN(distanceOdometer)) {
-      double delta = Math.max(0.0, now - distanceOdometer);
+      delta = Math.max(0.0, now - distanceOdometer);
       // 判定不在时不计；第一次超时以后先挂起。
       if (!away() && confirmTimeouts > 0) {
         if (ato) {
@@ -880,6 +980,49 @@ public final class DriverLink {
       }
     }
     distanceOdometer = now;
+    return delta;
+  }
+
+  /** 仍受前车约束或还在恢复加速时才需要普通控车曲线。离区后不再查询共享监督。 */
+  public boolean trackingFollowing() {
+    return followingDelay.recovering()
+        || (section.isPresent() && section.orElseThrow().limit().isPresent());
+  }
+
+  /** 与救援计时共用本拍已核实的扣停原因。只有跟驰停车才保留停前速度，例行停站或其他扣车会结束恢复。 */
+  public void trackFollowing(
+      double blocks, double manualAccelBps2, long nowTick, Wait wait, boolean stopped) {
+    if (!score.hasDelaySample() || away() || wait == Wait.ROUTINE || wait == Wait.DISPATCH) {
+      followingDelay.clear();
+      return;
+    }
+    if (wait == Wait.SECTION) {
+      if (stopped) {
+        followingDelay.hold();
+      }
+      return;
+    }
+    if (stopped) {
+      followingDelay.idle();
+      return;
+    }
+    boolean manual = controlsPhysically();
+    double cap = Double.POSITIVE_INFINITY;
+    if (section.isPresent() && section.orElseThrow().limit().isPresent()) {
+      if (manual && lastDecision == null) {
+        return;
+      }
+      cap =
+          manual
+              ? lastDecision.permittedBps()
+              : section.orElseThrow().limit().orElseThrow().capBps();
+    }
+    double accel = manual ? manualAccelBps2 : atoAccelBps2;
+    score.addFollowingLoss(
+        followingDelay.lossSeconds(blocks, distanceOdometer, cap, accel, nowTick));
+    if (!trackingFollowing()) {
+      followingDelay.clear();
+    }
   }
 
   /** 站台多久没再问，就不再提示“站台正在等确认”（出站门控关上时站台不问）。 */
@@ -890,6 +1033,7 @@ public final class DriverLink {
 
   /** 站台开始一次停站：上一站没放行就结束的确认状态作废（终点原地折返、停站被别的流程接手）。 */
   public void stationStopStarted() {
+    followingDelay.clear();
     clearDepartureHold();
   }
 

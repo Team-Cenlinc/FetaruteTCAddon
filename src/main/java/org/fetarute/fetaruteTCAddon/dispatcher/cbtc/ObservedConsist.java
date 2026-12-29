@@ -70,6 +70,11 @@ final class ObservedConsist {
     maxPlanAgeMillis = maxAgeMillis;
   }
 
+  /** 只复用上次已经逐边核对的不可变拓扑。每拍仍须重读进度、实际轨道、车体和令牌。 */
+  boolean verifiedPath(MovementPlanSnapshot movement) {
+    return sampledPlan != null && sampledPlan.expandedPathPlan() == movement.expandedPathPlan();
+  }
+
   boolean current(
       MinecartGroup group,
       World world,
@@ -79,6 +84,7 @@ final class ObservedConsist {
       TrainObservations.Budget budget) {
     if (binding == null
         || sampledPlan == null
+        || sampledProgress == null
         || group.isUnloaded()
         || group.size() != cars.size()
         || group.getWorld() != world) {
@@ -264,7 +270,7 @@ final class ObservedConsist {
       Instant now) {
     var old = binding;
     binding = null;
-    sampledPlan = null;
+    sampledProgress = null;
     var current = properties.getTags();
     var values = snapshot(current);
     String name = properties.getTrainName();
@@ -276,6 +282,7 @@ final class ObservedConsist {
       binding = old;
       return old;
     }
+    sampledPlan = null;
     var service =
         new ShadowFrame.Service(
             Optional.ofNullable(values.get(TICKET)),

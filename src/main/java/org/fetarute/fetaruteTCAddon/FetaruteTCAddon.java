@@ -1839,6 +1839,21 @@ public final class FetaruteTCAddon extends JavaPlugin {
       tccTrackEditTask.cancel();
       tccTrackEditTask = null;
     }
+    var editGuard =
+        new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditGuard(
+            railGraphService, occupancyManager::snapshotClaims, sectionDiagnostics::protectedNodes);
+    if (railNodeSync != null) {
+      getServer()
+          .getPluginManager()
+          .registerEvents(
+              new org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.RailEditListener(
+                  railGraphService,
+                  railNodeSync,
+                  editGuard,
+                  sectionDiagnostics::trackEdited,
+                  localeManager),
+              this);
+    }
     org.bukkit.plugin.Plugin coasters = getServer().getPluginManager().getPlugin("TCCoasters");
     if (coasters != null && coasters.isEnabled() && railNodeSync != null) {
       // 已经放好的 TCC 节点牌子不会再走建牌，TC 的寻路表里可能还没有它们
@@ -1859,9 +1874,9 @@ public final class FetaruteTCAddon extends JavaPlugin {
       var trackEdits =
           new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditListener(
               railGraphService,
-              railNodeSync::markTrackEdited,
-              new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditGuard(
-                  railGraphService, occupancyManager::snapshotClaims),
+              (world, cells) ->
+                  railNodeSync.markTrackEdited(world, cells, sectionDiagnostics::trackEdited),
+              editGuard,
               localeManager,
               loggerManager::debug);
       getServer().getPluginManager().registerEvents(trackEdits, this);

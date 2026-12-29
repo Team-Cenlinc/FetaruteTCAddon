@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 
 import com.bergerkiller.bukkit.tc.controller.MinecartGroupStore;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,6 +14,8 @@ import org.bukkit.World;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 
 /** 根据已提交的有向行车计划发现前后车。每秒只看每车前 12 条边，按世界及有向边首段建临时索引， 不遍历全图、不查库、不加载区块。候选只触发只读踏勘，不能代表准入或复活上次封锁。 */
 final class SectionAutoPilot {
@@ -41,14 +44,18 @@ final class SectionAutoPilot {
   /** 入口保留一条边，出口至少两条。反向、分支、重复路径与不能给前车留出交接空间的选段不参与。 */
   Optional<Candidate> candidate(String train, RailGraph graph, World world) {
     Leg start = first.get(train);
-    if (start == null || !train.equals(heads.get(start))) {
+    if (start == null) {
+      return Optional.empty();
+    }
+    var station = stationCandidate(train, start, graph, world);
+    if (station.isPresent() || !train.equals(heads.get(start))) {
+      return station;
+    }
+    if (paths.get(train).size() < 5) {
       return Optional.empty();
     }
     var path = paths.get(train);
     int limit = Math.min(MAX_EDGES, path.size() - 1);
-    if (limit < 4) {
-      return Optional.empty();
-    }
     int end = -1;
     int leader = -1;
     for (int i = 0; i <= limit; i++) {
@@ -106,6 +113,72 @@ final class SectionAutoPilot {
     return loadedEnd < 0
         ? Optional.empty()
         : Optional.of(new Candidate(start.world(), start.from(), path.get(loadedEnd)));
+  }
+
+  /** 同边车只用于触发踏勘，车序由逐节投影决定。首边相同时只能沿唯一入边向前补一个固定保护点。 */
+  private Optional<Candidate> stationCandidate(
+      String train, Leg start, RailGraph graph, World world) {
+    List<NodeId> path = paths.get(train);
+    boolean same = heads.get(start).isEmpty();
+    int offset = same ? 0 : 1;
+    if (graph.findNode(path.get(offset)).filter(n -> n.type() == NodeType.STATION).isEmpty()) {
+      return Optional.empty();
+    }
+    var ids = new ArrayList<NodeId>(5);
+    if (same) {
+      for (var edge : graph.edgesFrom(start.from())) {
+        var other = edge.from().equals(start.from()) ? edge.to() : edge.from();
+        if (!other.equals(start.to())) {
+          ids.add(other);
+        }
+      }
+      if (ids.size() != 1) {
+        return Optional.empty();
+      }
+    }
+    ids.addAll(path.subList(0, Math.min(path.size(), offset + 4)));
+    // 短窗口只补全唯一无分岔的出口作踏勘候选。正式准入另核整段声明顺序和本拍实际申请。
+    while (ids.size() < 5) {
+      var last = ids.getLast();
+      var prior = ids.get(ids.size() - 2);
+      int count = ids.size();
+      for (var edge : graph.edgesFrom(last)) {
+        var other = edge.from().equals(last) ? edge.to() : edge.from();
+        if (!other.equals(prior)) {
+          ids.add(other);
+        }
+      }
+      if (ids.size() != count + 1) {
+        return Optional.empty();
+      }
+    }
+    if (!same) {
+      String leader = heads.get(new Leg(start.world(), ids.get(1), ids.get(2)));
+      if (leader == null || leader.isEmpty() || leader.equals(train)) {
+        return Optional.empty();
+      }
+    }
+    var nodes = new ArrayList<RailNode>(5);
+    for (int i = 0; i < ids.size(); i++) {
+      var id = ids.get(i);
+      if (ids.indexOf(id) != i
+          || graph.edgesFrom(id).size() > 2
+          || i > 0 && heads.containsKey(new Leg(start.world(), id, ids.get(i - 1)))) {
+        return Optional.empty();
+      }
+      var node = graph.findNode(id);
+      if (node.isEmpty()) {
+        return Optional.empty();
+      }
+      var pos = node.get().worldPosition();
+      if (pos == null || !world.isChunkLoaded(pos.getBlockX() >> 4, pos.getBlockZ() >> 4)) {
+        return Optional.empty();
+      }
+      nodes.add(node.get());
+    }
+    return SectionPlan.stationSpan(nodes)
+        ? Optional.of(new Candidate(start.world(), ids.getFirst(), ids.getLast()))
+        : Optional.empty();
   }
 
   /** 只读缓存的有效期与正式观测分开，超预算时放弃本轮，不放宽初选条件。 */

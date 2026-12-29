@@ -10,7 +10,7 @@ import java.util.OptionalLong;
 /**
  * 一趟任务的成绩明细：各站停站、介入与确认的计数、晚点变化。只在服务器主线程写入。
  *
- * <p>到发偏差始终保留原值。只在驾驶评分中按相邻到发记录核销被迫等待，每一趟独立累计。
+ * <p>到发偏差始终保留原值。只在驾驶评分中按相邻到发记录核销被迫等待和跟驰慢行损失，每一趟独立累计。
  */
 public final class TaskScore {
 
@@ -28,7 +28,7 @@ public final class TaskScore {
   private OptionalLong lastDelay = OptionalLong.empty();
   private Optional<String> delayStamp = Optional.empty();
   private Optional<Instant> waitingSince = Optional.empty();
-  private Duration waiting = Duration.ZERO;
+  private double pendingReliefSeconds;
   private long delayReliefSeconds;
   private double manualBlocks;
   private double atoBlocks;
@@ -130,13 +130,18 @@ public final class TaskScore {
     lastDelay = delayAtStartSeconds;
     delayStamp = Optional.empty();
     waitingSince = Optional.empty();
-    waiting = Duration.ZERO;
+    pendingReliefSeconds = 0;
     delayReliefSeconds = 0;
   }
 
   /** 是否已记下接班时的晚点。 */
   public boolean hasDelayAtStart() {
     return delayAtStartSeconds.isPresent();
+  }
+
+  /** 上一条到发读数存在时，才可把行驶损失归入当前区间。 */
+  public boolean hasDelaySample() {
+    return lastDelay.isPresent();
   }
 
   public void setDelayAtEnd(OptionalLong seconds) {
@@ -176,17 +181,25 @@ public final class TaskScore {
     } else {
       Instant since = waitingSince.orElseThrow();
       if (now.isAfter(since)) {
-        waiting = waiting.plus(Duration.between(since, now));
+        Duration elapsed = Duration.between(since, now);
+        pendingReliefSeconds += elapsed.getSeconds() + elapsed.getNano() / 1.0e9;
       }
       waitingSince = Optional.empty();
     }
   }
 
+  /** 与停稳等待共用本段余额。逐拍累加跟驰慢行损失，到发时才取整秒。停稳计时尚未关闭时不叠加。 */
+  public void addFollowingLoss(double seconds) {
+    if (lastDelay.isPresent() && !trackingWait() && seconds > 0 && Double.isFinite(seconds)) {
+      pendingReliefSeconds += seconds;
+    }
+  }
+
   /**
-   * 复用时刻表的到发版本。相同读数的新到发也要清掉本段等待，重复刷新同一条记录则不消耗等待。 只冲抵本段正晚点的增加，追回后抵扣额不能超过本趟剩余净晚点。缺测时丢弃无法归属的等待。
+   * 按实际到发事件区分版本。相同读数的新到发也要清掉本段余额，重复刷新同一条记录则保留余额。只冲抵本段正晚点的增加，追回后抵扣额不能超过本趟剩余净晚点。缺测时丢弃无法归属的余额。
    *
    * @param seconds 本车次最近一次实际到发偏差，提前为负
-   * @param stamp 车次与到发次数，缺失时只能依据偏差变化识别新记录
+   * @param stamp 车次、停靠序号、到发类型与事件时间，缺失时只能依据偏差变化识别新记录
    * @param now 本次采样时刻
    */
   public void observeDelay(OptionalLong seconds, Optional<String> stamp, Instant now) {
@@ -204,11 +217,12 @@ public final class TaskScore {
       long current = Math.max(0L, seconds.getAsLong());
       if (lastDelay.isPresent()) {
         long growth = Math.max(0L, current - Math.max(0L, lastDelay.getAsLong()));
-        delayReliefSeconds += Math.min(growth, waiting.getSeconds());
+        // 消除逐拍累加在整秒边界的浮点误差，未满一秒的余额不跨站。
+        delayReliefSeconds += Math.min(growth, (long) (pendingReliefSeconds + 1.0e-9));
       }
       delayReliefSeconds = Math.min(delayReliefSeconds, netDelay(current));
     }
-    waiting = Duration.ZERO;
+    pendingReliefSeconds = 0;
     lastDelay = seconds;
     delayStamp = stamp;
     trackWait(held && seconds.isPresent(), now);
@@ -231,7 +245,7 @@ public final class TaskScore {
     return delayReliefSeconds;
   }
 
-  /** 扣除被迫等待后的计分晚点，尚未应用评分宽限。运营偏差和公开 API 仍使用原始到发读数。 */
+  /** 扣除被迫等待与跟驰慢行后的计分晚点，尚未应用评分宽限。运营偏差和公开 API 仍使用原始到发读数。 */
   public OptionalLong chargeableDelaySeconds() {
     if (delayAtStartSeconds.isEmpty() || delayAtEndSeconds.isEmpty()) {
       return OptionalLong.empty();

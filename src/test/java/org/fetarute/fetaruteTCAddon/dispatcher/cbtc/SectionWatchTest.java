@@ -107,6 +107,20 @@ class SectionWatchTest {
   }
 
   @Test
+  void unrelatedPhysicsInsideSameChunkDoesNotExhaustTheSectionBudget() {
+    watch.track(pos, Rail.Shape.EAST_WEST);
+    var event = mock(BlockPhysicsEvent.class);
+    var unrelated = block(3);
+    when(event.getBlock()).thenReturn(unrelated);
+    for (int i = 0; i < 4200; i++) {
+      watch.physics(event);
+    }
+    watch.validate(budget);
+    assertEquals(0, watch.events());
+    verifyNoInteractions(world);
+  }
+
+  @Test
   void repeatedPhysicsInOneColumnStopsObservationWithoutReadingTheWorld() {
     watch.track(pos, Rail.Shape.EAST_WEST);
     var event = mock(BlockPhysicsEvent.class);
@@ -122,12 +136,29 @@ class SectionWatchTest {
   }
 
   @Test
+  void lateReplacementIsRejectedByNextSample() {
+    var local = block(15);
+    var event = mock(BlockPhysicsEvent.class);
+    var rail = mock(Rail.class);
+    when(event.getBlock()).thenReturn(local);
+    when(local.getBlockData()).thenReturn(rail);
+    when(rail.getShape()).thenReturn(Rail.Shape.EAST_WEST);
+    when(world.isChunkLoaded(0, 0)).thenReturn(true);
+    when(world.getBlockAt(15, 64, 8)).thenReturn(local);
+    watch.track(pos, Rail.Shape.EAST_WEST);
+    watch.physics(event);
+    when(rail.getShape()).thenReturn(Rail.Shape.NORTH_SOUTH);
+    assertThrows(IllegalStateException.class, () -> watch.validate(budget));
+    assertFalse(watch.unchanged(0));
+  }
+
+  @Test
   void physicsOnlyInvalidatesWhenGeometryChanges() {
     watch.track(pos, Rail.Shape.EAST_WEST);
     var event = mock(BlockPhysicsEvent.class);
     var local = block(15);
     var rail = mock(Rail.class);
-    when(rail.getShape()).thenReturn(Rail.Shape.EAST_WEST, Rail.Shape.NORTH_SOUTH);
+    when(rail.getShape()).thenReturn(Rail.Shape.EAST_WEST);
     when(local.getBlockData()).thenReturn(rail);
     when(event.getBlock()).thenReturn(local);
     when(world.isChunkLoaded(0, 0)).thenReturn(true);
@@ -138,7 +169,10 @@ class SectionWatchTest {
         () -> watch.validate(new TrainObservations.Budget(0, () -> 2_000_000)));
     verify(world, never()).getBlockAt(anyInt(), anyInt(), anyInt());
     watch.validate(budget);
+    assertTrue(watch.unchanged(0));
+    when(rail.getShape()).thenReturn(Rail.Shape.NORTH_SOUTH);
     watch.physics(event);
+    assertFalse(watch.unchanged(0));
     assertThrows(IllegalStateException.class, () -> watch.validate(budget));
   }
 }

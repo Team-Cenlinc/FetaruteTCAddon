@@ -26,6 +26,21 @@ import org.mockito.ArgumentCaptor;
 
 class RuntimeTrainControllerTest {
 
+  /** 共享零速锁闭时自动列车也应原地停稳；撤下监督后仍使用普通强停语义。 */
+  @Test
+  void sectionLockKeepsPhysicalPositionForAutomaticTrains() {
+    var controller = new RuntimeTrainController();
+    var train = mock(RuntimeTrainHandle.class);
+    var properties = new TagStore("automatic").properties();
+    controller.setSectionLimit(name -> 0);
+    controller.stopHard(train, properties);
+    verify(train).stopForSection();
+    verify(properties).setSpeedLimit(0);
+    controller.setSectionLimit(null);
+    controller.stopHard(train, properties);
+    verify(train).stopHard();
+  }
+
   @Test
   void stopSignalAppliesStopControl() {
     RuntimeTrainController controller = new RuntimeTrainController();

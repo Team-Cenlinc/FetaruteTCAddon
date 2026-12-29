@@ -80,6 +80,40 @@ class SignalLookaheadTest {
   }
 
   @Test
+  void distantTrafficRequiresAllBlockersAndUsesTheFirstPhysicalEntry() {
+    var a = NodeId.of("A");
+    var b = NodeId.of("B");
+    var c = NodeId.of("C");
+    var ab = edge(a, b, 2500);
+    var bc = edge(b, c, 2500);
+    var context =
+        new OccupancyRequestContext(emptyRequest(), List.of(a, b, c, b), List.of(ab, bc, bc));
+    var far = claim(OccupancyResource.forNode(c), "front");
+    var shared = claim(OccupancyResource.forEdge(bc.id()), "another");
+    var decision =
+        new OccupancyDecision(
+            true, Instant.now(), SignalAspect.PROCEED_WITH_CAUTION, List.of(far, shared));
+    var first = SignalLookahead.nearestBlocker(decision, context).orElseThrow();
+    assertEquals(2500, first.distanceBlocks());
+    assertTrue(first.locatedTrafficOnly());
+
+    for (var risk :
+        List.of(
+            OccupancyResource.forConflict("switcher"),
+            OccupancyResource.forNode(NodeId.of("unknown")))) {
+      var mixed =
+          new OccupancyDecision(
+              true,
+              Instant.now(),
+              SignalAspect.PROCEED_WITH_CAUTION,
+              List.of(far, claim(risk, "other")));
+      var result = SignalLookahead.compute(mixed, context, SignalAspect.PROCEED, null);
+      assertEquals(5000, result.distanceToCaution().orElseThrow());
+      assertFalse(result.locatedTrafficOnly());
+    }
+  }
+
+  @Test
   void compute_withApproachNode_returnsApproachDistance() {
     NodeId nodeA = NodeId.of("A");
     NodeId nodeB = NodeId.of("B");

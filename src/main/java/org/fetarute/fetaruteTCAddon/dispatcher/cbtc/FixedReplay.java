@@ -22,10 +22,33 @@ final class FixedReplay {
   }
 
   /** 封存本轮计划和仍有实占支持的授权。STOP 可没有令牌，保留它是为了限制后车。 */
-  record Evidence(
-      MovementPlanSnapshot plan,
-      Optional<MovementAuthorizationToken> token,
-      Optional<RuntimeStopState> hold) {
+  static final class Evidence {
+    private final MovementPlanSnapshot plan;
+    private final Optional<MovementAuthorizationToken> token;
+    private final Optional<RuntimeStopState> hold;
+    private volatile boolean pathVerified;
+
+    private Evidence(
+        MovementPlanSnapshot plan,
+        Optional<MovementAuthorizationToken> token,
+        Optional<RuntimeStopState> hold) {
+      this.plan = plan;
+      this.token = token;
+      this.hold = hold;
+    }
+
+    MovementPlanSnapshot plan() {
+      return plan;
+    }
+
+    Optional<MovementAuthorizationToken> token() {
+      return token;
+    }
+
+    Optional<RuntimeStopState> hold() {
+      return hold;
+    }
+
     Evidence(MovementPlanSnapshot plan, Optional<MovementAuthorizationToken> token) {
       this(plan, token, Optional.empty());
     }
@@ -52,18 +75,12 @@ final class FixedReplay {
           || !held.authorityEndNode().orElseThrow().equals(nodes.get(count))) {
         throw missing(train);
       }
-      var hard = Set.copyOf(held.resources());
-      var planned = Set.copyOf(plan.movementRequiredResources());
+      if (!pathVerified) {
+        verifyPath(held, train);
+      }
       double limit = 0;
       for (int i = 0; i < count; i++) {
         var step = edges.get(i);
-        if (!step.fromNode().equals(nodes.get(i))
-            || !step.toNode().equals(nodes.get(i + 1))
-            || !step.edgeId().equals(EdgeId.undirected(step.fromNode(), step.toNode()))
-            || !step.coveredBy(hard)
-            || !step.coveredBy(planned)) {
-          throw missing(train);
-        }
         // 选区外不猜弧长。授权超过选区时也只显示到出口，绝不使用 destination 补算。
         if (limit < length) {
           var point = ends.get(step.edgeId());
@@ -77,6 +94,25 @@ final class FixedReplay {
         throw missing(train);
       }
       return limit;
+    }
+
+    /** 仅复用不可变计划与令牌之间的逐边覆盖证明。后台回放或同步监督完整核对后才发布成功结果， 不缓存现场持有权、信号、车头里程或本次选区的授权终点。 */
+    private void verifyPath(MovementAuthorizationToken held, ShadowFrame.Train train) {
+      var hard = Set.copyOf(held.resources());
+      var planned = Set.copyOf(plan.movementRequiredResources());
+      var edges = plan.directedEdges();
+      var nodes = plan.expandedPathNodes();
+      for (int i = 0; i < held.authorizedEdgeCount(); i++) {
+        var step = edges.get(i);
+        if (!step.fromNode().equals(nodes.get(i))
+            || !step.toNode().equals(nodes.get(i + 1))
+            || !step.edgeId().equals(EdgeId.undirected(step.fromNode(), step.toNode()))
+            || !step.coveredBy(hard)
+            || !step.coveredBy(planned)) {
+          throw missing(train);
+        }
+      }
+      pathVerified = true;
     }
   }
 
@@ -101,6 +137,7 @@ final class FixedReplay {
   private final Lookup lookup;
   private final Optional<WaitComparison.Source> comparison;
   private final OptionalDouble compareMargin;
+  private Map<UUID, Evidence> previous = Map.of();
   private final Map<UUID, Evidence> sampled = new HashMap<>();
 
   FixedReplay(Map<EdgeId, Double> ends, Lookup lookup) {
@@ -131,6 +168,12 @@ final class FixedReplay {
       if (token.isEmpty()) {
         throw missing(train);
       }
+      // 每拍先查实占。只有同一车头仍持有原令牌和原计划才可沿用覆盖证明，停车证据必须重采。
+      var prior = previous.get(train.headId());
+      if (prior != null && prior.plan() == plan && prior.token().orElse(null) == token.get()) {
+        sampled.put(train.headId(), prior);
+        return;
+      }
     }
     Optional<RuntimeStopState> hold =
         comparison.isPresent() && train.fixed() == SignalAspect.STOP
@@ -145,7 +188,9 @@ final class FixedReplay {
   }
 
   Frame snapshot() {
-    return new Frame(ends, sampled, compareMargin);
+    var frame = new Frame(ends, sampled, compareMargin);
+    previous = frame.evidence();
+    return frame;
   }
 
   /** 领取和显示时再核一次持有者。原计划、车次与信号由原有编组采样器检查。 */

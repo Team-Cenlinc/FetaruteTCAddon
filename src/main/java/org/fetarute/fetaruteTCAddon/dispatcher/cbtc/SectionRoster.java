@@ -77,7 +77,8 @@ record SectionRoster(
     nodes = List.copyOf(nodes);
     ends = List.copyOf(ends);
     members = List.copyOf(members);
-    if (format != 1
+    if ((format != 1 && format != 2)
+        || (format == 2 && (ends.size() != 4 || exit != 2 || members.size() != 2))
         || nodes.size() != ends.size() + 1
         || exit < 2
         || exit >= ends.size()
@@ -117,8 +118,16 @@ record SectionRoster(
     if (exit < 2) {
       throw new IllegalArgumentException("handover distance");
     }
+    if (plan.stationSpan()) {
+      if (trains.size() != 2
+          || ends.getFirst() <= length
+          || batch.grants().getFirst().tail() <= ends.getFirst() + length + 16
+          || trains.getLast().head() >= ends.get(1) - length - 16) {
+        throw new IllegalArgumentException("station-clearance");
+      }
+    }
     return new SectionRoster(
-        1,
+        plan.stationSpan() ? 2 : 1,
         server,
         world,
         plan.nodes().stream().map(n -> n.id().value()).toList(),
@@ -127,9 +136,15 @@ record SectionRoster(
         trains.stream().map(Member::of).toList());
   }
 
+  /** 日志格式 2 标记两站之间的双车共享。不能把这种封锁按普通通过点恢复。 */
+  boolean stationSpan() {
+    return format == 2;
+  }
+
   /** 运行后车体跨度和最长编组可能变化。恢复沿用已持久化出口，不允许缩短原固定缓冲。 */
   boolean sameSection(SectionRoster proposed) {
-    return server.equals(proposed.server)
+    return format == proposed.format
+        && server.equals(proposed.server)
         && world.equals(proposed.world)
         && nodes.equals(proposed.nodes)
         && ends.equals(proposed.ends)

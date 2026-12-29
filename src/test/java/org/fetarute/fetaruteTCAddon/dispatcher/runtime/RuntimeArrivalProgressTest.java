@@ -6,6 +6,7 @@ import static org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchTes
 import static org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchTestFixtures.testConfigView;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
@@ -55,6 +56,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.signal.RuntimeSignalReevaluationS
 import org.fetarute.fetaruteTCAddon.dispatcher.signal.SignalEvaluator;
 import org.fetarute.fetaruteTCAddon.dispatcher.signal.event.SignalEventBus;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** 到达事实与下一跳授权分离的运行时回归测试。 */
 class RuntimeArrivalProgressTest {
@@ -757,10 +760,87 @@ class RuntimeArrivalProgressTest {
     assertEquals(0, fixture.train().launchCalls);
   }
 
+  /** 共享区两次周期刷新之间过中间牌，下一帧必须能读到新路径和配套固定授权，重复进牌不再签发。 */
+  @Test
+  void intermediateSectionSignRenewsThePlanBeforeTheNextObservation() {
+    var f = passArrivalFixture();
+    var middle = NodeId.of("OP:PPK:RVS:1:009");
+    var graph =
+        graphWithConflictFreeLinearPath(
+            List.of(f.route().waypoints().getFirst(), middle, f.approach(), f.platform()), 80);
+    when(f.graphs().getSnapshot(f.worldId()))
+        .thenReturn(Optional.of(new RailGraphService.RailGraphSnapshot(graph, Instant.now())));
+    var definition =
+        new SignNodeDefinition(middle, NodeType.WAYPOINT, Optional.empty(), Optional.empty());
+    var service = f.service();
+    service.setSectionProtection("incoming"::equals, name -> 15.0, name -> Optional.empty());
+    service.handleSignalTick(f.train(), false);
+    int launches = f.train().launchCalls;
+    service.handleWaypointMemberEnter(f.train(), f.event(), definition);
+    assertEquals(Optional.of(middle), f.progress().lastPassedGraphNode());
+    assertEquals(0, f.progress().currentIndex());
+    var plan =
+        service.peekForwardMovementPlan("incoming", Instant.EPOCH, Instant.now()).orElseThrow();
+    assertEquals(middle, plan.expandedPathNodes().getFirst());
+    var token = service.peekActiveMovementAuthority("incoming", Instant.now()).orElseThrow();
+    assertEquals(middle, token.fromNode());
+    service.handleWaypointMemberEnter(f.train(), f.event(), definition);
+    assertSame(
+        plan,
+        service.peekForwardMovementPlan("incoming", Instant.EPOCH, Instant.now()).orElseThrow());
+    assertSame(token, service.peekActiveMovementAuthority("incoming", Instant.now()).orElseThrow());
+    assertEquals(launches, f.train().launchCalls);
+  }
+
+  /** 共享期间不能把出口以后的硬申请带给后车，交还固定闭塞后下一次更新应恢复原窗口。 */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void sectionExitBoundsOnlyTheFollowersForwardAuthority(boolean stationExit) {
+    var f = passArrivalFixture(stationExit);
+    when(f.routes().findStop(f.route().id(), 2))
+        .thenReturn(Optional.of(routeStop(2, f.platform(), RouteStopPassType.STOP)));
+    var service = f.service();
+    service.setSectionProtection(
+        "incoming"::equals, name -> 15.0, name -> Optional.of(f.approach()));
+    service.handleSignalTick(f.train(), false);
+    var exit = OccupancyResource.forNode(f.platform());
+    var token = service.peekActiveMovementAuthority("incoming", Instant.now()).orElseThrow();
+    assertTrue(token.resources().contains(OccupancyResource.forNode(f.approach())));
+    assertFalse(token.resources().contains(exit));
+    assertTrue(f.occupancy().claimsOn(exit).isEmpty());
+    assertEquals(
+        stationExit ? f.route().waypoints().subList(0, 2) : f.route().waypoints(),
+        service
+            .peekForwardMovementPlan("incoming", Instant.EPOCH, Instant.now())
+            .orElseThrow()
+            .expandedPathNodes());
+    service.setSectionProtection(null, null, null);
+    service.handleSignalTick(f.train(), false);
+    assertEquals(
+        f.route().waypoints(),
+        service
+            .peekForwardMovementPlan("incoming", Instant.EPOCH, Instant.now())
+            .orElseThrow()
+            .expandedPathNodes());
+    // 固定闭塞恢复完整前瞻，过牌后才凭新申请获得下一跳令牌。
+    assertTrue(f.occupancy().claimsOn(exit).isEmpty());
+    f.arrive();
+    assertTrue(
+        service
+            .peekActiveMovementAuthority("incoming", Instant.now())
+            .orElseThrow()
+            .resources()
+            .contains(exit));
+  }
+
   /** 使用真实进度与占用账本，从上一站进入 PASS，覆盖到达事实与下一跳授权的交接。 */
   private PassArrivalFixture passArrivalFixture() {
+    return passArrivalFixture(false);
+  }
+
+  private PassArrivalFixture passArrivalFixture(boolean stationExit) {
     NodeId station = NodeId.of("OP:S:RVS:1");
-    NodeId approach = NodeId.of("OP:PPK:RVS:1:001");
+    NodeId approach = NodeId.of(stationExit ? "OP:S:MID:1" : "OP:PPK:RVS:1:001");
     NodeId platform = NodeId.of("OP:S:PPK:1");
     RouteDefinition route =
         new RouteDefinition(

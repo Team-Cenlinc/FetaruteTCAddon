@@ -20,7 +20,6 @@ import org.bukkit.scheduler.BukkitTask;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.GraphWorker;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
@@ -63,7 +62,20 @@ public final class SectionDiagnostics {
 
   /** 共享区间有实占或待恢复封锁时，禁止改写相应的节点身份。 */
   public boolean usesNodes(java.util.function.Predicate<String> affected) {
-    return traffic.filter(t -> t.usesNodes(affected)).isPresent();
+    return protectedNodes().stream().anyMatch(affected);
+  }
+
+  /** 与重编码共用不可变名单。冻结、重启恢复时即使没有普通占用仍禁止施工。 */
+  public java.util.List<String> protectedNodes() {
+    return traffic.map(SectionTraffic::protectedNodes).orElseGet(java.util.List::of);
+  }
+
+  /** 只接收已封锁并保留原图的完整改轨通知，不清除既有封锁。 */
+  public void trackEdited(RailGraphService.TrackEdit edit) {
+    var session = current;
+    if (session != null) {
+      session.scope.completed(edit);
+    }
   }
 
   private void discover() {
@@ -276,7 +288,7 @@ public final class SectionDiagnostics {
       }
       var budget = new TrainObservations.Budget(System.nanoTime(), System::nanoTime);
       current.validate(player, budget);
-      if (!current.ready) {
+      if (current.readyAt == 0) {
         tell(player, "working", Map.of());
         return;
       }
@@ -290,7 +302,7 @@ public final class SectionDiagnostics {
       }
     } catch (TrainObservations.BudgetExceeded exceeded) {
       if (current != null && !action.equals("info")) {
-        current.skipBudget();
+        current.skipBudget(exceeded);
       }
       tell(player, "unavailable", Map.of());
     } catch (RuntimeException | LinkageError e) {
@@ -415,8 +427,7 @@ public final class SectionDiagnostics {
     private final Selection choice;
     private final RailGraphService graphs = plugin.getRailGraphService();
     private final RouteDefinitionCache routes = plugin.getRouteDefinitionCache().orElseThrow();
-    private final long version = graphs.snapshotVersion();
-    private final TrackSourceStamp source;
+    private final SectionScope scope;
     private final EdgeOverrideRailGraph graph;
     private final SectionBlocks blocks;
     private long sampledMembers;
@@ -426,7 +437,7 @@ public final class SectionDiagnostics {
     private CompletableFuture<SectionPlan> future;
     private SectionPlan plan;
     private SectionSurvey survey;
-    private boolean ready;
+    private int readyAt;
     private TrainObservations observations;
     private ShadowReplay replay;
     private Optional<TickSupervision> supervision = Optional.empty();
@@ -458,7 +469,6 @@ public final class SectionDiagnostics {
       this.pilot = pilot;
       this.world = world;
       this.choice = choice;
-      source = graphs.captureTrackSource(choice.world);
       graph =
           new EdgeOverrideRailGraph(
               graphs
@@ -467,7 +477,8 @@ public final class SectionDiagnostics {
                   .graph(),
               graphs.edgeOverrides(choice.world),
               Instant.now());
-      blocks = new SectionBlocks(graph);
+      scope = new SectionScope(graphs, choice.world, graph.delegate());
+      blocks = new SectionBlocks(graph, scope::relevant);
       worker = GraphWorker.start("FTA-cbtc-preview", plugin.getLoggerManager()::warn);
     }
 
@@ -486,6 +497,7 @@ public final class SectionDiagnostics {
       future =
           CompletableFuture.supplyAsync(
               () -> {
+                scope.prepare(selected.from);
                 var candidate = SectionPlan.inspect(view, selected.from, selected.to, definitions);
                 if (requireIndependent
                     && !candidate.independent(
@@ -511,6 +523,13 @@ public final class SectionDiagnostics {
               .isStartupRecoveryEpochReady(recoveryEpoch.getAsLong());
     }
 
+    private void validateBlocks(TrainObservations.Budget budget) {
+      blocks.validate(graphs.edgeOverrides(choice.world), Instant.now(), budget);
+      if (!scope.current()) {
+        throw new IllegalStateException("stale");
+      }
+    }
+
     void validate(CommandSender player, TrainObservations.Budget budget) {
       if (!sameRecoveryEpoch()) {
         throw new IllegalStateException("startup-recovery");
@@ -518,19 +537,16 @@ public final class SectionDiagnostics {
       if (survey != null) {
         survey.watch().validate(budget);
       }
-      graphs.validateTrackSource(choice.world, source);
       if (dirty
           || !choice.server.equals(ServerIdentity.id())
-          || graphs.snapshotVersion() != version
           || (player instanceof Player online
               ? world != online.getWorld()
               : world != plugin.getServer().getWorld(choice.world))
           || (pilot && !authorizedPilot(player))
-          || graphs.getStaleState(world).isPresent()
           || !player.hasPermission("fetarute.graph.query")) {
         throw new IllegalStateException("stale");
       }
-      blocks.validate(graphs.edgeOverrides(choice.world), Instant.now(), budget);
+      validateBlocks(budget);
     }
 
     boolean armMoving(CommandSender sender, TrainObservations.Budget budget) {
@@ -695,15 +711,19 @@ public final class SectionDiagnostics {
                     && active.getAsBoolean()
                     && !dirty
                     && choice.server.equals(ServerIdentity.id())
-                    && graphs.snapshotVersion() == version
+                    && scope.current()
+                    && blocks.current(Instant.now())
                     && sampledMembers == survey.watch().membershipVersion()
                     && guard.current(plugin.getOccupancyManager(), System.nanoTime());
               });
     }
 
     /** 预算不足的任务保留会话、待查轨形和车体记录，下一轮重新建立连续性。 */
-    void skipBudget() {
-      disarm("budget");
+    void skipBudget(TrainObservations.BudgetExceeded exceeded) {
+      if (sharing || controlling) {
+        var trace = exceeded.getStackTrace();
+        disarm(trace.length > 1 ? "budget " + trace[1] : "budget");
+      }
       if (replay != null) {
         replay.invalidate();
         observations.invalidate();
@@ -730,7 +750,7 @@ public final class SectionDiagnostics {
         if (sampledMembers != survey.watch().membershipVersion() || !observations.current(budget)) {
           return false;
         }
-        blocks.validate(graphs.edgeOverrides(choice.world), Instant.now(), budget);
+        validateBlocks(budget);
         valid = true;
         return true;
       } catch (TrainObservations.BudgetExceeded exceeded) {
@@ -764,7 +784,10 @@ public final class SectionDiagnostics {
         ticks++;
         if (automatic
             && !sharing
-            && (ticks > 200 || traffic.orElseThrow().occupied() || !supportsCbtc())) {
+            // 双向踏勘每拍最多 48 步，长站间可能需要超过 200 拍。只在只读踏勘结束后计接管窗口。
+            && ((readyAt > 0 && ticks - readyAt > 200)
+                || traffic.orElseThrow().occupied()
+                || !supportsCbtc())) {
           stop();
           return;
         }
@@ -775,7 +798,7 @@ public final class SectionDiagnostics {
         }
         var budget = new TrainObservations.Budget(begin - eventCost, System::nanoTime);
         validate(player, budget);
-        if (!ready) {
+        if (readyAt == 0) {
           if (!future.isDone()) {
             return;
           }
@@ -788,7 +811,7 @@ public final class SectionDiagnostics {
             if (pilot) {
               observe(player, "pilot");
             }
-            ready = true;
+            readyAt = ticks;
             if (!automatic) {
               info(player, budget);
             }
@@ -814,7 +837,7 @@ public final class SectionDiagnostics {
                   begin,
                   budget,
                   supervision.isPresent());
-          blocks.validate(graphs.edgeOverrides(choice.world), Instant.now(), budget);
+          validateBlocks(budget);
           if (supervision.isPresent()) {
             budget.check();
             if (sampledMembers != survey.watch().membershipVersion()) {
@@ -848,7 +871,8 @@ public final class SectionDiagnostics {
                                     && sameRecoveryEpoch()
                                     && !dirty
                                     && survey.watch().unchanged(members)
-                                    && graphs.snapshotVersion() == version
+                                    && scope.current()
+                                    && blocks.current(Instant.now())
                                     && choice.server.equals(ServerIdentity.id()),
                             budget);
                 if (automatic && !activeLogged && "SHARING".equals(traffic.orElseThrow().mode())) {
@@ -893,18 +917,19 @@ public final class SectionDiagnostics {
         } catch (TrainObservations.BudgetExceeded exceeded) {
           throw exceeded;
         } catch (IllegalArgumentException ex) {
-          disarm("rejected");
+          // 后续只读采样成功会清除最近状态，封锁日志必须保留首个拒绝原因。
+          reason = Objects.toString(ex.getMessage(), "unknown");
+          disarm("rejected " + reason);
           supervision.ifPresent(TickSupervision::interrupt);
           replay.invalidate();
           rejected++;
-          reason = Objects.toString(ex.getMessage(), "unknown");
           trial.ifPresent(test -> test.stop("rejected"));
           if (reason.startsWith("handover")) {
             handovers++;
           }
         }
       } catch (TrainObservations.BudgetExceeded exceeded) {
-        skipBudget();
+        skipBudget(exceeded);
       } catch (RuntimeException | LinkageError error) {
         failed(player, error);
       } finally {
@@ -931,8 +956,8 @@ public final class SectionDiagnostics {
       }
       var runtime = plugin.getRuntimeDispatchService().orElseThrow();
       Optional<FixedReplay> authority = Optional.empty();
+      var ends = survey.measuredEnds();
       if (fixed) {
-        var ends = survey.measuredEnds();
         if (supervise) {
           if (!(plugin.getOccupancyManager() instanceof SimpleOccupancyManager manager)) {
             throw new IllegalArgumentException("unsupported-ledger");
@@ -980,7 +1005,8 @@ public final class SectionDiagnostics {
               plan,
               plugin.getRouteProgressRegistry().orElseThrow()::get,
               runtime::peekForwardMovementPlan,
-              authority);
+              authority,
+              ends);
       mode = action;
       replay = new ShadowReplay(sync ? Runnable::run : worker, compare, supervise);
       if (!automatic) {

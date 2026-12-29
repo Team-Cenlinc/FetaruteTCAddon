@@ -252,13 +252,7 @@ public final class TrainLaunchManager {
     }
     if (sectionLimit(properties) <= 0) {
       releaseSpeedRamp(train);
-      // 已停稳且驾驶动作也锁住牵引时，不能把本帧的零速误写成长期线路限速。
-      if (train == null || train.isMoving() || !authority.holdsForSection(properties)) {
-        properties.setSpeedLimit(0);
-        if (train != null) {
-          train.stopForSection();
-        }
-      }
+      stopForSection(train, properties);
       return new ControlApplicationResult(targetBps, OptionalDouble.of(0), 0, "section_stop");
     }
     if (authority.isDriverControlled(properties)) {
@@ -283,6 +277,9 @@ public final class TrainLaunchManager {
     }
 
     if (aspect == SignalAspect.STOP) {
+      if (authority.needsAtoCurve(properties)) {
+        authority.observeAtoCurve(properties, 0, config.accelBps2(), SpeedEnvelope.empty(), 0);
+      }
       StopControlMode resolvedStopMode =
           stopMode == null ? StopControlMode.BRAKING_TO_PLANNED_STOP : stopMode;
       if (resolvedStopMode == StopControlMode.HARD_STOP) {
@@ -379,6 +376,15 @@ public final class TrainLaunchManager {
     double adjustedBps =
         applySpeedCommandRateLimit(
             properties, heldBps, config, runtimeSettings, tractionIssued, tractionIssued);
+    // 评分只旁听已有的普通控车曲线。真正写入前仍重新核验共享监督，不能沿用方法入口的读数。
+    if (authority.needsAtoCurve(properties)) {
+      authority.observeAtoCurve(
+          properties,
+          adjustedBps,
+          config.accelBps2(),
+          speedEnvelope == null ? SpeedEnvelope.empty() : speedEnvelope,
+          speedRampTtlTicks(runtimeSettings));
+    }
     adjustedBps = Math.min(adjustedBps, sectionLimit(properties));
     double targetBpt = toBlocksPerTick(adjustedBps);
     properties.setSpeedLimit(targetBpt);
@@ -454,6 +460,31 @@ public final class TrainLaunchManager {
     }
     return new ControlApplicationResult(
         targetBps, speedCurveLimit, adjustedBps, limiterSource, launchCommandAccepted);
+  }
+
+  /**
+   * 共享许可归零时立即停车。人工驾驶动作已锁牵引时，硬停后保留原有的线路限速，避免放行后仍被临时零速锁死。 自动运行、控制归属不明或无法确认停稳时，额外用 TrainCarts 限速锁住列车。
+   */
+  private void stopForSection(RuntimeTrainHandle train, TrainProperties properties) {
+    if (train == null || !authority.holdsForSection(properties)) {
+      properties.setSpeedLimit(0);
+      if (train != null) {
+        train.stopForSection();
+      }
+      return;
+    }
+    if (!train.isMoving()) {
+      return;
+    }
+    boolean stopped = false;
+    try {
+      train.stopForSection();
+      stopped = !train.isMoving();
+    } finally {
+      if (!stopped) {
+        properties.setSpeedLimit(0);
+      }
+    }
   }
 
   /**

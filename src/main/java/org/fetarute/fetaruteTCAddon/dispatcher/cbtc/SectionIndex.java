@@ -40,7 +40,8 @@ final class SectionIndex {
       if (!path.equals(actual)) {
         return Optional.empty();
       }
-      Vector point = world.clone().subtract(new Vector(rail.x(), rail.y(), rail.z()));
+      Vector point =
+          new Vector(world.getX() - rail.x(), world.getY() - rail.y(), world.getZ() - rail.z());
       return RailPathFootprintRasterizer.locate(path, point)
           .map(
               location -> {
@@ -52,7 +53,7 @@ final class SectionIndex {
 
   record Position(double metres, double direction) {}
 
-  private final Map<RailBlockPos, Piece> byRail = new HashMap<>();
+  private final Map<IntVector3, Piece> byRail = new HashMap<>();
   private final List<Piece> order = new ArrayList<>();
 
   private static final int END_RADIUS = 16;
@@ -242,18 +243,22 @@ final class SectionIndex {
     return order.get(index);
   }
 
-  /** 中间节点所在的同一段轨道，允许列车刚好位于进度更新前后。 */
-  boolean matches(RailBlockPos rail, EdgeId edge) {
-    Piece piece = byRail.get(rail);
-    return piece != null && piece.edges().contains(edge);
+  private static IntVector3 origin(RailBlockPos rail) {
+    return new IntVector3(rail.x(), rail.y(), rail.z());
   }
 
-  boolean contains(RailBlockPos rail) {
-    return byRail.containsKey(rail);
+  /** 直接用 TC 已持有的轨道原点取踏勘轨段，供本拍路径核验和车体投影共用。 */
+  Optional<Piece> piece(IntVector3 origin) {
+    return Optional.ofNullable(byRail.get(origin));
+  }
+
+  /** 直接用 TC 缓存键做交集，不给长区间的每个候选轨块创建坐标对象。 */
+  boolean contains(IntVector3 origin) {
+    return byRail.containsKey(origin);
   }
 
   Optional<Position> locate(RailBlockPos rail, RailPath actual, Vector world, Vector motion) {
-    return Optional.ofNullable(byRail.get(rail)).flatMap(p -> p.locate(actual, world, motion));
+    return piece(origin(rail)).flatMap(p -> p.locate(actual, world, motion));
   }
 
   /** 首尾只计到节点位置，内部一段按完整弧长计入；允许首段的起点在零里程之前。 */
@@ -264,6 +269,7 @@ final class SectionIndex {
       double from,
       double to,
       Set<EdgeId> edges) {
+    var origin = origin(rail);
     double total = path.getTotalDistance();
     if (!Double.isFinite(total)
         || total <= 0
@@ -273,19 +279,19 @@ final class SectionIndex {
         || Math.max(from, to) > total + 1e-5
         || (forward ? to < from : from < to)
         || order.size() >= 12288
-        || byRail.containsKey(rail)) {
+        || byRail.containsKey(origin)) {
       throw new IllegalArgumentException("loop/geometry " + rail);
     }
     Piece piece =
         new Piece(
             rail,
-            new IntVector3(rail.x(), rail.y(), rail.z()),
+            origin,
             path,
             forward,
             length - (forward ? from : total - from),
             Set.copyOf(edges));
     order.add(piece);
-    byRail.put(rail, piece);
+    byRail.put(origin, piece);
     length += Math.abs(to - from);
   }
 

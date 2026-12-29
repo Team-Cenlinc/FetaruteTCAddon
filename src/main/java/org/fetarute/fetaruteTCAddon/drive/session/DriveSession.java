@@ -618,6 +618,10 @@ public final class DriveSession implements DriveDoors.Cab {
   /** 接上调度列车的控制链路。 */
   public void attachDriverLink(DriverLink link) {
     this.driverLink = link;
+    if (link != null) {
+      link.signalPreview()
+          .configureTraction(dynamics.params().accelBps2(), dynamics.params().maxSpeedBps());
+    }
   }
 
   /** 是否在驾驶调度列车。 */
@@ -692,11 +696,7 @@ public final class DriveSession implements DriveDoors.Cab {
     DriverLink.StationTarget station = link.stationTarget().orElse(null);
     double serviceDecel =
         dynamics.params().decelBps2() * config.brakeFraction(Notch.B4) * cab.brakeScale();
-    // 给人留出的反应窗口还要覆盖最坏一帧 HUD 刷新等待，不能被取整到下一帧吃掉。
-    double leadSeconds = directive == null ? 0 : config.driver().cautionLeadSeconds();
-    if (leadSeconds > 0) {
-      leadSeconds += config.hudIntervalTicks() * STEP_SECONDS;
-    }
+    double lead = directive == null ? 0 : config.guidanceLeadSeconds();
     DriverGuidance.Advice advice =
         DriverGuidance.evaluate(
             new DriverGuidance.Input(
@@ -714,15 +714,20 @@ public final class DriveSession implements DriveDoors.Cab {
                 adviceBraking),
             guidance,
             link.signalPreview().next(directive),
-            leadSeconds,
-            link.section());
+            lead,
+            link.section(),
+            link.signalPreview().reachableSpeedBps(speedBps(), lead),
+            link.signalPreview().possibleStopBlocks(directive));
+    if (directive != null && !isStopped()) {
+      advice = advice.withCautionStatus(directive, link.signalPreview());
+    }
     if (!physically && advice.brake()) {
       advice =
           new DriverGuidance.Advice(
-              advice.target(), advice.suggestedBps(), false, false, Optional.empty());
+              advice.target(), advice.suggestedBps(), DriverGuidance.Action.RUN, Optional.empty());
     }
     adviceBraking = advice.brake();
-    return Optional.of(advice);
+    return Optional.of(link.guideTraction(advice, speedBps(), lead > 0 && !isStopped()));
   }
 
   /**
@@ -1254,9 +1259,11 @@ public final class DriveSession implements DriveDoors.Cab {
                 link.serviceLatched(),
                 station == null ? Double.NaN : station.remainingBlocks(),
                 station != null && station.precise(),
-                station != null && link.terminalAhead()),
+                station != null && link.terminalAhead(),
+                effective == Notch.B4 || effective == Notch.EB),
             config.driver(),
-            nowTick);
+            nowTick,
+            lastCapBps);
     // 与这一拍的制动判定共用同一份跟驰距离，不再读取或写入 TC 限速属性。
     lastCapBps = Math.min(lastCapBps, decision.sectionCapBps());
     if (decision.handbackRequested()) {

@@ -120,26 +120,36 @@ final class SectionWatch implements Listener {
 
   /** 在 TC 反查牌子、邻轨和下一段之前检查可能读取的相邻列。只查询加载状态，不获取区块句柄。 */
   void guard(RailBlockPos pos, int radius) {
+    checkChunks(pos, radius, true);
+    watched.add(pos);
+  }
+
+  /** 轮检仍须确认会读取的所有邻区块都已加载，免去对监听集合的重复写入。 */
+  void checkChunks(RailBlockPos pos, int radius, boolean register) {
     for (int x = (pos.x() - radius) >> 4; x <= ((pos.x() + radius) >> 4); x++) {
       for (int z = (pos.z() - radius) >> 4; z <= ((pos.z() + radius) >> 4); z++) {
         if (!world.isChunkLoaded(x, z)) {
           throw new IllegalArgumentException("unloaded @ " + pos + " chunk " + x + "," + z);
         }
-        chunks.add(new ChunkPos(x, z));
+        if (register) {
+          chunks.add(new ChunkPos(x, z));
+        }
       }
     }
-    watched.add(pos);
   }
 
   void track(RailBlockPos pos, Rail.Shape shape) {
-    signColumns(pos);
-    watch(pos);
-    rails.put(pos, shape);
+    // 邻轨轮检仍读实物形状，只有首次登记才需要展开周围九列。
+    if (rails.put(pos, shape) == null) {
+      signColumns(pos);
+      watch(pos);
+    }
   }
 
   void watch(RailBlockPos pos) {
-    chunks.add(new ChunkPos(pos.x() >> 4, pos.z() >> 4));
-    watched.add(pos);
+    if (watched.add(pos)) {
+      chunks.add(new ChunkPos(pos.x() >> 4, pos.z() >> 4));
+    }
   }
 
   /** 物理事件可能只改变供电。延后至下一次读取前核对轨形，风暴时直接放弃会话。 */
@@ -155,13 +165,18 @@ final class SectionWatch implements Listener {
       if (!world.isChunkLoaded(pos.x() >> 4, pos.z() >> 4)) {
         throw new IllegalStateException("unloaded @ " + pos);
       }
-      var data = world.getBlockAt(pos.x(), pos.y(), pos.z()).getBlockData();
-      if (data instanceof Rail rail ? rail.getShape() != rails.get(pos) : rails.containsKey(pos)) {
+      if (shapeChanged(pos, world.getBlockAt(pos.x(), pos.y(), pos.z()))) {
+        changed = true;
         throw new IllegalStateException("track-changed @ " + pos);
       }
     }
     budget.check();
     pending.clear();
+  }
+
+  boolean shapeChanged(RailBlockPos pos, Block block) {
+    var data = block.getBlockData();
+    return data instanceof Rail rail ? rail.getShape() != rails.get(pos) : rails.containsKey(pos);
   }
 
   private void edit(Block block) {
@@ -180,25 +195,21 @@ final class SectionWatch implements Listener {
     if (!nearby && mask == null) {
       return;
     }
+    var pos = new RailBlockPos(x, block.getY() + dy, z);
+    boolean touchesRail = nearby && watched.contains(pos);
+    if (!touchesRail && (mask == null || !mask.get(column(x, z)))) {
+      return;
+    }
     long start = System.nanoTime();
     if (++localEvents > MAX_EVENTS_PER_TICK) {
       changed = true;
       return;
     }
-    if (!physics) {
-      if (mask != null && mask.get(column(x, z))) {
-        changed = true;
-      }
+    if (physics) {
+      pending.add(pos);
     }
-    if (!changed && nearby) {
-      var pos = new RailBlockPos(x, block.getY() + dy, z);
-      if (watched.contains(pos)) {
-        if (physics) {
-          pending.add(pos);
-        }
-        changed = !physics || pending.size() > 32;
-      }
-    }
+    // 事件里已经能确认的拆轨或转向立即撤权。事件也可能先于实际更新，仍须在下次采样前复查。
+    changed = !physics || pending.size() > 32 || shapeChanged(pos, block);
     events++;
     eventNanos += System.nanoTime() - start;
     if (eventNanos >= TrainObservations.Budget.LIMIT_NANOS) {

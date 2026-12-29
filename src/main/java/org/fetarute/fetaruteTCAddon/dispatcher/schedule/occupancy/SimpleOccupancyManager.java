@@ -129,6 +129,35 @@ public final class SimpleOccupancyManager
     return fence != null && fence.protects(resource) && fence.member(name);
   }
 
+  /**
+   * 固定窗口收缩时，仍被监督车体压住的边不能先放再取。已有同边后车时，普通保护性申请不会取回异车持有的边。
+   * 仅在账本锁内原地降级本车已有的前进占用，不能为缺失车主补占，也不改变其他车、队列或整车释放语义。
+   */
+  public synchronized boolean retainSectionFootprint(String name, OccupancyResource resource) {
+    var fence = sectionFence.orElse(null);
+    if (fence == null || !fence.coversBody(name, resource)) {
+      return false;
+    }
+    var row = claims.get(resource);
+    if (row == null) {
+      return false;
+    }
+    for (int i = 0; i < row.size(); i++) {
+      var claim = row.get(i);
+      if (!name.equals(claim.trainName()) || !isRetainableFootprintClaim(claim)) {
+        continue;
+      }
+      if (claim.role() == ClaimRole.MOVEMENT_REQUIRED) {
+        var body = retainedFootprintClaim(name, claim);
+        row.set(i, body);
+        version.incrementAndGet();
+        traceResourceLifecycle(null, resource, claim, body, "refresh", "section-body");
+      }
+      return true;
+    }
+    return false;
+  }
+
   private boolean sectionDenied(OccupancyRequest request) {
     var fence = sectionFence.orElse(null);
     return fence != null && !fence.permits(request);

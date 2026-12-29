@@ -121,6 +121,7 @@ class DriveSidebarRowsTest {
   @Test
   void displayedCautionWithStopAuthorityShowsTheRemainingStopDistance() {
     DriveSession session = session(CabSystems.disabled());
+    session.resetSpeed(5.0);
     DriverLink link = new DriverLink(UUID.randomUUID(), "T1", null, () -> 0, () -> 1);
     session.attachDriverLink(link);
     link.acceptDirective(
@@ -414,5 +415,47 @@ class DriveSidebarRowsTest {
         DriverBossBarView.of(
             Optional.empty(), advice, OptionalLong.empty(), 0, false, true, true, "", 400);
     assertEquals("drive.bossbar.cbtc-locked", boss.titleKey());
+  }
+
+  /** 停车后实际禁止牵引，下一信号不能再重复停车要求，跟驰解除后立即恢复原许可。 */
+  @Test
+  void holdingSuppressesSpeedAndDuplicateStopOnlyUntilRelease() {
+    DriveSession session = session(CabSystems.disabled());
+    DriverLink link = new DriverLink(UUID.randomUUID(), "T1", null, () -> 0, () -> 1);
+    session.attachDriverLink(link);
+    link.acceptDirective(
+        new DriverDirective(
+            SignalAspect.STOP,
+            null,
+            0,
+            10,
+            false,
+            OptionalLong.of(65),
+            null,
+            SignalAspect.CAUTION));
+    var guidance = DriverGuidanceConfig.defaults();
+    var advice = session.updateGuidance(guidance).orElseThrow();
+    var rows = DriveSidebarRows.build(session, 1, false, false, advice.nextSignal());
+    assertEquals("drive.sidebar.value.signal.stop", row(rows, "current-signal").valueKey());
+    assertTrue(rows.stream().noneMatch(r -> r.labelKey().endsWith("next-signal")));
+    assertEquals(0, advice.suggestedBps());
+    var view =
+        DriverBossBarView.of(
+            Optional.empty(), advice, OptionalLong.empty(), 0, false, true, true, "", 400);
+    assertEquals("drive.bossbar.stop-hold", view.titleKey());
+    assertTrue(view.suggestedKmh().isEmpty());
+    link.acceptDirective(
+        new DriverDirective(SignalAspect.PROCEED, null, 10, 10, true, OptionalLong.empty(), null));
+    link.observeSection(
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(0.5, 3))),
+        () -> true);
+    advice = session.updateGuidance(guidance).orElseThrow();
+    view =
+        DriverBossBarView.of(
+            Optional.empty(), advice, OptionalLong.empty(), 0, false, true, true, "", 400);
+    assertEquals("drive.bossbar.cbtc-wait", view.titleKey());
+    assertTrue(view.suggestedKmh().isEmpty());
+    link.releaseSection();
+    assertTrue(session.updateGuidance(guidance).orElseThrow().suggestedBps() > 0);
   }
 }

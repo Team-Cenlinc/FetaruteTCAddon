@@ -7,6 +7,9 @@ public interface SectionFence {
 
   boolean protects(OccupancyResource resource);
 
+  /** 本车实测车体（含两次观测出清前的车尾）是否仍压着内部边。只能阻止释放，不能申请新资源。 */
+  boolean coversBody(String train, OccupancyResource resource);
+
   /** 仅原名可以参与共享。 */
   boolean member(String train);
 

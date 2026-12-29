@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 import org.bukkit.Server;
@@ -23,14 +24,24 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationPurpose;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.DirectedTraversalContext;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
+import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverLink;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Intervention;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveDynamics;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveMode;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveParams;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.Notch;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -65,6 +76,10 @@ class SharedSectionTest {
   }
 
   private ShadowFrame.Train train(int id, double head, double speed) {
+    return train(id, head, speed, 2);
+  }
+
+  private ShadowFrame.Train train(int id, double head, double speed, double decel) {
     return new ShadowFrame.Train(
         "T" + id,
         List.of(new UUID(1, id)),
@@ -77,7 +92,7 @@ class SharedSectionTest {
         head - 64,
         speed,
         1,
-        2,
+        decel,
         SignalAspect.PROCEED);
   }
 
@@ -127,6 +142,11 @@ class SharedSectionTest {
 
   private MovingAuthority.Batch publish(
       SharedSection section, long sequence, List<ShadowFrame.Train> items) {
+    return publish(section, sequence, items, 0);
+  }
+
+  private MovingAuthority.Batch publish(
+      SharedSection section, long sequence, List<ShadowFrame.Train> items, double room) {
     var evidence = new HashMap<UUID, FixedReplay.Evidence>();
     var grants = new ArrayList<MovingAuthority.Grant>();
     for (var t : items) {
@@ -141,7 +161,7 @@ class SharedSectionTest {
           new FixedReplay.Evidence(req.movementPlanSnapshot().orElseThrow(), Optional.empty()));
       grants.add(
           new MovingAuthority.Grant(
-              t, t.tail(), t.head(), t.head(), middle, 0, OptionalDouble.empty()));
+              t, t.tail(), t.head() + room, t.head() + room, middle, 0, OptionalDouble.empty()));
     }
     var source =
         new ShadowFrame(
@@ -155,8 +175,123 @@ class SharedSectionTest {
                 new FixedReplay.Frame(Map.of(middle, 800.), evidence, OptionalDouble.empty())));
     var batch =
         new MovingAuthority.Batch(sequence, clock.get(), ledger.version(), grants, 0, 0, Map.of());
+    if (section.roster().stationSpan()) {
+      source =
+          new ShadowFrame(
+              sequence,
+              clock.get(),
+              1200,
+              8,
+              24,
+              items,
+              source.fixedReplay(),
+              OptionalDouble.of(720));
+    }
     section.renew(source, batch, .75, new TrainObservations.Budget(clock.get(), clock::get));
     return batch;
+  }
+
+  /** WSD 后车 12.7 km/h 惰行逼近静止前车。逐拍重算取整许可和真实 B4 建立，不能等到 7 格才制动、6 格直接清零。 */
+  @Test
+  void coastingFollowerBrakesBeforeTheQuantizedStopAndCanRestart() {
+    var config = DriveConfig.defaults();
+    var dynamics = new DriveDynamics(new DriveParams(DriveMode.MU, 1, 1.2, 22, .5), config);
+    dynamics.reset(3.55);
+    double[] head = {666};
+    var driver =
+        new DriverLink(
+            UUID.randomUUID(), "T2", null, () -> head[0], () -> clock.get() / 50_000_000);
+    var green =
+        new DriverDirective(
+            SignalAspect.PROCEED,
+            StopControlMode.BRAKING_TO_PLANNED_STOP,
+            10,
+            10,
+            true,
+            OptionalLong.empty(),
+            null);
+    boolean braking = false;
+    for (int tick = 1; tick <= 240; tick++) {
+      clock.addAndGet(50_000_000);
+      double v = dynamics.speedBps();
+      var leader = train(1, tick <= 200 ? 750 : 770, 0);
+      publish(gate, tick, List.of(leader, train(2, head[0], v, 1.2), train(3, 240, 0)));
+      var indication = gate.indication("T2").orElseThrow();
+      driver.observeSection(indication, gate::fresh);
+      var decision =
+          driver.supervise(
+              new DriverProtection.Input(
+                  v,
+                  v <= config.stoppedSpeedBps(),
+                  green,
+                  0,
+                  0,
+                  1.2,
+                  dynamics.emergencyStoppingDistanceBlocks(),
+                  dynamics.serviceResponseSeconds(),
+                  false,
+                  driver.serviceLatched()),
+              config.driver(),
+              tick);
+      assertEquals(Intervention.NONE, decision.scoredIntervention());
+      assertTrue(
+          decision.intervention().ordinal() <= Intervention.SERVICE.ordinal(), "tick " + tick);
+      if (!braking && decision.intervention() == Intervention.SERVICE) {
+        assertTrue(indication.limit().orElseThrow().blocks() >= 8);
+        braking = true;
+      }
+      Notch notch =
+          decision.intervention() == Intervention.SERVICE
+              ? Notch.B4
+              : tick <= 200 || decision.tractionInhibited() ? Notch.N : Notch.P1;
+      head[0] += dynamics.step(.05, notch, decision.sectionCapBps()) * .05;
+      assertTrue(leader.tail() - head[0] >= 8);
+      if (tick == 200) {
+        assertTrue(braking);
+        assertEquals(0, dynamics.speedBps());
+      }
+    }
+    assertTrue(dynamics.speedBps() > 0);
+  }
+
+  /** 两站之间同一条边按里程跟驰。到站前预留整列和交接余量，不能凭站台预告申请下一条边。 */
+  @Test
+  void stationPairProtectsPlatformAndReleasesOnlyAfterClearance() {
+    var pair = trains.subList(0, 2);
+    var span =
+        new SectionRoster(
+            2,
+            "local",
+            roster.world(),
+            List.of("A", "B", "C", "D", "E"),
+            List.of(100., 800., 1000., 1200.),
+            2,
+            pair.stream().map(SectionRoster.Member::of).toList());
+    var section = new SharedSection(span, clock::get);
+    assertEquals(Optional.of(c), section.followingStop("T2"));
+    assertTrue(section.followingStop("T1").isEmpty());
+    assertTrue(gate.followingStop("T2").isEmpty());
+    assertTrue(ledger.acquire(forward("T1")).allowed());
+    assertFalse(ledger.canEnterPreview(forward("T2")).allowed());
+    assertTrue(
+        ledger.exchangeSectionFence(ledger.version(), Optional.empty(), Optional.of(section)));
+    publish(section, 1, pair);
+    assertTrue(ledger.acquire(forward("T2")).allowed());
+    assertEquals(2, ledger.claimsOn(edge).size());
+    assertFalse(section.permits(request("T2", c, d, AuthorizationPurpose.RUNTIME_MOVE)));
+    assertFalse(section.permits(request("T2", c, d, AuthorizationPurpose.STATION_DEPARTURE)));
+    assertFalse(section.permits(request("T2", c, b, AuthorizationPurpose.RUNTIME_MOVE)));
+    assertFalse(section.permits(forward("T3")));
+    clock.addAndGet(50_000_000);
+    publish(section, 2, List.of(train(1, 940), train(2, 719, 0)));
+    assertEquals(0, section.speed("T2"));
+    clock.addAndGet(50_000_000);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> publish(section, 3, List.of(train(1, 940), train(2, 720, 0))));
+    assertFalse(section.fresh());
+    assertEquals(2, ledger.claimsOn(edge).size());
+    assertEquals(0, section.speed("T1"));
   }
 
   private void start() {
@@ -165,6 +300,32 @@ class SharedSectionTest {
     assertTrue(ledger.exchangeSectionFence(ledger.version(), Optional.empty(), Optional.of(gate)));
     assertFalse(ledger.acquire(forward("T2")).allowed());
     publish(gate, 1, trains);
+  }
+
+  /** 后车只跟到直接前车尾界。前车车头先过出口不算出清，独占出口不能被同向预告放行。 */
+  @Test
+  void fixedWindowStopsAtExitUntilThePrecedingTailClears() {
+    start();
+    assertTrue(gate.followingStop("T1").isEmpty());
+    assertEquals(Optional.of(c), gate.followingStop("T2"));
+    assertEquals(Optional.of(c), gate.followingStop("T3"));
+    var exit = request("T1", c, d, AuthorizationPurpose.RUNTIME_MOVE);
+    var outside = OccupancyResource.forEdge(EdgeId.undirected(c, d));
+    clock.addAndGet(50_000_000);
+    publish(gate, 2, List.of(train(1, 864), train(2, 500), train(3, 240)));
+    assertEquals(Optional.of(c), gate.followingStop("T2"));
+    assertTrue(ledger.acquire(exit).allowed());
+    assertTrue(ledger.acquire(forward("T2")).allowed());
+    var holder = ledger.claimsOn(outside).getFirst();
+    assertFalse(gate.shares(forward("T2").asLookaheadPreview(), outside, holder));
+    assertFalse(gate.permits(request("T2", c, d, AuthorizationPurpose.RUNTIME_MOVE)));
+    clock.addAndGet(50_000_000);
+    publish(gate, 3, List.of(train(1, 865), train(2, 500), train(3, 240)));
+    assertTrue(gate.followingStop("T2").isEmpty());
+    assertEquals(Optional.of(c), gate.followingStop("T3"));
+    gate.freeze();
+    assertTrue(gate.followingStop("T3").isEmpty());
+    assertFalse(gate.permits(forward("T3")));
   }
 
   /** 先在上游停车，随后通过真实的两边有向申请取得前车所在边，最后只续办中间边。 */
@@ -220,6 +381,101 @@ class SharedSectionTest {
         ledger.acquire(request("outsider", a, b, AuthorizationPurpose.RUNTIME_MOVE)).allowed());
   }
 
+  /** 车头到 B 时上一帧仍从 A 申请。只准已提交 B 的车续办内边，不能假借进度跳过节点或越出选区。 */
+  @Test
+  void committedIntermediateSignNeedsBothPhysicalAndAuthorityCoverage() {
+    var crossing = List.of(train(1, 750), train(2, 500), train(3, 100));
+    var next = forward("T3");
+    publish(gate, 1, List.of(train(1, 750), train(2, 500), train(3, 99.99)), 10);
+    assertFalse(gate.permits(next));
+    clock.addAndGet(50_000_000);
+    publish(gate, 2, crossing);
+    assertFalse(gate.permits(next));
+    clock.addAndGet(50_000_000);
+    publish(gate, 3, crossing, 10);
+    assertFalse(gate.permits(next.withDirectedLastPassedGraphNode(Optional.of(a))));
+    assertFalse(gate.permits(next.withDirectedLastPassedGraphNode(Optional.empty())));
+    assertFalse(gate.permits(request("T3", c, d, AuthorizationPurpose.RUNTIME_MOVE)));
+    assertFalse(gate.permits(request("T3", b, a, AuthorizationPurpose.RUNTIME_MOVE)));
+    assertTrue(gate.permits(next));
+    clock.addAndGet(BrakeTrial.MAX_GAP_NANOS);
+    assertFalse(gate.permits(next));
+  }
+
+  /** WSD 两列同向车停车后，预告不能把同边伙伴重复当作零距离障碍，尤其不能用后车挡前车。 */
+  @Test
+  void sharedLookaheadStillRequiresTheLiveDirectedPath() {
+    start();
+    assertTrue(ledger.acquire(forward("T2")).allowed());
+    long before = ledger.version();
+    var lead = forward("T1").asLookaheadPreview();
+    var rear = forward("T2").asLookaheadPreview();
+    assertTrue(ledger.scanAdvisoryRisks(lead).isEmpty());
+    assertTrue(ledger.scanAdvisoryRisks(rear).isEmpty());
+    assertFalse(ledger.scanAdvisoryRisks(forward("T4").asLookaheadPreview()).isEmpty());
+    assertFalse(ledger.scanAdvisoryRisks(forward("T2~a").asLookaheadPreview()).isEmpty());
+    var reverse = request("T2", c, b, AuthorizationPurpose.RUNTIME_MOVE).asLookaheadPreview();
+    assertFalse(ledger.scanAdvisoryRisks(reverse).isEmpty());
+    assertEquals(before, ledger.version());
+    assertEquals(2, ledger.claimsOn(edge).size());
+    gate.freeze();
+    assertFalse(ledger.scanAdvisoryRisks(lead).isEmpty());
+    assertFalse(ledger.canEnterPreview(forward("T1")).allowed());
+  }
+
+  /** 双车停在同一边后失去监督。旧帧只能留住已有车身，绝不能让重申跳过首帧校验。 */
+  @Test
+  void budgetLockRetainsBothBodiesButNoMovement() {
+    start();
+    assertTrue(ledger.acquire(forward("T2")).allowed());
+    gate.freeze();
+    var replacement = gate.lockedReplacement();
+    assertTrue(
+        ledger.exchangeSectionFence(ledger.version(), Optional.of(gate), Optional.of(replacement)));
+    for (var name : List.of("T1", "T2")) {
+      assertTrue(ledger.retainSectionFootprint(name, edge));
+      assertFalse(ledger.holdsExactMovementClaims(name, List.of(edge)));
+      assertEquals(0, replacement.speed(name));
+      assertFalse(ledger.canEnterPreview(forward(name)).allowed());
+    }
+    assertFalse(ledger.retainSectionFootprint("T3", edge));
+    assertEquals(2, ledger.claimsOn(edge).size());
+    assertFalse(replacement.active());
+    assertFalse(replacement.fresh());
+  }
+
+  /** 车头已经越过 C，车尾仍压住 B-C。后车已有前进许可时不允许先释放前车再尝试取回。 */
+  @Test
+  void rollingWindowDowngradesOnlyTheExistingOwnerUntilItsTailClears() {
+    start();
+    assertTrue(ledger.acquire(forward("T2")).allowed());
+    clock.addAndGet(50_000_000);
+    publish(gate, 2, List.of(train(1, 864), trains.get(1), trains.get(2)));
+    long before = ledger.version();
+    assertFalse(ledger.retainSectionFootprint("T3", edge));
+    assertFalse(ledger.retainSectionFootprint("T1~a", edge));
+    assertFalse(ledger.retainSectionFootprint("T1", OccupancyResource.forNode(c)));
+    assertTrue(ledger.retainSectionFootprint("T1", edge));
+    assertEquals(before + 1, ledger.version());
+    assertTrue(ledger.retainSectionFootprint("T1", edge));
+    assertEquals(before + 1, ledger.version());
+    assertEquals(2, ledger.claimsOn(edge).size());
+    assertTrue(
+        ledger.claimsOn(edge).stream()
+            .anyMatch(
+                claim ->
+                    claim.trainName().equals("T1")
+                        && claim.role() == ClaimRole.PHYSICAL_FOOTPRINT));
+    assertFalse(ledger.holdsExactMovementClaims("T1", List.of(edge)));
+    assertTrue(ledger.holdsExactMovementClaims("T2", List.of(edge)));
+    assertFalse(ledger.acquire(forward("T4")).allowed());
+    clock.addAndGet(50_000_000);
+    publish(gate, 3, List.of(train(1, 865), trains.get(1), trains.get(2)));
+    assertFalse(ledger.retainSectionFootprint("T1", edge));
+    assertTrue(ledger.releaseResource(edge, Optional.of("T1")));
+    assertEquals("T2", ledger.claimsOn(edge).getFirst().trainName());
+  }
+
   @Test
   void sequentialAdmissionAndIndependentRelease() {
     start();
@@ -273,10 +529,13 @@ class SharedSectionTest {
     start();
     var current = new java.util.concurrent.atomic.AtomicBoolean(true);
     gate.bind(current::get);
+    assertEquals(gate.speed("T2"), gate.requiredSpeed("T2"));
+    assertThrows(IllegalArgumentException.class, () -> gate.requiredSpeed("T2~1"));
     assertTrue(ledger.canEnterPreview(forward("T2")).allowed());
     current.set(false);
     assertFalse(ledger.acquire(forward("T2")).allowed());
     assertEquals(0, gate.speed("T2"));
+    assertThrows(IllegalArgumentException.class, () -> gate.requiredSpeed("T2"));
     assertEquals(0, gate.speed("T2~1"));
     assertTrue(Double.isInfinite(gate.speed("outside")));
   }
@@ -547,7 +806,21 @@ class SharedSectionTest {
     assertTrue(cab.current(link));
     assertFalse(
         cab.current(new DriverLink(link.playerId(), "T2", properties, () -> 0, clock::get)));
+    assertFalse(cab.holdsStopped(handle, drive, false, true));
+    var indication = gate.indication("T2").orElseThrow();
+    link.observeSection(indication, () -> true);
+    assertFalse(cab.holdsStopped(handle, drive, false, true));
+    link.observeSection(indication.freeze(), () -> false);
+    assertFalse(cab.holdsStopped(handle, drive, false, false));
+    assertTrue(cab.holdsStopped(handle, drive, false, true));
+    when(handle.isMoving()).thenReturn(true);
+    assertFalse(cab.holdsStopped(handle, drive, false, true));
+    when(handle.isMoving()).thenReturn(false);
+    when(drive.sectionDriver(properties, true)).thenReturn(Optional.empty());
+    assertFalse(cab.holdsStopped(handle, drive, false, true));
+    when(drive.sectionDriver(properties, true)).thenReturn(Optional.of(link));
     link.enterAto();
+    assertFalse(cab.holdsStopped(handle, drive, false, true));
     assertFalse(cab.current(link));
     assertFalse(traffic.admit(batch, observations, budget).get("T2").manual());
   }

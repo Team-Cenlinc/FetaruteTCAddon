@@ -19,7 +19,27 @@ record ShadowFrame(
     double stopMargin,
     double cautionMargin,
     List<Train> trains,
-    Optional<FixedReplay.Frame> fixedReplay) {
+    Optional<FixedReplay.Frame> fixedReplay,
+    OptionalDouble stationBoundary) {
+  ShadowFrame(
+      long sequence,
+      long sampledAt,
+      double length,
+      double stopMargin,
+      double cautionMargin,
+      List<Train> trains,
+      Optional<FixedReplay.Frame> fixedReplay) {
+    this(
+        sequence,
+        sampledAt,
+        length,
+        stopMargin,
+        cautionMargin,
+        trains,
+        fixedReplay,
+        OptionalDouble.empty());
+  }
+
   ShadowFrame(
       long sequence,
       long sampledAt,
@@ -126,13 +146,18 @@ record ShadowFrame(
         predictions.add(predict(train, leader, boundary, SignalAspect.PROCEED));
       }
       leader = Optional.of(train.name());
-      boundary = train.tail();
+      boundary = followingBoundary(train.tail());
     }
     Map<UUID, WaitComparison.Sample> waits =
         fixedReplay.isPresent()
             ? WaitComparison.evaluate(this, order, fixedReplay.get())
             : Map.of();
     return new Result(sequence, sampledAt, predictions, waits, System.nanoTime() - begin);
+  }
+
+  /** 前车尚未完成固定交接时，后车的制动终点不能进入出口站台保护范围。 */
+  double followingBoundary(double tail) {
+    return Math.min(tail, stationBoundary.orElse(Double.POSITIVE_INFINITY));
   }
 
   /** 固定信号、前车及硬授权共同收紧终点。STOP 只显示车头，不能展示为可用余量。 */
@@ -151,9 +176,15 @@ record ShadowFrame(
 
   /** 从前往后处理，以便只需要直接前车的保护下界。 */
   List<Train> ordered() {
-    List<Train> order = new ArrayList<>(trains);
-    order.sort(Comparator.comparingDouble(Train::head).reversed().thenComparing(Train::name));
-    return order;
+    // 连续帧已按后车到前车核对过次序，反向视图无需再复制、排序。离线输入仍允许乱序。
+    for (int i = 1; i < trains.size(); i++) {
+      if (trains.get(i - 1).head() >= trains.get(i).head()) {
+        List<Train> order = new ArrayList<>(trains);
+        order.sort(Comparator.comparingDouble(Train::head).reversed().thenComparing(Train::name));
+        return order;
+      }
+    }
+    return trains.reversed();
   }
 
   /** 跟驰旁路和离线授权复用延时、制动和取整规则。回放可叠加更近的硬边界和更严格的原始信号。 */

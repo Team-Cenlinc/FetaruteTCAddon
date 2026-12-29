@@ -96,6 +96,21 @@ public record DriverBossBarView(
       return new DriverBossBarView(
           "drive.bossbar.no-signal", Map.of(), OptionalInt.empty(), false, false, Tone.WHITE, 1.0);
     }
+    if (stopped
+        && (advice.target().kind() == DriverGuidance.TargetKind.STOP_SIGNAL
+            || (advice.target().kind() == DriverGuidance.TargetKind.MOVING_LIMIT
+                && advice.suggestedBps() <= 0))) {
+      return new DriverBossBarView(
+          advice.target().kind() == DriverGuidance.TargetKind.MOVING_LIMIT
+              ? "drive.bossbar.cbtc-wait"
+              : "drive.bossbar.stop-hold",
+          Map.of(),
+          OptionalInt.empty(),
+          false,
+          ato,
+          Tone.RED,
+          0);
+    }
     OptionalInt suggestion =
         ato || (stopped && advice.suggestedBps() < SHOW_SUGGESTION_BPS)
             ? OptionalInt.empty()
@@ -130,10 +145,24 @@ public record DriverBossBarView(
       }
     }
     return switch (target.kind()) {
+      case CAUTION_PENDING, CAUTION_ACTIVE -> new DriverBossBarView(
+          target.kind() == DriverGuidance.TargetKind.CAUTION_PENDING
+              ? "drive.bossbar.caution-pending"
+              : "drive.bossbar.current-limit",
+          Map.of("limit_kmh", String.valueOf(Math.round(target.endSpeedBps() * KMH_PER_BPS))),
+          OptionalInt.empty(),
+          false,
+          false,
+          Tone.YELLOW,
+          0);
       case SECTION_LOCKED -> new DriverBossBarView(
           "drive.bossbar.cbtc-locked", Map.of(), OptionalInt.empty(), false, ato, Tone.RED, 0);
       case MOVING_LIMIT -> new DriverBossBarView(
-          advice.prepare() ? "drive.bossbar.cbtc-prepare" : "drive.bossbar.cbtc-limit",
+          switch (advice.action()) {
+            case COAST -> "drive.bossbar.cbtc-coast";
+            case PREPARE -> "drive.bossbar.cbtc-prepare";
+            default -> "drive.bossbar.cbtc-limit";
+          },
           Map.of("distance", distance),
           suggestion,
           advice.brake(),
@@ -141,6 +170,16 @@ public record DriverBossBarView(
           target.distanceBlocks() < STOP_HERE_BLOCKS
               ? Tone.RED
               : advice.prepare() || advice.brake() ? Tone.YELLOW : Tone.BLUE,
+          progress);
+      case STOP_RISK -> new DriverBossBarView(
+          advice.action() == DriverGuidance.Action.COAST
+              ? "drive.bossbar.stop-risk-coast"
+              : "drive.bossbar.stop-risk",
+          Map.of("distance", distance),
+          suggestion,
+          advice.brake(),
+          ato,
+          Tone.YELLOW,
           progress);
       case STOP_SIGNAL -> new DriverBossBarView(
           target.distanceBlocks() < STOP_HERE_BLOCKS
@@ -161,13 +200,18 @@ public record DriverBossBarView(
           Tone.BLUE,
           progress);
       case SPEED_LIMIT, CAUTION, RISK -> new DriverBossBarView(
-          advice.prepare() && target.kind() != DriverGuidance.TargetKind.RISK
-              ? "drive.bossbar.prepare-limit"
-              : switch (target.kind()) {
-                case CAUTION -> "drive.bossbar.caution";
-                case RISK -> "drive.bossbar.risk";
-                default -> "drive.bossbar.limit";
-              },
+          switch (advice.action()) {
+            case HOLD -> "drive.bossbar.hold-limit";
+            case COAST -> "drive.bossbar.coast-limit";
+            case PREPARE -> target.kind() == DriverGuidance.TargetKind.RISK
+                ? "drive.bossbar.risk"
+                : "drive.bossbar.prepare-limit";
+            default -> switch (target.kind()) {
+              case CAUTION -> "drive.bossbar.caution";
+              case RISK -> "drive.bossbar.risk";
+              default -> "drive.bossbar.limit";
+            };
+          },
           Map.of(
               "limit_kmh",
               String.valueOf(Math.round(target.endSpeedBps() * KMH_PER_BPS)),

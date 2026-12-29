@@ -362,10 +362,10 @@ public final class TccTrackEditListener implements Listener {
       return;
     }
     // 即使首次建图还没有快照，或本次改动在旧图之外，也会使正在进行的探索过期。
-    railGraphService.recordTrackSourceChange(world.getUID());
     // 图已移出（失效）时也交给 sink：它要把失效写进库，见 RailNodeIncrementalSync#markTrackEdited。
     if ((railGraphService.getSnapshot(world).isEmpty()
         && railGraphService.getStaleState(world).isEmpty())) {
+      railGraphService.recordTrackSourceChange(world.getUID());
       return;
     }
     TrackEditOutcome outcome = sink.trackEdited(world, cells);

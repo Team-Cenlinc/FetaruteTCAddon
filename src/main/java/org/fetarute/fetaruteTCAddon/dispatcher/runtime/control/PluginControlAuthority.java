@@ -105,6 +105,29 @@ final class PluginControlAuthority implements ControlAuthority {
   }
 
   @Override
+  public boolean needsAtoCurve(TrainProperties properties) {
+    try {
+      return delegate().needsAtoCurve(properties);
+    } catch (RuntimeException ignored) {
+      return false;
+    }
+  }
+
+  @Override
+  public void observeAtoCurve(
+      TrainProperties properties,
+      double limitBps,
+      double accelBps2,
+      SpeedEnvelope envelope,
+      int ttlTicks) {
+    try {
+      delegate().observeAtoCurve(properties, limitBps, accelBps2, envelope, ttlTicks);
+    } catch (RuntimeException ignored) {
+      // 评分采样失败不得打断控车，旧样本随斜坡一起过期。
+    }
+  }
+
+  @Override
   public void publish(TrainProperties properties, DriverDirective directive) {
     try {
       delegate().publish(properties, directive);

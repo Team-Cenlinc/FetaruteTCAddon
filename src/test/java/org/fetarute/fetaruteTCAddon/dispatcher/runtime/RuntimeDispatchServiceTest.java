@@ -11,6 +11,7 @@ import static org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchTes
 import static org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchTestFixtures.withRuntimeSettings;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
@@ -3625,6 +3626,12 @@ class RuntimeDispatchServiceTest {
 
     assertEquals(
         SignalAspect.PROCEED_WITH_CAUTION, registry.get("train-1").orElseThrow().lastSignal());
+    // 共享区逐帧核对显示与实占授权。获绿后前瞻降黄也要同步，稳态下不得反复重签。
+    var token = service.movementAuthorityView("train-1").orElseThrow();
+    assertEquals(SignalAspect.PROCEED, token.acquiredAspect());
+    assertEquals(SignalAspect.PROCEED_WITH_CAUTION, token.aspect());
+    service.handleSignalTick(train, true);
+    assertSame(token, service.movementAuthorityView("train-1").orElseThrow());
     assertEquals(0, train.hardStopCalls);
   }
 
@@ -3637,6 +3644,17 @@ class RuntimeDispatchServiceTest {
    */
   @Test
   void forwardTrainBeyondCautionThresholdDoesNotDowngrade() {
+    checkFollowingSignal(10, false, SignalAspect.PROCEED);
+  }
+
+  /** 相同的节点数，三条长边上的远车不能直接发黄；进入原有短边前瞻时仍需及时降级。 */
+  @Test
+  void advisoryTrainFiveKilometresAheadDoesNotSetCurrentCaution() {
+    checkFollowingSignal(2500, true, SignalAspect.PROCEED);
+    checkFollowingSignal(60, true, SignalAspect.PROCEED_WITH_CAUTION);
+  }
+
+  private void checkFollowingSignal(int edgeLength, boolean advisory, SignalAspect expected) {
     NodeId a = NodeId.of("A");
     NodeId b = NodeId.of("B");
     NodeId c = NodeId.of("C");
@@ -3661,7 +3679,8 @@ class RuntimeDispatchServiceTest {
         .thenReturn(
             Optional.of(
                 new RailGraphService.RailGraphSnapshot(
-                    graphWithConflictFreeLinearPath(List.of(a, b, c, d), 10), Instant.now())));
+                    graphWithConflictFreeLinearPath(List.of(a, b, c, d), edgeLength),
+                    Instant.now())));
     when(railGraphService.effectiveSpeedLimitBlocksPerSecond(
             any(), any(), any(), anyDouble(), anyDouble()))
         .thenReturn(40.0);
@@ -3677,7 +3696,26 @@ class RuntimeDispatchServiceTest {
             Instant.now(),
             Duration.ZERO,
             Optional.empty());
-    OccupancyManager occupancyManager = mockOccupancyManager();
+    OccupancyManager occupancyManager;
+    if (advisory) {
+      occupancyManager =
+          mock(
+              OccupancyManager.class,
+              org.mockito.Mockito.withSettings()
+                  .extraInterfaces(
+                      OccupancyAdvisoryPreviewSupport.class, AuthorityHandoffSupport.class));
+      when(((AuthorityHandoffSupport) occupancyManager).holdsHardAuthority(any())).thenReturn(true);
+      when(((OccupancyAdvisoryPreviewSupport) occupancyManager).scanAdvisoryRisks(any()))
+          .thenReturn(
+              List.of(
+                  new AdvisoryRisk(
+                      leaderAtSecondEdge.resource(),
+                      leaderAtSecondEdge,
+                      AdvisoryRiskSource.OCCUPIED_NODE,
+                      "live-occupancy")));
+    } else {
+      occupancyManager = mockOccupancyManager();
+    }
     when(occupancyManager.snapshotClaims()).thenReturn(List.of());
     when(occupancyManager.getClaim(OccupancyResource.forNode(c)))
         .thenReturn(Optional.of(leaderAtSecondEdge));
@@ -3702,10 +3740,10 @@ class RuntimeDispatchServiceTest {
             new TrainConfigResolver(),
             null);
 
-    FakeTrain train = new FakeTrain(worldId, tags.properties(), false, 0.0);
+    FakeTrain train = new FakeTrain(worldId, tags.properties(), false, advisory ? 0.5 : 0.0);
     service.handleSignalTick(train, true);
 
-    assertEquals(SignalAspect.PROCEED, registry.get("train-1").orElseThrow().lastSignal());
+    assertEquals(expected, registry.get("train-1").orElseThrow().lastSignal());
     assertEquals(0, train.hardStopCalls);
   }
 

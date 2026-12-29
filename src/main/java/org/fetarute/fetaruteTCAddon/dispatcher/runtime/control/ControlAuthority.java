@@ -17,7 +17,7 @@ public interface ControlAuthority {
   /** 全部列车都由自动运行控制。 */
   ControlAuthority NONE = properties -> false;
 
-  /** 这辆已停稳的车是否已由人工驾驶动作执行共享零速限制。未绑定或控制权不明时仍由调度强停。 */
+  /** 人工驾驶动作是否已锁住共享零速下的牵引。列车仍在移动时调度必须立即硬停。 */
   default boolean holdsForSection(TrainProperties properties) {
     return false;
   }
@@ -48,6 +48,26 @@ public interface ControlAuthority {
         && !hasDriver(name)
         && !isDriverControlled(properties);
   }
+
+  /** 此车的在岗 ATO 是否正跟驰或恢复加速。按列车属性身份查询，不能扫描车队。 */
+  default boolean needsAtoCurve(TrainProperties properties) {
+    return false;
+  }
+
+  /**
+   * 将叠加共享限速前的自动运行曲线提供给在岗司机评分。跟驰解除后只在恢复期间续用，不授予控车权。
+   *
+   * @param limitBps 本轮普通控车上限（格/秒），零表示撤销上轮参照
+   * @param accelBps2 本轮自动运行使用的满牵引加速度（格/秒²）
+   * @param envelope 本轮随里程收紧的速度包络
+   * @param ttlTicks 与自动运行限速斜坡相同的有效期
+   */
+  default void observeAtoCurve(
+      TrainProperties properties,
+      double limitBps,
+      double accelBps2,
+      SpeedEnvelope envelope,
+      int ttlTicks) {}
 
   /** 把这一刻的控车决定交给驾驶员。 */
   default void publish(TrainProperties properties, DriverDirective directive) {}

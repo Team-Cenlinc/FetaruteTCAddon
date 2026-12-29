@@ -18,6 +18,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphSectionSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailEdgeCostModels;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointKind;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
@@ -87,7 +88,19 @@ record SectionPlan(
         && independent(graph, check);
   }
 
-  /** 站点只可作为边界，内部只接受普通区间点和既有自动闭塞点。 */
+  /** 中间一条站间边共用，入口一条和出口两条仍由原图固定保护。无需把里程采样点写回图中。 */
+  boolean stationSpan() {
+    return stationSpan(nodes);
+  }
+
+  static boolean stationSpan(List<RailNode> nodes) {
+    return nodes.size() == 5
+        && nodes.get(1).type() == NodeType.STATION
+        && nodes.get(2).type() == NodeType.STATION
+        && nodes.stream().allMatch(node -> eligible(node, true));
+  }
+
+  /** 一般选区站点只可作为边界，内部只接受普通区间点和既有自动闭塞点。 */
   static boolean eligible(RailNode node, boolean end) {
     return switch (node.type()) {
       case AUTO_BLOCK -> !end;
@@ -123,12 +136,19 @@ record SectionPlan(
     Map<NodeId, Integer> offsets = new HashMap<>();
     for (NodeId id : path.nodes()) {
       RailNode node = graph.findNode(id).orElseThrow();
-      boolean end = id.equals(from) || id.equals(to);
-      if (!eligible(node, end) || graph.edgesFrom(id).size() > 2) {
+      if (graph.edgesFrom(id).size() > 2) {
         throw new IllegalArgumentException("boundary " + id + " @ " + node.worldPosition());
       }
       offsets.put(id, nodes.size());
       nodes.add(node);
+    }
+    boolean stations = stationSpan(nodes);
+    if (!stations) {
+      for (int i = 0; i < nodes.size(); i++) {
+        if (!eligible(nodes.get(i), i == 0 || i == nodes.size() - 1)) {
+          throw new IllegalArgumentException("boundary " + nodes.get(i).id());
+        }
+      }
     }
     List<EdgeId> edges = path.edges().stream().map(RailEdge::id).toList();
     if (graph instanceof RailGraphInterlockingSupport support) {
@@ -148,6 +168,8 @@ record SectionPlan(
       if (stops.size() != points.size() && !stops.isEmpty()) {
         throw new IllegalArgumentException("stops " + route.id());
       }
+      boolean declared =
+          !stations || java.util.Collections.indexOfSubList(points, path.nodes()) >= 0;
       List<NodeId> previous = List.of();
       for (int i = 0; i < points.size(); i++) {
         if (Thread.currentThread().isInterrupted()) {
@@ -169,7 +191,7 @@ record SectionPlan(
             }
           }
         }
-        if (forward) {
+        if (forward && declared) {
           uses.putIfAbsent(entry.routeId(), route.id().value());
         }
         previous = next;

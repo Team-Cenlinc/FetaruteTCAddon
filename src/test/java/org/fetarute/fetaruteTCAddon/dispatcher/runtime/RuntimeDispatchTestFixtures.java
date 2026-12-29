@@ -56,6 +56,12 @@ final class RuntimeDispatchTestFixtures {
    * <p>用于只验证制动窗口、距离扫描或动态 authority 边界的测试，避免 {@link SimpleRailGraph} 自动生成的单线冲突组改变被测语义。
    */
   static RailGraph graphWithConflictFreeLinearPath(List<NodeId> nodes, int lengthBlocks) {
+    return graphWithConflictFreeLinearPath(
+        nodes, java.util.Collections.nCopies(Math.max(0, nodes.size() - 1), lengthBlocks));
+  }
+
+  /** 按实际相邻节点间距构造无冲突的单向测试路径。 */
+  static RailGraph graphWithConflictFreeLinearPath(List<NodeId> nodes, List<Integer> lengths) {
     java.util.Map<NodeId, org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode> railNodes =
         new java.util.LinkedHashMap<>();
     java.util.List<RailEdge> edges = new java.util.ArrayList<>();
@@ -66,7 +72,7 @@ final class RuntimeDispatchTestFixtures {
       NodeId from = nodes.get(index);
       NodeId to = nodes.get(index + 1);
       EdgeId edgeId = EdgeId.undirected(from, to);
-      edges.add(new RailEdge(edgeId, from, to, lengthBlocks, -1.0, true, Optional.empty()));
+      edges.add(new RailEdge(edgeId, from, to, lengths.get(index), -1.0, true, Optional.empty()));
     }
     return new RailGraph() {
       @Override

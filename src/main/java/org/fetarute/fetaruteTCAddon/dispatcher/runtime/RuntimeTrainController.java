@@ -207,7 +207,11 @@ public final class RuntimeTrainController {
       properties.setSpeedLimit(0.0);
     }
     if (train != null) {
-      train.stopHard();
+      if (properties != null && launchManager.sectionLimit(properties) <= 0) {
+        train.stopForSection();
+      } else {
+        train.stopHard();
+      }
     }
   }
 

@@ -7,7 +7,11 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Decision;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection.Intervention;
 import org.fetarute.fetaruteTCAddon.drive.driver.score.ScoreRules;
@@ -20,8 +24,9 @@ import org.junit.jupiter.api.Test;
 class DriverLinkLiveScoreTest {
 
   private final AtomicLong clock = new AtomicLong(100L);
+  private double odometer;
   private final DriverLink link =
-      new DriverLink(UUID.randomUUID(), "T-1", null, () -> 0.0, clock::get);
+      new DriverLink(UUID.randomUUID(), "T-1", null, () -> odometer, clock::get);
 
   @Test
   @DisplayName("跟驰等待只改驾驶分数，实际晚点在公开接口、成绩单和折返结算中保持原值")
@@ -52,6 +57,97 @@ class DriverLinkLiveScoreTest {
     assertEquals("35", lines.getLast().values().get("charged"));
     link.score().observeDelay(OptionalLong.of(0), Optional.of("B#1"), now.plusSeconds(200));
     assertEquals(94, link.liveResult(OptionalLong.of(90)).points());
+  }
+
+  @Test
+  @DisplayName("人工驾驶从巡航降至跟驰上限，自己再慢一半开同样距离也不会多抵扣")
+  void manualFollowingCreditsOnlyRestrictedDistance() {
+    var now = Instant.EPOCH;
+    link.score().observeDelay(OptionalLong.of(0), Optional.of("A#1"), now);
+    link.trackDistance(false);
+    var config = DriverConfig.defaults();
+    var directive =
+        new DriverDirective(
+            SignalAspect.PROCEED,
+            StopControlMode.BRAKING_TO_PLANNED_STOP,
+            20,
+            20,
+            true,
+            OptionalLong.empty(),
+            SpeedEnvelope.empty());
+    var section =
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(500, 10)));
+    for (int tick = 0; tick <= 1200; tick++) {
+      long current = clock.incrementAndGet();
+      link.observeSection(
+          tick == 0
+              ? new SectionIndication(
+                  2, 2, false, Optional.of(new SectionIndication.Limit(500, 25)))
+              : section,
+          () -> true);
+      double speed = tick == 0 ? 20 : tick <= 400 ? 10 : 5;
+      link.supervise(
+          new DriverProtection.Input(speed, false, directive, 0, 0, 1.4, 20, 0.5, false, false),
+          config,
+          current,
+          20);
+      odometer += speed / 20;
+      double blocks = link.trackDistance(false);
+      assertEquals(DriverLink.Wait.NONE, link.tickStuck(DriverLink.Wait.NONE));
+      link.trackFollowing(blocks, 1, current, DriverLink.Wait.NONE, false);
+      if (tick == 400) {
+        link.score().observeDelay(OptionalLong.of(12), Optional.of("A#2"), now.plusSeconds(20));
+        assertEquals(10, link.score().delayReliefSeconds());
+      }
+    }
+    var actual = OptionalLong.of(60);
+    link.score().observeDelay(actual, Optional.of("A#3"), now.plusSeconds(60));
+    var live = link.liveResult(actual);
+    var settled = link.settleTrip();
+    settled.setDelayAtEnd(actual);
+    assertEquals(20, settled.delayReliefSeconds());
+    assertEquals(40, settled.chargeableDelaySeconds().orElseThrow());
+    assertEquals(60, settled.delayGainedSeconds().orElseThrow());
+    assertEquals(99, live.points());
+    assertEquals(live, ScoreRules.evaluate(settled, true));
+    assertEquals(0, link.score().delayReliefSeconds());
+  }
+
+  @Test
+  @DisplayName("更严的车辆上限、失效的固定指令和撤销的共享监督均不能抵扣慢行")
+  void manualFollowingRequiresTwoValidLimits() {
+    var now = Instant.EPOCH;
+    link.score().observeDelay(OptionalLong.of(0), Optional.of("A#1"), now);
+    link.trackDistance(false);
+    var config = DriverConfig.defaults();
+    var directive =
+        new DriverDirective(
+            SignalAspect.PROCEED,
+            StopControlMode.BRAKING_TO_PLANNED_STOP,
+            20,
+            20,
+            true,
+            OptionalLong.empty(),
+            SpeedEnvelope.empty());
+    var section =
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(500, 1)));
+    for (int tick = 1; tick <= 600; tick++) {
+      long current = clock.incrementAndGet();
+      link.observeSection(section, () -> current <= 500);
+      long age = tick > 200 && tick <= 400 ? config.directiveStaleTicks() + 1 : 0;
+      link.supervise(
+          new DriverProtection.Input(1, false, directive, age, 0, 1.4, 1, 0, false, false),
+          config,
+          current,
+          tick <= 200 ? 1 : 20);
+      odometer += 0.05;
+      double blocks = link.trackDistance(false);
+      if (link.tickStuck(DriverLink.Wait.NONE) == DriverLink.Wait.NONE) {
+        link.trackFollowing(blocks, 1, current, DriverLink.Wait.NONE, false);
+      }
+    }
+    link.score().observeDelay(OptionalLong.of(40), Optional.of("A#2"), now.plusSeconds(60));
+    assertEquals(0, link.score().delayReliefSeconds());
   }
 
   @Test

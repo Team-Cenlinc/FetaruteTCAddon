@@ -95,16 +95,24 @@ public final class DriveHud {
   }
 
   /**
-   * 动作栏末尾最要紧的一条提示：为什么现在不能牵引。放行后的换端计时最先，其次按防护介入、启动流程、车上故障（主断跳闸、受电中断、门关好回路）、停放制动、
+   * 动作栏末尾最要紧的一条提示：为什么现在不能牵引。强停与紧急制动最先，其次按换端计时、常用制动、启动流程、车上故障（主断跳闸、受电中断、门关好回路）、停放制动、
    * 制动管、风压、制动试验、车门的顺序取第一条；都没有而门旁路接通着时提示旁路；否则为 {@code null}。各系统的完整状态在侧边栏里。
    *
    * <p>停站要驾驶员操作时（开门、停站倒计时、关门），提前告知的换端与等确认座位排在停站提示之后：停站信息优先；等待发车（含终点站待命）时换端提示照旧在前。
    */
   private static Component statusToken(
       LocaleManager locale, DriveSession session, boolean sidebarShown) {
+    DriverLink link = session.driverLink();
+    if (urgent(link)) {
+      Component notice = locale.component(interventionKey(link));
+      link.brakeNoticeShown();
+      if (link.signalAcknowledge().pending()) {
+        return notice.append(SPACE).append(locale.component("drive.hud.driver.acknowledge-signal"));
+      }
+      return notice;
+    }
     Component cabChange =
         cabChangeToken(locale, session.cabChange(), session.pendingCabSeat().isPresent());
-    DriverLink link = session.driverLink();
     if (cabChange != null && (session.cabChange().holding() || !stationBusy(link))) {
       return cabChange;
     }
@@ -248,11 +256,24 @@ public final class DriveHud {
     return hint.get().atStation() ? StationSlot.SUPPRESS : StationSlot.NONE;
   }
 
+  /** 紧急提示和待确认信号可以抢占普通回执，动作栏仍会同时显示车速和手柄。 */
+  public static boolean overridesNotice(DriverLink link) {
+    return urgent(link)
+        || (link != null
+            && (link.signalAcknowledge().pending()
+                || link.displayedIntervention() == DriverProtection.Intervention.SERVICE));
+  }
+
+  private static boolean urgent(DriverLink link) {
+    return link != null
+        && (link.emergencyLatched()
+            || link.displayedIntervention().ordinal()
+                >= DriverProtection.Intervention.EMERGENCY.ordinal());
+  }
+
   /** 驾驶调度列车时防护正在介入的提示；没有介入时为 {@code null}。强制停车最要紧，其次紧急制动、ATP 制动、等待交还、无行车许可。 */
   static String interventionKey(DriverLink link) {
-    DriverProtection.Decision decision = link.lastDecision();
-    DriverProtection.Intervention intervention =
-        decision == null ? DriverProtection.Intervention.NONE : decision.intervention();
+    DriverProtection.Intervention intervention = link.displayedIntervention();
     if (intervention == DriverProtection.Intervention.CLAMP) {
       return "drive.hud.driver.forced-stop";
     }

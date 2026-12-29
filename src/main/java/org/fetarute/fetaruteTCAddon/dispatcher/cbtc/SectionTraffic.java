@@ -24,6 +24,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager.MovementOwnership;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverLink;
+import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
 
 /**
  * 与正式占用管理器同寿命，不依赖玩家在线或诊断计时器存活。后台只串行保存不可变的名单。 启动先封锁后水合；任何失败只撤销运动资格。看门狗只在有名单时运行，失联时按车辆 UUID
@@ -48,6 +49,19 @@ final class SectionTraffic {
 
     boolean current(DriverLink candidate) {
       return candidate == link && sameMode();
+    }
+
+    /** 人驾由驾驶动作保留车辆最高速度，因此 TC 速度上限大于零不代表还有牵引。 等首帧以外，必须已经对同一车头强停过、原驾驶会话仍停稳且持有锁闭指示，才能省略重复强停。 */
+    boolean holdsStopped(
+        TrainCartsRuntimeHandle handle, DriveSessionManager drive, boolean armed, boolean stopped) {
+      return manual
+          && (armed || (stopped && link.section().filter(SectionIndication::locked).isPresent()))
+          && handle.isValid()
+          && !handle.isMoving()
+          && handle.properties() == link.properties()
+          && handle.hasDriver()
+          && drive != null
+          && drive.sectionDriver(handle.properties(), !armed).filter(this::current).isPresent();
     }
   }
 
@@ -88,13 +102,13 @@ final class SectionTraffic {
     stopped.clear();
     if (next.isPresent()) {
       var value = next.get();
-      runtime.setSectionProtection(value::coversTrain, value::speed);
+      runtime.setSectionProtection(value::coversTrain, value::speed, value::followingStop);
       if (watchdog.isEmpty()) {
         watchdog =
             Optional.of(plugin.getServer().getScheduler().runTaskTimer(plugin, this::check, 1, 1));
       }
     } else {
-      runtime.setSectionProtection(null, null);
+      runtime.setSectionProtection(null, null, null);
       watchdog.ifPresent(BukkitTask::cancel);
       watchdog = Optional.empty();
     }
@@ -146,7 +160,7 @@ final class SectionTraffic {
     var cab = cabs.get(name);
     return cab == null
         ? !handle.hasDriver()
-        : handle.hasDriver() && cab.current(driver(handle, false));
+        : cab.current(driver(handle, false)) && handle.hasDriver();
   }
 
   /** 同一主线程批次内发布，任何一帧被撤销后，驾驶动作下次取值直接看到锁闭。 */
@@ -199,7 +213,7 @@ final class SectionTraffic {
     }
     var gate =
         section
-            .map(old -> new SharedSection(old.roster(), System::nanoTime))
+            .map(SharedSection::lockedReplacement)
             .orElseGet(() -> new SharedSection(proposal, System::nanoTime));
     for (var resource : gate.resources()) {
       budget.check();
@@ -237,8 +251,8 @@ final class SectionTraffic {
     }
   }
 
-  boolean usesNodes(java.util.function.Predicate<String> affected) {
-    return section.stream().flatMap(s -> s.roster().nodes().stream()).anyMatch(affected);
+  java.util.List<String> protectedNodes() {
+    return section.map(s -> s.roster().nodes()).orElseGet(java.util.List::of);
   }
 
   boolean occupied() {
@@ -294,30 +308,24 @@ final class SectionTraffic {
           }
           var handle = new TrainCartsRuntimeHandle(group);
           var head = TrainObservations.existingCart(group.head()).getUUID();
-          // 等待首帧时，已停稳的驾驶动作自己锁住牵引，无须重复下发停车。
           var cab = cabs.get(member.name());
-          boolean waiting =
-              armed
+          boolean sameName = member.name().equals(handle.properties().getTrainName());
+          boolean alreadyStopped = stopped.contains(head);
+          boolean held =
+              sameName
                   && !section.get().revoked()
                   && !storage.isCompletedExceptionally()
                   && cab != null
-                  && cab.manual()
-                  && !handle.isMoving()
-                  && handle.properties() == cab.link().properties()
-                  && handle.hasDriver()
-                  && Optional.ofNullable(plugin.getDriveSessionManager())
-                      .flatMap(drive -> drive.sectionDriver(handle.properties(), false))
-                      .filter(cab::current)
-                      .isPresent();
-          if (!waiting
-              && (!stopped.contains(head)
+                  && cab.holdsStopped(
+                      handle, plugin.getDriveSessionManager(), armed, alreadyStopped);
+          if (!held
+              && (!alreadyStopped
                   || handle.isMoving()
                   || handle.properties().getSpeedLimit() > 0)) {
             runtime.stopSectionTrain(handle);
             stopped.add(head);
           }
-          if (group.size() == member.cars().size()
-              && member.name().equals(handle.properties().getTrainName())) {
+          if (group.size() == member.cars().size() && sameName) {
             break;
           }
         } catch (RuntimeException | LinkageError failure) {
@@ -377,8 +385,8 @@ final class SectionTraffic {
       budget.check();
       var h = handles.get(i);
       var train = batch.grants().get(i).train();
-      double limit = gate.speed(train.name());
-      if (!gate.fresh() || batch.version() != ledger.version()) {
+      double limit = gate.requiredSpeed(train.name());
+      if (batch.version() != ledger.version()) {
         throw new IllegalArgumentException("section-invalidated");
       }
       var cab = cabs.get(train.name());

@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
 @DisplayName("TrainCartsRuntimeHandle 实时轨道足迹")
 class TrainCartsRuntimeHandleTest {
 
-  /** 两种强停都必须立刻停车并保留驾驶动作，只有传给驾驶会话的责任来源不同。 */
+  /** 共享停车保留当前位置，其他强停仍撤销位移。两者都必须立即停车并保留驾驶动作。 */
   @Test
   void hardStopsPreserveReasonForDriver() {
     MinecartGroup group;
@@ -45,7 +45,8 @@ class TrainCartsRuntimeHandleTest {
     var handle = new TrainCartsRuntimeHandle(group, authority);
     handle.stopForSection();
     handle.stopHard();
-    verify(group, times(2)).stop(true);
+    verify(group).stop(false);
+    verify(group).stop(true);
     verify(group, never()).getActions();
     assertEquals(
         List.of(DriverInterrupt.SECTION_STOP, DriverInterrupt.EMERGENCY_INSTANT),

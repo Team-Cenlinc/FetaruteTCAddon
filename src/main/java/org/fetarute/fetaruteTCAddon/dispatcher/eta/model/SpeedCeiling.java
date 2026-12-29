@@ -258,21 +258,25 @@ public final class SpeedCeiling {
    */
   public static double brakingLimitBps(
       SpeedCurve curve, double cruiseBps, double endBps, double distanceBlocks) {
+    return brakingLimitBps(curve, cruiseBps, endBps, distanceBlocks, Double.POSITIVE_INFINITY);
+  }
+
+  /** 已有独立速度上限时，曲线反推到该值即可。仍按原巡航速度决定 S 曲线的制动力建立段， 对完整结果取小值，不能把外部上限当作起始巡航速度。 */
+  public static double brakingLimitBps(
+      SpeedCurve curve, double cruiseBps, double endBps, double distanceBlocks, double ceilingBps) {
+    double ceiling = Math.min(cruiseBps, ceilingBps);
     Objects.requireNonNull(curve, "curve");
     double end = Math.max(0.0, endBps);
-    if (!(cruiseBps > end)) {
-      return end;
-    }
-    if (!(distanceBlocks > 0.0)) {
-      return end;
+    if (!(ceiling > end) || !(distanceBlocks > 0.0)) {
+      return Math.min(end, ceilingBps);
     }
     double position = distanceBlocks * STEPS_PER_BLOCK;
     int whole = (int) Math.min(Integer.MAX_VALUE, Math.floor(position));
     double speed = end;
     for (int i = 0; i < whole; i++) {
       speed = raise(speed, cruiseBps, end, curve);
-      if (speed >= cruiseBps) {
-        return cruiseBps;
+      if (speed >= ceiling) {
+        return ceiling;
       }
     }
     double fraction = position - whole;
@@ -281,7 +285,8 @@ public final class SpeedCeiling {
     }
     // 采样点之间按 v² 线性插值，与 limitBps 相同。
     double next = Math.min(cruiseBps, raise(speed, cruiseBps, end, curve));
-    return Math.sqrt(speed * speed + (next * next - speed * speed) * fraction);
+    return Math.min(
+        ceilingBps, Math.sqrt(speed * speed + (next * next - speed * speed) * fraction));
   }
 
   /** 往回推一步后的速度（中点法：低速时一步要走一秒多，减速度在步内变化明显，取半步处的值）。 */

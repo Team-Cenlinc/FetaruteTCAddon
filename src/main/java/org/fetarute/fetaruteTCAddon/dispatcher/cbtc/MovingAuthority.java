@@ -200,16 +200,18 @@ final class MovingAuthority {
     Map<OccupancyResource, Set<String>> result = new HashMap<>();
     for (var group : groups.entrySet()) {
       var expected = group.getValue();
-      var owners = new HashSet<String>();
+      // 本轮临时表逐项销账。只保留核验成功后要发布的不可变名单，避免再为每条共享边建一份集合。
+      var owners = Set.copyOf(expected.keySet());
       for (var claim : manager.claimsOn(group.getKey())) {
         budget.check();
-        var required = expected.get(claim.trainName());
+        var required = expected.remove(claim.trainName());
         // 正式窗口可比制动终点更远，另一已登记成员可能只持有前瞻窗口。其身份和整批顺序由共享门控核对。
-        if (required == null && manager.sectionMember(group.getKey(), claim.trainName())) {
+        if (required == null
+            && !owners.contains(claim.trainName())
+            && manager.sectionMember(group.getKey(), claim.trainName())) {
           continue;
         }
         if (required == null
-            || !owners.add(claim.trainName())
             || (claim.role() != ClaimRole.MOVEMENT_REQUIRED
                 && (required
                     || (claim.role() != ClaimRole.PHYSICAL_FOOTPRINT
@@ -219,10 +221,11 @@ final class MovingAuthority {
           throw new IllegalArgumentException("shared-conflict " + group.getKey().key());
         }
       }
-      if (owners.size() != expected.size()) {
-        throw new IllegalArgumentException("shared-missing " + group.getKey().key());
+      if (!expected.isEmpty()) {
+        throw new IllegalArgumentException(
+            "shared-missing " + group.getKey().key() + " " + expected.keySet());
       }
-      result.put(group.getKey(), Set.copyOf(owners));
+      result.put(group.getKey(), owners);
     }
     return result;
   }

@@ -16,6 +16,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPrevi
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ShuntingRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.drive.guard.GuardLink;
 
 /**
@@ -346,6 +347,25 @@ public final class DriverControlRegistry implements ControlAuthority {
   @Override
   public Optional<DriverSignalPreview> driverPreview(TrainProperties properties) {
     return linkOf(properties).filter(DriverLink::controlsPhysically).map(DriverLink::signalPreview);
+  }
+
+  @Override
+  public boolean needsAtoCurve(TrainProperties properties) {
+    DriverLink link = byProperties.get(properties);
+    return link != null && !link.controlsPhysically() && link.trackingFollowing();
+  }
+
+  @Override
+  public void observeAtoCurve(
+      TrainProperties properties,
+      double limitBps,
+      double accelBps2,
+      SpeedEnvelope envelope,
+      int ttlTicks) {
+    DriverLink link = byProperties.get(properties);
+    if (link != null && !link.controlsPhysically() && link.trackingFollowing()) {
+      link.observeAtoCurve(limitBps, accelBps2, envelope, ttlTicks);
+    }
   }
 
   @Override

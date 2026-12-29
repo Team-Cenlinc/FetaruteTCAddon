@@ -33,7 +33,7 @@ class TrainLaunchManagerSpeedRampTest {
     return SpeedEnvelope.empty().withHold(traveled -> bps);
   }
 
-  /** 停稳等首帧期间不改写司机的线路限速，列车仍在移动时零速仍要生效。 */
+  /** 已有驾驶动作锁牵引时，运动中仍要硬停，放行后仍沿用停前线路限速。 */
   @Test
   void manualHoldDoesNotBecomePermanentLineSpeed() {
     var limit = RampTestSupport.speedLimitStore(.5);
@@ -60,6 +60,18 @@ class TrainLaunchManagerSpeedRampTest {
     train.speedBpt = .2;
     contextFreeProceed(manager, train, limit, 22);
     assertEquals(0, train.speedBpt);
+    manager.setSectionLimit(null);
+    contextFreeProceed(manager, train, limit, 22);
+    assertEquals(.5, limit.properties().getSpeedLimit());
+
+    // 硬停未能确认停稳时仍须写零，不能只依靠下一拍的驾驶积分。
+    var moving =
+        new RampTestSupport.MovingTrain(limit.properties(), .2) {
+          @Override
+          public void stopForSection() {}
+        };
+    manager.setSectionLimit(name -> 0);
+    contextFreeProceed(manager, moving, limit, 22);
     assertEquals(0, limit.properties().getSpeedLimit());
   }
 

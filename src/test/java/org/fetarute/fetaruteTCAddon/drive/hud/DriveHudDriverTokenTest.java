@@ -79,4 +79,29 @@ class DriveHudDriverTokenTest {
     assertEquals(
         DriveHud.StationSlot.SHOW, DriveHud.stationSlot(hint(DriverStationHint.Kind.DWELL), false));
   }
+
+  @Test
+  @DisplayName("单拍强停能打断普通回执，并且从实际显示起保留一秒")
+  void singleTickClampOutlivesRefreshIntervalOnlyInHud() {
+    long[] ticks = {1};
+    DriverLink cab = new DriverLink(UUID.randomUUID(), "T", null, () -> 0, () -> ticks[0]);
+    cab.recordDecision(new Decision(Intervention.CLAMP, 0, true, false));
+    ticks[0]++;
+    cab.recordDecision(new Decision(Intervention.NONE, 0, true, false));
+    assertEquals(Intervention.NONE, cab.lastDecision().intervention());
+    ticks[0] = 30;
+    assertEquals("drive.hud.driver.forced-stop", DriveHud.interventionKey(cab));
+    assertEquals(true, DriveHud.overridesNotice(cab));
+    cab.brakeNoticeShown();
+    ticks[0] = 49;
+    assertEquals("drive.hud.driver.forced-stop", DriveHud.interventionKey(cab));
+    cab.brakeNoticeShown();
+    ticks[0] = 50;
+    assertEquals(false, DriveHud.overridesNotice(cab));
+    cab.recordDecision(new Decision(Intervention.EMERGENCY, 0, true, false));
+    cab.recordDecision(new Decision(Intervention.NONE, 0, true, false));
+    assertEquals("drive.hud.driver.emergency", DriveHud.interventionKey(cab));
+    cab.enterAto();
+    assertNull(DriveHud.interventionKey(cab));
+  }
 }

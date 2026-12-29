@@ -74,6 +74,42 @@ class SectionPlanTest {
     }
   }
 
+  /** KL 实际四边长度。短窗口、同一首边和入口等待都能发起踏勘，仍需唯一的出口及同向完整交路。 */
+  @Test
+  void stationSpanUsesOriginalEdgesAndRequiresVerifiedDirection() {
+    String names = "DHR CEC CTP TSY SHM";
+    line(names, 929, 3548, 1206, 702);
+    var path = Arrays.stream(names.split(" ")).map(NodeId::of).toList();
+    var graph = new SimpleRailGraph(nodes, edges, Set.of());
+    var id = UUID.randomUUID();
+    var inspected = plan("DHR", "SHM", Map.of(id, route("KL", names)));
+    assertTrue(inspected.stationSpan());
+    assertTrue(inspected.canObserve());
+    assertEquals(4, inspected.edges().size());
+    assertEquals(3548, graph.findEdge(inspected.edges().get(1)).orElseThrow().lengthBlocks());
+    assertFalse(plan("DHR", "SHM", Map.of(id, route("KL", "DHR CEC CTP"))).canObserve());
+    assertFalse(
+        plan(
+                "DHR",
+                "SHM",
+                Map.of(id, route("KL", names), UUID.randomUUID(), route("back", "CTP CEC")))
+            .canObserve());
+    var world = mock(World.class);
+    when(world.isChunkLoaded(0, 0)).thenReturn(true);
+    var expected = new SectionAutoPilot.Candidate(id, path.getFirst(), path.getLast());
+    for (var rear : List.of(path.subList(0, 2), path.subList(0, 3), path.subList(1, 3))) {
+      var auto = new SectionAutoPilot();
+      auto.observe(id, "lead", path.subList(1, 3));
+      auto.observe(id, "rear", rear);
+      assertEquals(expected, auto.candidate("rear", graph, world).orElseThrow());
+      auto.observe(id, "reverse", path.subList(1, 3).reversed());
+      assertTrue(auto.candidate("rear", graph, world).isEmpty());
+    }
+    line("CTP SIDE", 30);
+    assertThrows(
+        IllegalArgumentException.class, () -> plan("DHR", "SHM", Map.of(id, route("KL", names))));
+  }
+
   /** 同向不同首边才启动踏勘。反向、跨世界、出口不足、道岔与重复边都不能靠距离拼接。 */
   @Test
   void automaticCandidateRequiresTwoAlignedPlansAndAnExit() {

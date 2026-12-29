@@ -3,7 +3,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 import com.bergerkiller.bukkit.common.entity.CommonEntity;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
-import com.bergerkiller.bukkit.tc.controller.components.RailState;
+import com.bergerkiller.bukkit.tc.controller.components.RailTracker;
 import com.bergerkiller.bukkit.tc.properties.CartProperties;
 import com.bergerkiller.bukkit.tc.properties.CartPropertiesStore;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
@@ -28,7 +28,6 @@ import org.bukkit.World;
 import org.bukkit.block.Block;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry.RouteProgressEntry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.autoblock.AutoBlockCrossing;
@@ -85,13 +84,10 @@ final class TrainObservations {
     var tail = group.tail();
     var cart = existingCart(tail);
     var tracked = tail.getRailTracker().getRail();
-    if (!train.cars().getLast().equals(cart.getUUID())
-        || tracked == null
-        || tracked.disconnected
-        || !inside(tracked.state)) {
+    if (!train.cars().getLast().equals(cart.getUUID())) {
       throw new IllegalArgumentException("handover tail");
     }
-    var position = position(tail);
+    var position = position(tracked, checkedRail(tracked, "tail"));
     if (!(position.direction() > 1e-6)
         || !(position.metres() - ObservedConsist.padding(cart) > exit)) {
       throw new IllegalArgumentException("handover reentry");
@@ -104,6 +100,7 @@ final class TrainObservations {
   private final World world;
   private final Plans plans;
   private final Optional<FixedReplay> fixed;
+  private final Map<EdgeId, Double> ends;
   private final Map<EdgeId, Integer> offsets = new HashMap<>();
 
   private List<ShadowFrame.Train> previous = List.of();
@@ -140,7 +137,7 @@ final class TrainObservations {
       SectionPlan plan,
       Function<String, Optional<RouteProgressEntry>> progress,
       Plans plans) {
-    this(world, index, plan, progress, plans, Optional.empty());
+    this(world, index, plan, progress, plans, Optional.empty(), Map.of());
   }
 
   TrainObservations(
@@ -149,7 +146,9 @@ final class TrainObservations {
       SectionPlan plan,
       Function<String, Optional<RouteProgressEntry>> progress,
       Plans plans,
-      Optional<FixedReplay> fixed) {
+      Optional<FixedReplay> fixed,
+      Map<EdgeId, Double> ends) {
+    this.ends = Map.copyOf(ends);
     this.fixed = fixed;
     this.world = world;
     this.index = index;
@@ -308,6 +307,14 @@ final class TrainObservations {
               margin,
               Math.max(settings.followingMinClearBlocks(), settings.followingStopMarginBlocks()));
     }
+    java.util.OptionalDouble stationBoundary = java.util.OptionalDouble.empty();
+    if (supervise && plan.stationSpan() && previous.size() >= 2) {
+      double longest = 0;
+      for (var train : previous) {
+        longest = Math.max(longest, train.head() - train.tail());
+      }
+      stationBoundary = java.util.OptionalDouble.of(ends.get(plan.edges().get(1)) - longest - 16);
+    }
     return new ShadowFrame(
         sequence,
         begin,
@@ -315,7 +322,8 @@ final class TrainObservations {
         margin,
         settings.movementAuthorityCautionMarginBlocks(),
         previous,
-        fixed.map(FixedReplay::snapshot));
+        fixed.map(FixedReplay::snapshot),
+        stationBoundary);
   }
 
   /** 仅在管理员点名试验时使用本轮已经核验的编组，不按车名从全局注册表重找列车。 */
@@ -394,26 +402,50 @@ final class TrainObservations {
 
   private static Set<MinecartGroup> candidates(
       WorldRailLookup lookup, SectionIndex index, Budget budget, Consumer<MinecartGroup> found) {
-    Set<MinecartGroup> groups = Collections.newSetFromMap(new IdentityHashMap<>());
-    for (int i = 0; i < index.size(); i++) {
-      if ((i & 15) == 0) {
-        budget.check();
+    Set<MinecartGroup> groups = Collections.newSetFromMap(new IdentityHashMap<>(2));
+    // TC 轨道成员查询和 getBlockIndex 共用同一张按轨道原点建的表。每帧只遍历较短一侧，
+    // 仍需同步核对所有交集成员，不能只查已知两车或沿用上一拍的空闲结论。
+    var cached = lookup.getBlockIndex();
+    if (!cached.isEmpty() && cached.size() < index.size()) {
+      int count = 0;
+      for (var origin : cached) {
+        if ((count++ & 15) == 0) {
+          budget.check();
+        }
+        if (index.contains(origin)) {
+          checkMembers(lookup, origin, budget, groups, found);
+        }
       }
-      var members = lookup.findMembersOnRail(index.at(i).origin());
-      for (int j = 0; j < members.size(); j++) {
-        budget.check();
-        var member = members.get(j);
-        if (member == null || member.isUnloaded() || !member.hasInitializedGroup()) {
-          throw new IllegalArgumentException("tracker");
+    } else {
+      for (int i = 0; i < index.size(); i++) {
+        if ((i & 15) == 0) {
+          budget.check();
         }
-        var group = member.getGroup();
-        if (groups.add(group)) {
-          found.accept(group);
-        }
+        checkMembers(lookup, index.at(i).origin(), budget, groups, found);
       }
     }
     budget.check();
     return groups;
+  }
+
+  private static void checkMembers(
+      WorldRailLookup lookup,
+      com.bergerkiller.bukkit.common.bases.IntVector3 origin,
+      Budget budget,
+      Set<MinecartGroup> groups,
+      Consumer<MinecartGroup> found) {
+    var members = lookup.findMembersOnRail(origin);
+    for (int j = 0; j < members.size(); j++) {
+      budget.check();
+      var member = members.get(j);
+      if (member == null || member.isUnloaded() || !member.hasInitializedGroup()) {
+        throw new IllegalArgumentException("tracker");
+      }
+      var group = member.getGroup();
+      if (groups.add(group)) {
+        found.accept(group);
+      }
+    }
   }
 
   /** 按上一轮从后到前的顺序核验。即便两车各自位移合理且这一帧没有重叠，也不允许互换前后。 */
@@ -463,9 +495,18 @@ final class TrainObservations {
     return step >= -0.01 && step <= maxStep;
   }
 
-  /** 车头必须落在实际计划的首边；从这里到出口逐边验证方向与节点，短计划也不能补猜。 */
+  /**
+   * 按首车所在轨段和前端里程核对计划首边，再逐边核对到出口的方向与节点。短计划不能补猜。
+   *
+   * <p>TC 的牌子可能先于首车中心过点触发。仅在进度已提交该节点、中心仍在紧邻的入边、且同一首车的前端包络已覆盖实测节点时接受换边。仍用真实车体里程做连续性和授权检查，不把车头移到节点上。
+   */
   boolean matches(
-      MovementPlanSnapshot movement, RouteProgressEntry entry, RailBlockPos head, Budget budget) {
+      MovementPlanSnapshot movement,
+      RouteProgressEntry entry,
+      SectionIndex.Piece head,
+      double front,
+      ObservedConsist consist,
+      Budget budget) {
     var edges = movement.directedEdges();
     var nodes = movement.expandedPathNodes();
     if (entry.routeUuid() == null
@@ -478,12 +519,31 @@ final class TrainObservations {
     }
     var first = edges.getFirst().edgeId();
     var start = offsets.get(first);
+    // 站间试验的整段方向已经在交路声明上核验，固定窗口可在下一站截断，绝不补发后续边。
     if (start == null
-        || !index.matches(head, first)
-        || edges.size() < plan.edges().size() - start) {
+        || (edges.size() < plan.edges().size() - start
+            && !(plan.stationSpan() && plan.routes().containsKey(entry.routeUuid())))) {
       return false;
     }
-    for (int i = start; i < plan.edges().size(); i++) {
+    if (!head.edges().contains(first)) {
+      if (start == 0 || entry.lastPassedGraphNode().filter(nodes.getFirst()::equals).isEmpty()) {
+        return false;
+      }
+      var incoming = plan.edges().get(start - 1);
+      var boundary = ends.get(incoming);
+      if (!head.edges().contains(incoming)
+          || boundary == null
+          || !Double.isFinite(front)
+          || !(front >= boundary)) {
+        return false;
+      }
+    }
+    // 只省去同一选区内不可变有向边列表的重复比较。上面的实时车头压线检查不得跳过。
+    if (consist.verifiedPath(movement)) {
+      budget.check();
+      return true;
+    }
+    for (int i = start; i < Math.min(plan.edges().size(), start + edges.size()); i++) {
       if ((i - start) % 16 == 0) {
         budget.check();
       }
@@ -499,12 +559,28 @@ final class TrainObservations {
     return true;
   }
 
-  private boolean inside(RailState state) {
-    if (state == null || state.railPiece() == null || state.railPiece().isNone()) {
-      return false;
+  /** 校验本次实测轨迹，投影与车头进路核对使用同一轨块。跨拍必须重新从 TC 读取。 */
+  private SectionIndex.Piece checkedRail(RailTracker.TrackedRail tracked, String name) {
+    if (tracked == null || tracked.disconnected || tracked.state == null) {
+      throw new IllegalArgumentException("handover " + name);
     }
-    Block rail = state.railBlock();
-    return rail != null && rail.getWorld() == world && index.contains(SectionSurvey.pos(rail));
+    var piece = tracked.state.railPiece();
+    if (piece == null || piece.isNone()) {
+      throw new IllegalArgumentException("handover " + name);
+    }
+    Block block = tracked.state.railBlock();
+    if (block == null || block.getWorld() != world) {
+      throw new IllegalArgumentException("handover " + name);
+    }
+    var segment =
+        index
+            .piece(piece.blockPosition())
+            .orElseThrow(() -> new IllegalArgumentException("handover " + name));
+    var pos = segment.rail();
+    if (pos.x() != block.getX() || pos.y() != block.getY() || pos.z() != block.getZ()) {
+      throw new IllegalArgumentException("handover " + name);
+    }
+    return segment;
   }
 
   /** TC 的编组和车辆 getProperties 在缺失时会创建属性。按实体 UUID 只查现存记录，拒绝尚未绑定的车辆。 */
@@ -521,18 +597,15 @@ final class TrainObservations {
   }
 
   /** 正式采样与已交接列车的尾端复核共用实测路径及方向判定。 */
-  private SectionIndex.Position position(MinecartMember<?> member) {
-    var tracked = member.getRailTracker().getRail();
+  private SectionIndex.Position position(RailTracker.TrackedRail tracked, SectionIndex.Piece rail) {
     var state = tracked.state;
-    return index
-        .locate(
-            SectionSurvey.pos(state.railBlock()),
+    return rail.locate(
             tracked.cachedPath != null
                 ? tracked.cachedPath
                 : state.clone().loadRailLogic().getPath(),
             state.positionLocation().toVector(),
             state.motionVector())
-        .orElseThrow(() -> new IllegalArgumentException("projection"));
+        .orElseThrow(() -> new IllegalArgumentException("projection " + rail.rail()));
   }
 
   private ShadowFrame.Train read(
@@ -550,9 +623,7 @@ final class TrainObservations {
     }
     for (var rail : rails) {
       budget.check();
-      if (rail == null || rail.disconnected || !inside(rail.state)) {
-        throw new IllegalArgumentException("handover " + name);
-      }
+      checkedRail(rail, name);
     }
     int carIndex = 0;
     double head = Double.NEGATIVE_INFINITY;
@@ -561,14 +632,7 @@ final class TrainObservations {
     for (MinecartMember<?> member : group) {
       budget.check();
       var tracked = member.getRailTracker().getRail();
-      RailState state = tracked.state;
-      if (tracked.disconnected || !inside(state)) {
-        throw new IllegalArgumentException("handover " + name);
-      }
-      var rail = SectionSurvey.pos(state.railBlock());
-      if (carIndex == 0 && !matches(movement, entry, rail, budget)) {
-        throw new IllegalArgumentException("route " + name);
-      }
+      var rail = checkedRail(tracked, name);
       var cart = existingCart(member);
       if (cart.getTrainProperties() != properties) {
         throw new IllegalArgumentException("tracker " + name);
@@ -576,13 +640,18 @@ final class TrainObservations {
       if (!consist.cars().get(carIndex).equals(cart.getUUID())) {
         throw new IllegalArgumentException("tracker");
       }
-      var position = position(member);
+      var position = position(tracked, rail);
       if (!(position.metres() < previousCenter) || !(position.direction() > 1e-6)) {
         throw new IllegalArgumentException("direction " + name);
       }
       previousCenter = position.metres();
-      double padding = consist.recordPadding(carIndex++, cart);
-      head = Math.max(head, position.metres() + padding);
+      double padding = consist.recordPadding(carIndex, cart);
+      double front = position.metres() + padding;
+      if (carIndex == 0 && !matches(movement, entry, rail, front, consist, budget)) {
+        throw new IllegalArgumentException("route " + name);
+      }
+      carIndex++;
+      head = Math.max(head, front);
       tail = Math.min(tail, position.metres() - padding);
     }
     if (tail < 0 || head > index.length()) {

@@ -2,11 +2,17 @@ package org.fetarute.fetaruteTCAddon.drive.driver;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
+import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCurve;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignalLookahead;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
@@ -25,6 +31,32 @@ class DriverProtectionTest {
 
   private static final DriverConfig CONFIG = DriverConfig.defaults();
   private static final double SERVICE = 1.0;
+
+  /** 远端跟驰约束不影响贴限速、固定侧容差内超速和上一拍常用制动的松闸。 */
+  @Test
+  void distantSectionDoesNotBrakeAtOrAboveFixedLimit() {
+    var section =
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(3548, 79)));
+    var fixed = new Decision(Intervention.NONE, 16, false, false);
+    for (double speed : new double[] {0, 15.9, 16, 16.1}) {
+      var input =
+          new Input(
+              speed,
+              speed == 0,
+              null,
+              0,
+              0,
+              SERVICE,
+              emergencyDistance(speed),
+              REACTION,
+              false,
+              true);
+      var result = DriverProtection.restrict(fixed, input, CONFIG, section);
+      assertEquals(16, result.permittedBps());
+      assertEquals(Intervention.NONE, result.intervention());
+      assertFalse(result.tractionInhibited());
+    }
+  }
 
   /** 测试车按 1.4 格/秒² 紧急制动，另留 0.15 秒建压距离。 */
   private static double emergencyDistance(double speed) {
@@ -102,6 +134,110 @@ class DriverProtectionTest {
     }
   }
 
+  /** CSB 004 转黄时第三条边是 28.8 km/h。真正的慢速边曲线只在接近时收紧，正式许可全程不能放宽。 */
+  @Test
+  void yellowAndLowerSpeedEdgeUseIndependentCurves() {
+    double line = 60 / 3.6;
+    var curve = SpeedCurve.ato(1.1, 1.2, 0.75);
+    for (long distance : List.of(99L, 101L)) {
+      var edges =
+          List.of(
+              new SignalLookahead.EdgeSpeedConstraint(0, line),
+              new SignalLookahead.EdgeSpeedConstraint(distance - 49, line),
+              new SignalLookahead.EdgeSpeedConstraint(distance, 8));
+      var reference = SpeedEnvelope.edgeSpeedConstraints(edges, curve, line);
+      var formal = SpeedEnvelope.edgeSpeedConstraints(edges, curve, 10);
+      for (boolean station : List.of(false, true)) {
+        var automatic = SpeedEnvelope.empty().withCautionCap(10, line);
+        if (station) {
+          automatic = automatic.withApproachHold(traveled -> 6, 10);
+        }
+        double target = station ? 6 : 10;
+        var view =
+            automatic
+                .withAll(SpeedEnvelope.edgeSpeedConstraints(edges, curve, target))
+                .manual(target);
+        assertEquals(10, view.targetBps());
+        var manual = view.envelope();
+        assertSame(manual, manual.manual(10).envelope(), "重复读取人工许可时不应重建慢速边曲线");
+        assertEquals(11, manual.withSignalCap(11).cautionTransitionLimitBps(10, 0), 1e-9);
+        assertEquals(9.99, manual.cautionTransitionLimitBps(9.99, 0), 1e-9);
+        for (double traveled = 0; traveled <= distance + 1; traveled += .25) {
+          assertEquals(formal.limitBps(traveled), manual.limitBps(traveled), 1e-9);
+          assertEquals(
+              reference.limitBps(traveled), manual.cautionTransitionLimitBps(10, traveled), 1e-9);
+        }
+        var caution =
+            new DriverDirective(
+                SignalAspect.PROCEED_WITH_CAUTION,
+                null,
+                10,
+                10,
+                true,
+                OptionalLong.of(137),
+                manual);
+        for (double kmh : List.of(49.69, 50.0)) {
+          double speed = kmh / 3.6;
+          supervise(0, speed, proceed(line));
+          assertEquals(Intervention.SERVICE, supervise(1, speed, caution));
+          assertEquals(
+              Intervention.EMERGENCY,
+              protection
+                  .evaluateTick(
+                      new Input(
+                          speed,
+                          false,
+                          caution,
+                          1,
+                          distance - 1,
+                          SERVICE,
+                          emergencyDistance(speed),
+                          REACTION,
+                          false,
+                          true),
+                      CONFIG,
+                      2)
+                  .intervention());
+        }
+      }
+    }
+  }
+
+  /** 线路 60、黄灯 36，前方一格的 37.8 限速比黄灯高，仍应独立约束紧急制动。 */
+  @Test
+  void cautionCannotHideAnUpcomingEdgeAboveItsTarget() {
+    double line = 60 / 3.6;
+    var curve = SpeedCurve.ato(1, 1.2, 0.75);
+    var edges =
+        List.of(
+            new SignalLookahead.EdgeSpeedConstraint(0, line),
+            new SignalLookahead.EdgeSpeedConstraint(1, 10.5));
+    var reference = SpeedEnvelope.edgeSpeedConstraints(edges, curve, line);
+    for (boolean station : List.of(false, true)) {
+      var automatic = SpeedEnvelope.empty().withCautionCap(10, line);
+      if (station) {
+        automatic = automatic.withApproachHold(traveled -> 6, 10);
+      }
+      double target = station ? 6 : 10;
+      automatic = automatic.withAll(SpeedEnvelope.edgeSpeedConstraints(edges, curve, target));
+      var manual = automatic.manual(target);
+      assertEquals(target, automatic.limitBps(0));
+      assertEquals(10, manual.targetBps());
+      assertEquals(edges, manual.envelope().edgeLimits());
+      for (double traveled : List.of(0.0, 0.5, 1.0)) {
+        assertEquals(
+            reference.limitBps(traveled),
+            manual.envelope().cautionTransitionLimitBps(10, traveled),
+            1e-8);
+      }
+      for (int kmh : List.of(49, 50)) {
+        double speed = kmh / 3.6;
+        supervise(0, speed, proceed(line));
+        assertEquals(Intervention.EMERGENCY, supervise(1, speed, yellow(manual.envelope())));
+      }
+    }
+  }
+
   @Test
   void proceedWithCautionOnlyTransitionsAtTheActualSignalCap() {
     var envelope = SpeedEnvelope.empty().withCautionCap(10, 22).withOrigin("T1", 5);
@@ -156,7 +292,8 @@ class DriverProtectionTest {
                     false,
                     1,
                     true,
-                    true),
+                    true,
+                    false),
                 CONFIG,
                 3)
             .intervention());
@@ -419,7 +556,8 @@ class DriverProtectionTest {
             false,
             remaining,
             precise,
-            terminal),
+            terminal,
+            false),
         CONFIG);
   }
 
@@ -501,7 +639,8 @@ class DriverProtectionTest {
                 false,
                 0.0,
                 true,
-                true),
+                true,
+                false),
             tight);
     assertTrue(atStopPoint.permittedBps() > 0.0, "停车点处还能对标");
   }
@@ -545,5 +684,113 @@ class DriverProtectionTest {
     double limit = CONFIG.terminalOverrunBlocks();
     assertEquals(Intervention.SERVICE, evalStation(0.3, -limit, false, true).intervention());
     assertTrue(evalStation(15.0, 2.0, false, true).intervention() != Intervention.CLAMP);
+  }
+
+  /** WSD 末段，三格时保持常用制动，授权距离缺失时零许可持续制动。真正撤销授权仍立即执行。 */
+  @Test
+  void heldAuthorityBrakesThroughTheLastWholeBlockWithoutMovingTheEmergencyLine() {
+    var held = stop(3, StopControlMode.BRAKING_WITHIN_AUTHORITY);
+    var near = eval(4.83 / 3.6, held);
+    assertEquals(Intervention.SERVICE, near.intervention());
+    assertEquals(DriverProtection.brakingCurveBps(2, SERVICE, REACTION), near.permittedBps(), 1e-9);
+    var missing =
+        new DriverDirective(
+            SignalAspect.STOP,
+            StopControlMode.BRAKING_WITHIN_AUTHORITY,
+            0,
+            0,
+            false,
+            OptionalLong.empty(),
+            null);
+    for (double speed : new double[] {3.63 / 3.6, 0.4}) {
+      var lost = eval(speed, missing);
+      assertEquals(0, lost.permittedBps());
+      assertEquals(Intervention.SERVICE, lost.intervention());
+      assertEquals(
+          Intervention.EMERGENCY, eval(speed, stop(3, StopControlMode.HARD_STOP)).intervention());
+    }
+    assertEquals(Intervention.NONE, eval(0, missing).intervention());
+    assertEquals(Intervention.CLAMP, eval(0.4, held, 0, 3, false, false).intervention());
+  }
+
+  private Decision step(long tick, double speed, DriverDirective d) {
+    return protection.evaluateTick(
+        new Input(speed, false, d, 0, 0, SERVICE, emergencyDistance(speed), REACTION, false, false),
+        CONFIG,
+        tick);
+  }
+
+  /** 合规惰行时授权突降，仍按原紧急距离强停；固定侧独立超速或硬停仍计分。 */
+  @Test
+  void suddenStopDoesNotChargeACompliantDriverOrRelaxProtection() {
+    var held = stop(5, StopControlMode.BRAKING_WITHIN_AUTHORITY);
+    step(1, 9.4, yellow());
+    var decision = step(2, 9.4, held);
+    assertEquals(Intervention.CLAMP, decision.intervention());
+    assertTrue(decision.tractionInhibited());
+    assertEquals(Intervention.NONE, decision.scoredIntervention());
+    step(3, 10.5, yellow());
+    assertEquals(Intervention.CLAMP, step(4, 10.5, held).scoredIntervention());
+    step(5, 9.4, yellow());
+    assertEquals(Intervention.CLAMP, step(7, 9.4, held).scoredIntervention());
+    step(8, 9.4, yellow());
+    var slow =
+        new DriverDirective(
+            SignalAspect.STOP,
+            held.stopMode(),
+            0,
+            5,
+            false,
+            OptionalLong.of(5),
+            SpeedEnvelope.empty().withSignalCap(5));
+    assertEquals(Intervention.CLAMP, step(9, 9.4, slow).scoredIntervention());
+    step(10, 9.4, yellow());
+    assertEquals(
+        Intervention.EMERGENCY,
+        step(11, 9.4, stop(200, StopControlMode.HARD_STOP)).scoredIntervention());
+  }
+
+  @Test
+  void suddenServiceRemainsUnscoredOnlyForTheContinuousBrake() {
+    var held = stop(45, StopControlMode.BRAKING_WITHIN_AUTHORITY);
+    step(1, 9.4, yellow());
+    var first = step(2, 9.4, held);
+    assertEquals(Intervention.SERVICE, first.intervention());
+    assertEquals(Intervention.NONE, first.scoredIntervention());
+    assertEquals(Intervention.NONE, step(3, 9.35, held).scoredIntervention());
+    assertEquals(Intervention.SERVICE, step(4, 9.4, held).scoredIntervention());
+    step(5, 9.4, yellow());
+    step(6, 9.4, stop(150, StopControlMode.BRAKING_WITHIN_AUTHORITY));
+    assertEquals(Intervention.SERVICE, step(7, 9.4, held).scoredIntervention());
+  }
+
+  /** HAS→OFL 复测中先突收至 41 格。建压抬高曲线的下一拍仍在制动，再收至 21 格不能补扣强停分。 */
+  @Test
+  void continuousBrakeKeepsAttributionWhenPressureBuildsBeforeSecondCut() {
+    var held = stop(41, StopControlMode.BRAKING_WITHIN_AUTHORITY);
+    double speed = 33.895 / 3.6;
+    step(1, speed, yellow());
+    var initial =
+        protection.evaluateTick(
+            new Input(speed, false, held, 0, 0, 1.2, emergencyDistance(speed), 0.34, false, false),
+            CONFIG,
+            2,
+            false);
+    assertEquals(Intervention.SERVICE, initial.intervention());
+    assertEquals(Intervention.NONE, initial.scoredIntervention());
+    speed = 33.873 / 3.6;
+    var building =
+        protection.evaluateTick(
+            new Input(
+                speed, false, held, 1, 0.47, 1.2, emergencyDistance(speed), 0.25, false, true),
+            CONFIG,
+            3,
+            false);
+    assertTrue(building.permittedBps() > speed);
+    assertEquals(Intervention.SERVICE, building.intervention());
+    assertEquals(Intervention.NONE, building.scoredIntervention());
+    var cut = step(4, 30.58 / 3.6, stop(21, StopControlMode.BRAKING_WITHIN_AUTHORITY));
+    assertEquals(Intervention.CLAMP, cut.intervention());
+    assertEquals(Intervention.NONE, cut.scoredIntervention());
   }
 }

@@ -63,7 +63,8 @@ public final class RailInterlockingZoneIndex {
     this.zoneKeysByCell = buildZoneCellIndex(zoneInfoByKey);
     Map<RailFootprintCell, Set<EdgeId>> immutableByCell = new HashMap<>();
     edgeIdsByCell.forEach((cell, edges) -> immutableByCell.put(cell, Set.copyOf(edges)));
-    this.edgeIdsByCell = Map.copyOf(immutableByCell);
+    // 连续轨道坐标在 Map.copyOf 的开放寻址表里容易形成长探测链。此处没有泄漏可写引用。
+    this.edgeIdsByCell = Collections.unmodifiableMap(immutableByCell);
     this.coverage = coverage;
   }
 

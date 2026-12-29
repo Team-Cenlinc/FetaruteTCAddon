@@ -153,15 +153,9 @@ final class HeldAuthorityBraking {
     if (nodes.size() < 2 || !currentNode.equals(nodes.get(0))) {
       return Decision.instant("plan-not-from-current-node", true);
     }
-    int endIndex = nodes.subList(1, nodes.size()).indexOf(token.authorityEndNode().get()) + 1;
+    int endIndex = brakingEndIndex(nodes, token.authorityEndNode().get(), nextRouteNode);
     if (endIndex <= 0) {
       return Decision.instant("authority-end-not-ahead", true);
-    }
-    if (nextRouteNode != null) {
-      int routeNodeIndex = nodes.subList(1, nodes.size()).indexOf(nextRouteNode) + 1;
-      if (routeNodeIndex > 0) {
-        endIndex = Math.min(endIndex, routeNodeIndex);
-      }
     }
     if (edges.size() < endIndex) {
       return Decision.instant("plan-inconsistent", true);
@@ -210,6 +204,21 @@ final class HeldAuthorityBraking {
         Optional.of(new Plan(tokenAhead, stopDistance, nodes.get(endIndex))),
         "held-authority",
         true);
+  }
+
+  /** 沿既有授权制动和预告共用的终点。只取本次有向路径上第一次遇到的节点； 下一路由节点可能更近，但不能单独证明存在前方授权。返回 0 表示没有可用的前方边界。 */
+  static int brakingEndIndex(List<NodeId> nodes, NodeId authorityEnd, NodeId nextRouteNode) {
+    int routeEnd = 0;
+    for (int i = 1; i < nodes.size(); i++) {
+      NodeId node = nodes.get(i);
+      if (authorityEnd.equals(node)) {
+        return routeEnd > 0 ? routeEnd : i;
+      }
+      if (routeEnd == 0 && nextRouteNode != null && nextRouteNode.equals(node)) {
+        routeEnd = i;
+      }
+    }
+    return 0;
   }
 
   /** 车头已驶过首条边起点的距离，向上取整；插值读不到或被钳到末端时为空。 */

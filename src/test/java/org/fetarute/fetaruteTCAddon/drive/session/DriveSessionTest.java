@@ -185,6 +185,15 @@ class DriveSessionTest {
         DriverProtection.Intervention.NONE,
         link.lastDecision().intervention(),
         "司机已经在 B4，尚有停车余量，不应计入防护介入");
+    double permitted = link.lastDecision().permittedBps();
+    assertEquals(Notch.B4, session.superviseDriver(Notch.N, 102));
+    assertEquals(
+        DriverProtection.Intervention.SERVICE,
+        link.lastDecision().intervention(),
+        "同一位置缓解时，整格测距的预留量应接续 B4");
+    assertEquals(permitted, link.lastDecision().permittedBps(), "档位不改变真实授权");
+    brakingSignal(session, 1, 10, SignalAspect.STOP);
+    assertEquals(Notch.EB, session.superviseDriver(Notch.B4, 103), "已有 B4 不能跳过真实越界保护");
   }
 
   @Test

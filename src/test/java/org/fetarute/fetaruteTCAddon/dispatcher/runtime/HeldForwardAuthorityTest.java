@@ -44,6 +44,20 @@ class HeldForwardAuthorityTest {
   private static final OccupancyResource SWITCHER_C =
       OccupancyResource.forConflict("switcher:" + C.value());
 
+  /** 前瞻反复收紧和解除时只能回到占用申请的等级，硬资源、终点和申请版本必须不变。 */
+  @Test
+  void aTighterSignalCannotChangeOrWidenTheAcquiredAuthority() {
+    var granted = token(D, false, granted(), SignalAspect.PROCEED_WITH_CAUTION);
+    var limited = granted.activate(D.value(), SignalAspect.CAUTION);
+    assertEquals(SignalAspect.CAUTION, limited.aspect());
+    var restored = limited.activate(D.value(), SignalAspect.PROCEED);
+    assertEquals(SignalAspect.PROCEED_WITH_CAUTION, restored.aspect());
+    assertEquals(granted.activate(D.value()), restored);
+    assertEquals(granted.resources(), restored.resources());
+    assertEquals(granted.authorityEndNode(), restored.authorityEndNode());
+    assertEquals(granted.claimVersion(), restored.claimVersion());
+  }
+
   @Test
   void keepsTheGrantedHeldStretchUpToTheAuthorityEnd() {
     Set<OccupancyResource> retained =
@@ -150,6 +164,11 @@ class HeldForwardAuthorityTest {
 
   private static MovementAuthorizationToken token(
       NodeId end, boolean active, List<OccupancyResource> resources) {
+    return token(end, active, resources, SignalAspect.PROCEED);
+  }
+
+  private static MovementAuthorizationToken token(
+      NodeId end, boolean active, List<OccupancyResource> resources, SignalAspect aspect) {
     return new MovementAuthorizationToken(
         TRAIN,
         1L,
@@ -159,7 +178,7 @@ class HeldForwardAuthorityTest {
         Optional.of(end),
         3,
         resources,
-        SignalAspect.PROCEED,
+        aspect,
         active,
         Optional.empty());
   }

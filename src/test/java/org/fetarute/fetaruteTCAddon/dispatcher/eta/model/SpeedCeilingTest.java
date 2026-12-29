@@ -13,6 +13,23 @@ class SpeedCeilingTest {
   private static final double FREE = Double.POSITIVE_INFINITY;
   private static final SpeedCurve CURVE = new SpeedCurve(1.0, 1.0);
 
+  /** 提前截断只减少积分步数，尤其要先做末段插值再取独立上限。 */
+  @Test
+  void boundedBrakingMatchesFullCurveAtEveryCutoff() {
+    for (double distance : new double[] {0, 0.125, 26, 26.125, 160, 3548}) {
+      for (double end : new double[] {0, 8, 85}) {
+        double full = SpeedCeiling.brakingLimitBps(CURVE, 80, end, distance);
+        for (double cap :
+            new double[] {
+              0, 5, 16.667, Math.max(0, Math.nextDown(full)), full, Math.nextUp(full), 90
+            }) {
+          assertEquals(
+              Math.min(full, cap), SpeedCeiling.brakingLimitBps(CURVE, 80, end, distance, cap));
+        }
+      }
+    }
+  }
+
   /** 运行时前瞻用的单点制动与编表天花板是同一条曲线：等于一条单边天花板在起点的值。 */
   @Test
   void brakingLimitMatchesASingleEdgeCeiling() {

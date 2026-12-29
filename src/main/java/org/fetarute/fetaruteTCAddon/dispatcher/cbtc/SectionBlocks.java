@@ -6,33 +6,48 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
 
-/** 原预览可能依赖选区外的绕行路径，因此比较整个有效封锁集合。复用图服务的不可变覆盖表， 只有表被替换、临时封锁到期或时钟回退时才重算。 */
+/** 原预览可能依赖选区外的绕行路径，因此比较所有相关分量的有效封锁集合。复用图服务的不可变覆盖表， 只有表被替换、临时封锁到期或时钟回退时才重算。 */
 final class SectionBlocks {
   private final EdgeOverrideRailGraph initial;
+  private final java.util.function.Predicate<EdgeId> relevant;
   private Map<EdgeId, RailEdgeOverrideRecord> checked;
   private Instant checkedAt = Instant.MIN;
   private Instant expires = Instant.MIN;
 
   SectionBlocks(EdgeOverrideRailGraph initial) {
+    this(initial, edge -> true);
+  }
+
+  SectionBlocks(EdgeOverrideRailGraph initial, java.util.function.Predicate<EdgeId> relevant) {
     this.initial = initial;
+    this.relevant = relevant;
+  }
+
+  /** 采样后至实际扣车或发放许可之间，还要排除封锁到期及系统时间回退。 */
+  boolean current(Instant now) {
+    return !now.isBefore(checkedAt) && now.isBefore(expires);
   }
 
   void validate(
       Map<EdgeId, RailEdgeOverrideRecord> overrides, Instant now, TrainObservations.Budget budget) {
     budget.check();
-    if (checked == overrides && !now.isBefore(checkedAt) && now.isBefore(expires)) {
+    if (checked == overrides && current(now)) {
       return;
     }
     var active =
         new EdgeOverrideRailGraph(initial.delegate(), overrides, now).overrideBlockedEdges();
-    if (!initial.overrideBlockedEdges().equals(active)) {
+    var before = initial.overrideBlockedEdges();
+    if (before.stream().anyMatch(edge -> !active.contains(edge) && relevant.test(edge))
+        || active.stream().anyMatch(edge -> !before.contains(edge) && relevant.test(edge))) {
       throw new IllegalStateException("block-changed");
     }
     Instant next = Instant.MAX;
     for (var edge : active) {
       budget.check();
       var record = overrides.get(edge);
-      if (!record.blockedManual() && record.blockedUntil().orElseThrow().isBefore(next)) {
+      if (relevant.test(edge)
+          && !record.blockedManual()
+          && record.blockedUntil().orElseThrow().isBefore(next)) {
         next = record.blockedUntil().orElseThrow();
       }
     }
