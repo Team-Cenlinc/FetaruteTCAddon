@@ -15,6 +15,9 @@ public interface RailNodeRepository {
 
   List<RailNodeRecord> listByWorld(UUID worldId);
 
+  /** 本仓库在该世界写入时递增，用于检测后台核对之后到换图之前的改牌。回滚也可作废旧预览。 */
+  long revision(UUID worldId);
+
   void upsert(RailNodeRecord node);
 
   /** 仅迁移节点 ID、TC 目的地和运营商文本。旧节点缺失或新 ID 已占用时整批回滚。 */

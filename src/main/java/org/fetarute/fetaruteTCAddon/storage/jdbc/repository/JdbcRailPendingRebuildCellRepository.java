@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.storage.jdbc.repository;
 
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -36,10 +37,18 @@ public final class JdbcRailPendingRebuildCellRepository extends JdbcRepositorySu
   @Override
   public List<PendingRebuildCell> listByWorld(UUID worldId) {
     Objects.requireNonNull(worldId, "worldId");
+    try (var connection = openConnection()) {
+      return readCells(connection, worldId);
+    } catch (SQLException ex) {
+      throw new StorageException("读取 " + TABLE + " 失败", ex);
+    }
+  }
+
+  private List<PendingRebuildCell> readCells(ConnectionResource connection, UUID worldId)
+      throws SQLException {
     String sql = "SELECT x, y, z, node_id, first_seen FROM " + table(TABLE) + " WHERE world_id = ?";
     List<PendingRebuildCell> results = new ArrayList<>();
-    try (var connection = openConnection();
-        var statement = connection.prepareStatement(sql)) {
+    try (var statement = connection.prepareStatement(sql)) {
       setUuid(statement, 1, worldId);
       try (var rs = statement.executeQuery()) {
         while (rs.next()) {
@@ -52,8 +61,6 @@ public final class JdbcRailPendingRebuildCellRepository extends JdbcRepositorySu
         }
       }
       return results;
-    } catch (SQLException ex) {
-      throw new StorageException("读取 " + TABLE + " 失败", ex);
     }
   }
 
@@ -70,29 +77,82 @@ public final class JdbcRailPendingRebuildCellRepository extends JdbcRepositorySu
               setUuid(delete, 1, worldId);
               delete.executeUpdate();
             }
-            if (cells.isEmpty()) {
-              return null;
-            }
-            try (var insert =
-                connection.prepareStatement(
-                    "INSERT INTO "
-                        + table(TABLE)
-                        + " (world_id, x, y, z, node_id, first_seen) VALUES (?, ?, ?, ?, ?, ?)")) {
-              for (PendingRebuildCell cell : cells) {
-                setUuid(insert, 1, worldId);
-                insert.setInt(2, cell.cell().x());
-                insert.setInt(3, cell.cell().y());
-                insert.setInt(4, cell.cell().z());
-                insert.setString(5, cell.cause().map(NodeId::value).orElse(""));
-                setInstant(insert, 6, cell.firstSeen().orElse(null));
-                insert.addBatch();
-              }
-              insert.executeBatch();
-            }
+            insertCells(connection, worldId, cells);
             return null;
           });
     } catch (SQLException ex) {
       throw new StorageException("写入 " + TABLE + " 失败", ex);
+    }
+  }
+
+  @Override
+  public void remove(UUID worldId, Collection<PendingRebuildCell> cells) {
+    if (cells.isEmpty()) {
+      return;
+    }
+    String sql =
+        "DELETE FROM " + table(TABLE) + " WHERE world_id=? AND x=? AND y=? AND z=? AND node_id=?";
+    try {
+      inTransaction(
+          connection -> {
+            try (var delete = connection.prepareStatement(sql)) {
+              for (var cell : cells) {
+                bindKey(delete, worldId, cell);
+                delete.addBatch();
+              }
+              executeCheckedBatch(delete, cells.size());
+            }
+            return null;
+          });
+    } catch (SQLException ex) {
+      throw new StorageException("解除局部待重建封锁失败", ex);
+    }
+  }
+
+  @Override
+  public void restoreMissing(UUID worldId, Collection<PendingRebuildCell> cells) {
+    if (cells.isEmpty()) {
+      return;
+    }
+    try {
+      inTransaction(
+          connection -> {
+            var missing = new java.util.HashSet<>(cells);
+            missing.removeAll(readCells(connection, worldId));
+            insertCells(connection, worldId, missing);
+            return null;
+          });
+    } catch (SQLException ex) {
+      throw new StorageException("恢复局部待重建封锁失败", ex);
+    }
+  }
+
+  private void bindKey(PreparedStatement statement, UUID worldId, PendingRebuildCell cell)
+      throws SQLException {
+    setUuid(statement, 1, worldId);
+    statement.setInt(2, cell.cell().x());
+    statement.setInt(3, cell.cell().y());
+    statement.setInt(4, cell.cell().z());
+    statement.setString(5, cell.cause().map(NodeId::value).orElse(""));
+  }
+
+  private void insertCells(
+      ConnectionResource connection, UUID worldId, Collection<PendingRebuildCell> cells)
+      throws SQLException {
+    if (cells.isEmpty()) {
+      return;
+    }
+    try (var insert =
+        connection.prepareStatement(
+            "INSERT INTO "
+                + table(TABLE)
+                + " (world_id, x, y, z, node_id, first_seen) VALUES (?, ?, ?, ?, ?, ?)")) {
+      for (var cell : cells) {
+        bindKey(insert, worldId, cell);
+        setInstant(insert, 6, cell.firstSeen().orElse(null));
+        insert.addBatch();
+      }
+      insert.executeBatch();
     }
   }
 

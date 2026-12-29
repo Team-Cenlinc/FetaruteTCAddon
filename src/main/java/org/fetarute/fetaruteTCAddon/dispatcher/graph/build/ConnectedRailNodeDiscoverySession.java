@@ -90,6 +90,42 @@ public final class ConnectedRailNodeDiscoverySession {
   private final Set<RailBlockPos> scannedSignBlocks = new HashSet<>();
   private final Set<Object> scannedTrackedSignKeys = new HashSet<>();
 
+  private Set<String> sectionEnds = Set.of();
+  private final Set<RailBlockPos> endRails = new HashSet<>();
+  private final Set<RailBlockPos> sectionAnchors = new HashSet<>();
+
+  /** 仅沿确实经过的 RailPiece 读牌。整块扫描还会收进邻线牌子，不能作为定界依据。 */
+  void limitToSection(Set<String> ends) {
+    sectionEnds = Set.copyOf(ends);
+    chunkQueue.clear();
+  }
+
+  /** 发现端点就停，不能将端点外侧的分支或邻线纳入重扫。 */
+  boolean stopAt(RailBlockPos rail) {
+    if (sectionEnds.isEmpty()) {
+      return false;
+    }
+    if (endRails.contains(rail)) {
+      return true;
+    }
+    if (RailBlockAccess.isJunction(access, rail, access.neighbors(rail))) {
+      throw new IllegalStateException("区间内部存在道岔分支，请缩小重建范围 " + rail);
+    }
+    return false;
+  }
+
+  void recordSectionAnchor(RailBlockPos rail, String id) {
+    if (sectionEnds.isEmpty()) {
+      return;
+    }
+    if (!sectionAnchors.add(rail)) {
+      throw new IllegalStateException("同一轨道有多个节点，无法安全定界 " + rail);
+    }
+    if (sectionEnds.contains(id)) {
+      endRails.add(rail);
+    }
+  }
+
   private long processedRailSteps;
   private int scannedTileEntities;
   private int scannedSigns;
@@ -259,11 +295,18 @@ public final class ConnectedRailNodeDiscoverySession {
       if (current == null) {
         return progressed;
       }
+      if (!sectionEnds.isEmpty() && !prepareSignColumns(current)) {
+        railQueue.addFirst(current);
+        return progressed;
+      }
       processedRailSteps++;
       progressed++;
       railStepsThisTick++;
 
       scanSignsFromRailPiece(current, byNodeId);
+      if (stopAt(current)) {
+        continue;
+      }
 
       if (!chunkLoadOptions.enabled()) {
         Set<RailBlockPos> neighbors = access.neighbors(current);
@@ -558,7 +601,9 @@ public final class ConnectedRailNodeDiscoverySession {
         ticketedChunkKeys.add(key);
       }
     }
-    chunkQueue.add(world.getChunkAt(chunkX, chunkZ));
+    if (sectionEnds.isEmpty()) {
+      chunkQueue.add(world.getChunkAt(chunkX, chunkZ));
+    }
   }
 
   /**
@@ -668,6 +713,26 @@ public final class ConnectedRailNodeDiscoverySession {
     return (int) key;
   }
 
+  /** 现场重查需要读轨道周围一格内的牌柱，先用发现阶段的预算异步加载，不能让 TC 在主线程补加载。 */
+  boolean prepareSignColumns(RailBlockPos pos) {
+    boolean ready = true;
+    for (int x = (pos.x() - 1) >> 4; x <= ((pos.x() + 1) >> 4); x++) {
+      for (int z = (pos.z() - 1) >> 4; z <= ((pos.z() + 1) >> 4); z++) {
+        if (world.isChunkLoaded(x, z)) {
+          queueChunk(x, z);
+          continue;
+        }
+        long key = chunkKey(x, z);
+        scheduleChunkLoad(key);
+        if (!pendingLoadChunkKeys.contains(key) && !inFlightChunkLoads.containsKey(key)) {
+          throw new IllegalStateException("区间牌子周围区块未能加载，请核对配额和区块 " + x + "," + z);
+        }
+        ready = false;
+      }
+    }
+    return ready;
+  }
+
   private void scanSignsFromRailPiece(RailBlockPos railPos, Map<String, RailNodeRecord> byNodeId) {
     if (railPos == null) {
       return;
@@ -678,10 +743,17 @@ public final class ConnectedRailNodeDiscoverySession {
 
     RailPiece piece = RailPiece.create(world.getBlockAt(railPos.x(), railPos.y(), railPos.z()));
     if (piece == null || piece.isNone()) {
+      if (!sectionEnds.isEmpty()) {
+        throw new IllegalStateException("区间轨道已变化 " + railPos);
+      }
       return;
     }
 
-    TrackedSign[] signs = piece.signs();
+    TrackedSign[] signs =
+        sectionEnds.isEmpty() ? piece.signs() : RailLookup.discoverSignsAtRailPiece(piece);
+    if (!sectionEnds.isEmpty() && signs == null) {
+      throw new IllegalStateException("无法读取区间轨道牌子 " + railPos);
+    }
     if (signs == null || signs.length == 0) {
       return;
     }
@@ -691,15 +763,18 @@ public final class ConnectedRailNodeDiscoverySession {
         continue;
       }
 
-      // 统一通过 RailPiece.signs() 获取 TC 认可的牌子与 railBlock，对齐锚点轨道。
+      // 使用 TC 的关联与唯一键，避免重复扫描同一轨道牌面。
       Object uniqueKey = tracked.getUniqueKey();
       if (uniqueKey != null && !scannedTrackedSignKeys.add(uniqueKey)) {
         continue;
       }
       scannedSigns++;
-      GraphSignParsers.parse(tracked)
+      (sectionEnds.isEmpty()
+              ? GraphSignParsers.parse(tracked)
+              : GraphSignParsers.parseSection(tracked, world.getName(), railPos))
           .ifPresent(
               def -> {
+                recordSectionAnchor(railPos, def.nodeId().value());
                 RailBlockPos anchorPos = resolveRailPosFromTrackedSign(tracked, railPos);
                 int x = anchorPos.x();
                 int y = anchorPos.y();

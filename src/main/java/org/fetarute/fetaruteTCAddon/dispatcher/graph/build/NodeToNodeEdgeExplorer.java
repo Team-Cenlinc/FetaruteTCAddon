@@ -86,6 +86,13 @@ public final class NodeToNodeEdgeExplorer {
 
   private final World world;
   private final Map<RailBlockPos, NodeId> anchorIndex;
+  private Optional<Set<RailBlockPos>> sectionRails = Optional.empty();
+
+  /** 端点会向两侧发出 walker，走到本次发现范围外的第一步就结束，不采集外侧轨道。 */
+  void limitToRails(Set<RailBlockPos> rails) {
+    sectionRails = Optional.of(Set.copyOf(rails));
+  }
+
   private final Set<NodeId> switcherNodeIds;
   private final double maxDistance;
   private final Consumer<String> debugLogger;
@@ -354,6 +361,9 @@ public final class NodeToNodeEdgeExplorer {
       RailBlockPos neighborPos =
           new RailBlockPos(
               neighborRailBlock.getX(), neighborRailBlock.getY(), neighborRailBlock.getZ());
+      if (sectionRails.isPresent() && !sectionRails.get().contains(neighborPos)) {
+        continue;
+      }
       if (neighborPos.equals(center) || !visited.add(neighborPos)) {
         continue;
       }
@@ -450,6 +460,9 @@ public final class NodeToNodeEdgeExplorer {
 
     RailBlockPos currentPos =
         new RailBlockPos(currentBlock.getX(), currentBlock.getY(), currentBlock.getZ());
+    if (sectionRails.isPresent() && !sectionRails.get().contains(currentPos)) {
+      return true;
+    }
     NodeId targetNodeId = anchorIndex.get(currentPos);
     Set<RailFootprintCell> capturedCells = captureCurrentPath(ws, targetNodeId != null);
     if (!currentPos.equals(ws.previousRailPos)) {

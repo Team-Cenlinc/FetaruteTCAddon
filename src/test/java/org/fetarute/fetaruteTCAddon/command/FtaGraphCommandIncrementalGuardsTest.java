@@ -12,13 +12,11 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.Instant;
-import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Consumer;
 import java.util.logging.Logger;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
@@ -75,32 +73,17 @@ final class FtaGraphCommandIncrementalGuardsTest {
   void signsPlacedRemovedOrMovedDuringExplorationAreDetected() throws Exception {
     UUID worldId = UUID.randomUUID();
     List<RailNodeRecord> expected = List.of(record(worldId, "A", 1), record(worldId, "B", 2));
-    RailNodeRepository nodeRepo = mock(RailNodeRepository.class);
-    StorageManager ready = storage(nodeRepo, true);
-    StorageManager notReady = storage(nodeRepo, false);
-    FetaruteTCAddon plugin = plugin();
-    when(plugin.getStorageManager()).thenReturn(ready);
-    FtaGraphCommand command = new FtaGraphCommand(plugin);
-    Method differ =
-        FtaGraphCommand.class.getDeclaredMethod("storedNodesDiffer", UUID.class, Collection.class);
-    assertTrue(differ.trySetAccessible());
-
-    when(nodeRepo.listByWorld(worldId)).thenReturn(List.of(expected.get(1), expected.get(0)));
-    assertFalse((boolean) differ.invoke(command, worldId, expected));
-
-    when(nodeRepo.listByWorld(worldId))
-        .thenReturn(List.of(expected.get(0), expected.get(1), record(worldId, "C", 3)));
-    assertTrue((boolean) differ.invoke(command, worldId, expected), "期间新放的牌子");
-
-    when(nodeRepo.listByWorld(worldId)).thenReturn(List.of(expected.get(0)));
-    assertTrue((boolean) differ.invoke(command, worldId, expected), "期间拆掉的牌子");
-
-    when(nodeRepo.listByWorld(worldId))
-        .thenReturn(List.of(expected.get(0), record(worldId, "B", 9)));
-    assertTrue((boolean) differ.invoke(command, worldId, expected), "期间挪了位置的牌子");
-
-    when(plugin.getStorageManager()).thenReturn(notReady);
-    assertTrue((boolean) differ.invoke(command, worldId, expected), "存储不可用按不一致处理");
+    assertFalse(
+        FtaGraphCommand.storedNodesDiffer(List.of(expected.get(1), expected.get(0)), expected));
+    assertTrue(
+        FtaGraphCommand.storedNodesDiffer(
+            List.of(expected.get(0), expected.get(1), record(worldId, "C", 3)), expected),
+        "期间新放的牌子");
+    assertTrue(FtaGraphCommand.storedNodesDiffer(List.of(expected.get(0)), expected), "期间拆掉的牌子");
+    assertTrue(
+        FtaGraphCommand.storedNodesDiffer(
+            List.of(expected.get(0), record(worldId, "B", 9)), expected),
+        "期间挪了位置的牌子");
   }
 
   @ParameterizedTest
@@ -133,33 +116,16 @@ final class FtaGraphCommandIncrementalGuardsTest {
             Optional.of(new RailGraphBuildContinuation(Instant.EPOCH, pausedSession, List.of())),
             List.of());
 
-    Method buildFinished =
-        FtaGraphCommand.class.getDeclaredMethod(
-            "buildFinished",
-            CommandSender.class,
-            World.class,
-            cacheKey.getClass(),
-            long.class,
-            LocaleManager.class,
-            org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp.class);
-    assertTrue(buildFinished.trySetAccessible());
-    @SuppressWarnings("unchecked")
-    Consumer<RailGraphBuildOutcome> finish =
-        (Consumer<RailGraphBuildOutcome>)
-            buildFinished.invoke(
-                command,
-                mock(CommandSender.class),
-                world,
-                cacheKey,
-                System.nanoTime(),
-                mock(LocaleManager.class),
-                source);
+    FtaGraphCommandApplyBuildSuccessTest.registerTask(command, world);
+    var finish =
+        command.buildFinished(
+            mock(CommandSender.class), world, System.nanoTime(), mock(LocaleManager.class), source);
 
     if (sourceChanged) {
       service.recordTrackSourceChange(worldId);
     }
 
-    finish.accept(outcome);
+    finish.accept(outcome.continuation(), () -> outcome);
 
     assertTrue(continuations(command).isEmpty());
     verify(previousSession).releaseChunkTickets();

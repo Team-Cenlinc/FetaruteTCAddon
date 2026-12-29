@@ -52,6 +52,12 @@ public final class JdbcRailInterlockingSnapshotRepository extends JdbcRepository
   @Override
   public RailInterlockingSnapshotRecord save(RailInterlockingSnapshotRecord snapshot) {
     Objects.requireNonNull(snapshot, "snapshot");
+    saveEncoded(snapshot.encode());
+    return snapshot;
+  }
+
+  @Override
+  public void saveEncoded(RailInterlockingSnapshotRecord.Encoded snapshot) {
     String insert =
         "INSERT INTO "
             + table("rail_interlocking_snapshots")
@@ -60,10 +66,9 @@ public final class JdbcRailInterlockingSnapshotRepository extends JdbcRepository
     try (var connection = openConnection();
         var statement = connection.prepareStatement(sql)) {
       setUuid(statement, 1, snapshot.worldId());
-      statement.setString(2, RailInterlockingSnapshotCodec.encode(snapshot));
+      statement.setString(2, snapshot.json());
       statement.executeUpdate();
       connection.commitIfNecessary();
-      return snapshot;
     } catch (SQLException ex) {
       throw new StorageException("保存 rail_interlocking_snapshots 失败", ex);
     }

@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 
@@ -23,7 +24,13 @@ public final class RailGraphComponentIndex {
   }
 
   public static RailGraphComponentIndex fromGraph(RailGraph graph) {
+    return fromGraph(graph, edge -> true);
+  }
+
+  /** 只沿满足条件的无向边分组。孤立节点仍自成一组，便于区分不可达与节点不存在。 */
+  public static RailGraphComponentIndex fromGraph(RailGraph graph, Predicate<RailEdge> include) {
     Objects.requireNonNull(graph, "graph");
+    Objects.requireNonNull(include, "include");
     Map<NodeId, String> componentByNode = new HashMap<>();
     Set<NodeId> visited = new HashSet<>();
     for (RailNode node : graph.nodes()) {
@@ -42,7 +49,7 @@ public final class RailGraphComponentIndex {
       while (!queue.isEmpty()) {
         NodeId current = queue.poll();
         for (RailEdge edge : graph.edgesFrom(current)) {
-          if (edge == null) {
+          if (edge == null || !include.test(edge)) {
             continue;
           }
           NodeId neighbor = current.equals(edge.from()) ? edge.to() : edge.from();

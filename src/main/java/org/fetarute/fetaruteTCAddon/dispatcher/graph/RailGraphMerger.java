@@ -19,7 +19,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 /**
  * RailGraph 合并工具：用于把一次 build 的结果合并进已有快照。
  *
- * <p>两种合并都不删除节点：
+ * <p>完整建图会核对同址换号，除此之外保留扫描边界外的有名节点：
  *
  * <ul>
  *   <li>{@link #appendOrReplaceComponents}（完整 build）：两端都在本次结果里的旧边被本次的边替换，其余旧边保留
@@ -46,6 +46,7 @@ public final class RailGraphMerger {
   public static MergeResult upsert(RailGraph original, RailGraph update) {
     Objects.requireNonNull(original, "original");
     Objects.requireNonNull(update, "update");
+    GraphSignReplacement.obsolete(original, update, false);
     RailGraph base = withoutChangedRepresentations(original, update);
 
     Map<NodeId, RailNode> nodesById = new HashMap<>();
@@ -226,7 +227,7 @@ public final class RailGraphMerger {
   /**
    * 完整 build 前：两端都在本次结果里的有名区间整段去掉（闭塞点由本次重新生成）。
    *
-   * <p>完整 build 不删节点，只替换两端都在本次结果里的边；旧闭塞点不在本次结果里，不先去掉的话它们和连向它们的子区间会留下来。
+   * <p>处理换号后只替换两端都在本次结果里的边；旧闭塞点不在本次结果里，不先去掉的话它们和连向它们的子区间会留下来。
    */
   private static RailGraph withoutReplacedSpans(RailGraph base, RailGraph update) {
     Set<NodeId> updateNodeIds = new HashSet<>();
@@ -247,8 +248,7 @@ public final class RailGraphMerger {
   }
 
   /** 去掉指定节点与区间（连着被去掉节点的区间一并去掉），足迹按剩下的区间保留。 */
-  private static RailGraph withoutParts(
-      RailGraph base, Set<NodeId> dropNodes, Set<EdgeId> dropEdges) {
+  static RailGraph withoutParts(RailGraph base, Set<NodeId> dropNodes, Set<EdgeId> dropEdges) {
     if (dropNodes.isEmpty() && dropEdges.isEmpty()) {
       return base;
     }
@@ -331,19 +331,20 @@ public final class RailGraphMerger {
    * <p>合并策略（v2 - 保守合并）：
    *
    * <ul>
-   *   <li>节点：update 中的节点会覆盖 base 中同 ID 的节点，但保留 base 中"update 未覆盖"的节点
+   *   <li>节点：update 中的节点会覆盖 base 中同 ID 的节点，但保留未覆盖节点，已确认被同址新牌替换的旧号除外
    *   <li>边：只删除"两端节点都在 update 中"的旧边（由本次重扫的边取代），保留"跨越 update 边界"的边
    *   <li>元数据：合并节点时保留旧节点的运维元数据（如果新节点没有）
    * </ul>
    *
    * <p>该策略确保多次局部 build 不会意外删除其他区域的数据。
    *
-   * <p>若需要完全替换某个区域，请先用 {@code /fta graph delete here} 清理后再 build。
+   * <p>需要更换区间内的节点时，用 {@code /fta graph rebuild section} 在两个保留的端点之间重扫。
    */
   public static MergeResult appendOrReplaceComponents(RailGraph original, RailGraph update) {
     Objects.requireNonNull(original, "original");
     Objects.requireNonNull(update, "update");
-    RailGraph base = withoutReplacedSpans(original, update);
+    Set<NodeId> obsolete = GraphSignReplacement.obsolete(original, update, true);
+    RailGraph base = withoutReplacedSpans(withoutParts(original, obsolete, Set.of()), update);
 
     // 收集 update 中的节点 ID
     Set<NodeId> updateNodeIds = new HashSet<>();
@@ -375,7 +376,7 @@ public final class RailGraphMerger {
     Map<EdgeId, RailEdge> edgesById = new HashMap<>();
 
     // 先加入 base 的边（排除"两端都在 update 中"的边，这些边会被 update 的边替换）
-    int removedEdges = 0;
+    int removedEdges = original.edges().size() - base.edges().size();
     for (RailEdge edge : base.edges()) {
       boolean fromInUpdate = updateNodeIds.contains(edge.from());
       boolean toInUpdate = updateNodeIds.contains(edge.to());
@@ -650,7 +651,7 @@ public final class RailGraphMerger {
     APPEND,
     /** 局部 build：update 覆盖 base 中同 ID 的节点/边，不做删除。 */
     UPSERT,
-    /** 完整 build 与 base 有重叠：两端都在 update 里的旧边由本次的边取代，节点不删。 */
+    /** 完整 build 与 base 有重叠：两端都在 update 里的旧边由本次的边取代，确认的旧号随之移除。 */
     REPLACE_EDGES
   }
 

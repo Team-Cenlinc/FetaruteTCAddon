@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -53,6 +52,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintC
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingEdgeSignature;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeRecord;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailGraphSnapshotRecord;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailInterlockingSnapshotCodec;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailInterlockingSnapshotRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailEdgeRepository;
@@ -132,23 +133,17 @@ final class FtaGraphCommandApplyBuildSuccessTest {
             nodes,
             List.of(),
             List.of());
-    assertThrows(
-        IllegalStateException.class,
-        () ->
-            command.activatePersistedGraph(
-                sender,
-                world,
-                result,
-                Optional.empty(),
-                locale,
-                service.captureTrackSource(worldId)));
+    trackWrites(provider);
+    finishBuild(command, sender, world, result, locale, service.captureTrackSource(worldId));
+    scheduled.tasks().remove().run();
+    scheduled.tasks().remove().run();
     assertSame(old, service.getSnapshot(world).orElseThrow().graph());
     org.mockito.Mockito.verify(nodeRepo, org.mockito.Mockito.never()).replaceWorld(any(), any());
     var store =
         new org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.PendingRailGraphStore(
             pluginFolder.resolve("pending-graphs"));
     assertTrue(store.load(worldId).isEmpty(), "整图写盘交给后台线程，被拦下的这一拍不写");
-    // 基线已在主线程取好：后台写盘时节点表再变，也不能让候选认新基线。
+    // 基线已在后台合并时取好：后台写盘时节点表再变，也不能让候选认新基线。
     when(nodeRepo.listByWorld(worldId)).thenReturn(List.of());
     scheduled.runAll();
     when(nodeRepo.listByWorld(worldId)).thenReturn(nodes);
@@ -168,23 +163,27 @@ final class FtaGraphCommandApplyBuildSuccessTest {
                 ((RailGraphInterlockingSupport) candidate.result().graph()).interlockingState()));
     service.setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
     command.activatePendingGraph(sender, world, locale);
+    scheduled.runAll();
     verify(locale).component("command.graph.pending.still-blocked");
     assertTrue(scheduled.isEmpty(), "重试仍被拦下时候选原样保留，不再重写");
     assertSame(old, service.getSnapshot(world).orElseThrow().graph());
     service.setSnapshotActivationGuard(scope -> java.util.Optional.empty());
     command.activatePendingGraph(sender, world, locale);
+    scheduled.runAll();
     verify(locale).component("command.graph.pending.activated");
     assertEquals(result.builtAt(), service.getSnapshot(world).orElseThrow().builtAt());
-    verify(nodeRepo).replaceWorld(eq(worldId), eq(nodes));
+    verify(nodeRepo, never()).replaceWorld(any(), any());
     verify(edgeRepo)
-        .replaceWorld(
+        .applyChanges(
             eq(worldId),
+            any(),
             org.mockito.ArgumentMatchers.argThat(
                 edges ->
                     edges.stream()
                         .anyMatch(
                             record ->
                                 record
+                                    .row()
                                     .footprintCells()
                                     .contains(new RailFootprintCell(1, 64, 1)))));
     assertTrue(store.load(worldId).isEmpty());
@@ -340,13 +339,10 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     when(plugin.getSignNodeRegistry()).thenReturn(registry);
     when(plugin.getStorageManager()).thenReturn(storageManager);
     when(plugin.getLogger()).thenReturn(Logger.getLogger("test"));
-    Server server = mock(Server.class);
-    BukkitScheduler scheduler = mock(BukkitScheduler.class);
-    when(plugin.getServer()).thenReturn(server);
-    when(server.getScheduler()).thenReturn(scheduler);
-    when(scheduler.runTaskAsynchronously(any(), any(Runnable.class)))
-        .thenReturn(mock(BukkitTask.class));
-
+    var schedule = scheduled(plugin);
+    when(provider.companies())
+        .thenReturn(mock(org.fetarute.fetaruteTCAddon.company.repository.CompanyRepository.class));
+    trackWrites(provider);
     FtaGraphCommand command = new FtaGraphCommand(plugin);
 
     EdgeId firstEdge = EdgeId.undirected(NodeId.of("A"), NodeId.of("X"));
@@ -376,13 +372,14 @@ final class FtaGraphCommandApplyBuildSuccessTest {
             List.of(),
             List.of());
 
-    command.applyBuildSuccess(
+    finishBuild(
+        command,
         mock(CommandSender.class),
         world,
         update,
-        RailGraphBuildCompletion.COMPLETE,
         mock(LocaleManager.class),
         railGraphService.captureTrackSource(worldId));
+    schedule.runAll();
 
     RailGraph merged = railGraphService.getSnapshot(world).orElseThrow().graph();
     assertEquals(4, merged.nodes().size());
@@ -401,18 +398,21 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     assertEquals(11, registry.findByNodeId(NodeId.of("Y"), null).orElseThrow().x());
 
     @SuppressWarnings("unchecked")
-    ArgumentCaptor<Collection<RailEdgeRecord>> persistedEdges =
+    ArgumentCaptor<Collection<RailEdgeRecord.Encoded>> persistedEdges =
         ArgumentCaptor.forClass(Collection.class);
-    verify(edgeRepo).replaceWorld(eq(worldId), persistedEdges.capture());
+    verify(edgeRepo, never()).replaceWorld(any(), any());
+    verify(edgeRepo).applyChanges(eq(worldId), any(), persistedEdges.capture());
     // 拓扑照旧逐字段钉住。
     assertEquals(
         Set.of(firstEdge, secondEdge),
         persistedEdges.getValue().stream()
+            .map(RailEdgeRecord.Encoded::row)
             .map(RailEdgeRecord::edgeId)
             .collect(java.util.stream.Collectors.toSet()));
     assertEquals(
         Set.of(2, 3),
         persistedEdges.getValue().stream()
+            .map(RailEdgeRecord.Encoded::row)
             .map(RailEdgeRecord::lengthBlocks)
             .collect(java.util.stream.Collectors.toSet()));
 
@@ -421,13 +421,17 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     // cellCoverageAvailable() 为假，一切以实测覆盖为放行条件的机制全部 fail-closed 到一个都不放。
     // 实服第十二轮实测 cellCoverageAvailable=false，而尾部保护占全网滞留的 38%。
     assertTrue(
-        persistedEdges.getValue().stream().anyMatch(record -> !record.footprintCells().isEmpty()),
+        persistedEdges.getValue().stream()
+            .map(RailEdgeRecord.Encoded::row)
+            .anyMatch(record -> !record.footprintCells().isEmpty()),
         () -> "逐边足迹必须落库，否则 Phase 4 的地基永远是空的：" + persistedEdges.getValue());
 
-    ArgumentCaptor<RailInterlockingSnapshotRecord> persistedInterlocking =
-        ArgumentCaptor.forClass(RailInterlockingSnapshotRecord.class);
-    verify(interlockingSnapshotRepo).save(persistedInterlocking.capture());
-    RailInterlockingSnapshotRecord sparseSnapshot = persistedInterlocking.getValue();
+    var persistedInterlocking =
+        ArgumentCaptor.forClass(RailInterlockingSnapshotRecord.Encoded.class);
+    verify(interlockingSnapshotRepo).saveEncoded(persistedInterlocking.capture());
+    var sparseSnapshot =
+        RailInterlockingSnapshotCodec.decode(worldId, persistedInterlocking.getValue().json())
+            .orElseThrow();
     assertEquals(worldId, sparseSnapshot.worldId());
     assertEquals(
         RailInterlockingEdgeSignature.of(Set.of(firstEdge, secondEdge)),
@@ -484,17 +488,23 @@ final class FtaGraphCommandApplyBuildSuccessTest {
             nodes,
             List.of(),
             List.of());
-    assertThrows(
-        IllegalStateException.class,
-        () ->
-            command.applyBuildSuccess(
-                mock(CommandSender.class),
-                world,
-                update,
-                RailGraphBuildCompletion.COMPLETE,
-                mock(LocaleManager.class),
-                railGraphService.captureTrackSource(worldId)));
-
+    var schedule = scheduled(plugin);
+    when(provider.railNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railSnapshotNodes()).thenReturn(mock(RailNodeRepository.class));
+    when(provider.railEdges()).thenReturn(mock(RailEdgeRepository.class));
+    when(provider.railInterlockingSnapshots())
+        .thenReturn(mock(RailInterlockingSnapshotRepository.class));
+    when(provider.railGraphSnapshots()).thenReturn(mock(RailGraphSnapshotRepository.class));
+    var locale = mock(LocaleManager.class);
+    finishBuild(
+        command,
+        mock(CommandSender.class),
+        world,
+        update,
+        locale,
+        railGraphService.captureTrackSource(worldId));
+    schedule.runAll();
+    verify(locale).component("command.graph.build.persist-failed");
     assertSame(oldGraph, railGraphService.getSnapshot(world).orElseThrow().graph());
   }
 
@@ -514,6 +524,7 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     assertEquals(1, harness.mainTasks().size());
 
     harness.mainTasks().get(0).run();
+    harness.finishWrite();
 
     RailGraph merged = harness.current();
     assertTrue(merged.findNode(NodeId.of("B")).isPresent(), "与旧图合并");
@@ -546,12 +557,14 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     harness.asyncTasks().get(0).run();
     RailGraph replaced = harness.lineWithC();
     harness.service().putSnapshot(harness.world(), replaced, Instant.now());
+    harness.storedNodes(FtaGraphCommand.nodeRecordsFromGraph(harness.worldId(), replaced));
     harness.mainTasks().get(0).run();
 
     assertSame(replaced, harness.current(), "旧图上算的结果不拿来切换");
     assertEquals(2, harness.asyncTasks().size(), "按当前图再交一次后台");
     harness.asyncTasks().get(1).run();
     harness.mainTasks().get(1).run();
+    harness.finishWrite();
 
     RailGraph merged = harness.current();
     assertTrue(merged.findNode(NodeId.of("C")).isPresent(), "按期间换上的图重新合并");
@@ -576,15 +589,16 @@ final class FtaGraphCommandApplyBuildSuccessTest {
   }
 
   @Test
-  void buildFinishedSwitchesSynchronouslyWhenTheBackgroundIsUnavailable() throws Exception {
+  void buildRejectsInsteadOfWritingSynchronouslyWhenBackgroundIsUnavailable() throws Exception {
     Harness harness = harness();
     harness.rejectAsyncCall(1);
     harness.registerJob();
 
     harness.finish(harness.updateAddingX(Optional.empty()));
 
-    assertTrue(harness.current().findNode(NodeId.of("X")).isPresent());
-    assertTrue(harness.current().findNode(NodeId.of("B")).isPresent());
+    assertSame(harness.base(), harness.current());
+    verify(harness.nodeRepo(), never()).listByWorld(any());
+    verify(harness.edgeRepo(), never()).applyChanges(any(), any(), any());
     assertFalse(harness.jobs().containsKey(harness.worldId()));
   }
 
@@ -625,8 +639,8 @@ final class FtaGraphCommandApplyBuildSuccessTest {
   @Test
   void failureAfterTheSwitchKeepsTheContinuation() throws Exception {
     Harness harness = harness();
-    // 第 2 次排后台是切换后的站点自愈：让它抛出，模拟切换之后才出的错。
-    harness.rejectAsyncCall(2);
+    // 第 3 次排后台是切换后的站点自愈：让它抛出，模拟切换之后才出的错。
+    harness.rejectAsyncCall(3);
     harness.registerJob();
     ConnectedRailNodeDiscoverySession previous = mock(ConnectedRailNodeDiscoverySession.class);
     harness.continuations().put(harness.cacheKey(), continuation(previous));
@@ -635,12 +649,13 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     harness.finish(harness.updateAddingX(Optional.of(continuation(paused))));
     harness.asyncTasks().get(0).run();
     harness.mainTasks().get(0).run();
+    harness.finishWrite();
 
     assertTrue(harness.current().findNode(NodeId.of("X")).isPresent(), "新图已经切上去");
-    verify(harness.locale()).component(eq("command.graph.build.failed"), anyMap());
-    verify(previous, never()).releaseChunkTickets();
+    verify(harness.locale()).component("command.graph.local.post-failed");
+    verify(previous).releaseChunkTickets();
     verify(paused, never()).releaseChunkTickets();
-    assertSame(previous, harness.continuations().get(harness.cacheKey()).discoverySession());
+    assertSame(paused, harness.continuations().get(harness.cacheKey()).discoverySession());
     assertFalse(harness.jobs().containsKey(harness.worldId()));
   }
 
@@ -657,6 +672,7 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     harness.asyncTasks().get(0).run();
     assertSame(harness.base(), harness.current());
     harness.mainTasks().get(0).run();
+    harness.finishWrite();
 
     RailGraph refreshed = harness.current();
     assertTrue(refreshed.findNode(NodeId.of("X")).isPresent());
@@ -704,6 +720,7 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     assertEquals(2, harness.asyncTasks().size(), "按当前图再交一次后台");
     harness.asyncTasks().get(1).run();
     harness.mainTasks().get(1).run();
+    harness.finishWrite();
 
     RailEdge ab =
         harness.current().findEdge(EdgeId.undirected(NodeId.of("A"), NodeId.of("B"))).orElseThrow();
@@ -723,6 +740,7 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     assertTrue(harness.current().findNode(NodeId.of("C")).isPresent());
     harness.asyncTasks().get(0).run();
     harness.mainTasks().get(0).run();
+    harness.finishWrite();
 
     assertTrue(harness.current().findNode(NodeId.of("C")).isEmpty());
     assertTrue(harness.current().findNode(NodeId.of("A")).isPresent());
@@ -737,9 +755,40 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     harness.asyncTasks().get(0).run();
     harness.mainTasks().get(0).run();
 
+    assertSame(harness.base(), harness.current());
+    harness.finishWrite();
     assertTrue(harness.service().getSnapshot(harness.worldId()).isEmpty());
-    verify(harness.edgeRepo()).deleteWorld(harness.worldId());
+    verify(harness.edgeRepo(), never()).deleteWorld(any());
+    verify(harness.nodeRepo(), never()).delete(any(), any());
     assertFalse(harness.jobs().containsKey(harness.worldId()));
+  }
+
+  @Test
+  void deleteHereDuringTrackEditDoesNotReserveTheWorld() throws Exception {
+    Harness harness = harness();
+    harness.service().beginTrackSourceEdit(harness.worldId(), new Object());
+    harness.deleteHere(NodeId.of("A"));
+    assertTrue(harness.jobs().isEmpty());
+    assertTrue(harness.asyncTasks().isEmpty());
+    verify(harness.locale()).component(eq("command.graph.build.failed"), anyMap());
+  }
+
+  @Test
+  void deleteHereRejectsStoredEdgesOutsideTheActiveGraph() throws Exception {
+    Harness harness = harness();
+    var graph = harness.twoComponents();
+    var stored =
+        graph.edges().stream()
+            .map(edge -> RailEdgeRecord.fromGraph(harness.worldId(), graph, edge))
+            .toList();
+    when(harness.edgeRepo().listByWorld(harness.worldId())).thenReturn(stored);
+    harness.deleteHere(NodeId.of("A"));
+    harness.asyncTasks().get(0).run();
+    harness.mainTasks().get(0).run();
+    assertSame(harness.base(), harness.current());
+    assertTrue(harness.jobs().isEmpty());
+    assertEquals(1, harness.asyncTasks().size());
+    verify(harness.edgeRepo(), never()).deleteWorld(any());
   }
 
   @Test
@@ -791,7 +840,16 @@ final class FtaGraphCommandApplyBuildSuccessTest {
       rejectedAsyncCalls.add(call);
     }
 
+    void finishWrite() {
+      var previous = current();
+      int pending = mainTasks.size();
+      asyncTasks.get(asyncTasks.size() - 1).run();
+      assertSame(previous, current(), "提交完成后仍要等待主线程复核");
+      mainTasks.get(pending).run();
+    }
+
     void storedNodes(List<RailNodeRecord> nodes) {
+      nodeRepo.upsert(nodes.get(0));
       when(nodeRepo.listByWorld(worldId)).thenReturn(List.copyOf(nodes));
     }
 
@@ -903,30 +961,11 @@ final class FtaGraphCommandApplyBuildSuccessTest {
           List.of());
     }
 
-    @SuppressWarnings("unchecked")
-    void finish(RailGraphBuildOutcome outcome) throws Exception {
-      Object key = cacheKey();
-      Method buildFinished =
-          FtaGraphCommand.class.getDeclaredMethod(
-              "buildFinished",
-              CommandSender.class,
-              World.class,
-              key.getClass(),
-              long.class,
-              LocaleManager.class,
-              TrackSourceStamp.class);
-      assertTrue(buildFinished.trySetAccessible());
-      java.util.function.Consumer<RailGraphBuildOutcome> consumer =
-          (java.util.function.Consumer<RailGraphBuildOutcome>)
-              buildFinished.invoke(
-                  command,
-                  sender,
-                  world,
-                  key,
-                  System.nanoTime(),
-                  locale,
-                  service.captureTrackSource(worldId));
-      consumer.accept(outcome);
+    void finish(RailGraphBuildOutcome outcome) {
+      command
+          .buildFinished(
+              sender, world, System.nanoTime(), locale, service.captureTrackSource(worldId))
+          .accept(outcome.continuation(), () -> outcome);
     }
 
     /** 快速刷新收尾交给后台：探索没发现区间（新图只有节点），没有作废道岔。 */
@@ -934,22 +973,7 @@ final class FtaGraphCommandApplyBuildSuccessTest {
       NodeToNodeEdgeExplorer explorer = mock(NodeToNodeEdgeExplorer.class);
       when(explorer.getExploredEdges()).thenReturn(Map.of());
       when(explorer.unterminatedDirections()).thenReturn(List.of());
-      Method startRefreshSwitch =
-          FtaGraphCommand.class.getDeclaredMethod(
-              "startRefreshSwitch",
-              CommandSender.class,
-              World.class,
-              List.class,
-              List.class,
-              NodeToNodeEdgeExplorer.class,
-              int.class,
-              long.class,
-              LocaleManager.class,
-              RailGraphBuildTask.class,
-              TrackSourceStamp.class);
-      assertTrue(startRefreshSwitch.trySetAccessible());
-      startRefreshSwitch.invoke(
-          command,
+      command.startRefreshSwitch(
           sender,
           world,
           nodes,
@@ -1033,6 +1057,9 @@ final class FtaGraphCommandApplyBuildSuccessTest {
               mainTasks.add(invocation.getArgument(1));
               return mock(BukkitTask.class);
             });
+    trackWrites(provider);
+    when(nodeRepo.listByWorld(worldId))
+        .thenReturn(List.of(nodeRecord(worldId, "A", 1), nodeRecord(worldId, "B", 2)));
     return new Harness(
         new FtaGraphCommand(plugin),
         service,
@@ -1049,7 +1076,66 @@ final class FtaGraphCommandApplyBuildSuccessTest {
         edgeRepo);
   }
 
-  private static Scheduled scheduled(FetaruteTCAddon plugin) {
+  /** 模拟 JDBC 行版本及同一事务内读回刚写入的元数据，避免用恒定版本掩盖并发写入。 */
+  static void trackWrites(StorageProvider provider) {
+    for (var repo : List.of(provider.railNodes(), provider.railSnapshotNodes())) {
+      var revision = new java.util.concurrent.atomic.AtomicLong();
+      when(repo.revision(any())).thenAnswer(call -> revision.get());
+      org.mockito.Mockito.doAnswer(
+              call -> {
+                revision.incrementAndGet();
+                return null;
+              })
+          .when(repo)
+          .upsert(any());
+      when(repo.delete(any(), any()))
+          .thenAnswer(
+              call -> {
+                revision.incrementAndGet();
+                return 1;
+              });
+    }
+    var stored = new java.util.concurrent.atomic.AtomicReference<RailGraphSnapshotRecord>();
+    var snapshots = provider.railGraphSnapshots();
+    when(snapshots.findByWorld(any())).thenAnswer(call -> Optional.ofNullable(stored.get()));
+    when(snapshots.save(any()))
+        .thenAnswer(
+            call -> {
+              stored.set(call.getArgument(0));
+              return stored.get();
+            });
+  }
+
+  /** 从生产建图的完成回调进入，包含异步合并和事务两次调度。 */
+  static void finishBuild(
+      FtaGraphCommand command,
+      CommandSender sender,
+      World world,
+      RailGraphBuildResult result,
+      LocaleManager locale,
+      TrackSourceStamp source)
+      throws Exception {
+    registerTask(command, world);
+    command
+        .buildFinished(sender, world, System.nanoTime(), locale, source)
+        .accept(
+            Optional.empty(),
+            () ->
+                new RailGraphBuildOutcome(
+                    result, RailGraphBuildCompletion.COMPLETE, Optional.empty(), List.of()));
+  }
+
+  static RailGraphBuildTask registerTask(FtaGraphCommand command, World world) throws Exception {
+    var field = FtaGraphCommand.class.getDeclaredField("jobs");
+    assertTrue(field.trySetAccessible());
+    @SuppressWarnings("unchecked")
+    var jobs = (java.util.concurrent.ConcurrentMap<UUID, RailGraphBuildTask>) field.get(command);
+    var task = mock(RailGraphBuildTask.class);
+    jobs.put(world.getUID(), task);
+    return task;
+  }
+
+  static Scheduled scheduled(FetaruteTCAddon plugin) {
     Server server = mock(Server.class);
     BukkitScheduler scheduler = mock(BukkitScheduler.class);
     when(plugin.getServer()).thenReturn(server);
@@ -1070,7 +1156,7 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     return scheduled;
   }
 
-  private record Scheduled(java.util.Deque<Runnable> tasks) {
+  record Scheduled(java.util.Deque<Runnable> tasks) {
     void runAll() {
       while (!tasks.isEmpty()) {
         tasks.poll().run();

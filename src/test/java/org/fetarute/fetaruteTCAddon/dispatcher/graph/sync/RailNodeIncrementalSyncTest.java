@@ -1362,9 +1362,7 @@ final class RailNodeIncrementalSyncTest {
     service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH.plusSeconds(1));
     assertTrue(service.getStaleState(world).isEmpty());
 
-    assertEquals(
-        new RailNodeIncrementalSync.PendingRebuildStatus(1, false),
-        sync.settleAfterActivation(world, Optional.empty()));
+    assertEquals(1, sync.retainPendingBlocks(world));
 
     assertTrue(service.isServingRetainedStaleSnapshot(world.getUID()), "继续用新图，只封锁改动处");
     verify(pendingCells, times(1)).replaceWorld(any(), any());
@@ -1385,12 +1383,14 @@ final class RailNodeIncrementalSyncTest {
     sync.markTrackEdited(world, Set.of(new RailFootprintCell(5, 64, 0)));
     service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH.plusSeconds(1));
 
-    assertEquals(
-        new RailNodeIncrementalSync.PendingRebuildStatus(0, false),
-        sync.settleAfterActivation(world, Optional.of(indexedGraph(world.getUID()))));
-
+    var graph = indexedGraph(world.getUID());
+    var released =
+        RailGraphService.planReleases(
+            graph, Optional.of(graph), service.pendingRebuildCells(world.getUID()));
+    service.applyReleases(world.getUID(), released);
+    assertEquals(0, sync.retainPendingBlocks(world));
     assertTrue(service.getStaleState(world).isEmpty());
-    verify(pendingCells).replaceWorld(world.getUID(), Set.of());
+    verify(pendingCells, times(1)).replaceWorld(any(), any());
   }
 
   @Test
@@ -1402,9 +1402,7 @@ final class RailNodeIncrementalSyncTest {
     RailNodeIncrementalSync sync =
         trackEditSync(world, service, snapshotRepo, mock(GraphStaleListener.class));
 
-    assertEquals(
-        new RailNodeIncrementalSync.PendingRebuildStatus(0, false),
-        sync.settleAfterActivation(world, Optional.empty()));
+    assertEquals(0, sync.retainPendingBlocks(world));
 
     assertTrue(service.getStaleState(world).isEmpty());
     verifyNoInteractions(pendingCells);
@@ -1412,7 +1410,7 @@ final class RailNodeIncrementalSyncTest {
   }
 
   @Test
-  void settleEvictsWhenAPendingCellMayLieOnAnUnindexedEdge() {
+  void refusesActivationBeforeEvictingTheOldGraphWhenAPendingCellCannotBeLocated() {
     World world = trackEditWorld();
     RailGraphService service = new RailGraphService();
     service.putSnapshot(world, indexedGraph(world.getUID()), Instant.EPOCH);
@@ -1421,18 +1419,15 @@ final class RailNodeIncrementalSyncTest {
         trackEditSync(world, service, snapshotRepo, mock(GraphStaleListener.class));
     sync.markTrackEdited(world, Set.of(new RailFootprintCell(5, 64, 0)));
     // 新图里 A–B 的足迹不完整、没进方块索引：改动处还在不在它上面判不了。
-    service.putSnapshot(world, unindexedGraph(), Instant.EPOCH.plusSeconds(1));
-
-    assertEquals(
-        new RailNodeIncrementalSync.PendingRebuildStatus(0, true),
-        sync.settleAfterActivation(world, Optional.empty()));
-
-    assertTrue(service.getSnapshot(world).isEmpty());
-    verify(snapshotRepo)
-        .save(
-            argThat(
-                record ->
-                    RailNodeIncrementalSync.UNSYNCED_SIGNATURE.equals(record.nodeSignature())));
+    var active = service.getSnapshot(world);
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            RailGraphService.planReleases(
+                unindexedGraph(), Optional.empty(), service.pendingRebuildCells(world.getUID())));
+    assertEquals(active, service.getSnapshot(world));
+    assertTrue(service.isServingRetainedStaleSnapshot(world.getUID()));
+    verify(snapshotRepo, never()).save(any());
   }
 
   /** A(0,64,0)–B(9,64,0) 一条区间，足迹占 x=0..9，进了方块索引。 */

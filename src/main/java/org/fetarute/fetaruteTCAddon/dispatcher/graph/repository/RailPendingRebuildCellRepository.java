@@ -13,5 +13,11 @@ public interface RailPendingRebuildCellRepository {
   /** 整体替换一个世界的待重建方块；传空集合即清空。 */
   void replaceWorld(UUID worldId, Collection<PendingRebuildCell> cells);
 
+  /** 按世界、方块和原因解除已核对的封锁。任一行不存在时回滚。 */
+  void remove(UUID worldId, Collection<PendingRebuildCell> cells);
+
+  /** 撤回未发布的局部写入。已有的新封锁保留其首次出现时间。 */
+  void restoreMissing(UUID worldId, Collection<PendingRebuildCell> cells);
+
   void deleteWorld(UUID worldId);
 }

@@ -133,7 +133,8 @@ public final class SwitcherSignDefinitionParser {
         Optional.empty());
   }
 
-  private static <T> Optional<T> readCurrent(
+  /** 按 TC 关联的正反面同步只读当前牌文。实体状态仅在本次解析内使用，无需复制整份方块实体数据。 */
+  static <T> Optional<T> readCurrent(
       TrackedSign trackedSign,
       Function<TrackedSign, T> virtual,
       BiFunction<Sign, Side, T> physical,
@@ -149,7 +150,7 @@ public final class SwitcherSignDefinitionParser {
       if (block == null || !block.getWorld().isChunkLoaded(block.getX() >> 4, block.getZ() >> 4)) {
         return Optional.empty();
       }
-      if (!(block.getState() instanceof Sign sign)) {
+      if (!(block.getState(false) instanceof Sign sign)) {
         return removed;
       }
       return Optional.of(physical.apply(sign, real.isFrontText() ? Side.FRONT : Side.BACK));

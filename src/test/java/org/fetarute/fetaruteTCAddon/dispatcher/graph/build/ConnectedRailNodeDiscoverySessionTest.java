@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph.build;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -28,6 +29,26 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.junit.jupiter.api.Test;
 
 final class ConnectedRailNodeDiscoverySessionTest {
+
+  @Test
+  void boundedDiscoveryStopsAtBothSignsAndRefusesAnInteriorJunctionOrAmbiguousRail() {
+    var a = new RailBlockPos(0, 70, 0);
+    var b = a.offset(2, 0, 0);
+    var mid = a.offset(1, 0, 0);
+    var side = mid.offset(0, 0, 1);
+    var access = new FakeRailBlockAccess(Set.of(a, mid, b, side), Map.of(mid, Set.of(a, b, side)));
+    var session =
+        new ConnectedRailNodeDiscoverySession(
+            world(), Set.of(), access, message -> {}, ChunkLoadOptions.disabled(), null);
+    session.limitToSection(Set.of("31:S:WJR:1", "31:S:HML:1"));
+    session.recordSectionAnchor(a, "31:S:WJR:1");
+    session.recordSectionAnchor(b, "31:S:HML:1");
+    assertTrue(session.stopAt(a));
+    assertTrue(session.stopAt(b));
+    assertFalse(session.stopAt(side));
+    assertThrows(IllegalStateException.class, () -> session.stopAt(mid));
+    assertThrows(IllegalStateException.class, () -> session.recordSectionAnchor(b, "ZZ:S:OTHER:1"));
+  }
 
   @Test
   void doesNotCreateAutoSwitcherWhenNeighborCountAtLeast3() {
@@ -328,5 +349,27 @@ final class ConnectedRailNodeDiscoverySessionTest {
     public Set<RailBlockPos> neighbors(RailBlockPos pos) {
       return neighborsByPos.getOrDefault(pos, Set.of());
     }
+  }
+
+  /** 处在区块角上的轨道要能核对四个区块内的牌柱。配额不足不能把读不到的牌子当作已拆。 */
+  @Test
+  void localSignReadWaitsForNeighbouringChunksWithoutScanningTheirTiles() {
+    var world = world();
+    var rail = new RailBlockPos(15, 70, 15);
+    var access = new FakeRailBlockAccess(Set.of(rail), Map.of());
+    when(world.isChunkLoaded(0, 0)).thenReturn(true);
+    var session =
+        new ConnectedRailNodeDiscoverySession(
+            world, Set.of(), access, ignored -> {}, new ChunkLoadOptions(true, 3, 1), null);
+    session.limitToSection(Set.of("A", "B"));
+    assertFalse(session.prepareSignColumns(rail));
+    var limited =
+        new ConnectedRailNodeDiscoverySession(
+            world, Set.of(), access, ignored -> {}, new ChunkLoadOptions(true, 1, 1), null);
+    limited.limitToSection(Set.of("A", "B"));
+    assertThrows(IllegalStateException.class, () -> limited.prepareSignColumns(rail));
+    when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
+    assertTrue(session.prepareSignColumns(rail));
+    verify(world, never()).getChunkAt(anyInt(), anyInt());
   }
 }

@@ -207,13 +207,10 @@ final class RailGraphExtensionTest {
             served, List.of(node("A", 9)), List.of(an), Map.of(an.id(), footprint(1, 9)));
 
     assertEquals(
-        Set.of("M"),
-        RailGraphExtension.componentKeysLosingCautions(
-            served, appended, List.of(NodeId.of("A")), Set.of("M")));
+        Set.of("M", "A"),
+        RailGraphExtension.changedComponentKeys(served, appended, List.of(NodeId.of("A"))));
     assertTrue(
-        RailGraphExtension.componentKeysLosingCautions(
-                served, appended, List.of(NodeId.of("A")), Set.of())
-            .isEmpty());
+        RailGraphExtension.changedComponentKeys(served, served, List.of(NodeId.of("M"))).isEmpty());
   }
 
   private static RailGraph graph(Map<RailEdge, Set<RailFootprintCell>> edges) {
