@@ -21,6 +21,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry.Style;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDirectory;
 import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
@@ -91,16 +92,63 @@ public final class PidsStickMenu {
         .limit(NEARBY_STATIONS)
         .forEach(candidates::add);
     for (PidsStationKey station : candidates) {
+      String base = stationName(service, station);
+      String title = shortTitle(base);
+      String name = title;
+      if (candidates.stream()
+          .anyMatch(
+              other ->
+                  !other.equals(station)
+                      && title.equals(shortTitle(stationName(service, other))))) {
+        boolean sameOperator =
+            candidates.stream()
+                .anyMatch(
+                    other ->
+                        !other.equals(station)
+                            && other.operatorCode().equals(station.operatorCode())
+                            && title.equals(shortTitle(stationName(service, other))));
+        name = name + " · " + (sameOperator ? station : station.operatorCode());
+      }
+      String command = set + "station " + station.operatorCode() + " " + station.stationCode();
       stations =
           stations.append(
               button(
-                  stationName(service, station),
+                  name,
                   screen.station().equals(Optional.of(station)),
                   null,
-                  set + "station " + station.operatorCode() + " " + station.stationCode()));
+                  command,
+                  base + " · " + station + "\n" + command));
     }
     stations = stations.append(suggest(locale.text("pids.menu.station-manual"), set + "station "));
     sender.sendMessage(stations);
+    var group = service.stationGroupOf(screen);
+    if (group.isPresent() || screen.stationGroup()) {
+      var row =
+          label("pids.menu.scope")
+              .append(
+                  button(
+                      locale.text("pids.menu.single"),
+                      !screen.stationGroup(),
+                      null,
+                      set + "group off"));
+      if (group.isPresent()) {
+        var found = group.get();
+        String members =
+            found.members().stream()
+                .map(PidsStationKey::toString)
+                .collect(java.util.stream.Collectors.joining(" / "));
+        row =
+            row.append(
+                choice(
+                    found.name().primary(),
+                    found.name().primary() + "\n" + members,
+                    screen.stationGroup(),
+                    set + "group on"));
+      } else {
+        row = row.append(locale.component("pids.menu.group-inactive"));
+      }
+      sender.sendMessage(row);
+    }
   }
 
   private void rows(
@@ -134,7 +182,7 @@ public final class PidsStickMenu {
     if (yard) {
       sender.sendMessage(zoneRow(service, screen, set));
     } else if (screen.station().isPresent() && !lineStatus) {
-      sender.sendMessage(platformRow(service, screen, screen.station().get(), set));
+      platformRows(service, screen, set).forEach(sender::sendMessage);
       sender.sendMessage(lineRow(service, screen, set));
     } else if (lineStatus && screen.operatorCode().isPresent()) {
       sender.sendMessage(lineRow(service, screen, set));
@@ -272,12 +320,17 @@ public final class PidsStickMenu {
                         HoverEvent.showText(Component.text(command, NamedTextColor.GRAY)))));
   }
 
-  private Component platformRow(
-      PidsService service, PidsScreen screen, PidsStationKey station, String set) {
+  /** 统屏把每个场分成一行，按钮仍只写股道号。图中消失的筛选保留独立取消入口。 */
+  List<Component> platformRows(PidsService service, PidsScreen screen, String set) {
+    var group = service.stationGroupOf(screen).filter(ignored -> screen.stationGroup());
+    if (group.isPresent()) {
+      return groupPlatformRows(service, screen, set, group.get());
+    }
     Component row = label("pids.menu.platform");
-    List<String> platforms = service.platformsOf(screen.worldId(), station);
+    var platforms = new java.util.LinkedHashSet<>(service.filterablePlatforms(screen));
+    platforms.addAll(screen.platforms());
     if (platforms.isEmpty()) {
-      return row.append(locale.component("pids.menu.no-platforms"));
+      return List.of(row.append(locale.component("pids.menu.no-platforms")));
     }
     // 站台屏与多站台屏左上角写站台号，不能选“全部”；“全部”只给车站统屏
     if (service.platformLimit(screen).isEmpty()) {
@@ -298,14 +351,68 @@ public final class PidsStickMenu {
                   null,
                   set + "platform " + platform));
     }
-    return row;
+    return List.of(row);
+  }
+
+  private List<Component> groupPlatformRows(
+      PidsService service, PidsScreen screen, String set, PidsDirectory.StationGroup group) {
+    String command = set + "platform ";
+    var nodes = service.groupPlatforms(screen, group);
+    var selected = screen.platforms();
+    var remaining = new java.util.TreeSet<>(selected);
+    var byStation = new LinkedHashMap<PidsStationKey, List<PidsPlatformNode>>();
+    for (var node : nodes) {
+      byStation.computeIfAbsent(node.station(), ignored -> new ArrayList<>()).add(node);
+      remaining.remove(node.filterKey());
+    }
+    Component heading =
+        label("pids.menu.platform")
+            .append(
+                button(locale.text("pids.menu.all"), selected.isEmpty(), null, command + "all"));
+    for (String key : remaining) {
+      heading = heading.append(button(key, true, null, command + key));
+    }
+    if (nodes.isEmpty()) {
+      heading = heading.append(locale.component("pids.menu.no-platforms"));
+    }
+    List<Component> rows = new ArrayList<>();
+    rows.add(heading);
+    byStation.forEach(
+        (station, tracks) -> {
+          var owner = group.owner(station);
+          String details =
+              owner.company() + " · " + stationName(service, station) + " (" + station + ")";
+          String mark = owner.badge().map(badge -> "[" + badge.label() + "] ").orElse("");
+          Component line =
+              Component.text("  " + mark + owner.area(), NamedTextColor.DARK_AQUA)
+                  .hoverEvent(HoverEvent.showText(Component.text(details)));
+          for (var node : tracks) {
+            String action = command + node.filterKey();
+            line =
+                line.append(
+                    button(
+                        node.platform(),
+                        selected.contains(node.filterKey()) || selected.contains(node.platform()),
+                        null,
+                        action,
+                        details + "\n" + action));
+          }
+          rows.add(line);
+        });
+    return List.copyOf(rows);
   }
 
   /** 屏幕绑定的说明：“车站名（OP:CODE）”、“运营商名（OP，不绑车站）”或“未绑定”。 */
   static String bindingText(LocaleManager locale, PidsService service, PidsScreen screen) {
     if (screen.station().isPresent()) {
       PidsStationKey station = screen.station().get();
-      return stationName(service, station) + "（" + station + "）";
+      String binding = stationName(service, station) + "（" + station + "）";
+      return screen.stationGroup()
+          ? service
+              .stationGroupOf(screen)
+              .map(group -> group.name().primary() + " · " + group.members())
+              .orElse(binding)
+          : binding;
     }
     return screen
         .operatorCode()
@@ -476,12 +583,15 @@ public final class PidsStickMenu {
 
   /** 限制窄聊天框内的按钮长度，悬停仍可查看全名和稳定 ID。 */
   private static Component choice(String name, String fullName, boolean selected, String command) {
+    return button(shortTitle(name), selected, null, command, fullName + "\n" + command);
+  }
+
+  /** 按 Unicode 码点截短，完整名称留在悬停提示里。 */
+  private static String shortTitle(String name) {
     String title = name.replaceAll("[\\p{Cntrl}\\p{Zl}\\p{Zp}]", " ");
-    String shortName =
-        title.codePointCount(0, title.length()) > 9
-            ? title.substring(0, title.offsetByCodePoints(0, 8)) + "…"
-            : title;
-    return button(shortName, selected, null, command, fullName + "\n" + command);
+    return title.codePointCount(0, title.length()) > 9
+        ? title.substring(0, title.offsetByCodePoints(0, 8)) + "…"
+        : title;
   }
 
   /** 按运营商轮播：有线路运行状况页、绑了车站或运营商的屏幕，列同一公司的运营商（轮播中的按轮播顺序在前），点一次加入、再点一次去掉。 不轮播时屏幕所属的运营商显示为选中。 */
@@ -516,13 +626,16 @@ public final class PidsStickMenu {
   private Component lineRow(PidsService service, PidsScreen screen, String set) {
     Component row = label("pids.menu.line");
     List<PidsView.LineChip> lines = service.filterableLines(screen);
-    if (lines.isEmpty()) {
+    if (lines.isEmpty() && screen.lines().isEmpty()) {
       return row.append(locale.component("pids.menu.no-lines"));
     }
     row =
         row.append(
             button(locale.text("pids.menu.all"), screen.lines().isEmpty(), null, set + "line all"));
+    // 切换范围后，原有裸代码或限定代码仍然生效，保留取消它们的按钮。
+    var remaining = new java.util.TreeSet<>(screen.lines());
     for (PidsView.LineChip line : lines) {
+      remaining.remove(line.code().toUpperCase(Locale.ROOT));
       row =
           row.append(
               button(
@@ -530,6 +643,9 @@ public final class PidsStickMenu {
                   screen.lines().contains(line.code().toUpperCase(Locale.ROOT)),
                   TextColor.color(line.color()),
                   set + "line " + line.code()));
+    }
+    for (String code : remaining) {
+      row = row.append(button(code, true, null, set + "line " + code));
     }
     return row;
   }

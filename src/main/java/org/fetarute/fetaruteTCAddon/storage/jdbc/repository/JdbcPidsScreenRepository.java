@@ -29,7 +29,7 @@ public final class JdbcPidsScreenRepository extends JdbcRepositorySupport
   private static final String COLUMNS =
       "id, world_id, x, y, z, facing, tile_rows, tile_cols, layout_id, page_layouts,"
           + " operator_code, station_code, platforms, line_codes, rotation_operators, zone_code,"
-          + " workstation, appearance, mode, created_at, updated_at";
+          + " workstation, station_group, appearance, mode, created_at, updated_at";
 
   public JdbcPidsScreenRepository(
       DataSource dataSource,
@@ -79,14 +79,14 @@ public final class JdbcPidsScreenRepository extends JdbcRepositorySupport
             + " SET world_id = ?, x = ?, y = ?, z = ?, facing = ?, tile_rows = ?, tile_cols = ?,"
             + " layout_id = ?, page_layouts = ?, operator_code = ?, station_code = ?,"
             + " platforms = ?, line_codes = ?, rotation_operators = ?, zone_code = ?,"
-            + " workstation = ?, appearance = ?, mode = ?, updated_at = ?"
+            + " workstation = ?, station_group = ?, appearance = ?, mode = ?, updated_at = ?"
             + " WHERE id = ?";
     String insert =
         "INSERT INTO "
             + table("pids_screens")
             + " ("
             + COLUMNS
-            + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
     try {
       return inTransaction(
           connection -> {
@@ -151,6 +151,7 @@ public final class JdbcPidsScreenRepository extends JdbcRepositorySupport
     statement.setString(i++, screen.rotation().isEmpty() ? null : gson.toJson(screen.rotation()));
     statement.setString(i++, screen.zone().orElse(null));
     statement.setInt(i++, screen.workstation() ? 1 : 0);
+    statement.setInt(i++, screen.stationGroup() ? 1 : 0);
     statement.setString(i++, screen.appearance().name());
     statement.setString(i++, screen.mode().name());
     return i;
@@ -183,7 +184,8 @@ public final class JdbcPidsScreenRepository extends JdbcRepositorySupport
         PidsScreen.Mode.valueOf(rs.getString("mode")),
         readInstant(rs, "created_at"),
         readInstant(rs, "updated_at"),
-        rs.getInt("workstation") != 0);
+        rs.getInt("workstation") != 0,
+        rs.getInt("station_group") != 0);
   }
 
   /**

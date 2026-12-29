@@ -465,6 +465,115 @@ class PidsRendererTest {
     }
   }
 
+  /** 用实际样式检查空屏和只有一个空位时的叫车提示。已有班次与对侧站台应逐像素保持不变。 */
+  @Test
+  void compactCallHints(@TempDir Path dir) throws Exception {
+    var registry =
+        new PidsLayoutRegistry(
+            dir, getClass().getClassLoader()::getResourceAsStream, Logger.getAnonymousLogger());
+    registry.reload();
+    var output = Files.createDirectories(Path.of("build/reports/pids/calls"));
+    var palette = PidsMapPalette.minecraft();
+    var v = new PidsVocabulary(SignalboxFixtures.language("zh_CN"));
+    for (var page : registry.all()) {
+      if (page.tileRows() != 1
+          || !(page.id().startsWith("commuter--") || page.id().startsWith("metro--"))) {
+        continue;
+      }
+      var theme = registry.theme(page, true);
+      for (int count : List.of(0, page.island() ? 1 : 2)) {
+        var trains = java.util.Collections.nCopies(count, countdown());
+        var plain =
+            new PidsView(
+                theme,
+                "07:41",
+                List.of("1"),
+                Optional.empty(),
+                List.of(),
+                List.of(WS),
+                trains,
+                v.labels());
+        var hint =
+            new PidsView(
+                theme,
+                plain.clock(),
+                plain.platforms(),
+                plain.station(),
+                plain.lines(),
+                plain.bandColors(),
+                trains,
+                v.labels(),
+                plain.emptyMessages(),
+                1,
+                1,
+                Optional.of(v.callHint()));
+        BufferedImage before;
+        BufferedImage after;
+        if (page.island()) {
+          var painter = new PidsCommuterPainter(renderer, page, v.labels());
+          var other = new PidsCommuterPainter.Side(plain, List.of());
+          before = painter.island(theme, List.of(other, other));
+          after =
+              painter.island(theme, List.of(new PidsCommuterPainter.Side(hint, List.of()), other));
+          int half = page.width() / 2;
+          assertArrayEquals(
+              before.getRGB(half, 0, half, 128, null, 0, half),
+              after.getRGB(half, 0, half, 128, null, 0, half));
+        } else {
+          before = renderer.render(page, plain);
+          after = renderer.render(page, hint);
+        }
+        assertFalse(Arrays.equals(pixels(before), pixels(after)), page.id());
+        int width = page.width();
+        int height = page.island() ? 88 : page.compact() ? 64 : 102;
+        if (count > 0) {
+          assertArrayEquals(
+              before.getRGB(0, 0, width, height, null, 0, width),
+              after.getRGB(0, 0, width, height, null, 0, width));
+        }
+        writePreview(after, palette, output.resolve(page.id() + "-" + count + ".png"));
+      }
+    }
+  }
+
+  /** 后续班次的英文终点保留长站名空间，倒计时和状态格保持原宽。 */
+  @Test
+  void metroSecondaryNamesHaveRoomForLongerWords(@TempDir Path dir) throws Exception {
+    var registry =
+        new PidsLayoutRegistry(
+            dir, getClass().getClassLoader()::getResourceAsStream, Logger.getAnonymousLogger());
+    registry.reload();
+    var output = Files.createDirectories(Path.of("build/reports/pids/metro"));
+    for (String id : List.of("metro--platform-1x3", "metro--platform-1x4")) {
+      var page = registry.find(id).orElseThrow();
+      var theme = registry.theme(page, true);
+      var row = countdown();
+      var station = page.tileCols() == 3 ? "Central Harbour" : "International Airport Terminal";
+      var next =
+          new PidsView.Row(
+              row.badge(),
+              new Destination(new Names("机场总站", station), Tone.NORMAL, false),
+              row.platform(),
+              Arrival.liveCountdown(13));
+      var image = renderer.render(page, platformView(theme, List.of(next, next)));
+      var english =
+          page.widgets().stream()
+              .filter(PidsElement.class::isInstance)
+              .map(PidsElement.class::cast)
+              .filter(element -> element.index() == 1 && element.text().isPresent())
+              .filter(
+                  element ->
+                      element.text().get().parts().stream()
+                          .anyMatch(part -> part.value().equals("train.destination.secondary")))
+              .findFirst()
+              .orElseThrow();
+      assertTrue(english.x() + english.width() <= page.width() - 120);
+      var fonts = PidsFonts.builtIn(PidsGlyphForm.ZH_HANS);
+      assertTrue(english.width() >= fonts.width(fonts.fontFor(station, 12), station));
+      writePreview(image, PidsMapPalette.minecraft(), output.resolve(id + "-english.png"));
+    }
+  }
+
   /** 用实际 ZIP 和调色板检验地铁屏。表定时间不能替换倒计时，进站后分钟和单位必须同时消失。 */
   @Test
   void metroPreview(@TempDir Path dir) throws Exception {

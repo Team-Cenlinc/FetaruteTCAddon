@@ -211,42 +211,111 @@ public final class StationGroupService {
           stationCompany,
           Optional.empty());
     }
-    Optional<StationGroupMember> existing =
-        provider.stationGroups().findMemberByStation(station.id());
-    if (existing.isPresent() && !existing.get().groupId().equals(group.id())) {
-      Optional<StationGroup> other = provider.stationGroups().findById(existing.get().groupId());
-      return new Result(Status.IN_OTHER_GROUP, other, existing, stationCompany, Optional.empty());
+    return provider
+        .transactionManager()
+        .execute(
+            () -> {
+              // 修改换乘信息也会整行写回成员，须在锁内读取，避免覆盖并发更新的场标。
+              var members = provider.stationGroups().listMembersForUpdate(group.id());
+              var existing = provider.stationGroups().findMemberByStation(station.id());
+              if (existing.isPresent() && !existing.get().groupId().equals(group.id())) {
+                var other = provider.stationGroups().findById(existing.get().groupId());
+                return new Result(
+                    Status.IN_OTHER_GROUP, other, existing, stationCompany, Optional.empty());
+              }
+              int sortOrder =
+                  existing
+                      .map(StationGroupMember::sortOrder)
+                      .orElseGet(
+                          () ->
+                              members.stream()
+                                      .mapToInt(StationGroupMember::sortOrder)
+                                      .max()
+                                      .orElse(-1)
+                                  + 1);
+              var member =
+                  new StationGroupMember(
+                      group.id(),
+                      station.id(),
+                      transferType == null ? StationTransferType.IN_STATION : transferType,
+                      walkSeconds,
+                      sortOrder,
+                      existing.flatMap(StationGroupMember::badge));
+              provider.stationGroups().saveMember(member);
+              touch(group);
+              var kind =
+                  existing.isPresent()
+                      ? StationGroupChange.Kind.MEMBER_UPDATED
+                      : StationGroupChange.Kind.MEMBER_ADDED;
+              return new Result(
+                  existing.isPresent() ? Status.UPDATED : Status.ADDED,
+                  Optional.of(group),
+                  Optional.of(member),
+                  stationCompany,
+                  Optional.of(StationGroupChange.of(group, kind, station.id())));
+            });
+  }
+
+  /** 设置或清除本站在本组的场标。由车站组管理者维护，只影响组内显示，不修改成员公司的主数据。 更新须保留换乘方式、步行时间和排序，不允许给未入组的站补建成员。 */
+  public Result setBadge(
+      StationGroup group, Station station, Optional<String> badge, Predicate<UUID> canManage) {
+    if (!canManage.test(group.companyId())) {
+      return Result.of(Status.NO_PERMISSION);
     }
-    StationGroupMember member =
-        provider
-            .transactionManager()
-            .execute(
-                () -> {
-                  int sortOrder =
-                      existing
-                          .map(StationGroupMember::sortOrder)
-                          .orElseGet(() -> nextSortOrder(group));
-                  StationGroupMember saved =
-                      new StationGroupMember(
-                          group.id(),
-                          station.id(),
-                          transferType == null ? StationTransferType.IN_STATION : transferType,
-                          walkSeconds,
-                          sortOrder);
-                  provider.stationGroups().saveMember(saved);
-                  touch(group);
-                  return saved;
-                });
-    StationGroupChange.Kind kind =
-        existing.isPresent()
-            ? StationGroupChange.Kind.MEMBER_UPDATED
-            : StationGroupChange.Kind.MEMBER_ADDED;
-    return new Result(
-        existing.isPresent() ? Status.UPDATED : Status.ADDED,
-        Optional.of(group),
-        Optional.of(member),
-        stationCompany,
-        Optional.of(StationGroupChange.of(group, kind, station.id())));
+    if (badge.isPresent() && !StationGroupMember.validBadge(badge.get())) {
+      return Result.of(Status.INVALID);
+    }
+    return provider
+        .transactionManager()
+        .execute(
+            () -> {
+              var members = provider.stationGroups().listMembersForUpdate(group.id());
+              var existing =
+                  members.stream()
+                      .filter(member -> member.stationId().equals(station.id()))
+                      .findFirst();
+              if (existing.isEmpty()) {
+                return Result.of(Status.NOT_MEMBER);
+              }
+              var member = existing.get();
+              var conflict =
+                  badge.flatMap(
+                      value ->
+                          members.stream()
+                              .filter(
+                                  other ->
+                                      !other.stationId().equals(station.id())
+                                          && other.usesBadge(value))
+                              .findFirst());
+              if (conflict.isPresent()) {
+                return new Result(
+                    Status.BADGE_CONFLICT,
+                    Optional.of(group),
+                    conflict,
+                    Optional.empty(),
+                    Optional.empty());
+              }
+              var saved =
+                  provider
+                      .stationGroups()
+                      .saveMember(
+                          new StationGroupMember(
+                              group.id(),
+                              station.id(),
+                              member.transferType(),
+                              member.walkSeconds(),
+                              member.sortOrder(),
+                              badge));
+              touch(group);
+              return new Result(
+                  Status.UPDATED,
+                  Optional.of(group),
+                  Optional.of(saved),
+                  companyOfStation(station),
+                  Optional.of(
+                      StationGroupChange.of(
+                          group, StationGroupChange.Kind.MEMBER_UPDATED, station.id())));
+            });
   }
 
   /**
@@ -298,14 +367,6 @@ public final class StationGroupService {
         Optional.empty(),
         Optional.empty(),
         Optional.of(StationGroupChange.of(group, StationGroupChange.Kind.DELETED, null)));
-  }
-
-  private int nextSortOrder(StationGroup group) {
-    int max = -1;
-    for (StationGroupMember member : provider.stationGroups().listMembers(group.id())) {
-      max = Math.max(max, member.sortOrder());
-    }
-    return max + 1;
   }
 
   private void touch(StationGroup group) {
@@ -373,6 +434,8 @@ public final class StationGroupService {
     IN_OTHER_GROUP,
     /** 车站不在本组。 */
     NOT_MEMBER,
+    /** 同组其他成员占用该场标，结果的 member 指向占用方。 */
+    BADGE_CONFLICT,
     /** 同公司下已有同代码的组。 */
     DUPLICATE,
     /** 参数不合法（空代码、代码含冒号、车站没有运营商等）。 */

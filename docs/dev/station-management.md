@@ -80,8 +80,9 @@
 |------|------|
 | `/fta station group create <company> <code> <name> [secondaryName]` | 创建车站组，归属 `<company>` |
 | `/fta station group add <groupCode> <operator> <stationCode> [SAME_PLATFORM\|IN_STATION\|OUT_OF_STATION] [walkSecs]` | 加入成员；车站已在本组时更新换乘方式与步行秒数（保留原排序）。新成员排在已有成员之后 |
+| `/fta station group badge <groupCode> <operator> <stationCode> <单字或->` | 设置该成员的 [PIDS 场标](pids-style.md#给枢纽的成员站设单字场标)，传 `-` 清除。Tab 列出公司与运营商名称中的单字 |
 | `/fta station group remove <groupCode> <operator> <stationCode>` | 移除成员 |
-| `/fta station group info <groupCode>` | 列出成员、各成员的停靠线路与换乘方式 |
+| `/fta station group info <groupCode>` | 列出成员及其场标、各成员的停靠线路与换乘方式 |
 | `/fta station group list [company]` | 列出车站组；不指定公司时列出有读取权限的全部公司 |
 | `/fta station group delete <groupCode> --confirm` | 删除车站组，成员一并移除 |
 
@@ -91,7 +92,7 @@
 
 - 车站组属于创建时指定的公司；`create`、`add`、`delete` 需要该公司的管理权限（Owner/Manager 或 `fetarute.admin`）。
 - 将**其他公司**的车站加入车站组：当前要求操作者同时具备两家公司的管理权限，否则拒绝，并提示需联系对方公司管理员办理。邀请与确认流程尚未开放。
-- `remove`：需要车站组所属公司的管理权限。
+- `badge` 和 `remove` 需要车站组所属公司的管理权限。场标保存在成员关系上，修改换乘信息时保留，离组时一并删除。同组不能重复使用一个场标（字母忽略大小写），不同组可复用。在同一事务中检查本组成员并更新，冲突会返回占用场标的成员站，不覆盖原值。
 - `info`、`list`：需要车站组所属公司的读取权限。
 
 ### 数据与联动

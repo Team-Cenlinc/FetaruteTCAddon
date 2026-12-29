@@ -233,6 +233,7 @@ public interface StationApi {
    * @param transferType 从组内其他车站换乘到本站的方式
    * @param walkSeconds 换乘步行秒数（可选）
    * @param sortOrder 组内排序，小的在前
+   * @param badge 所属车站组为该站指定的单字场标
    */
   record StationGroupMember(
       UUID stationId,
@@ -242,7 +243,30 @@ public interface StationApi {
       String stationName,
       TransferType transferType,
       OptionalInt walkSeconds,
-      int sortOrder) {}
+      int sortOrder,
+      Optional<String> badge) {
+    /** 保留原构造器，既有接入方无需提供场标。 */
+    public StationGroupMember(
+        UUID stationId,
+        UUID operatorId,
+        String operatorCode,
+        String stationCode,
+        String stationName,
+        TransferType transferType,
+        OptionalInt walkSeconds,
+        int sortOrder) {
+      this(
+          stationId,
+          operatorId,
+          operatorCode,
+          stationCode,
+          stationName,
+          transferType,
+          walkSeconds,
+          sortOrder,
+          Optional.empty());
+    }
+  }
 
   /**
    * 停靠查询站（或同组车站）的一条线路（1.6.0）。

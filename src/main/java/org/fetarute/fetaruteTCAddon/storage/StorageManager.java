@@ -202,8 +202,10 @@ public final class StorageManager {
     ensureTimetableDutyCouplingColumns(connection);
     ensurePidsScreenPagesColumn(connection);
     ensurePidsScreenRotationColumn(connection);
-    ensurePidsScreenZoneColumn(connection);
-    ensurePidsScreenWorkstationColumn(connection);
+    ensureOptionalColumn(connection, "pids_screens", "zone_code", dialect.stringType());
+    ensureOptionalColumn(connection, "pids_screens", "workstation", dialect.intType());
+    ensureOptionalColumn(connection, "pids_screens", "station_group", dialect.intType());
+    ensureOptionalColumn(connection, "station_group_members", "badge", dialect.stringType());
     migrateLicenseClassIds(connection);
   }
 
@@ -305,41 +307,20 @@ public final class StorageManager {
     }
   }
 
-  /** 兼容性迁移：为旧版 pids_screens 补齐 zone_code 列（站场图屏绑定的控制区；旧表为空，只画绑定的车站）。 */
-  private void ensurePidsScreenZoneColumn(java.sql.Connection connection) {
-    String screensTable = storageSchema.tablePrefix() + "pids_screens";
-    String sql = "ALTER TABLE " + screensTable + " ADD COLUMN zone_code " + dialect.stringType();
+  /** 只补可空列，表名、列名和类型均来自固定迁移清单。旧屏默认不合屏，旧成员默认无场标。 */
+  private void ensureOptionalColumn(
+      java.sql.Connection connection, String table, String column, String type) {
+    String sql =
+        "ALTER TABLE " + storageSchema.tablePrefix() + table + " ADD COLUMN " + column + " " + type;
     try (var statement = connection.createStatement()) {
       statement.executeUpdate(sql);
-      logger.debug("已应用兼容性迁移: pids_screens.zone_code (added)");
+      logger.debug("已应用兼容性迁移: " + table + "." + column + " (added)");
     } catch (java.sql.SQLException ex) {
       String message =
           ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(java.util.Locale.ROOT);
-      if (message.contains("duplicate") || message.contains("already exists")) {
-        return;
+      if (!message.contains("duplicate") && !message.contains("already exists")) {
+        logger.warn("应用兼容性迁移失败: 添加 " + table + "." + column + ": " + ex.getMessage());
       }
-      logger.warn("应用兼容性迁移失败: 添加 pids_screens.zone_code: " + ex.getMessage());
-    } catch (Exception ex) {
-      logger.warn("应用兼容性迁移失败: 添加 pids_screens.zone_code: " + ex.getMessage());
-    }
-  }
-
-  /** 兼容性迁移：为旧版 pids_screens 补齐 workstation 列（控制台是不是中心工位；旧表为空，按不是）。 */
-  private void ensurePidsScreenWorkstationColumn(java.sql.Connection connection) {
-    String screensTable = storageSchema.tablePrefix() + "pids_screens";
-    String sql = "ALTER TABLE " + screensTable + " ADD COLUMN workstation " + dialect.intType();
-    try (var statement = connection.createStatement()) {
-      statement.executeUpdate(sql);
-      logger.debug("已应用兼容性迁移: pids_screens.workstation (added)");
-    } catch (java.sql.SQLException ex) {
-      String message =
-          ex.getMessage() == null ? "" : ex.getMessage().toLowerCase(java.util.Locale.ROOT);
-      if (message.contains("duplicate") || message.contains("already exists")) {
-        return;
-      }
-      logger.warn("应用兼容性迁移失败: 添加 pids_screens.workstation: " + ex.getMessage());
-    } catch (Exception ex) {
-      logger.warn("应用兼容性迁移失败: 添加 pids_screens.workstation: " + ex.getMessage());
     }
   }
 

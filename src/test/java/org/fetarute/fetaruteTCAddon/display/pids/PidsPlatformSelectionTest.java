@@ -74,6 +74,30 @@ class PidsPlatformSelectionTest {
   }
 
   @Test
+  void groupedNumbersAreScopedAndCanBeToggledIndependently() {
+    var other = new PidsStationKey("SURN", "DPB");
+    var members = List.of(HHU, other);
+    var nodes = List.of(new PidsPlatformNode(HHU, "3"), new PidsPlatformNode(other, "3"));
+    String local = PidsPlatformSelection.resolve("surc:03", members).orElseThrow();
+    String away = PidsPlatformSelection.resolve("SURN:DPB:1", members).orElseThrow();
+    assertEquals("SURC:HHU:3", local);
+    assertEquals(
+        java.util.Optional.empty(), PidsPlatformSelection.resolve("SURC:3", List.of(HHU, TPC)));
+    assertEquals(java.util.Optional.empty(), PidsPlatformSelection.resolve("SURN:OLD:1", members));
+    assertEquals(java.util.Optional.empty(), PidsPlatformSelection.resolve("SURN:1", List.of()));
+    assertEquals(java.util.Optional.empty(), PidsPlatformSelection.resolve("SURN:", members));
+    var selected = PidsPlatformSelection.toggleGroup(Set.of(local), away, () -> nodes);
+    assertEquals(Set.of(local, away), selected);
+    assertEquals(Set.of("1"), PidsPlatformSelection.forStation(selected, other));
+    assertEquals(Set.of("3"), PidsPlatformSelection.forStation(selected, HHU));
+    assertEquals(Set.of(away), PidsPlatformSelection.toggleGroup(selected, local, () -> nodes));
+    assertEquals(
+        Set.of("SURN:DPB:3"), PidsPlatformSelection.toggleGroup(Set.of("3"), local, () -> nodes));
+    assertEquals(Set.of(away, "3"), PidsPlatformSelection.toggleGroup(selected, "3", () -> nodes));
+    assertEquals(Set.of(), PidsPlatformSelection.toggleGroup(selected, "all", () -> nodes));
+  }
+
+  @Test
   void autoBindingTakesTheNearestPlatformsOfThatStation() {
     List<PidsPlatformNode> nearby =
         List.of(

@@ -62,6 +62,12 @@ public record PidsRow(
     Optional<PidsSpecialService> specialService,
     Optional<Instant> plannedDeparture) {
 
+  /** 交路的管理运营商。直通换线后的实际线路运营商由停靠表决定。 */
+  public String routeOperator() {
+    int separator = routeId.indexOf(':');
+    return separator < 0 ? routeId : routeId.substring(0, separator);
+  }
+
   /** 兼容没有表定发车信息的站牌来源。 */
   public PidsRow(
       Status status,

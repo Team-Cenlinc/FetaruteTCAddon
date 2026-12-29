@@ -31,6 +31,9 @@ import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsFacing;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
+import org.fetarute.fetaruteTCAddon.display.pids.view.ApiPidsDirectory;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDirectory;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -125,6 +128,45 @@ class PidsScreenPagesTest {
     assertEquals(
         List.of("/fta signal console set " + box.id() + " layout signalbox-3x5"),
         clicks(console.getFirst()));
+  }
+
+  /** 两场同号按钮发往不同成员站。公司名放入悬停提示，菜单窄时保留场区和股道。 */
+  @Test
+  void menuSeparatesPlatformsByArea() {
+    var service = mock(PidsService.class);
+    var directory = mock(ApiPidsDirectory.class);
+    when(service.directory()).thenReturn(directory);
+    var other = new PidsStationKey("SURN", "DPB");
+    String fullName = "北城城际铁路客运股份有限公司";
+    var group =
+        new PidsDirectory.StationGroup(
+            new PidsView.Names("深湾", "Deep Bay"),
+            List.of(HHU, other),
+            java.util.Map.of("SURN", new PidsDirectory.CompanyLabel(fullName, "NC Rail")),
+            java.util.Map.of(HHU, new PidsView.PlatformBadge("中", 0x007e83)));
+    var screen =
+        screen(3, 5, "station-3x5")
+            .withStationGroup(true, Instant.EPOCH)
+            .withBinding(
+                Optional.of(HHU), Set.of("SURC:HHU:3", "SURN:DPB:1"), Set.of(), Instant.EPOCH);
+    when(service.stationGroupOf(screen)).thenReturn(Optional.of(group));
+    when(service.groupPlatforms(screen, group))
+        .thenReturn(
+            List.of(
+                new PidsPlatformNode(HHU, "3"),
+                new PidsPlatformNode(other, "1"),
+                new PidsPlatformNode(other, "3")));
+    String set = "/fta pids set " + screen.id() + " ";
+    var rows = menu().platformRows(service, screen, set);
+    assertEquals(List.of(set + "platform all"), clicks(rows.getFirst()));
+    assertEquals(List.of(set + "platform SURC:HHU:3"), clicks(rows.get(1)));
+    assertEquals(
+        List.of(set + "platform SURN:DPB:1", set + "platform SURN:DPB:3"), clicks(rows.get(2)));
+    assertEquals(
+        "[中] SURC [3]", PlainTextComponentSerializer.plainText().serialize(rows.get(1)).trim());
+    assertEquals(
+        "SURN [1] [3]", PlainTextComponentSerializer.plainText().serialize(rows.get(2)).trim());
+    assertTrue(rows.get(2).hoverEvent().value().toString().contains(fullName));
   }
 
   /** 读取实际语言包的短标签，省去聊天前缀与装饰。 */

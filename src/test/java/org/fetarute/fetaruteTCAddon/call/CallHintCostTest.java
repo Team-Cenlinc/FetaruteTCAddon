@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.call;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -129,6 +130,33 @@ class CallHintCostTest {
     assertTrue(service.callableAt(PPK, Set.of(), Set.of()));
 
     verify(cache, times(1)).findById(any());
+  }
+
+  /** 站台、运营商或线路有一项不符时，提示、选项和持旧方向键的点击都不能触发排车。 */
+  @Test
+  void screenScopeAppliesBeforePlanningAndAgainAtDispatch() {
+    CallService service = new CallService(plugin);
+    var player = mock(org.bukkit.entity.Player.class);
+    when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+    var hidden =
+        List.of(
+            new CallService.Scope(PPK, Set.of("1"), Set.of("SURN:WS")),
+            new CallService.Scope(PPK, Set.of("2"), Set.of("SURC:WS")),
+            new CallService.Scope(PPK, Set.of("1"), Set.of("MT")));
+    for (var scope : hidden) {
+      assertFalse(service.callableAt(PPK, scope.platforms(), scope.lines()));
+      assertTrue(service.options(scope, Optional.empty(), T).isEmpty());
+    }
+    verify(cache, never()).findById(any());
+    var allowed = new CallService.Scope(PPK, Set.of("1"), Set.of("surc:ws"));
+    var options = service.options(allowed, Optional.empty(), T);
+    assertEquals(2, options.size());
+    assertTrue(service.callableAt(PPK, allowed.platforms(), allowed.lines()));
+    for (var scope : hidden) {
+      assertEquals(
+          CallService.Outcome.NOT_FOUND,
+          service.call(player, scope, options.getFirst().direction().key()).outcome());
+    }
   }
 
   /** 屏幕只显示别的线路：先按线路筛掉，不排车源。 */

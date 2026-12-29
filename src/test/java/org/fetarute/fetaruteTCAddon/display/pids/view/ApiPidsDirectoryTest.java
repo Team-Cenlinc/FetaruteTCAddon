@@ -206,6 +206,65 @@ class ApiPidsDirectoryTest {
   }
 
   @Test
+  void stationGroupsFollowDirectoryRefresh() {
+    var company = operators.listAllOperators().iterator().next().companyId();
+    directory =
+        new ApiPidsDirectory(
+            operators,
+            lines,
+            stations,
+            routes,
+            null,
+            () -> java.util.Map.of(company, new PidsDirectory.CompanyLabel("南城铁路", "SC")),
+            warnings::add);
+    var members =
+        List.of(
+            new StationApi.StationGroupMember(
+                HHU,
+                SURC,
+                "surc",
+                "hhu",
+                "壑湖",
+                StationApi.TransferType.values()[0],
+                OptionalInt.empty(),
+                0),
+            new StationApi.StationGroupMember(
+                TPC,
+                SURC,
+                "SURC",
+                "TPC",
+                "大港城",
+                StationApi.TransferType.values()[0],
+                OptionalInt.empty(),
+                1,
+                Optional.of("中")));
+    when(stations.listStationGroups())
+        .thenReturn(
+            List.of(
+                new StationApi.StationGroupInfo(
+                    UUID.randomUUID(),
+                    UUID.randomUUID(),
+                    "G",
+                    "换乘站",
+                    Optional.of("Interchange"),
+                    members)));
+    directory.refresh();
+    var other = new PidsStationKey("SURC", "TPC");
+    var group = directory.stationGroup(HHU_KEY).orElseThrow();
+    assertEquals(List.of(HHU_KEY, other), group.members());
+    assertEquals(new Names("换乘站", "Interchange"), group.name());
+    assertEquals(group, directory.stationGroup(other).orElseThrow());
+    assertEquals(new PidsView.PlatformOwner("南城铁路", "SURC:HHU", "SC"), group.owner(HHU_KEY));
+    assertEquals("SURC:TPC", group.owner(other).area());
+    assertEquals(
+        Optional.of(new PidsView.PlatformBadge("中", 0x336699)), group.owner(other).badge());
+    assertEquals(List.of("SURC:MT", "SURC:WS"), codes(directory.groupLines(HHU_KEY)));
+    when(stations.listStationGroups()).thenReturn(List.of());
+    directory.refresh();
+    assertTrue(directory.stationGroup(HHU_KEY).isEmpty());
+  }
+
+  @Test
   void operatorCodesSharedByTwoCompaniesAreNotIndexed() {
     when(operators.listAllOperators())
         .thenReturn(

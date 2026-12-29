@@ -73,38 +73,71 @@ public final class CallDialog {
       player.sendMessage(locale.component("call.error"));
       return;
     }
-    CallService service = serviceOpt.get();
-    String stationName = service.stationName(station);
-    List<CallService.CallOption> options =
-        service
-            .options(station, platforms, Optional.of(player.getUniqueId()), Instant.now())
-            .stream()
-            .filter(option -> option.verdict().outcome() != CallRules.Outcome.NO_SOURCE)
-            .limit(MAX_OPTIONS)
-            .toList();
-    if (options.isEmpty()) {
+    CallService calls = serviceOpt.get();
+    var menu = CallMenu.single(calls.stationName(station), station, platforms);
+    show(plugin, player, calls, menu, quietWhenNone, 0);
+  }
+
+  /** 右键按屏幕范围查询，按住右键时沿用玩家节流，避免反复排车源。 */
+  public static void openScreen(FetaruteTCAddon plugin, Player player, UUID screenId) {
+    if (!player.hasPermission(CallService.PERMISSION)) {
+      return;
+    }
+    CallMenu.screen(plugin, screenId)
+        .ifPresent(
+            menu ->
+                plugin
+                    .getCallService()
+                    .filter(calls -> calls.dialogAllowed(player.getUniqueId(), Instant.now()))
+                    .ifPresent(calls -> show(plugin, player, calls, menu, true, 0)));
+  }
+
+  private static void show(
+      FetaruteTCAddon plugin,
+      Player player,
+      CallService service,
+      CallMenu menu,
+      boolean quietWhenNone,
+      int requestedPage) {
+    LocaleManager locale = plugin.getLocaleManager();
+    var choices = menu.choices(service, player.getUniqueId(), Instant.now());
+    if (choices.isEmpty()) {
       if (!quietWhenNone) {
-        player.sendMessage(locale.component("call.none", Map.of("station", stationName)));
+        player.sendMessage(locale.component("call.none", Map.of("station", menu.name())));
       }
       return;
     }
-    Set<String> shownPlatforms = new TreeSet<>();
-    for (CallService.CallOption option : options) {
-      shownPlatforms.add(option.direction().platformLabel());
+    boolean grouped = choices.getFirst().target().area().isPresent();
+    boolean platformPrefix =
+        grouped
+            || choices.stream()
+                    .map(choice -> choice.option().direction().platformLabel())
+                    .distinct()
+                    .limit(2)
+                    .count()
+                > 1;
+    int lastPage = (choices.size() - 1) / MAX_OPTIONS;
+    int page = Math.min(requestedPage, lastPage);
+    int first = page * MAX_OPTIONS;
+    List<ActionButton> buttons = new ArrayList<>();
+    for (var choice : choices.subList(first, Math.min(first + MAX_OPTIONS, choices.size()))) {
+      buttons.add(button(plugin, locale, service, menu.screenId(), choice, platformPrefix));
     }
-    boolean platformPrefix = shownPlatforms.size() > 1;
-    List<ActionButton> buttons = new ArrayList<>(options.size());
-    for (CallService.CallOption option : options) {
-      buttons.add(button(plugin, locale, service, station, platforms, option, platformPrefix));
+    if (page > 0) {
+      buttons.add(navigate(plugin, menu, "call.dialog.previous", page - 1));
     }
+    if (page < lastPage) {
+      buttons.add(navigate(plugin, menu, "call.dialog.next", page + 1));
+    }
+    var platforms = choices.getFirst().target().scope().platforms();
     Component title =
-        platforms.isEmpty()
-            ? locale.component("call.dialog.title", Map.of("station", stationName))
+        grouped || platforms.isEmpty()
+            ? locale.component("call.dialog.title", Map.of("station", menu.name()))
             : locale.component(
                 "call.dialog.title-platforms",
                 Map.of(
                     "station",
-                    stationName,
+                    menu.name(),
                     "platforms",
                     String.join("/", new TreeSet<>(platforms))));
     ActionButton close =
@@ -128,20 +161,46 @@ public final class CallDialog {
     player.showDialog(dialog);
   }
 
+  /** 大枢纽按方向分页，翻页时重读屏幕配置和可用车源，不持有旧服务。 */
+  private static ActionButton navigate(
+      FetaruteTCAddon plugin, CallMenu menu, String label, int page) {
+    return ActionButton.create(
+        plugin.getLocaleManager().component(label),
+        null,
+        BUTTON_WIDTH,
+        callback(
+            plugin,
+            player -> {
+              if (!player.hasPermission(CallService.PERMISSION)) {
+                return;
+              }
+              var current =
+                  menu.screenId().isPresent()
+                      ? CallMenu.screen(plugin, menu.screenId().get())
+                      : Optional.of(menu);
+              current.ifPresent(
+                  updated ->
+                      plugin
+                          .getCallService()
+                          .ifPresent(calls -> show(plugin, player, calls, updated, false, page)));
+            }));
+  }
+
   private static ActionButton button(
       FetaruteTCAddon plugin,
       LocaleManager locale,
       CallService service,
-      PidsStationKey station,
-      Set<String> platforms,
-      CallService.CallOption option,
+      Optional<UUID> screenId,
+      CallMenu.Choice choice,
       boolean platformPrefix) {
+    var target = choice.target();
+    var option = choice.option();
     Map<String, String> placeholders =
         new HashMap<>(service.directionPlaceholders(option.direction()));
-    Component prefix =
-        platformPrefix && !option.direction().platformLabel().isEmpty()
-            ? locale.component("call.dialog.platform-prefix", placeholders)
-            : Component.empty();
+    Component prefix = Component.text(target.prefix());
+    if (platformPrefix && !option.direction().platformLabel().isEmpty()) {
+      prefix = prefix.append(locale.component("call.dialog.platform-prefix", placeholders));
+    }
     String key = option.direction().key();
     if (option.verdict().callable()) {
       OptionalInt minutes = etaMinutes(option);
@@ -160,14 +219,14 @@ public final class CallDialog {
                   player.sendMessage(plugin.getLocaleManager().component("call.error"));
                   return;
                 }
-                handleCall(plugin, current.get(), player, station, platforms, key);
+                handleCall(plugin, current.get(), player, screenId, target, key);
               });
       return ActionButton.create(label, null, BUTTON_WIDTH, action);
     }
     Component reason = reason(locale, option.verdict());
     Component label =
         prefix.append(locale.component("call.dialog.option-unavailable", placeholders));
-    Map<String, String> unavailable = new HashMap<>(placeholders);
+    var unavailable = receipt(target, placeholders);
     DialogAction action =
         callback(
             plugin,
@@ -183,6 +242,13 @@ public final class CallDialog {
     return ActionButton.create(label, reason, BUTTON_WIDTH, action);
   }
 
+  /** 回执离开了对话框，在线路前保留场标，避免同名方向失去上车地点。 */
+  private static Map<String, String> receipt(CallMenu.Target target, Map<String, String> fields) {
+    var result = new HashMap<>(fields);
+    result.computeIfPresent("line", (ignored, line) -> target.prefix() + line);
+    return result;
+  }
+
   private static OptionalInt etaMinutes(CallService.CallOption option) {
     return option.plan().map(CallService.CallPlan::etaMinutes).orElse(OptionalInt.empty());
   }
@@ -192,16 +258,24 @@ public final class CallDialog {
       FetaruteTCAddon plugin,
       CallService service,
       Player player,
-      PidsStationKey station,
-      Set<String> platforms,
+      Optional<UUID> screenId,
+      CallMenu.Target target,
       String directionKey) {
     LocaleManager locale = plugin.getLocaleManager();
-    CallService.CallResult result = service.call(player, station, platforms, directionKey);
+    if (!player.hasPermission(CallService.PERMISSION)) {
+      player.sendMessage(locale.component("error.no-permission"));
+      return;
+    }
+    if (!CallMenu.stillSelected(plugin, screenId, target)) {
+      player.sendMessage(locale.component("call.not-found"));
+      return;
+    }
+    CallService.CallResult result = service.call(player, target.scope(), directionKey);
     switch (result.outcome()) {
       case ISSUED -> {
         CallService.CallOption option = result.option().orElseThrow();
         Map<String, String> placeholders =
-            new HashMap<>(service.directionPlaceholders(option.direction()));
+            receipt(target, service.directionPlaceholders(option.direction()));
         OptionalInt minutes = etaMinutes(option);
         minutes.ifPresent(m -> placeholders.put("minutes", String.valueOf(m)));
         Component receipt =
@@ -226,7 +300,7 @@ public final class CallDialog {
       case UNAVAILABLE -> {
         CallService.CallOption option = result.option().orElseThrow();
         Map<String, String> placeholders =
-            new HashMap<>(service.directionPlaceholders(option.direction()));
+            receipt(target, service.directionPlaceholders(option.direction()));
         player.sendMessage(
             locale.component(
                 "call.unavailable", withReason(placeholders, reason(locale, option.verdict()))));

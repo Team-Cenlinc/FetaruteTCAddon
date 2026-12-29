@@ -321,7 +321,8 @@ public final class OperatorRenameService {
                         : refs.matches(station.operatorCode());
                 return rename ? new PidsStationKey(code, station.stationCode()) : station;
               },
-              refs::node);
+              refs::node,
+              operatorCode -> refs.matches(operatorCode) ? code : operatorCode);
       if (!updated.equals(call)) {
         calls.put(call, updated);
         affected.add(owner);

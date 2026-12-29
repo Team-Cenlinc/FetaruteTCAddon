@@ -119,6 +119,7 @@
 | station_id | UUID | 成员车站，`UNIQUE`：一个车站最多属于一个组（`ON DELETE CASCADE`） |
 | transfer_type | VARCHAR | `SAME_PLATFORM` / `IN_STATION`（默认）/ `OUT_OF_STATION` |
 | walk_secs | INT | 换乘步行秒数（可选） |
+| badge | VARCHAR | 本组成员站的单字场标（可空）。旧表自动补列，未配置时合屏显示公司和场区信息 |
 | sort_order | INT | 组内排序，默认 0 |
 > 主键 `(group_id, station_id)`。成员可跨运营商、跨公司；同一运营商、同一站码的不同股道本来就是同一站，无需建组。
 > 唯一约束写在建表语句内（MySQL 不支持 `CREATE INDEX IF NOT EXISTS`）；仓库写入不使用方言 upsert，冲突在两种后端上都会报错。

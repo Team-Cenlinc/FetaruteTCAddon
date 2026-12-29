@@ -73,6 +73,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.PidsRow;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsService;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsSnapshot;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDirectory;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
@@ -328,7 +329,14 @@ public final class CallService {
   /** 派出时没写上的叫车标签：每秒扫描时补写。 */
   private record DeferredTags(Instant since, UUID callId, Consumer<TrainProperties> writer) {}
 
-  private record HintKey(PidsStationKey station, Set<String> platforms, Set<String> lines) {}
+  /** 提示、对话框和出票共用的单场查询范围。只接受该场的本地股道，空集合代表该场全部。 */
+  record Scope(PidsStationKey station, Set<String> platforms, Set<String> lines) {
+    Scope {
+      Objects.requireNonNull(station, "station");
+      platforms = platforms == null ? Set.of() : Set.copyOf(platforms);
+      lines = lines == null ? Set.of() : Set.copyOf(lines);
+    }
+  }
 
   private record CachedHint(Instant computedAt, boolean callable) {}
 
@@ -356,7 +364,7 @@ public final class CallService {
 
   private final Map<UUID, Instant> lastDialogByPlayer = new ConcurrentHashMap<>();
   private final Map<String, Instant> returnRetryAt = new ConcurrentHashMap<>();
-  private final Map<HintKey, CachedHint> hints = new ConcurrentHashMap<>();
+  private final Map<Scope, CachedHint> hints = new ConcurrentHashMap<>();
   private volatile Map<String, CalledTrain> calledTrains = Map.of();
   private volatile Map<UUID, Line> lines = Map.of();
   private volatile DepotDepartures depotDepartures = new DepotDepartures(Instant.EPOCH, List.of());
@@ -481,11 +489,16 @@ public final class CallService {
    */
   public List<CallOption> options(
       PidsStationKey station, Set<String> platforms, Optional<UUID> playerId, Instant now) {
-    List<CallCatalog.CallDirection> directions = directions(station, platforms);
+    return options(new Scope(station, platforms, Set.of()), playerId, now);
+  }
+
+  /** 先按站台、线路筛方向，再计算车源，避免为不可见的方向排车。 */
+  List<CallOption> options(Scope scope, Optional<UUID> playerId, Instant now) {
+    var directions = directions(scope);
     if (directions.isEmpty()) {
       return List.of();
     }
-    Scene scene = scene(station, playerId, now);
+    Scene scene = scene(scope.station(), playerId, now);
     List<CallOption> out = new ArrayList<>(directions.size());
     for (CallCatalog.CallDirection direction : directions) {
       CallRules.Input assumingSource = withoutPlan(direction, scene);
@@ -509,11 +522,7 @@ public final class CallService {
       return false;
     }
     Instant now = Instant.now();
-    HintKey key =
-        new HintKey(
-            station,
-            platforms == null ? Set.of() : Set.copyOf(platforms),
-            lines == null ? Set.of() : Set.copyOf(lines));
+    Scope key = new Scope(station, platforms, lines);
     CachedHint cached = hints.get(key);
     if (cached != null && now.isBefore(cached.computedAt().plus(HINT_TTL))) {
       return cached.callable();
@@ -528,14 +537,8 @@ public final class CallService {
     return callable;
   }
 
-  private boolean anyCallable(HintKey key, Instant now) {
-    List<CallCatalog.CallDirection> directions = new ArrayList<>();
-    for (CallCatalog.CallDirection direction : directions(key.station(), key.platforms())) {
-      if (key.lines().isEmpty()
-          || key.lines().stream().anyMatch(line -> line.equalsIgnoreCase(direction.lineCode()))) {
-        directions.add(direction);
-      }
-    }
+  private boolean anyCallable(Scope key, Instant now) {
+    var directions = directions(key);
     if (directions.isEmpty()) {
       return false;
     }
@@ -734,9 +737,15 @@ public final class CallService {
    */
   public CallResult call(
       Player player, PidsStationKey station, Set<String> platforms, String directionKey) {
+    return call(player, new Scope(station, platforms, Set.of()), directionKey);
+  }
+
+  /** 点击时从当前范围重建方向。即使持有之前的方向键，也不能绕过屏幕的线路和股道筛选。 */
+  CallResult call(Player player, Scope scope, String directionKey) {
     Instant now = Instant.now();
     UUID playerId = player.getUniqueId();
-    List<CallOption> options = options(station, platforms, Optional.of(playerId), now);
+    PidsStationKey station = scope.station();
+    List<CallOption> options = options(scope, Optional.of(playerId), now);
     Optional<CallOption> option =
         options.stream().filter(o -> o.direction().key().equals(directionKey)).findFirst();
     if (option.isEmpty()) {
@@ -752,7 +761,7 @@ public final class CallService {
     Optional<UUID> callId =
         issue(
             station,
-            platforms == null ? Set.of() : platforms,
+            scope.platforms(),
             option.get().direction(),
             plan.get(),
             playerId,
@@ -1498,7 +1507,7 @@ public final class CallService {
   /**
    * {@link #pinFor(CallCatalog.CallDirection, Set, CallPlanner.Plan)} 的判定部分。
    *
-   * @param directionPlatforms 方向在本站的站台（屏幕筛过的 DYNAMIC 股道范围；不限股道时为空）
+   * @param directionPlatforms 方向在本站的站台（屏幕筛过的 DYNAMIC 股道范围；双方均不限股道时为空）
    * @param stop 本站的停靠
    */
   static Optional<PlatformPin> pinFor(
@@ -1802,14 +1811,39 @@ public final class CallService {
     }
   }
 
+  /** 新单完整匹配乘客线路和股道。旧四段键只能按原管理线路恢复，不能凭同终点改派直通线路。 旧版不限股道的停靠把股道段留空，按订单另存的屏幕筛选补齐。 */
+  private boolean matchesPendingDirection(PendingCall call, CallCatalog.CallDirection direction) {
+    String key = call.directionKey();
+    if (direction.key().equals(key)) {
+      return true;
+    }
+    if (!direction.lineId().equals(call.lineId())
+        || key.chars().filter(ch -> ch == '|').count() != 3) {
+      return false;
+    }
+    if (key.endsWith("|") && !call.screenPlatforms().isEmpty()) {
+      if (!direction.platforms().equals(CallCatalog.normalizePlatforms(call.screenPlatforms()))) {
+        return false;
+      }
+      key += direction.platformLabel();
+    }
+    String legacy = key;
+    return plugin
+        .getRouteDefinitionCache()
+        .flatMap(cache -> cache.findRecord(direction.routes().getFirst().routeId()))
+        .map(record -> PidsDirectory.lineKey(record.operator().code(), record.line().code()))
+        .filter(managed -> direction.key().equals(legacy + "|" + managed))
+        .isPresent();
+  }
+
   /** 按原编号重新排车出票；方向没了（线路关了叫车、交路改了）或排不出车时为 false。 */
   private boolean reissue(PendingCall call, Instant now) {
     if (call.extra()) {
       return reissueExtra(call, now);
     }
-    Optional<CallCatalog.CallDirection> direction =
-        directions(call.station(), call.screenPlatforms()).stream()
-            .filter(candidate -> candidate.key().equals(call.directionKey()))
+    var direction =
+        directions(new Scope(call.station(), call.screenPlatforms(), Set.of())).stream()
+            .filter(candidate -> matchesPendingDirection(call, candidate))
             .findFirst();
     if (direction.isEmpty()) {
       return false;
@@ -2808,10 +2842,9 @@ public final class CallService {
 
   // ---------------------------------------------------------------- 判定用的数
 
-  private List<CallCatalog.CallDirection> directions(
-      PidsStationKey station, Set<String> platforms) {
+  private List<CallCatalog.CallDirection> directions(Scope scope) {
     Optional<RouteDefinitionCache> cache = plugin.getRouteDefinitionCache();
-    if (cache.isEmpty() || station == null) {
+    if (cache.isEmpty()) {
       return List.of();
     }
     Map<UUID, Line> callable = callableLines();
@@ -2821,11 +2854,17 @@ public final class CallService {
     StationDirectory.Snapshot directory =
         plugin.getStationDirectory().map(StationDirectory::snapshot).orElse(null);
     return CallCatalog.directions(
-        cache.get().entries(),
-        directory,
-        line -> line != null && callable.containsKey(line.id()),
-        station,
-        platforms);
+            cache.get().entries(),
+            directory,
+            line -> line != null && callable.containsKey(line.id()),
+            scope.station(),
+            scope.platforms())
+        .stream()
+        .filter(
+            direction ->
+                PidsDirectory.matchesLine(
+                    scope.lines(), direction.operatorCode(), direction.lineCode()))
+        .toList();
   }
 
   /**
@@ -2934,7 +2973,7 @@ public final class CallService {
       List<PidsRow> rows,
       Instant now) {
     for (PendingCall call : pending.values()) {
-      if (call.station().equals(station) && call.directionKey().equals(direction.key())) {
+      if (call.station().equals(station) && matchesPendingDirection(call, direction)) {
         int remaining =
             call.etaSeconds().isPresent()
                 ? (int)
@@ -2956,7 +2995,7 @@ public final class CallService {
     }
     OptionalInt best = OptionalInt.empty();
     for (PidsRow row : rows) {
-      if (row.trainName().filter(called::contains).isEmpty() || !serves(direction, row)) {
+      if (row.trainName().filter(called::contains).isEmpty() || !servesAtStation(direction, row)) {
         continue;
       }
       int minutes = minutesUntil(row.expectedAt(), now);
@@ -2979,7 +3018,8 @@ public final class CallService {
     }
     OptionalInt best = OptionalInt.empty();
     for (PidsRow row : rows) {
-      if (row.trainName().filter(called::contains).isPresent() || !serves(direction, row)) {
+      if (row.trainName().filter(called::contains).isPresent()
+          || !servesAtStation(direction, row)) {
         continue;
       }
       int minutes = minutesUntil(row.expectedAt(), now);
@@ -2988,6 +3028,20 @@ public final class CallService {
       }
     }
     return best;
+  }
+
+  /** 同码线路在枢纽可能共享终点和站台，不能用另一运营商的车阻止叫车。 */
+  private boolean servesAtStation(CallCatalog.CallDirection direction, PidsRow row) {
+    if (!serves(direction, row)) {
+      return false;
+    }
+    String operator =
+        plugin
+            .getPidsService()
+            .map(PidsService::directory)
+            .map(directory -> directory.lineOperator(row))
+            .orElseGet(row::routeOperator);
+    return direction.operatorCode().equalsIgnoreCase(operator);
   }
 
   /** 这一行是同方向（同线路、同终点、停这些站台）可以乘坐的车。 */

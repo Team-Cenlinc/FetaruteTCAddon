@@ -23,6 +23,7 @@ class FtaPidsCommandScopeTest {
       List.of(
           "stick",
           "set screen station",
+          "set screen group",
           "set screen platform",
           "set screen line",
           "set screen rotate",
@@ -71,9 +72,9 @@ class FtaPidsCommandScopeTest {
     }
     assertTrue(paths.stream().noneMatch(path -> path.contains(" workstation")), () -> "" + paths);
     assertEquals(
-        paths(FtaPidsCommand.Scope.CONSOLE).size() + 6 - 1,
+        paths(FtaPidsCommand.Scope.CONSOLE).size() + STATION_ONLY.size() - 1,
         paths.size(),
-        "站台屏比控制台多 stick、station、platform、line、rotate、page 六条，少中心工位 workstation 一条");
+        "站台屏有专属设置，少中心工位 workstation 一条");
   }
 
   private static Set<String> paths(FtaPidsCommand.Scope scope) {

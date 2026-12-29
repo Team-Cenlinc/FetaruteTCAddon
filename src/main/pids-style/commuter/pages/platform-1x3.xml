@@ -36,4 +36,7 @@
   <repeat items="{departures}" offset="2" limit="1" height="64" y="64">
     <line x="222" width="150" color="outline" />
   </repeat>
+  <text x="12" y="99" width="360" size="12" align="center" color="text" when="empty">{call.primary}   {call.secondary}</text>
+  <text x="222" y="82" width="150" align="center" color="text" when="occupied">{call.primary}</text>
+  <text x="222" y="97" width="150" size="10" align="center" color="muted" when="occupied">{call.secondary}</text>
 </screen>

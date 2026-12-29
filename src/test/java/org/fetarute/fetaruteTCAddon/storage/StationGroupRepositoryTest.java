@@ -235,6 +235,7 @@ class StationGroupRepositoryTest {
       assertTrue(groupsTable.contains("UNIQUE (company_id, code)"), groupsTable);
       assertTrue(groupsTable.contains("ON DELETE CASCADE"), groupsTable);
       assertTrue(membersTable.contains("station_id"), membersTable);
+      assertTrue(membersTable.contains("badge "), membersTable);
       assertTrue(membersTable.contains("NOT NULL UNIQUE"), membersTable);
       assertTrue(membersTable.contains("DEFAULT 'IN_STATION'"), membersTable);
       assertTrue(membersTable.contains("PRIMARY KEY (group_id, station_id)"), membersTable);

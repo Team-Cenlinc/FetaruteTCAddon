@@ -45,6 +45,21 @@ class PidsNearbyTest {
   }
 
   @Test
+  void groupPlatformsKeepSameNumbersAndIgnoreThroats() {
+    var local = new PidsStationKey("SURC", "HHU");
+    var other = new PidsStationKey("SURN", "DPB");
+    var nodes = new ArrayList<>(NODES);
+    nodes.add(node("SURN:S:DPB:03", 1, 64, 0));
+    nodes.add(node("SURN:S:DPB:3", 2, 64, 0));
+    nodes.add(node("SURN:S:DPB:1", 3, 64, 0));
+    assertEquals(
+        List.of("SURC:HHU:2", "SURC:HHU:3", "SURC:HHU:10", "SURN:DPB:1", "SURN:DPB:3"),
+        PidsNearby.groupPlatforms(nodes, List.of(local, other)).stream()
+            .map(PidsPlatformNode::filterKey)
+            .toList());
+  }
+
+  @Test
   void emptyWhenNothingIsInRange() {
     List<GraphApi.ApiNode> nodes = new ArrayList<>(List.of(node("SURC:S:FAR:1", 500, 64, 0)));
 
