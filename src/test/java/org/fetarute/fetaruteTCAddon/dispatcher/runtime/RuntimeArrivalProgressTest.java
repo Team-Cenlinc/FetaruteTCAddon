@@ -14,6 +14,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -58,6 +59,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.signal.event.SignalEventBus;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 /** 到达事实与下一跳授权分离的运行时回归测试。 */
 class RuntimeArrivalProgressTest {
@@ -784,6 +786,12 @@ class RuntimeArrivalProgressTest {
     assertEquals(middle, plan.expandedPathNodes().getFirst());
     var token = service.peekActiveMovementAuthority("incoming", Instant.now()).orElseThrow();
     assertEquals(middle, token.fromNode());
+    var previews = ArgumentCaptor.forClass(OccupancyRequest.class);
+    verify(f.occupancy(), org.mockito.Mockito.atLeastOnce()).scanAdvisoryRisks(previews.capture());
+    var preview = previews.getValue();
+    assertFalse(preview.hasMovementRequiredResources());
+    assertEquals(
+        Optional.of(middle), preview.directedContext().orElseThrow().lastPassedGraphNode());
     service.handleWaypointMemberEnter(f.train(), f.event(), definition);
     assertSame(
         plan,
@@ -869,8 +877,11 @@ class RuntimeArrivalProgressTest {
         .thenReturn(Optional.of(dynamicStop(2, platform, "DYNAMIC:OP:S:PPK:[1:1]")));
     SignalEventBus eventBus = new SignalEventBus();
     SimpleOccupancyManager occupancy =
-        new SimpleOccupancyManager(
-            (routeId, resource) -> Duration.ZERO, SignalAspectPolicy.defaultPolicy(), eventBus);
+        spy(
+            new SimpleOccupancyManager(
+                (routeId, resource) -> Duration.ZERO,
+                SignalAspectPolicy.defaultPolicy(),
+                eventBus));
     SignNodeRegistry signs = mock(SignNodeRegistry.class);
     when(signs.findByNodeId(eq(platform), any()))
         .thenReturn(

@@ -398,6 +398,14 @@ class SharedSectionTest {
     assertFalse(gate.permits(request("T3", c, d, AuthorizationPurpose.RUNTIME_MOVE)));
     assertFalse(gate.permits(request("T3", b, a, AuthorizationPurpose.RUNTIME_MOVE)));
     assertTrue(gate.permits(next));
+    assertTrue(ledger.acquire(forward("T1")).allowed());
+    var lead = ledger.claimsOn(edge);
+    assertTrue(gate.shares(next.asLookaheadPreview(), edge, lead.getFirst()));
+    assertFalse(
+        gate.shares(
+            next.withDirectedLastPassedGraphNode(Optional.empty()).asLookaheadPreview(),
+            edge,
+            lead.getFirst()));
     clock.addAndGet(BrakeTrial.MAX_GAP_NANOS);
     assertFalse(gate.permits(next));
   }
@@ -807,8 +815,9 @@ class SharedSectionTest {
     assertFalse(
         cab.current(new DriverLink(link.playerId(), "T2", properties, () -> 0, clock::get)));
     assertFalse(cab.holdsStopped(handle, drive, false, true));
-    var indication = gate.indication("T2").orElseThrow();
-    link.observeSection(indication, () -> true);
+    var indication = cab.publish(gate, "T2");
+    assertEquals(gate.requiredSpeed("T2"), indication.limit().orElseThrow().capBps());
+    assertEquals(indication, link.section().orElseThrow());
     assertFalse(cab.holdsStopped(handle, drive, false, true));
     link.observeSection(indication.freeze(), () -> false);
     assertFalse(cab.holdsStopped(handle, drive, false, false));

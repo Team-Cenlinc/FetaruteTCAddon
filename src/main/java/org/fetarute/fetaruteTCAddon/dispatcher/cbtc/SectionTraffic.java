@@ -43,6 +43,13 @@ final class SectionTraffic {
 
   /** 会话和控制方式都是准入身份的一部分。只在本次共享存活，不跨重启恢复。 */
   record Cab(DriverLink link, boolean manual) {
+    /** 驾驶指示与同拍限速共用一次时效校验。动力学动作在取用时仍重新检查车控模式与监督有效性。 */
+    SectionIndication publish(SharedSection gate, String name) {
+      var indication = gate.indication(name).orElseThrow();
+      link.observeSection(indication, () -> sameMode() && gate.fresh());
+      return indication;
+    }
+
     boolean sameMode() {
       return link.controlsPhysically() == manual;
     }
@@ -165,11 +172,7 @@ final class SectionTraffic {
 
   /** 同一主线程批次内发布，任何一帧被撤销后，驾驶动作下次取值直接看到锁闭。 */
   private void publishCabs(SharedSection gate) {
-    cabs.forEach(
-        (name, cab) ->
-            cab.link()
-                .observeSection(
-                    gate.indication(name).orElseThrow(), () -> cab.sameMode() && gate.fresh()));
+    cabs.forEach((name, cab) -> cab.publish(gate, name));
   }
 
   /** 只有账本交接成功后才能解除离区车辆的附加限制。其余车辆沿用本帧。 */
@@ -379,17 +382,28 @@ final class SectionTraffic {
     }
     gate.bind(current);
     gate.renew(source, batch, fraction, budget);
-    publishCabs(gate);
     stopped.clear();
     for (int i = 0; i < handles.size(); i++) {
       budget.check();
       var h = handles.get(i);
       var train = batch.grants().get(i).train();
-      double limit = gate.requiredSpeed(train.name());
+      var cab = cabs.get(train.name());
+      double limit;
+      if (cab == null) {
+        limit = gate.requiredSpeed(train.name());
+      } else {
+        var indication = cab.publish(gate, train.name());
+        if (indication.locked()) {
+          throw new IllegalArgumentException("section-invalidated");
+        }
+        limit =
+            indication.limit().isPresent()
+                ? indication.limit().get().capBps()
+                : Double.POSITIVE_INFINITY;
+      }
       if (batch.version() != ledger.version()) {
         throw new IllegalArgumentException("section-invalidated");
       }
-      var cab = cabs.get(train.name());
       boolean manual = cab != null && cab.manual();
       if (limit <= 0) {
         if (h.isMoving() || (!manual && h.properties().getSpeedLimit() > 0)) {

@@ -18382,6 +18382,16 @@ public final class RuntimeDispatchService {
   static final class DriverPreviewSampler {
     private DriverPreviewSampler() {}
 
+    /** 过中间牌后，固定申请与只读前瞻必须使用同一份已提交的进度。构建器无法读取进度表， 不能把窗口起点当作已经过牌的证明。这里只补共享车的真实锚点，不发布计划、不取占用。 */
+    private static OccupancyRequest advisoryPreview(
+        RuntimeDispatchService dispatch, OccupancyRequest request) {
+      var preview = request.asLookaheadPreview();
+      return dispatch.isSectionProtected(request.trainName())
+          ? preview.withDirectedLastPassedGraphNode(
+              dispatch.currentLastPassedGraphNode(request.trainName()))
+          : preview;
+    }
+
     /** 与智能调度的前方风险规划共用距离视野，避免把几公里长的三条边等同于短边。 */
     static long planningHorizon(ConfigManager.RuntimeSettings settings) {
       return Math.max(1L, settings.lookaheadEdges()) * 64L;
@@ -18625,7 +18635,7 @@ public final class RuntimeDispatchService {
       OccupancyRequestContext context = extended.get();
       AdvisoryPreviewResult preview =
           dispatch.previewAdvisoryLookaheadReadOnly(
-              context.request().asLookaheadPreview(), decision, authorized, decision);
+              advisoryPreview(dispatch, context.request()), decision, authorized, decision);
       if (preview.risks().isEmpty()) {
         return;
       }
@@ -22544,7 +22554,7 @@ public final class RuntimeDispatchService {
         request,
         context.pathNodes(),
         context.edges(),
-        context.directedContext(),
+        request.directedContext(),
         context.minimumSafeAuthorityDistanceBlocks());
   }
 
@@ -22552,7 +22562,7 @@ public final class RuntimeDispatchService {
     if (request == null) {
       return null;
     }
-    OccupancyRequest advisory = request.asLookaheadPreview();
+    OccupancyRequest advisory = DriverPreviewSampler.advisoryPreview(this, request);
     debugLogger.accept(
         "LOOKAHEAD_PREVIEW_REQUEST train="
             + request.trainName()
