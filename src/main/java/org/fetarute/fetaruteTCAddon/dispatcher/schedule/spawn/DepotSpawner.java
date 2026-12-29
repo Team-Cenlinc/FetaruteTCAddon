@@ -39,6 +39,11 @@ public interface DepotSpawner {
     }
   }
 
+  /** 已通过发车预检的股道是否还在加载。返回 true 时释放预检资源并延后原票，下次必须重新验权。 无需预加载的实现直接进入实体化。 */
+  default boolean preloadDepotChunks(NodeId depot) {
+    return false;
+  }
+
   /**
    * 尝试从指定 depot 生成列车。
    *

@@ -3271,6 +3271,16 @@ class SimpleTicketAssignerLayoverTest {
    */
   @Test
   void spawnBudgetStillCapsMaterializationsPerTick() {
+    verifyDepotBudget(false);
+  }
+
+  /** 共享监督期间，第一张票等区块，第二张票仍能正常使用本轮的实体化名额。 */
+  @Test
+  void waitingForDepotChunksKeepsTicketAndSpawnBudget() {
+    verifyDepotBudget(true);
+  }
+
+  private void verifyDepotBudget(boolean coldFirst) {
     UUID lineId = UUID.randomUUID();
     UUID routeOneId = UUID.randomUUID();
     UUID routeTwoId = UUID.randomUUID();
@@ -3309,6 +3319,9 @@ class SimpleTicketAssignerLayoverTest {
                     SignalAspect.PROCEED,
                     List.of()));
     DepotSpawner depotSpawner = mock(DepotSpawner.class);
+    if (coldFirst) {
+      when(depotSpawner.preloadDepotChunks(depotOne)).thenReturn(true);
+    }
     when(depotSpawner.spawn(any(), any(), any(), any())).thenReturn(Optional.empty());
     SimpleTicketAssigner assigner =
         new SimpleTicketAssigner(
@@ -3340,12 +3353,24 @@ class SimpleTicketAssignerLayoverTest {
     verify(depotSpawner, times(1)).spawn(any(), any(), any(), any());
     ArgumentCaptor<SpawnTicket> requeued = ArgumentCaptor.forClass(SpawnTicket.class);
     verify(spawnManager, times(2)).requeue(requeued.capture());
+    String reason = coldFirst ? "depot-chunks-loading" : "spawn-per-tick-limit";
     SpawnTicket deferred =
         requeued.getAllValues().stream()
-            .filter(ticket -> ticket.lastError().equals(Optional.of("spawn-per-tick-limit")))
+            .filter(ticket -> ticket.lastError().equals(Optional.of(reason)))
             .findFirst()
             .orElseThrow(() -> new AssertionError(requeued.getAllValues().toString()));
-    assertEquals(0, deferred.attempts(), "名额不够是推迟，不算失败");
+    assertEquals(0, deferred.attempts(), "等区块和名额均不算失败");
+    if (coldFirst) {
+      assertEquals(depotOneTicket.id(), deferred.id());
+      assertEquals(depotOneTicket.selectedDepotNodeId(), deferred.selectedDepotNodeId());
+      verify(depotSpawner)
+          .spawn(
+              any(),
+              org.mockito.ArgumentMatchers.argThat(
+                  ticket -> ticket.id().equals(depotTwoTicket.id())),
+              any(),
+              any());
+    }
   }
 
   @Test

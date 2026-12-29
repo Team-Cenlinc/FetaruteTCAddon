@@ -4504,8 +4504,19 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       deferWithoutAttempt(prepared.ticket(), now, "spawn-per-tick-limit");
       return Optional.empty();
     }
-    materializationsThisTick++;
     try {
+      if (prepared.entry().isEmpty()
+          && prepared
+              .gateRequest()
+              .selectedDepotNode()
+              .filter(depotSpawner::preloadDepotChunks)
+              .isPresent()) {
+        runtimeDispatchService.cancelPreparedDepotSpawnDynamicAuthority(prepared.trainName());
+        releaseSpawnLease(prepared.spawnLease());
+        deferWithoutAttempt(prepared.ticket(), now, "depot-chunks-loading");
+        return Optional.empty();
+      }
+      materializationsThisTick++;
       Optional<DepotSpawner.MaterializedSpawn> materializedSpawn =
           prepared.entry().isPresent()
               ? depotSpawner.spawnAtEntry(

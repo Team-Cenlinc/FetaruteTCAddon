@@ -270,6 +270,7 @@ pending 里到了降级时刻的折返票则原样留在 pending，不重置降�
 
 ### 出库区块加载
 - Depot 出车前会加载 depot 周边区块，并持有约 10 秒的 plugin chunk ticket，避免刚加载即卸载导致 spawn 失败。
+- 正式共享区有保护名单期间，自动出库在发车预检通过后，先检查所选车库锚点周围两圈区块。缺块时复用区间生成的异步加载与短期挂票，释放本次预检资源，原票以 `depot-chunks-loading` 延后，不消耗重试次数或实体化名额。下次调度重新验权，冷车库可能多等一轮。旁路观察不触发这个步骤。长编组伸出预取范围时，TrainCarts 仍会加载实际落点周围的区块，主线程长帧仍可能触发共享封锁。
 - 手动与自动出库共用 `TrainCartsDepotSpawner#spawnAtAnchors`。TC 的 `DEFAULT` 把尾车中心放在锚点，出车前沿背向试走半节尾车。遇到轨端（`NO_RAIL`）改用 `DEFAULT_EDGE` 将尾端放在锚点，重新按整列长度寻位。TCC 轨端向外探测可能在原地返回 `CYCLIC_PATH`。只有锚点与该格唯一控制点重合且该点恰有一条连接时，才直接按 `DEFAULT_EDGE` 寻位。其他循环探测失败仍拒绝该方向。容纳不下不退回中心对齐。贯通股道保留原位，区间生成仍按车头锚定。该检查仅在出车时进行，不加入每拍巡检。
 - 出库车**一律强制 `keepChunksLoaded`**（`TrainCartsDepotSpawner#ensureKeepChunksLoaded`，物理编组生成后同一 tick 内设置；手动 `/fta depot spawn` 同样）。原因：TrainCarts 对未开启常驻加载的车，只要其 5x5 区块区内有未加载区块就在第一个物理 tick 卸载它，出库口附近无人时车会冻结在出库口，而 FTA 把卸载当作移除释放占用，下一班就在同一锚点叠放，苏醒时同坐标复原并被联挂（2026-09-30 实服事故）。spawn pattern 的存档没开常驻加载时会告警一次（按 pattern 去重）；设置失败不会冒泡，只留告警，出库事务不受影响。
 - TrainCarts 配置 `keepChunksLoadedOnlyWhenMoving=true` 时，静止且不在等待动作中的车仍可被卸载，上一条对刚出库的车会失效，首次出库时会告警；请保持其为 `false`。

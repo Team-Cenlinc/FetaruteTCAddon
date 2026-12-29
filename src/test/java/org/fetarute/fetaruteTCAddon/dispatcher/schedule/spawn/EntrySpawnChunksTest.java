@@ -14,7 +14,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -23,6 +25,10 @@ import org.bukkit.Chunk;
 import org.bukkit.World;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
+import org.fetarute.fetaruteTCAddon.dispatcher.cbtc.SectionDiagnostics;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +43,7 @@ class EntrySpawnChunksTest {
   private final BukkitScheduler scheduler = mock(BukkitScheduler.class);
   private final Map<Long, CompletableFuture<Chunk>> loads = new HashMap<>();
   private MockedStatic<Bukkit> bukkit;
+  private final SignNodeRegistry registry = mock(SignNodeRegistry.class);
   private TrainCartsDepotSpawner spawner;
 
   @BeforeEach
@@ -55,12 +62,41 @@ class EntrySpawnChunksTest {
                   future);
               return future;
             });
-    spawner = new TrainCartsDepotSpawner(plugin, mock(SignNodeRegistry.class), message -> {});
+    spawner = new TrainCartsDepotSpawner(plugin, registry, message -> {});
   }
 
   @AfterEach
   void tearDown() {
     bukkit.close();
+  }
+
+  /** 远端 LWN 出库和共享区的监督同拍。只读试验不延后出车，正式保护期间等待车库锚点两圈。 */
+  @Test
+  void protectedSectionDefersColdDepotButLeavesWarmDepotAlone() {
+    var section = mock(SectionDiagnostics.class);
+    when(plugin.getSectionDiagnostics()).thenReturn(Optional.of(section));
+    var depot = NodeId.of("SURC:D:LWN:2");
+    var definition =
+        new SignNodeDefinition(depot, NodeType.DEPOT, Optional.empty(), Optional.empty());
+    var worldId = world.getUID();
+    when(registry.findByNodeId(depot, null))
+        .thenReturn(
+            Optional.of(
+                new SignNodeRegistry.SignNodeInfo(definition, worldId, "Towny", 708, 73, 1223)));
+    bukkit.when(() -> Bukkit.getWorld(worldId)).thenReturn(world);
+    when(section.protectedNodes()).thenReturn(List.of());
+    assertFalse(spawner.preloadDepotChunks(depot));
+    verify(registry, never()).findByNodeId(depot, null);
+
+    when(section.protectedNodes()).thenReturn(List.of("SURC:S:WSD:1", "SURC:S:JBS:1"));
+    assertTrue(spawner.preloadDepotChunks(depot));
+    assertTrue(spawner.preloadDepotChunks(depot));
+    verify(world, times(25)).getChunkAtAsync(anyInt(), anyInt());
+    assertTrue(loads.containsKey(TrainCartsDepotSpawner.chunkKey(42, 74)));
+    assertTrue(loads.containsKey(TrainCartsDepotSpawner.chunkKey(46, 78)));
+    verify(world, never()).getChunkAt(anyInt(), anyInt());
+    when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
+    assertFalse(spawner.preloadDepotChunks(depot));
   }
 
   /** 车头在区间点、朝 +X 开：车身往 -X 铺；每节车周围两圈。 */
@@ -89,7 +125,7 @@ class EntrySpawnChunksTest {
     when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
 
     assertFalse(
-        spawner.preloadEntryChunks(
+        spawner.preloadChunks(
             world, TrainCartsDepotSpawner.entryBodyChunks(100, 8, 1.0, 0.0, 36.0)));
 
     verify(world, never()).getChunkAtAsync(anyInt(), anyInt());
@@ -101,8 +137,8 @@ class EntrySpawnChunksTest {
     when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(false);
     Set<Long> chunks = Set.of(TrainCartsDepotSpawner.chunkKey(3, 4));
 
-    assertTrue(spawner.preloadEntryChunks(world, chunks));
-    assertTrue(spawner.preloadEntryChunks(world, chunks), "还在加载");
+    assertTrue(spawner.preloadChunks(world, chunks));
+    assertTrue(spawner.preloadChunks(world, chunks), "还在加载");
     verify(world, times(1)).getChunkAtAsync(3, 4);
     verify(world, never()).getChunkAt(anyInt(), anyInt());
     verify(world, never()).addPluginChunkTicket(anyInt(), anyInt(), eq(plugin));
@@ -114,6 +150,6 @@ class EntrySpawnChunksTest {
     verify(world).addPluginChunkTicket(3, 4, plugin);
     verify(scheduler)
         .runTaskLater(eq(plugin), org.mockito.ArgumentMatchers.any(Runnable.class), anyLong());
-    assertFalse(spawner.preloadEntryChunks(world, chunks), "加载好了，可以生成");
+    assertFalse(spawner.preloadChunks(world, chunks), "加载好了，可以生成");
   }
 }

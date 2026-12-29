@@ -58,8 +58,8 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
 
   private static final long DEPOT_CHUNK_TICKET_TICKS = 200L;
 
-  /** 区间生成前在后台加载好的区块挂票保留多久：够发车侧再试几次。 */
-  private static final long ENTRY_PRELOAD_TICKET_TICKS = 600L;
+  /** 车库和区间生成共用的预加载票，覆盖后续发车重试。 */
+  private static final long PRELOAD_TICKET_TICKS = 600L;
 
   /** TrainCarts 生成时每节车周围加载几圈区块（{@code SpawnLocationList#loadChunks}）。 */
   static final int TC_SPAWN_CHUNK_RADIUS = 2;
@@ -84,10 +84,10 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
   /** 每个车库上次就离线编组告警的时间。 */
   private final Map<String, Long> offlineWarnAtMillis = new ConcurrentHashMap<>();
 
-  /** 为区间生成正在后台加载的区块：不重复请求。 */
-  private final Set<EntryChunk> entryChunkLoads = ConcurrentHashMap.newKeySet();
+  /** 车库与区间生成共用同一批加载请求，避免不同票据重复加载。 */
+  private final Set<SpawnChunk> chunkLoads = ConcurrentHashMap.newKeySet();
 
-  private record EntryChunk(UUID worldId, int x, int z) {}
+  private record SpawnChunk(UUID worldId, int x, int z) {}
 
   public TrainCartsDepotSpawner(
       FetaruteTCAddon plugin, SignNodeRegistry signNodeRegistry, Consumer<String> debugLogger) {
@@ -303,7 +303,7 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
     SpawnableGroup spawnable = parsed.get().group();
     // 区间点离玩家远，车身那一带常常没加载；TrainCarts 生成时会在主线程把每节车周围的区块同步读进来，几十个区块会卡服。
     // 还有没加载的就先在后台加载并挂票，这一次不生成，发车侧稍后再试。
-    if (preloadEntryChunks(
+    if (preloadChunks(
         world,
         entryBodyChunks(
             info.x(), info.z(), entry.towardX(), entry.towardZ(), spawnable.getTotalLength()))) {
@@ -863,12 +863,35 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
     return (((long) cx) << 32) ^ (cz & 0xffffffffL);
   }
 
+  /** 共享区监督期间，远端冷车库同步加载也会打断两帧间的连续观测。 只为已选股道预取 TrainCarts 在锚点必需的两圈，车身落点、牌子及占用仍在实际出库时复查。 */
+  @Override
+  public boolean preloadDepotChunks(NodeId depot) {
+    if (plugin.getSectionDiagnostics().filter(d -> !d.protectedNodes().isEmpty()).isEmpty()) {
+      return false;
+    }
+    var info =
+        signNodeRegistry
+            .findByNodeId(depot, null)
+            .filter(i -> i.definition().nodeType() == NodeType.DEPOT);
+    if (info.isEmpty()) {
+      return false;
+    }
+    var anchor = info.get();
+    var world = Bukkit.getWorld(anchor.worldId());
+    if (world == null) {
+      return false;
+    }
+    Set<Long> chunks = new java.util.HashSet<>();
+    addChunkSquare(chunks, anchor.x() >> 4, anchor.z() >> 4, TC_SPAWN_CHUNK_RADIUS);
+    return preloadChunks(world, chunks);
+  }
+
   /**
-   * 还没加载的区块在后台加载，加载好后挂插件票保留 {@link #ENTRY_PRELOAD_TICKET_TICKS}，免得发车侧再试之前又被卸掉。
+   * 还没加载的区块在后台加载，加载好后挂插件票保留 {@link #PRELOAD_TICKET_TICKS}，免得发车侧再试之前又被卸掉。
    *
    * @return 还有区块没加载（这一次先不生成）
    */
-  boolean preloadEntryChunks(World world, Set<Long> chunks) {
+  boolean preloadChunks(World world, Set<Long> chunks) {
     boolean missing = false;
     for (long key : chunks) {
       int cx = (int) (key >> 32);
@@ -877,8 +900,8 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
         continue;
       }
       missing = true;
-      EntryChunk chunk = new EntryChunk(world.getUID(), cx, cz);
-      if (!entryChunkLoads.add(chunk)) {
+      SpawnChunk chunk = new SpawnChunk(world.getUID(), cx, cz);
+      if (!chunkLoads.add(chunk)) {
         continue;
       }
       java.util.concurrent.CompletableFuture<org.bukkit.Chunk> loading;
@@ -888,15 +911,15 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
         loading = null;
       }
       if (loading == null) {
-        entryChunkLoads.remove(chunk);
+        chunkLoads.remove(chunk);
         continue;
       }
       loading.whenComplete(
           (loaded, error) -> {
             if (error == null && loaded != null) {
-              runOnMainThread(() -> holdChunk(world, cx, cz, ENTRY_PRELOAD_TICKET_TICKS));
+              runOnMainThread(() -> holdChunk(world, cx, cz, PRELOAD_TICKET_TICKS));
             }
-            entryChunkLoads.remove(chunk);
+            chunkLoads.remove(chunk);
           });
     }
     return missing;
