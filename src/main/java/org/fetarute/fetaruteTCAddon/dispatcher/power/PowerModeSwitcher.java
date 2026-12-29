@@ -29,7 +29,7 @@ import org.fetarute.fetaruteTCAddon.drive.setup.TrainPower;
  *
  * <p>电对电经过即换；涉及内燃只在停车时换，那一站多停 {@link RoutePowerModes#DIESEL_SWITCH_SECONDS}。车上没有交路要的受电方式时照旧跑，
  * 记一行日志。 当前模式记在列车标签 {@code FTA_TRAIN_POWER_ACTIVE}（随车走）。只做表现：受电弓按当前模式升降（重复调用不会重放；附件重新挂载后下一次
- * 经过节点时补上）， 控车与编表不按模式区分。单模车什么也不做。
+ * 经过节点时补上）， 控车与编表不按模式区分。单模 PTG5 只补升弓，不读取交路换模指令。
  *
  * <p>手动驾驶的车先问 {@link DriverControl}：simulation 级涉及内燃的由驾驶员在驾驶台换，本类不动；其余照常换，换完通知驾驶会话。有人驾驶时升降弓归驾驶会话
  * （启动流程与换模），本类不动受电弓。
@@ -127,7 +127,12 @@ public final class PowerModeSwitcher {
       return;
     }
     Optional<TrainProperties> properties = properties(trainName);
-    if (properties.isEmpty() || !TrainPower.multiMode(properties.get())) {
+    if (properties.isEmpty()) {
+      return;
+    }
+    TrainProperties train = properties.get();
+    if (!TrainPower.multiMode(train)) {
+      raiseOnSpawn(train);
       return;
     }
     Optional<RouteDefinitionCache> cache = routes.get();
@@ -142,17 +147,47 @@ public final class PowerModeSwitcher {
             .findById(ticket.service().routeId())
             .map(definition -> cache.get().listStops(definition.id()))
             .orElse(List.of());
-    reconcile(trainName, properties.get(), stops, start, true, "dispatch");
-    // 刚生成的车附件多半还没挂载，这一下升弓落空；稍后按当时的模式再补一次（已是这个状态的不会重放）
+    reconcile(trainName, train, stops, start, true, "dispatch");
+    retryPantographs(train);
+  }
+
+  /** 单模 PTG5 在派车或手动出库时升弓。未写受电标签的车沿用驾驶配置的缺省值。 多模车由交路换模流程处理，不能先升默认弓再切换。 */
+  public void raiseOnSpawn(TrainProperties train) {
+    if (raiseSinglePtg5(train)) {
+      retryPantographs(train);
+    }
+  }
+
+  /** 刚生成时附件可能还没有挂载。补试只认原车，按当时的受电方式和驾驶权决定是否播放。 */
+  private void retryPantographs(TrainProperties train) {
+    String name = train.getTrainName();
     laterRunner.accept(
         DISPATCH_PANTOGRAPH_RETRY_TICKS,
-        () ->
-            properties(trainName)
-                .filter(TrainPower::multiMode)
-                .filter(current -> !driverControl.driven(trainName))
-                .ifPresent(
-                    current ->
-                        showPantographs(current, TrainPower.of(current, defaultPower.get()))));
+        () -> {
+          if (properties(name).filter(current -> current == train).isEmpty()) {
+            return;
+          }
+          if (!TrainPower.multiMode(train)) {
+            raiseSinglePtg5(train);
+          } else if (!driverControl.driven(name)) {
+            showPantographs(train, TrainPower.of(train, defaultPower.get()));
+          }
+        });
+  }
+
+  /** 是否需要自动升弓。即使附件尚未挂载也要安排补试，已升起的车厢由受电弓控制器跳过。 */
+  private boolean raiseSinglePtg5(TrainProperties train) {
+    List<PowerSupply> supplies = TrainPower.supplies(train, defaultPower.get());
+    if (supplies.size() != 1
+        || supplies.getFirst() != PowerSupply.PTG5
+        || driverControl.driven(train.getTrainName())) {
+      return false;
+    }
+    MinecartGroup group = holder(train);
+    if (group != null) {
+      Pantographs.set(group, PowerSupply.PTG5.animation().orElseThrow(), true);
+    }
+    return true;
   }
 
   /**
@@ -168,6 +203,10 @@ public final class PowerModeSwitcher {
       return 0;
     }
     if (!TrainPower.multiMode(properties)) {
+      // 远端出车时可能始终没有玩家，停站时给刚挂载的车厢补升，不在区间点反复遍历附件。
+      if (dwelling) {
+        raiseSinglePtg5(properties);
+      }
       return 0;
     }
     String key = key(trainName);
