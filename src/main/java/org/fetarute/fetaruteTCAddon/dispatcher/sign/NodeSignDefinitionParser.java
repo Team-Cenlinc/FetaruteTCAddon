@@ -53,7 +53,8 @@ public final class NodeSignDefinitionParser {
     return Optional.empty();
   }
 
-  private static Optional<SignNodeDefinition> parseFromSide(Sign sign, Side side) {
+  /** 按 TC 实际关联的牌面读取，不能用另一面替代该面的节点。 */
+  static Optional<SignNodeDefinition> parseFromSide(Sign sign, Side side) {
     String trainHeader = safeLine(sign, side, 0).trim();
     SignActionHeader parsedHeader = SignActionHeader.parse(trainHeader);
     if (parsedHeader == null || (!parsedHeader.isTrain() && !parsedHeader.isCart())) {

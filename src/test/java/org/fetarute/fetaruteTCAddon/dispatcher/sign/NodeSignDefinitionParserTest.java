@@ -13,6 +13,7 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.block.Sign;
 import org.bukkit.block.sign.Side;
 import org.bukkit.block.sign.SignSide;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
@@ -89,6 +90,9 @@ final class NodeSignDefinitionParserTest {
     try (MockedStatic<SignActionHeader> mocked = mockStatic(SignActionHeader.class)) {
       mocked.when(() -> SignActionHeader.parse("[train]")).thenReturn(header);
 
+      assertEquals(
+          NodeId.of("SURC:S:PPK:1"),
+          NodeSignDefinitionParser.parseFromSide(sign, Side.BACK).orElseThrow().nodeId());
       assertEquals(
           Optional.of(Side.BACK), NodeSignDefinitionParser.sideOf(sign, NodeId.of("SURC:S:PPK:1")));
       assertEquals(
@@ -184,5 +188,22 @@ final class NodeSignDefinitionParserTest {
         assertEquals(Optional.empty(), NodeSignRename.replace(changed, old, next));
       }
     }
+  }
+
+  @Test
+  void sectionReadsTheCurrentVirtualSignAndRejectsUnreadableEntries() {
+    var tracked = mock(TrackedSign.class);
+    var header = trainHeader();
+    when(tracked.getHeader()).thenReturn(header);
+    when(tracked.getLine(1)).thenReturn("autostation");
+    when(tracked.getLine(2)).thenReturn("31:S:KWR:1");
+    when(tracked.getLine(3)).thenReturn("");
+    var pos = new RailBlockPos(0, 70, 0);
+    assertEquals(
+        NodeId.of("31:S:KWR:1"),
+        GraphSignParsers.parseSection(tracked, "Towny", pos).orElseThrow().nodeId());
+    when(tracked.getHeader()).thenThrow(new IllegalStateException("跟踪项失效"));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class, () -> GraphSignParsers.parseSection(tracked, "Towny", pos));
   }
 }

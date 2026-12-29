@@ -13,6 +13,9 @@ public interface RailInterlockingSnapshotRepository {
   /** 保存或替换一个世界的完整稀疏快照。 */
   RailInterlockingSnapshotRecord save(RailInterlockingSnapshotRecord snapshot);
 
+  /** 写入已在后台编码的稀疏联锁快照。 */
+  void saveEncoded(RailInterlockingSnapshotRecord.Encoded snapshot);
+
   /** 删除一个世界的稀疏快照。 */
   void delete(UUID worldId);
 }

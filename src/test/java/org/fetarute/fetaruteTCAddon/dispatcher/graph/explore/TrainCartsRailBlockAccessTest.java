@@ -94,7 +94,7 @@ final class TrainCartsRailBlockAccessTest {
     Block signBlock = mock(Block.class);
     when(signBlock.getWorld()).thenReturn(world);
     Sign physical = mock(Sign.class);
-    when(signBlock.getState()).thenReturn(physical);
+    when(signBlock.getState(false)).thenReturn(physical);
     SignSide front = mock(SignSide.class);
     when(physical.getSide(Side.FRONT)).thenReturn(front);
     when(front.line(0)).thenReturn(Component.text("[train]"));

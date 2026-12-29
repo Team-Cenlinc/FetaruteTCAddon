@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
@@ -36,6 +37,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.company.api.StationAutoSyncService;
@@ -52,10 +54,12 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphConflictSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphLocalEdit;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphMerger;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.TrackSourceChangedException;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfall;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfallReport;
@@ -87,19 +91,15 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlock
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometries;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.InterlockingZoneInfo;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingEdgeSignature;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.PendingRailGraphStore;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailGraphSnapshotRecord;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailInterlockingSnapshotRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPath;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailTravelTimeModel;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.GraphStaleNotifier;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.RailNodeIncrementalSync;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
@@ -114,6 +114,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignTextParser;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SwitcherSignDefinitionParser;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.TrainCartsPathNodes;
 import org.fetarute.fetaruteTCAddon.integration.tcc.TccSelectionResolver;
 import org.fetarute.fetaruteTCAddon.storage.StorageManager;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
@@ -123,6 +124,7 @@ import org.incendo.cloud.component.CommandComponent;
 import org.incendo.cloud.parser.flag.CommandFlag;
 import org.incendo.cloud.parser.standard.IntegerParser;
 import org.incendo.cloud.parser.standard.StringParser;
+import org.incendo.cloud.permission.Permission;
 import org.incendo.cloud.suggestion.Suggestion;
 import org.incendo.cloud.suggestion.SuggestionProvider;
 
@@ -173,6 +175,9 @@ public final class FtaGraphCommand {
 
   private final ConcurrentMap<UUID, RailGraphBuildTask> jobs = new ConcurrentHashMap<>();
   private final PendingRailGraphStore pendingGraphs;
+
+  /** 每位玩家只保留最新的局部预览，确认后立即消费。 */
+  private final Map<UUID, LocalGraphPreview> localPreviews = new HashMap<>();
 
   /** 各世界最近一次交给后台保存的候选编号；落盘前比对，被更新的保存或清理取代的旧保存不再写出。 */
   private final ConcurrentMap<UUID, Long> pendingSaveTickets = new ConcurrentHashMap<>();
@@ -318,7 +323,6 @@ public final class FtaGraphCommand {
                       mode == BuildMode.HERE
                           ? new ChunkLoadOptions(true, maxChunks, CONCURRENT_CHUNK_LOADS)
                           : ChunkLoadOptions.disabled();
-                  GraphBuildCacheKey cacheKey = cacheKey(worldId, sender);
                   long startNanos = System.nanoTime();
                   RailGraphBuildJob job =
                       new RailGraphBuildJob(
@@ -331,7 +335,7 @@ public final class FtaGraphCommand {
                           signAnchorRadius,
                           switcherAnchorRadius,
                           plugin.getConfigManager().current().graphSettings().autoBlock(),
-                          buildFinished(sender, world, cacheKey, startNanos, locale, source),
+                          buildFinished(sender, world, startNanos, locale, source),
                           buildFailed(sender, worldId, locale),
                           plugin.getLoggerManager()::debug);
                   if (jobs.putIfAbsent(worldId, job) != null) {
@@ -458,7 +462,7 @@ public final class FtaGraphCommand {
                           graphSettings.signAnchorSearchRadius(),
                           graphSettings.switcherAnchorSearchRadius(),
                           graphSettings.autoBlock(),
-                          buildFinished(sender, world, cacheKey, startNanos, locale, source),
+                          buildFinished(sender, world, startNanos, locale, source),
                           buildFailed(sender, worldId, locale),
                           plugin.getLoggerManager()::debug);
                   if (jobs.putIfAbsent(worldId, job) != null) {
@@ -642,11 +646,18 @@ public final class FtaGraphCommand {
                   }
                   LocaleManager locale = plugin.getLocaleManager();
                   UUID worldId = world.getUID();
-                  RailGraphBuildTask job = jobs.remove(worldId);
+                  RailGraphBuildTask job = jobs.get(worldId);
+                  if (job instanceof GraphWrite write) {
+                    // 已提交的 SQL 可能还要撤回。不能把同世界的任务位提前交出去。
+                    write.cancel();
+                    ctx.sender().sendMessage(locale.component("command.graph.local.cancelling"));
+                    return;
+                  }
                   if (job == null) {
                     ctx.sender().sendMessage(locale.component("command.graph.cancel.none"));
                     return;
                   }
+                  jobs.remove(worldId, job);
                   job.cancel();
                   ctx.sender().sendMessage(locale.component("command.graph.cancel.success"));
                 }));
@@ -681,7 +692,15 @@ public final class FtaGraphCommand {
                   }
 
                   boolean hadSnapshot = plugin.getRailGraphService().getSnapshot(world).isPresent();
-                  boolean deletedFromStorage = deleteGraphFromStorage(world, hard);
+                  boolean deletedFromStorage;
+                  try {
+                    deletedFromStorage = deleteGraphFromStorage(world, hard);
+                  } catch (RuntimeException failure) {
+                    plugin.getLogger().warning("删除调度图失败: " + failure);
+                    ctx.sender()
+                        .sendMessage(locale.component("command.graph.build.persist-failed"));
+                    return;
+                  }
                   plugin.getRailGraphService().clearSnapshot(world);
                   dropContinuations(worldId);
                   clearPendingGraph(worldId);
@@ -1071,6 +1090,59 @@ public final class FtaGraphCommand {
                         .ifPresent(
                             session -> session.brake((Player) ctx.sender(), ctx.get("train")))));
     SuggestionProvider<CommandSender> nodeIdSuggestions = graphNodeIdSuggestions("\"<nodeId>\"");
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("delete")
+            .literal("node")
+            .senderType(Player.class)
+            .permission("fetarute.graph.delete")
+            .required("node", StringParser.quotedStringParser(), nodeIdSuggestions)
+            .handler(
+                ctx ->
+                    startLocalEdit(
+                        (Player) ctx.sender(),
+                        NodeId.of(normalizeNodeIdArg(ctx.get("node"))),
+                        Optional.empty(),
+                        false,
+                        0,
+                        0)));
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("rebuild")
+            .literal("section")
+            .senderType(Player.class)
+            .permission("fetarute.graph.build")
+            .required("from", StringParser.quotedStringParser(), nodeIdSuggestions)
+            .required("to", StringParser.quotedStringParser(), nodeIdSuggestions)
+            .flag(tccFlag)
+            .flag(tickBudgetMsFlag)
+            .flag(maxChunksFlag)
+            .handler(
+                ctx ->
+                    startLocalEdit(
+                        (Player) ctx.sender(),
+                        NodeId.of(normalizeNodeIdArg(ctx.get("from"))),
+                        Optional.of(NodeId.of(normalizeNodeIdArg(ctx.get("to")))),
+                        ctx.flags().isPresent(tccFlag),
+                        flagValue(ctx.flags().getValue(tickBudgetMsFlag, null), 10),
+                        flagValue(ctx.flags().getValue(maxChunksFlag, null), 256))));
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("graph")
+            .literal("apply")
+            .senderType(Player.class)
+            .permission(
+                Permission.anyOf(
+                    List.of(
+                        Permission.of("fetarute.graph.delete"),
+                        Permission.of("fetarute.graph.build"))))
+            .required("token", StringParser.stringParser())
+            .handler(ctx -> applyLocalEdit((Player) ctx.sender(), ctx.get("token"))));
     manager.command(
         manager
             .commandBuilder("fta")
@@ -4951,6 +5023,11 @@ public final class FtaGraphCommand {
       if (sender instanceof Player) {
         sendHelpEntry(
             sender,
+            locale.component("command.graph.help.entry-section"),
+            ClickEvent.suggestCommand("/fta graph rebuild section "),
+            locale.component("command.graph.help.hover-section"));
+        sendHelpEntry(
+            sender,
             locale.component("command.graph.help.entry-extend"),
             ClickEvent.suggestCommand("/fta graph extend"),
             locale.component("command.graph.help.hover-extend"));
@@ -5000,8 +5077,13 @@ public final class FtaGraphCommand {
       if (sender instanceof Player) {
         sendHelpEntry(
             sender,
+            locale.component("command.graph.help.entry-node-delete"),
+            ClickEvent.suggestCommand("/fta graph delete node "),
+            locale.component("command.graph.help.hover-node-delete"));
+        sendHelpEntry(
+            sender,
             locale.component("command.graph.help.entry-delete-here"),
-            ClickEvent.runCommand("/fta graph delete here"),
+            ClickEvent.suggestCommand("/fta graph delete here"),
             locale.component("command.graph.help.hover-delete-here"));
       }
     }
@@ -5973,64 +6055,691 @@ public final class FtaGraphCommand {
     return trimmed;
   }
 
-  /**
-   * 将一次 build 的结果写入内存快照，并根据“完整性”选择合并策略后落库。
-   *
-   * <p>当 {@link RailGraphBuildCompletion#canReplaceComponents()} 为 true 时，可认为本次 build 尽可能覆盖了相关连通分量，
-   * 因此允许执行“替换连通分量”（删除旧分量再写入新分量）。
-   *
-   * <p>当 build 结果可能缺失（未加载区块/达到 maxChunks/区块加载失败）时，使用 upsert 以避免误删旧图数据。
-   *
-   * <p>合并与切换都在调用线程（主线程）上同步做。build 收尾平时把合并交给后台（{@link #buildFinished}），只在交不出后台、或几次回到主线程
-   * 都发现调度图已被换过时走这里。
-   *
-   * @param source 首次探索开始前捕获的来源凭据，不能在收尾或续跑时重新捕获
-   * @return 最终写入的图结果，以及可选的 merge 统计（用于命令回显）
-   */
-  AppliedGraphBuild applyBuildSuccess(
-      CommandSender sender,
+  /** 探索、预览及确认共用同一批版本凭据。这里不读节点、交路或边表。 */
+  LocalGraphPreview.Inputs localInputs(World world) {
+    UUID id = world.getUID();
+    var service = plugin.getRailGraphService();
+    var snapshot =
+        service.getSnapshot(world).orElseThrow(() -> new IllegalStateException("没有生效的调度图"));
+    if (pendingSaveTickets.containsKey(id)
+        || continuations.keySet().stream().anyMatch(key -> key.worldId().equals(id))) {
+      throw new IllegalStateException("请先处理本世界的续跑或候选图");
+    }
+    try {
+      if (pendingGraphs.summary(id).isPresent()) {
+        throw new IllegalStateException("请先处理本世界的待激活图");
+      }
+    } catch (java.io.IOException ex) {
+      throw new IllegalStateException("无法核对待激活图", ex);
+    }
+    var cache =
+        plugin.getRouteDefinitionCache().orElseThrow(() -> new IllegalStateException("交路缓存未就绪"));
+    return new LocalGraphPreview.Inputs(
+        id,
+        snapshot.graph(),
+        snapshot.builtAt(),
+        service.captureTrackSource(id),
+        service.snapshotVersion(),
+        cache,
+        cache.revision());
+  }
+
+  /** 单删直接生成候选，区间重建复用 HERE 的区块票、逐 tick 探索与取消机制。 */
+  void startLocalEdit(
+      Player player, NodeId from, Optional<NodeId> to, boolean tcc, int budget, int maxChunks) {
+    var locale = plugin.getLocaleManager();
+    World world = player.getWorld();
+    UUID id = world.getUID();
+    if (jobs.containsKey(id)) {
+      player.sendMessage(locale.component("command.graph.build.running"));
+      return;
+    }
+    localPreviews.remove(player.getUniqueId());
+    try {
+      var inputs = localInputs(world);
+      var provider = graphProvider();
+      var service = plugin.getRailGraphService();
+      if (to.isEmpty()) {
+        var task = new SwitchTask();
+        jobs.put(id, task);
+        planLocalEdit(
+            player,
+            world,
+            task,
+            inputs,
+            () -> LocalGraphPreview.Baseline.read(inputs, provider, service),
+            () -> RailGraphLocalEdit.delete(inputs.graph(), from));
+        return;
+      }
+      if (budget <= 0 || maxChunks <= 0) {
+        player.sendMessage(locale.component("command.graph.build.invalid-budget"));
+        return;
+      }
+      NodeId end = to.orElseThrow();
+      var settings = plugin.getConfigManager().current().graphSettings();
+      var seeds = resolveSeedRails(player, tcc, settings.signAnchorSearchRadius(), locale);
+      if (seeds.isEmpty()) {
+        return;
+      }
+      var task = new SwitchTask();
+      jobs.put(id, task);
+      new GraphSwitch<LocalGraphPreview.Inputs, LocalGraphPreview.Baseline>(
+          world, task, player, locale, "读取局部建图基线") {
+        @Override
+        LocalGraphPreview.Inputs capture() {
+          return inputs.equals(localInputs(world)) ? inputs : null;
+        }
+
+        @Override
+        LocalGraphPreview.Baseline compute(LocalGraphPreview.Inputs current) {
+          RailGraphLocalEdit.sectionOwner(current.graph(), from, end);
+          return LocalGraphPreview.Baseline.read(current, provider, service);
+        }
+
+        @Override
+        void apply(LocalGraphPreview.Baseline baseline) {
+          if (!player.isOnline()
+              || !world.getUID().equals(player.getWorld().getUID())
+              || !inputs.equals(localInputs(world))) {
+            unavailable();
+            return;
+          }
+          var job =
+              new RailGraphBuildJob(
+                  plugin,
+                  world,
+                  BuildMode.HERE,
+                  seeds,
+                  budget,
+                  new ChunkLoadOptions(true, maxChunks, CONCURRENT_CHUNK_LOADS),
+                  settings.signAnchorSearchRadius(),
+                  settings.switcherAnchorSearchRadius(),
+                  settings.autoBlock(),
+                  Set.of(from, end),
+                  (paused, outcome) ->
+                      planLocalEdit(
+                          player,
+                          world,
+                          jobs.get(id),
+                          inputs,
+                          () -> baseline,
+                          () ->
+                              RailGraphLocalEdit.rebuild(inputs.graph(), from, end, outcome.get())),
+                  exploreFailed(player, id, locale),
+                  plugin.getLoggerManager()::debug);
+          jobs.put(id, job);
+          try {
+            job.start();
+          } catch (RuntimeException ex) {
+            jobs.remove(id, job);
+            throw ex;
+          }
+          player.sendMessage(locale.component("command.graph.build.started"));
+        }
+
+        @Override
+        void unavailable() {
+          player.sendMessage(locale.component("command.graph.local.retry"));
+        }
+      }.start();
+    } catch (RuntimeException ex) {
+      jobs.remove(id);
+      player.sendMessage(failureMessage(locale, ex));
+    }
+  }
+
+  /** 计算与预建交给后台。图在此期间变动时一律废弃本轮，不对新图重放旧操作。 */
+  private void planLocalEdit(
+      Player player,
       World world,
-      RailGraphBuildResult result,
-      RailGraphBuildCompletion completion,
-      LocaleManager locale,
-      TrackSourceStamp source) {
-    plugin.getRailGraphService().validateTrackSource(world.getUID(), source);
-    return applyBuildPlan(
-        sender,
-        world,
-        BuildPlan.compute(world.getUID(), resolveMergeBase(world), result, completion, null),
-        locale,
-        source);
+      RailGraphBuildTask task,
+      LocalGraphPreview.Inputs inputs,
+      java.util.function.Supplier<LocalGraphPreview.Baseline> baseline,
+      java.util.function.Supplier<RailGraphLocalEdit> edit) {
+    var locale = plugin.getLocaleManager();
+    var service = plugin.getRailGraphService();
+    new GraphSwitch<SignNodeRegistry, LocalGraphPreview>(world, task, player, locale, "局部维护预览") {
+      @Override
+      SignNodeRegistry capture() {
+        return inputs.equals(localInputs(world)) ? plugin.getSignNodeRegistry() : null;
+      }
+
+      @Override
+      LocalGraphPreview compute(SignNodeRegistry registry) {
+        var preview = LocalGraphPreview.create(baseline.get(), edit.get(), service);
+        preview.verifyRegistry(registry);
+        return preview;
+      }
+
+      @Override
+      void apply(LocalGraphPreview preview) {
+        if (!player.isOnline() || !player.getWorld().getUID().equals(world.getUID())) {
+          return;
+        }
+        preview.verify(preview.token().toString(), localInputs(world), Instant.now());
+        showLocalPreview(player, preview);
+      }
+
+      @Override
+      void unavailable() {
+        player.sendMessage(locale.component("command.graph.local.retry"));
+      }
+    }.start();
   }
 
-  /** 合并用的旧图：内存快照；快照已失效移出时从库里读上一版（见 {@link #loadGraphFromStorage}）。 */
-  private Optional<RailGraph> resolveMergeBase(World world) {
-    Optional<RailGraph> base =
-        plugin
-            .getRailGraphService()
-            .getSnapshot(world)
-            .map(RailGraphService.RailGraphSnapshot::graph);
-    return base.isPresent() ? base : loadGraphFromStorage(world);
+  /** 明示删除的节点和区间。点击只填入命令，玩家可检查后再发送。 */
+  void showLocalPreview(Player player, LocalGraphPreview preview) {
+    UUID owner = player.getUniqueId();
+    var locale = plugin.getLocaleManager();
+    var edit = preview.edit();
+    verifyLocalRegistry(preview);
+    localPreviews.put(owner, preview);
+    UUID token = preview.token();
+    plugin
+        .getServer()
+        .getScheduler()
+        .runTaskLater(
+            plugin,
+            () -> {
+              var current = localPreviews.get(owner);
+              if (current != null && current.token().equals(token)) {
+                localPreviews.remove(owner);
+              }
+            },
+            2400L);
+    String command = "/fta graph apply " + preview.token();
+    player.sendMessage(
+        locale.component(
+            "command.graph.local.preview",
+            Map.of(
+                "operator",
+                edit.operator(),
+                "world",
+                player.getWorld().getName(),
+                "removed",
+                preview.removedNames())));
+    player.sendMessage(
+        locale.component("command.graph.local.before", Map.of("edges", preview.beforeEdges())));
+    if (edit.explored().isPresent()) {
+      player.sendMessage(
+          locale.component("command.graph.local.after", Map.of("edges", preview.afterEdges())));
+    } else {
+      player.sendMessage(locale.component("command.graph.local.disconnect"));
+    }
+    player.sendMessage(
+        locale
+            .component("command.graph.local.confirm", Map.of("command", command))
+            .clickEvent(ClickEvent.suggestCommand(command)));
   }
 
-  /**
-   * build 收尾的纯计算部分（可在后台线程）：与旧图合并，组装落库用的节点记录与签名；给了 {@code service} 时再建好切换要用的派生索引与路网候选。
-   *
-   * @param explored 本次实际探索的新图，用于局部解除待重建封锁
-   * @param prepared 切换前准备好的图；同步兜底时为 {@code null}
-   */
-  private record BuildPlan(
-      RailGraphBuildResult result,
-      RailGraph explored,
-      Optional<RailGraphMerger.MergeResult> merge,
-      RailGraphService.PreparedSnapshot prepared) {
+  /** 遗留库可能有跨公司的同名运营商，只有 NodeId 时不足以确定归属。 */
+  private SignNodeRegistry verifyLocalRegistry(LocalGraphPreview preview) {
+    var cache =
+        plugin.getRouteDefinitionCache().orElseThrow(() -> new IllegalStateException("交路缓存未就绪"));
+    if (cache.ambiguousOperator(preview.edit().operator())) {
+      throw new IllegalStateException("运营商编号重复，无法确定本段归属 " + preview.edit().operator());
+    }
+    var registry = plugin.getSignNodeRegistry();
+    if (registry == null) {
+      throw new IllegalStateException("牌子注册表尚未就绪");
+    }
+    return registry;
+  }
 
-    static BuildPlan compute(
-        UUID worldId,
-        Optional<RailGraph> base,
+  /** 只在确认复核的短窗口内绑定注册表版本，不让玩家查看预览期间的无关登记使其失效。 */
+  private record LocalCheck(StorageProvider provider, SignNodeRegistry registry, long revision) {}
+
+  private static boolean canApplyLocal(Player player, LocalGraphPreview preview) {
+    return player.hasPermission(
+        preview.edit().explored().isPresent() ? "fetarute.graph.build" : "fetarute.graph.delete");
+  }
+
+  /** 后台复核、写入各占一段时间。每次回到主线程都要核对同一个发起人、世界实例和存储后端。 */
+  private boolean stillConfirmed(
+      Player player, World world, LocalGraphPreview preview, LocalCheck check) {
+    return player.isOnline()
+        && world == player.getWorld()
+        && localPreviews.get(player.getUniqueId()) == preview
+        && check.provider() == graphProvider()
+        && check.registry() == verifyLocalRegistry(preview)
+        && check.revision() == check.registry().revision()
+        && canApplyLocal(player, preview);
+  }
+
+  /** 只允许本人在原世界提交预览。占用冲突不生成可被全局 activate 激活的候选。 */
+  void applyLocalEdit(Player player, String token) {
+    UUID owner = player.getUniqueId();
+    World world = player.getWorld();
+    var locale = plugin.getLocaleManager();
+    var preview = localPreviews.get(owner);
+    if (preview == null
+        || !preview.token().toString().equals(token)
+        || !canApplyLocal(player, preview)) {
+      player.sendMessage(locale.component("command.graph.local.retry"));
+      return;
+    }
+    if (jobs.containsKey(world.getUID())) {
+      player.sendMessage(locale.component("command.graph.build.running"));
+      return;
+    }
+    var task = new SwitchTask();
+    jobs.put(world.getUID(), task);
+    new GraphSwitch<LocalCheck, LocalCheck>(world, task, player, locale, "局部维护提交复核") {
+      @Override
+      LocalCheck capture() {
+        preview.verify(token, localInputs(world), Instant.now());
+        var registry = verifyLocalRegistry(preview);
+        return new LocalCheck(graphProvider(), registry, registry.revision());
+      }
+
+      @Override
+      LocalCheck compute(LocalCheck check) {
+        preview.baseline().verifyStorage(check.provider());
+        preview.verifyRegistry(check.registry());
+        return check;
+      }
+
+      @Override
+      void apply(LocalCheck check) {
+        if (!stillConfirmed(player, world, preview, check)) {
+          unavailable();
+          return;
+        }
+        preview.verify(token, localInputs(world), Instant.now());
+        validateLocalActivation(world, preview);
+        new GraphWrite(
+            player,
+            world,
+            locale,
+            check.provider(),
+            preview.baseline().inputs().source(),
+            preview.result(),
+            preview.prepared(),
+            preview.delta(),
+            preview.captured()) {
+          @Override
+          void verifyExtra() {
+            var inputs = preview.baseline().inputs();
+            if (inputs.routes().revision() != inputs.routeRevision()
+                || check.registry().revision() != check.revision()
+                || !Instant.now().isBefore(preview.expiresAt())) {
+              throw new IllegalStateException("预览已失效，请重新预览");
+            }
+          }
+
+          @Override
+          void validatePublication() {
+            if (!stillConfirmed(player, world, preview, check)) {
+              throw new IllegalStateException("局部维护的确认条件已变化，请重新预览");
+            }
+            preview.verify(token, localInputs(world), Instant.now());
+            validateLocalActivation(world, preview);
+          }
+
+          @Override
+          void activated(int blockedEdges) {
+            var edit = preview.edit();
+            check.registry().removeNodes(world.getUID(), edit.removed());
+            var localNodes = preview.registryNodes();
+            syncSignNodeRegistry(world, localNodes);
+            player.sendMessage(
+                locale.component("command.graph.local.applied", Map.of("world", world.getName())));
+            reportPendingRebuild(player, locale, blockedEdges);
+            if (edit.explored().isPresent()) {
+              scheduleStationAutoSync(world, localNodes);
+              announceLocalGraph(world, edit);
+            }
+          }
+
+          @Override
+          void finished() {
+            localPreviews.remove(owner, preview);
+          }
+        }.start(task);
+      }
+
+      @Override
+      void unavailable() {
+        player.sendMessage(locale.component("command.graph.local.retry"));
+      }
+    }.start();
+  }
+
+  /** 现场条件不能冻结在预览时。写库前和发布前分别读取待重建位置、列车占用、排队与联锁投影。 */
+  private void validateLocalActivation(World world, LocalGraphPreview preview) {
+    var service = plugin.getRailGraphService();
+    var released = preview.edit().validatePending(service.pendingRebuildCells(world.getUID()));
+    if (!released.equals(preview.delta().released())) {
+      throw new IllegalStateException("局部待重建封锁已变化，请重新预览");
+    }
+    findHeldResource(preview.resources())
+        .ifPresent(
+            reason -> {
+              throw new IllegalStateException(reason);
+            });
+    service.validatePreparedActivation(world, preview.prepared());
+  }
+
+  /** 建图和局部维护共用一次性写入阶段。后台提交和可能的撤回都占用同一世界任务位。 只有主线程能核对列车占用与换图，不能跨线程持有 JDBC 连接，也不能重放已提交的任务。 */
+  private abstract class GraphWrite extends SwitchTask {
+    private final CommandSender sender;
+    private final World world;
+    private final UUID id;
+    private final StorageProvider provider;
+    private final TrackSourceStamp source;
+    private final RailGraphBuildResult result;
+    private final RailGraphService.PreparedSnapshot prepared;
+    private final GraphDelta delta;
+    private final Set<EdgeId> captured;
+    private final RailGraphService service;
+    private final long version;
+    private final SignNodeRegistry registry;
+    private final long registryVersion;
+    private final BukkitScheduler scheduler;
+    private final LocaleManager locale;
+    private final java.util.logging.Logger logger;
+    private volatile boolean cancelled;
+    private final CompletableFuture<Void> done = new CompletableFuture<>();
+
+    GraphWrite(
+        CommandSender sender,
+        World world,
+        LocaleManager locale,
+        StorageProvider provider,
+        TrackSourceStamp source,
         RailGraphBuildResult result,
-        RailGraphBuildCompletion completion,
-        RailGraphService service) {
+        RailGraphService.PreparedSnapshot prepared,
+        GraphDelta delta,
+        Set<EdgeId> captured) {
+      this.sender = sender;
+      this.world = world;
+      this.id = world.getUID();
+      this.provider = provider;
+      this.source = source;
+      this.result = result;
+      this.prepared = prepared;
+      this.delta = delta;
+      this.captured = captured;
+      this.service = plugin.getRailGraphService();
+      this.version = service.snapshotVersion();
+      this.registry = plugin.getSignNodeRegistry();
+      this.registryVersion = registry == null ? 0 : registry.revision();
+      this.scheduler = plugin.getServer().getScheduler();
+      this.locale = locale;
+      this.logger = plugin.getLogger();
+    }
+
+    /** 额外版本检查在事务内也会执行，只能读取线程安全的数据。 */
+    void verifyExtra() {}
+
+    abstract void validatePublication();
+
+    abstract void activated(int blockedEdges);
+
+    void finished() {}
+
+    void aborted() {}
+
+    void install() {
+      if (delta.clearSnapshot()) {
+        service.clearSnapshot(world);
+      } else {
+        service.putSnapshot(world, prepared, result.builtAt(), captured);
+      }
+    }
+
+    final void start(RailGraphBuildTask previous) {
+      if (!id.equals(delta.before().world())
+          || result.graph() != prepared.graph()
+          || provider != graphProvider()) {
+        throw new IllegalStateException("提交的世界、存储或候选图已变化");
+      }
+      service.beginGraphWrite(id, done);
+      try {
+        if (!jobs.replace(id, previous, this)) {
+          throw new IllegalStateException("建图任务已被取消");
+        }
+        scheduler.runTaskAsynchronously(plugin, this::write);
+      } catch (RuntimeException ex) {
+        release();
+        throw ex;
+      }
+    }
+
+    @Override
+    public boolean cancel() {
+      cancelled = true;
+      return true;
+    }
+
+    /** 后台只核对线程安全的版本凭据，不访问 Bukkit 世界、玩家或占用管理器。 */
+    private void verifyVersions() {
+      if (cancelled
+          || jobs.get(id) != this
+          || service.snapshotVersion() != version
+          || (registry != null && registry.revision() != registryVersion)) {
+        throw new IllegalStateException("建图已取消或图、牌子已变化，请重试");
+      }
+      service.validateTrackSource(id, source);
+      verifyExtra();
+    }
+
+    /** 读写、提交和关闭都在同一后台线程。返回主线程时连接已经归还。 */
+    private void write() {
+      GraphDelta.Receipt receipt;
+      try {
+        verifyVersions();
+        receipt = delta.commit(provider, this::verifyVersions);
+      } catch (Throwable ex) {
+        reportFromWorker(
+            ex, cancelled ? "command.graph.cancel.success" : "command.graph.build.persist-failed");
+        return;
+      }
+      try {
+        scheduler.runTask(plugin, () -> publish(receipt));
+      } catch (RuntimeException ex) {
+        // 插件停用时回调可能被拒绝。此刻仍在后台，可直接撤回。
+        undo(receipt, ex);
+      }
+    }
+
+    /** 只有换图本身尚未发生时才能撤回；换图后的通知失败不能令数据库退回旧图。 */
+    private void publish(GraphDelta.Receipt receipt) {
+      boolean wasStale;
+      boolean installing = false;
+      try {
+        verifyVersions();
+        receipt.verifyNodes(provider);
+        if (service != plugin.getRailGraphService()
+            || provider != graphProvider()
+            || registry != plugin.getSignNodeRegistry()) {
+          throw new IllegalStateException("提交期间服务已更换");
+        }
+        validatePublication();
+        wasStale = service.getStaleState(world).isPresent();
+        installing = true;
+        install();
+      } catch (Throwable ex) {
+        if (installing
+            && service
+                .getSnapshot(id)
+                .map(s -> s.graph() == result.graph())
+                .orElse(delta.clearSnapshot())) {
+          report(ex, "command.graph.local.post-failed");
+          return;
+        }
+        try {
+          scheduler.runTaskAsynchronously(plugin, () -> undo(receipt, ex));
+        } catch (RuntimeException rejected) {
+          // 调度器开始关闭时，已完成的 SQL 仍需尽力撤回，不能改在主线程借连接。
+          ex.addSuppressed(rejected);
+          try {
+            CompletableFuture.runAsync(() -> undo(receipt, ex));
+          } catch (RuntimeException unavailable) {
+            unavailable.addSuppressed(ex);
+            report(unavailable, "command.graph.local.undo-failed");
+          }
+        }
+        return;
+      }
+      try {
+        service.applyReleases(id, delta.released());
+        var status =
+            plugin
+                .getRailNodeSync()
+                .map(sync -> sync.retainPendingBlocks(world))
+                .orElseGet(() -> service.pendingRebuildBlockedOperatorEdges(id).size());
+        notifyRecovered(world, wasStale);
+        activated(status);
+      } catch (RuntimeException ex) {
+        logger.warning("换图后续处理失败: " + ex);
+        sender.sendMessage(locale.component("command.graph.local.post-failed"));
+      } finally {
+        release();
+      }
+    }
+
+    /** 只有发布被拒绝才有第二次差异事务；该事务同样不能在主线程执行。 */
+    private void undo(GraphDelta.Receipt receipt, Throwable reason) {
+      try {
+        delta.undo(provider, receipt);
+      } catch (Throwable failure) {
+        failure.addSuppressed(reason);
+        reportFromWorker(failure, "command.graph.local.undo-failed");
+        return;
+      }
+      reportFromWorker(reason, "command.graph.local.reverted");
+    }
+
+    private void reportFromWorker(Throwable ex, String message) {
+      try {
+        scheduler.runTask(plugin, () -> report(ex, message));
+      } catch (RuntimeException rejected) {
+        logger.warning("调度图维护无法回到主线程: world=" + id + " " + message + " " + ex);
+        jobs.remove(id, this);
+        done.cancel(false);
+      }
+    }
+
+    private void report(Throwable ex, String message) {
+      try {
+        if (message.equals("command.graph.local.reverted")
+            || message.equals("command.graph.cancel.success")) {
+          logger.fine("调度图维护已中止: world=" + id + " " + ex);
+        } else {
+          logger.log(
+              message.equals("command.graph.local.undo-failed")
+                  ? java.util.logging.Level.SEVERE
+                  : java.util.logging.Level.WARNING,
+              "调度图维护: world=" + id + " " + message,
+              ex);
+        }
+        if (!message.equals("command.graph.local.post-failed")) {
+          aborted();
+        }
+        sender.sendMessage(locale.component(message));
+      } finally {
+        release();
+      }
+    }
+
+    private void release() {
+      finished();
+      jobs.remove(id, this);
+      done.complete(null);
+    }
+  }
+
+  /** 局部重扫只通知加载中的本段牌子，不遍历世界里其余 TCC 线路。 */
+  private void announceLocalGraph(World world, RailGraphLocalEdit edit) {
+    try {
+      for (RailNode node : edit.explored().orElseThrow().nodes()) {
+        if (node.type() == NodeType.AUTO_BLOCK || node.type() == NodeType.SWITCHER) {
+          continue;
+        }
+        Vector pos = node.worldPosition();
+        if (!world.isChunkLoaded(pos.getBlockX() >> 4, pos.getBlockZ() >> 4)) {
+          continue;
+        }
+        TrainCartsPathNodes.railOf(
+                world.getBlockAt(pos.getBlockX(), pos.getBlockY(), pos.getBlockZ()))
+            .ifPresent(rail -> TrainCartsPathNodes.afterRename(rail, Optional.empty()));
+      }
+    } catch (RuntimeException | LinkageError ex) {
+      plugin.getLogger().warning("局部建图后通知 TrainCarts 失败 " + ex);
+    }
+  }
+
+  /** 主线程只截取不可变快照和存储句柄。后台读不到旧图时须中止，不得按空图覆盖同世界其他线路。 */
+  private BuildInput buildInput(World world, TrackSourceStamp source) {
+    var service = plugin.getRailGraphService();
+    UUID id = world.getUID();
+    service.validateTrackSource(id, source);
+    return new BuildInput(
+        id, service, graphProvider(), service.getSnapshot(world), service.snapshotVersion());
+  }
+
+  private record BuildInput(
+      UUID world,
+      RailGraphService service,
+      StorageProvider provider,
+      Optional<RailGraphService.RailGraphSnapshot> active,
+      long version) {
+
+    GraphDelta.Stored read() {
+      var stored = GraphDelta.Stored.read(provider, world);
+      if (active.isPresent()
+          && stored.metadata().isPresent()
+          && active.get().builtAt().toEpochMilli()
+              != stored.metadata().get().builtAt().toEpochMilli()) {
+        throw new IllegalStateException("存储与生效图版本不一致，请先核对快照");
+      }
+      active.ifPresent(snapshot -> stored.checkCoverage(snapshot.graph()));
+      return stored;
+    }
+
+    Optional<RailGraph> base(GraphDelta.Stored stored) {
+      return active.map(RailGraphService.RailGraphSnapshot::graph).or(stored::graph);
+    }
+
+    Optional<Instant> builtAt(GraphDelta.Stored stored) {
+      return active
+          .map(RailGraphService.RailGraphSnapshot::builtAt)
+          .or(() -> stored.metadata().map(RailGraphSnapshotRecord::builtAt));
+    }
+
+    /** 耗时的索引、足迹编码、差异和候选签名均在后台计算。 */
+    Publication prepare(
+        GraphDelta.Stored stored, RailGraphBuildResult result, Optional<RailGraph> explored) {
+      var graph = result.graph();
+      var prepared = service.prepareSnapshot(world, graph);
+      var released =
+          RailGraphService.planReleases(graph, explored, service.pendingRebuildCells(world));
+      return new Publication(
+          this,
+          result,
+          prepared,
+          GraphDelta.full(stored, result, released),
+          explored.map(walked -> freshlyCaptured(walked, graph)).orElse(Set.of()),
+          RailGraphSignature.signatureForNodes(List.copyOf(stored.signs())));
+    }
+  }
+
+  private record Publication(
+      BuildInput input,
+      RailGraphBuildResult result,
+      RailGraphService.PreparedSnapshot prepared,
+      GraphDelta delta,
+      Set<EdgeId> captured,
+      String baseSignature) {}
+
+  /** 完整探索可替换实测区间，缺区块或暂停时仅合并已知结果。 */
+  private record BuildPlan(Publication publication, Optional<RailGraphMerger.MergeResult> merge) {
+    static BuildPlan compute(
+        BuildInput input, RailGraphBuildResult result, RailGraphBuildCompletion completion) {
+      var worldId = input.world();
+      var stored = input.read();
+      var base = input.base(stored);
       RailGraphBuildResult applied = result;
       Optional<RailGraphMerger.MergeResult> merge = Optional.empty();
       if (base.isPresent()) {
@@ -6038,6 +6747,14 @@ public final class FtaGraphCommand {
             completion != null && completion.canReplaceComponents()
                 ? RailGraphMerger.appendOrReplaceComponents(base.get(), result.graph())
                 : RailGraphMerger.upsert(base.get(), result.graph());
+        if (!result.duplicateNodeIds().isEmpty()
+            && base.get().nodes().stream()
+                .anyMatch(
+                    node ->
+                        node.type() != NodeType.AUTO_BLOCK
+                            && merged.graph().findNode(node.id()).isEmpty())) {
+          throw new IllegalArgumentException("发现重复编号，无法安全判断原位改号");
+        }
         List<RailNodeRecord> mergedNodes = nodeRecordsFromGraph(worldId, merged.graph());
         applied =
             new RailGraphBuildResult(
@@ -6049,47 +6766,26 @@ public final class FtaGraphCommand {
                 result.duplicateNodeIds());
         merge = Optional.of(merged);
       }
-      return new BuildPlan(
-          applied,
-          result.graph(),
-          merge,
-          service == null ? null : service.prepareSnapshot(worldId, applied.graph()));
+      var publication = input.prepare(stored, applied, Optional.of(result.graph()));
+      publication.delta().checkUnexplored(result.graph());
+      return new BuildPlan(publication, merge);
     }
-  }
-
-  /** build 收尾的主线程部分：写库、切换，同步节点牌子登记。 */
-  private AppliedGraphBuild applyBuildPlan(
-      CommandSender sender,
-      World world,
-      BuildPlan plan,
-      LocaleManager locale,
-      TrackSourceStamp source) {
-    activatePersistedGraph(
-        sender,
-        world,
-        plan.result(),
-        Optional.of(plan.explored()),
-        locale,
-        source,
-        plan.prepared());
-    syncSignNodeRegistry(world, plan.result().nodes());
-    scheduleStationAutoSync(world, plan.result().nodes());
-    return new AppliedGraphBuild(plan.result(), plan.merge());
   }
 
   /** 换图收尾最多交给后台几次：每次回到主线程发现调度图已被换过，就按当前图再交一次。 */
   private static final int SWITCH_ATTEMPTS = 3;
 
   /**
-   * 一次换图收尾：主线程取输入 → 后台纯计算（合并、组装落库记录、切换前准备）→ 回到主线程核验本世界的调度图没被换过 → 落地。
+   * 一次换图收尾：主线程取输入 → 后台读取基线、合并和预建索引→ 回到主线程核验本世界的调度图没被换过 → 落地。
    *
    * <p>回到主线程时调度图已被换过（期间别的命令或牌子同步换了图），按当前图重取输入、再交一次后台，最多 {@link #SWITCH_ATTEMPTS} 次；
-   * 仍被换过、取不到输入或交不出后台（插件停用中）时在主线程同步兜底。旧图上算出的结果从不拿来切换。
+   * 仍被换过或无法调度时中止。旧图上算出的结果从不拿来切换。
    *
    * <p>绑定的建图任务在此期间被 {@code /fta graph cancel} 取消（或换成了别的任务）时不再落地；结束时只把自己这个任务移出任务表。
    * 后台抛出的任何异常（含栈溢出、内存不足这类 Error）都回主线程回显并解锁；落地这一步漏出的异常只回显，不当作“没切换”处理。
    *
-   * <p>{@link #compute} 在后台线程调用，只能读不可变的图与 {@link #capture} 取好的数据，不能碰 Bukkit 世界、实体与牌子；其余方法都在主线程调用。
+   * <p>{@link #compute} 在后台线程调用，只能使用 {@link #capture} 取好的服务、存储与不可变数据，不能碰 Bukkit
+   * 世界、实体与牌子；其余方法都在主线程调用。
    *
    * @param <S> 主线程取好、交给后台的输入
    * @param <T> 后台算出的结果
@@ -6097,6 +6793,7 @@ public final class FtaGraphCommand {
   private abstract class GraphSwitch<S, T> {
 
     private final World world;
+    private final UUID worldId;
     private final RailGraphBuildTask task;
     private final CommandSender sender;
     private final LocaleManager locale;
@@ -6113,23 +6810,26 @@ public final class FtaGraphCommand {
         LocaleManager locale,
         String label) {
       this.world = world;
+      this.worldId = world.getUID();
       this.task = task;
       this.sender = sender;
       this.locale = locale;
       this.label = label;
     }
 
-    /** 取后台要用的输入；返回 {@code null} 表示没法交给后台（如图已不在），直接走 {@link #syncFallback}。 */
+    /** 取后台要用的输入；返回 {@code null} 表示没法交给后台（如图已不在），直接走 {@link #unavailable}。 */
     abstract S capture();
 
-    /** 后台线程上的纯计算。 */
+    /** 后台读取存储或计算，不得访问 Bukkit 对象。 */
     abstract T compute(S input);
 
-    /** 调度图没被换过：用后台结果写库、切换并回显。 */
+    /** 调度图没被换过时由主线程核验结果，按需把任务位转交给后台写入。 */
     abstract void apply(T result);
 
-    /** 同步兜底：在主线程自己取输入、计算、落地并回显。 */
-    abstract void syncFallback();
+    /** 调度不可用或重试耗尽时拒绝本轮结果，绝不改为在主线程访问存储。 */
+    void unavailable() {
+      failed(new IllegalStateException("无法安排后台建图或图已变化，请重试"));
+    }
 
     /** 后台计算出错（没有切换）。默认记日志并回显。 */
     void failed(Throwable ex) {
@@ -6139,7 +6839,7 @@ public final class FtaGraphCommand {
     /** 建图任务在此期间被取消，结果不再采用。 */
     void abandoned() {}
 
-    /** 开始：交给后台；交不出去时在主线程同步兜底。 */
+    /** 开始：交给后台；交不出去时中止。 */
     final void start() {
       boolean dispatched;
       try {
@@ -6149,7 +6849,7 @@ public final class FtaGraphCommand {
         return;
       }
       if (!dispatched) {
-        finish(this::syncFallback);
+        finish(this::unavailable);
       }
     }
 
@@ -6188,7 +6888,7 @@ public final class FtaGraphCommand {
       }
     }
 
-    /** 主线程：核验后落地；调度图被换过就按当前图再交一次后台，次数用完才同步兜底。 */
+    /** 主线程：核验后落地；调度图被换过就按当前图再交一次后台，次数用完则中止。 */
     private void land(int attempt, RailGraph expected, T result) {
       if (abandonedMeanwhile() || currentGraph(plugin.getRailGraphService(), world) == expected) {
         finish(() -> apply(result));
@@ -6204,7 +6904,7 @@ public final class FtaGraphCommand {
         }
       }
       if (!dispatched) {
-        finish(this::syncFallback);
+        finish(this::unavailable);
       }
     }
 
@@ -6229,7 +6929,7 @@ public final class FtaGraphCommand {
 
     private void release() {
       if (task != null) {
-        jobs.remove(world.getUID(), task);
+        jobs.remove(worldId, task);
       }
     }
 
@@ -6240,7 +6940,7 @@ public final class FtaGraphCommand {
   }
 
   /** 换图收尾占着本世界建图任务时的占位：没有分段任务可取消，取消只是让收尾不再落地。 */
-  private static final class SwitchTask implements RailGraphBuildTask {
+  private static class SwitchTask implements RailGraphBuildTask {
 
     private final Instant startedAt = Instant.now();
 
@@ -6265,149 +6965,137 @@ public final class FtaGraphCommand {
   /**
    * 结果不再采用（任务期间被取消）时，释放它暂停的发现会话所持的区块票，相当于任务还在跑时取消会做的那样；续跑表里仍有记录引用同一个会话 （continue 沿用的会话）时不动，留给下次续跑。
    */
-  private void releaseUnusedContinuation(RailGraphBuildOutcome outcome) {
-    outcome
-        .continuation()
-        .ifPresent(
-            continuation -> {
-              boolean kept =
-                  continuations.values().stream()
-                      .anyMatch(
-                          other -> other.discoverySession() == continuation.discoverySession());
-              if (!kept) {
-                continuation.discoverySession().releaseChunkTickets();
-              }
-            });
+  private void releaseUnusedContinuation(Optional<RailGraphBuildContinuation> paused) {
+    paused.ifPresent(
+        continuation -> {
+          boolean kept =
+              continuations.values().stream()
+                  .anyMatch(other -> other.discoverySession() == continuation.discoverySession());
+          if (!kept) {
+            continuation.discoverySession().releaseChunkTickets();
+          }
+        });
   }
 
   private static RailGraph currentGraph(RailGraphService service, World world) {
     return service.getSnapshot(world).map(RailGraphService.RailGraphSnapshot::graph).orElse(null);
   }
 
-  /**
-   * 局部删除的纯计算部分（可在后台线程）：拆掉种子所在的连通分量，组装落库记录；给了 {@code service} 时再建好切换要用的派生索引与路网候选。
-   *
-   * @param result 删除后剩下的图；什么都不剩时为 {@code null}（整世界删图）
-   * @param prepared 切换前准备好的图；同步兜底或什么都不剩时为 {@code null}
-   */
+  /** 删除最后一个分量时保留现行牌子，照常核对旧图和联锁、异步提交，避免绕过版本检查整世界清表。 */
   private record DeleteHerePlan(
-      NodeId seed,
-      RailGraphMerger.RemoveResult removed,
-      RailGraphBuildResult result,
-      RailGraphService.PreparedSnapshot prepared) {
-
-    static DeleteHerePlan compute(
-        UUID worldId, RailGraph graph, NodeId seed, RailGraphService service) {
-      RailGraphMerger.RemoveResult removed = RailGraphMerger.removeComponents(graph, Set.of(seed));
-      if (removed.totalNodes() <= 0) {
-        return new DeleteHerePlan(seed, removed, null, null);
+      NodeId seed, RailGraphMerger.RemoveResult removed, Publication publication) {
+    static DeleteHerePlan compute(BuildInput input, NodeId seed) {
+      var graph = input.active().orElseThrow().graph();
+      var removed = RailGraphLocalEdit.deleteComponent(graph, seed);
+      var stored = input.read();
+      var result = buildResult(input.world(), removed.graph());
+      if (removed.totalNodes() == 0) {
+        var pending = input.provider().railPendingRebuildCells().listByWorld(input.world());
+        var prepared = input.service().prepareSnapshot(input.world(), result.graph());
+        return new DeleteHerePlan(
+            seed,
+            removed,
+            new Publication(
+                input,
+                result,
+                prepared,
+                GraphDelta.clear(stored, Set.copyOf(pending)),
+                Set.of(),
+                result.nodeSignature()));
       }
-      RailGraph nextGraph = removed.graph();
-      List<RailNodeRecord> nodes = nodeRecordsFromGraph(worldId, nextGraph);
-      RailGraphBuildResult result =
-          new RailGraphBuildResult(
-              nextGraph,
-              Instant.now(),
-              RailGraphSignature.signatureForNodes(nodes),
-              nodes,
-              List.of(),
-              List.of());
-      return new DeleteHerePlan(
-          seed,
-          removed,
-          result,
-          service == null ? null : service.prepareSnapshot(worldId, nextGraph));
+      var plan = input.prepare(stored, result, Optional.empty());
+      // 删分量没有重测保留区，不能顺便把旁线的现行牌子改回建图时的版本。
+      plan.delta().checkUnexplored(SimpleRailGraph.empty());
+      return new DeleteHerePlan(seed, removed, plan);
     }
   }
 
+  /** 重用组装好的不可变图，节点记录和签名只在工作线程生成。 */
+  private static RailGraphBuildResult buildResult(UUID id, RailGraph graph) {
+    var nodes = nodeRecordsFromGraph(id, graph);
+    return new RailGraphBuildResult(
+        graph,
+        Instant.now(),
+        RailGraphSignature.signatureForNodes(nodes),
+        nodes,
+        List.of(),
+        List.of());
+  }
+
   /**
-   * 局部删除：拆分量、组装落库记录与切换前准备交给后台（{@link GraphSwitch}），回到主线程核验后写库、切换。
+   * 局部删除：拆分量、组装落库记录与切换前准备交给后台（{@link GraphSwitch}），主线程核验后安排后台写库，回到主线程切换。
    *
    * <p>期间占着本世界的建图任务：build、continue、refresh、extend 与整世界删图都要等它结束，免得删光时清掉正在跑的续跑所用的区块票。
    */
   private void startDeleteHere(Player player, World world, NodeId seed, LocaleManager locale) {
     UUID worldId = world.getUID();
+    RailGraphService service = plugin.getRailGraphService();
+    TrackSourceStamp source;
+    try {
+      source = service.captureTrackSource(worldId);
+    } catch (TrackSourceChangedException changed) {
+      reportTrackSourceChanged(player, locale, changed);
+      return;
+    }
     RailGraphBuildTask task = new SwitchTask();
     if (jobs.putIfAbsent(worldId, task) != null) {
       player.sendMessage(locale.component("command.graph.build.running"));
       return;
     }
-    RailGraphService service = plugin.getRailGraphService();
-    TrackSourceStamp source = service.captureTrackSource(worldId);
-    new GraphSwitch<RailGraph, DeleteHerePlan>(world, task, player, locale, "局部删除调度图") {
+    new GraphSwitch<BuildInput, DeleteHerePlan>(world, task, player, locale, "局部删除调度图") {
       @Override
-      RailGraph capture() {
-        RailGraph graph = currentGraph(service, world);
-        return graph != null && graph.findNode(seed).isPresent() ? graph : null;
+      BuildInput capture() {
+        var input = buildInput(world, source);
+        if (input.active().flatMap(snapshot -> snapshot.graph().findNode(seed)).isEmpty()) {
+          throw new IllegalStateException("待删除分量已变化");
+        }
+        return input;
       }
 
       @Override
-      DeleteHerePlan compute(RailGraph graph) {
-        return DeleteHerePlan.compute(worldId, graph, seed, service);
+      DeleteHerePlan compute(BuildInput input) {
+        return DeleteHerePlan.compute(input, seed);
       }
 
       @Override
       void apply(DeleteHerePlan plan) {
-        completeDeleteHere(player, world, plan, locale, source);
+        submitGraph(
+            player,
+            world,
+            locale,
+            task,
+            plan.publication(),
+            source,
+            Submission.DELETE,
+            () -> {
+              if (plan.publication().delta().clearSnapshot()) {
+                dropContinuations(worldId);
+              }
+              reportDeleteHere(player, plan, locale);
+            },
+            ignored -> {});
       }
 
       @Override
-      void syncFallback() {
-        recomputeDeleteHere(player, world, seed, locale, source);
+      void failed(Throwable ex) {
+        var graph = currentGraph(service, world);
+        if (graph == null) {
+          service
+              .getStaleState(world)
+              .ifPresentOrElse(
+                  stale -> player.sendMessage(staleInfoMessage(locale, stale)),
+                  () -> player.sendMessage(locale.component("command.graph.info.missing")));
+        } else if (graph.findNode(seed).isEmpty()) {
+          player.sendMessage(locale.component("command.graph.delete.here.no-seed"));
+        } else {
+          super.failed(ex);
+        }
       }
     }.start();
   }
 
-  /** 局部删除的同步兜底：按当前图在主线程算；图已不在或种子已不在图里时照常提示。 */
-  private void recomputeDeleteHere(
-      Player player, World world, NodeId seed, LocaleManager locale, TrackSourceStamp source) {
-    RailGraphService service = plugin.getRailGraphService();
-    RailGraph graph = currentGraph(service, world);
-    if (graph == null) {
-      service
-          .getStaleState(world)
-          .ifPresentOrElse(
-              stale -> player.sendMessage(staleInfoMessage(locale, stale)),
-              () -> player.sendMessage(locale.component("command.graph.info.missing")));
-      return;
-    }
-    if (graph.findNode(seed).isEmpty()) {
-      player.sendMessage(locale.component("command.graph.delete.here.no-seed"));
-      return;
-    }
-    completeDeleteHere(
-        player, world, DeleteHerePlan.compute(world.getUID(), graph, seed, null), locale, source);
-  }
-
-  /** 局部删除的主线程部分：写库、切换（或整世界删图）并回显。 */
-  private void completeDeleteHere(
-      Player player,
-      World world,
-      DeleteHerePlan plan,
-      LocaleManager locale,
-      TrackSourceStamp source) {
-    UUID worldId = world.getUID();
-    RailGraphMerger.RemoveResult removed = plan.removed();
-    if (plan.result() == null) {
-      deleteGraphFromStorage(world, false);
-      plugin.getRailGraphService().clearSnapshot(world);
-      dropContinuations(worldId);
-    } else {
-      // 先写库再换内存图：写库失败或仍有列车占用时旧图保持不变。
-      try {
-        activatePersistedGraph(
-            player, world, plan.result(), Optional.empty(), locale, source, plan.prepared());
-      } catch (GraphPersistException exception) {
-        plugin.getLogger().warning("局部删除调度图写库失败: " + exception.getMessage());
-        player.sendMessage(locale.component("command.graph.build.persist-failed"));
-        return;
-      } catch (IllegalStateException exception) {
-        plugin.getLogger().warning("局部删除调度图未激活: " + exception.getMessage());
-        player.sendMessage(locale.component("command.graph.build.activation-blocked"));
-        return;
-      }
-    }
-
+  private void reportDeleteHere(Player player, DeleteHerePlan plan, LocaleManager locale) {
+    var removed = plan.removed();
     player.sendMessage(
         locale.component(
             "command.graph.delete.here.success",
@@ -6774,6 +7462,39 @@ public final class FtaGraphCommand {
     registry.retainLocations(worldId, locations);
   }
 
+  /** 刷新和增补先占住世界任务位。读库期间可取消，归还连接后再在主线程启动道岔核对。 */
+  private void loadAuditNodes(
+      CommandSender sender,
+      World world,
+      LocaleManager locale,
+      TrackSourceStamp source,
+      java.util.function.Consumer<List<RailNodeRecord>> next) {
+    UUID id = world.getUID();
+    var task = new SwitchTask();
+    if (jobs.putIfAbsent(id, task) != null) {
+      sender.sendMessage(locale.component("command.graph.build.running"));
+      return;
+    }
+    new GraphSwitch<StorageProvider, List<RailNodeRecord>>(world, task, sender, locale, "读取建图节点") {
+      @Override
+      StorageProvider capture() {
+        return graphProvider();
+      }
+
+      @Override
+      List<RailNodeRecord> compute(StorageProvider provider) {
+        return provider.railNodes().listByWorld(id);
+      }
+
+      @Override
+      void apply(List<RailNodeRecord> rows) {
+        plugin.getRailGraphService().validateTrackSource(id, source);
+        jobs.remove(id, task);
+        next.accept(rows);
+      }
+    }.start();
+  }
+
   /**
    * 快速刷新：跳过节点发现，按库里当前的节点重新探索边。
    *
@@ -6797,38 +7518,28 @@ public final class FtaGraphCommand {
       reportTrackSourceChanged(sender, locale, changed);
       return;
     }
-    if (plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()) {
-      sender.sendMessage(locale.component("command.graph.build.storage-not-ready"));
-      return;
-    }
-    Optional<StorageProvider> providerOpt = plugin.getStorageManager().provider();
-    if (providerOpt.isEmpty()) {
-      sender.sendMessage(locale.component("command.graph.build.storage-not-ready"));
-      return;
-    }
-    List<RailNodeRecord> loaded;
-    try {
-      loaded = providerOpt.get().railNodes().listByWorld(worldId);
-    } catch (Exception ex) {
-      sender.sendMessage(Component.text("从存储加载节点失败: " + ex.getMessage(), NamedTextColor.RED));
-      return;
-    }
-    auditSwitchersThen(
+    loadAuditNodes(
         sender,
         world,
-        tickBudgetMs,
         locale,
-        "refresh",
-        loaded,
-        audit ->
-            startRefreshExploration(
-                sender, world, tickBudgetMs, locale, loaded, audit.stale(), source));
+        source,
+        loaded ->
+            auditSwitchersThen(
+                sender,
+                world,
+                tickBudgetMs,
+                locale,
+                "refresh",
+                loaded,
+                audit ->
+                    startRefreshExploration(
+                        sender, world, tickBudgetMs, locale, loaded, audit.stale(), source)));
   }
 
   /**
    * 道岔核对完之后的快速刷新：按除去作废道岔的节点找锚点、建边探索任务（由调用方登记并启动）。
    *
-   * <p>作废道岔节点此时不删，留到刷新结果写库时随整世界的节点表一起去掉（{@link #finishRefresh}）。
+   * <p>作废道岔节点此时不删，留到刷新结果写库时按键删除（{@link #startRefreshSwitch}）。
    */
   private Optional<RailGraphEdgeExploreJob> startRefreshExploration(
       CommandSender sender,
@@ -6921,16 +7632,8 @@ public final class FtaGraphCommand {
     return Optional.of(job);
   }
 
-  /**
-   * 快速刷新收尾（主线程）：把组装新图、与旧图合并、切换前准备交给后台（{@link RefreshPlan#compute}），回到主线程核对节点表没变、调度图没被换过后
-   * 写库、切换（{@link #completeRefresh}）。调度图被换过时按当前图重新合并，已组装好的新图沿用；任务已被取消就不再切换；交不出后台时按 {@link
-   * #finishRefresh} 在主线程同步做。
-   *
-   * @param loaded 刷新开始时从库里读到的全部节点（含作废道岔）
-   * @param stale 核对出的作废道岔节点
-   * @param task 本世界登记的这次刷新任务；收尾结束时移出
-   */
-  private void startRefreshSwitch(
+  /** 刷新复用探索阶段捕获的不可变边，读库、合并、编码与写库均不占用主线程。 */
+  void startRefreshSwitch(
       CommandSender sender,
       World world,
       List<RailNodeRecord> loaded,
@@ -6945,152 +7648,52 @@ public final class FtaGraphCommand {
     List<RailNodeRecord> nodes = signNodes(withoutNodes(loaded, stale));
     Map<EdgeId, ExploredRailEdge> explored = explorer.getExploredEdges();
     Map<RailFootprintCell, String> geometry = explorer.trackGeometry();
-    RailGraphService service = plugin.getRailGraphService();
-    new GraphSwitch<Optional<RailGraph>, RefreshPlan>(world, task, sender, locale, "调度图快速刷新收尾") {
-      private volatile RailGraph fresh;
-
+    new GraphSwitch<BuildInput, Optional<RefreshPlan>>(world, task, sender, locale, "调度图快速刷新收尾") {
       @Override
-      Optional<RailGraph> capture() {
-        return resolveMergeBase(world);
+      BuildInput capture() {
+        return buildInput(world, source);
       }
 
       @Override
-      RefreshPlan compute(Optional<RailGraph> existing) {
-        return RefreshPlan.compute(worldId, nodes, fresh(), existing, service);
-      }
-
-      @Override
-      void apply(RefreshPlan plan) {
-        completeRefresh(
-            sender,
-            world,
-            loaded,
-            stale,
-            plan,
-            explorer,
-            missingAnchors,
-            startNanos,
-            locale,
-            source);
-      }
-
-      @Override
-      void syncFallback() {
-        refreshOnMainThread(
-            sender,
-            world,
-            loaded,
-            stale,
-            fresh,
-            explorer,
-            missingAnchors,
-            startNanos,
-            locale,
-            source);
-      }
-
-      /** 按探索到的区间组装的新图：与旧图无关，重新合并时沿用。 */
-      private RailGraph fresh() {
-        RailGraph built = fresh;
-        if (built == null) {
-          built = RailGraphBuildJob.buildGraph(worldId, nodes, explored, geometry);
-          fresh = built;
+      Optional<RefreshPlan> compute(BuildInput input) {
+        var stored = input.read();
+        if (!stored.signs().equals(Set.copyOf(loaded))) {
+          return Optional.empty();
         }
-        return built;
+        var fresh = RailGraphBuildJob.buildGraph(worldId, nodes, explored, geometry);
+        return Optional.of(RefreshPlan.compute(input, stored, nodes, fresh));
+      }
+
+      @Override
+      void apply(Optional<RefreshPlan> checked) {
+        if (checked.isEmpty()
+            || graphProvider().railNodes().revision(worldId)
+                != checked.get().publication().delta().before().currentRevision()) {
+          sender.sendMessage(locale.component("command.graph.refresh.nodes-changed"));
+          return;
+        }
+        var plan = checked.get();
+        submitGraph(
+            sender,
+            world,
+            locale,
+            task,
+            plan.publication(),
+            source,
+            Submission.BUILD,
+            () ->
+                reportRefresh(
+                    sender, world, stale, plan, explorer, missingAnchors, startNanos, locale),
+            ignored -> {});
       }
     }.start();
   }
 
-  /**
-   * 快速刷新收尾（主线程同步）：合并旧图、写库、激活。
-   *
-   * <p>写库按世界覆盖 rail_nodes，作废道岔节点不在新图里，随这次写入从节点表去掉；写库或激活没成时节点表与生效图都不动，不会先让图失效。
-   *
-   * @param loaded 刷新开始时从库里读到的全部节点（含作废道岔）
-   * @param stale 核对出的作废道岔节点
-   * @param source 读取节点、核对道岔和探索轨道之前捕获的同一份来源凭据
-   */
-  void finishRefresh(
-      CommandSender sender,
-      World world,
-      List<RailNodeRecord> loaded,
-      List<RailNodeRecord> stale,
-      NodeToNodeEdgeExplorer explorer,
-      int missingAnchors,
-      long startNanos,
-      LocaleManager locale,
-      TrackSourceStamp source) {
-    refreshOnMainThread(
-        sender, world, loaded, stale, null, explorer, missingAnchors, startNanos, locale, source);
-  }
-
-  /**
-   * 在主线程同步做快速刷新收尾：先核对节点表，再组装新图（给了 {@code fresh} 就沿用）、与旧图合并、写库、切换。
-   *
-   * @param fresh 已按探索结果组装好的新图；没有时为 {@code null}
-   * @param source 首次探索前捕获的轨道来源凭据
-   */
-  private void refreshOnMainThread(
-      CommandSender sender,
-      World world,
-      List<RailNodeRecord> loaded,
-      List<RailNodeRecord> stale,
-      RailGraph fresh,
-      NodeToNodeEdgeExplorer explorer,
-      int missingAnchors,
-      long startNanos,
-      LocaleManager locale,
-      TrackSourceStamp source) {
-    UUID worldId = world.getUID();
-    try {
-      plugin.getRailGraphService().validateTrackSource(worldId, source);
-    } catch (TrackSourceChangedException changed) {
-      reportTrackSourceChanged(sender, locale, changed);
-      return;
-    }
-    // 写库会按世界覆盖 rail_nodes：刷新期间放下或拆掉的牌子会被这份开始时读的节点表抹掉。
-    if (storedNodesDiffer(worldId, loaded)) {
-      sender.sendMessage(locale.component("command.graph.refresh.nodes-changed"));
-      return;
-    }
-    List<RailNodeRecord> nodes = signNodes(withoutNodes(loaded, stale));
-    RailGraph built =
-        fresh != null
-            ? fresh
-            : RailGraphBuildJob.buildGraph(
-                worldId, nodes, explorer.getExploredEdges(), explorer.trackGeometry());
-    applyRefresh(
-        sender,
-        world,
-        stale,
-        RefreshPlan.compute(worldId, nodes, built, resolveMergeBase(world), null),
-        explorer,
-        missingAnchors,
-        startNanos,
-        locale,
-        source);
-  }
-
-  /**
-   * 快速刷新收尾的纯计算部分（可在后台线程）：把按探索到的区间组装的新图与旧图合并（只保留仍在节点表里的旧节点），整体降级为联锁不完整， 组装落库记录；给了 {@code service}
-   * 时再建好切换要用的派生索引与路网候选。
-   *
-   * @param preservedEdges 合并后沿用的旧区间数（回显用）
-   * @param explored 本次实际探索的新图，用于局部解除待重建封锁
-   * @param prepared 切换前准备好的图；同步兜底时为 {@code null}
-   */
-  private record RefreshPlan(
-      RailGraphBuildResult result,
-      RailGraph explored,
-      int preservedEdges,
-      RailGraphService.PreparedSnapshot prepared) {
-
+  /** 缺锚点时保留旧区间，已明确作废的节点不再带回。 */
+  private record RefreshPlan(Publication publication, RailGraph explored, int preservedEdges) {
     static RefreshPlan compute(
-        UUID worldId,
-        List<RailNodeRecord> nodes,
-        RailGraph fresh,
-        Optional<RailGraph> existing,
-        RailGraphService service) {
+        BuildInput input, GraphDelta.Stored stored, List<RailNodeRecord> nodes, RailGraph fresh) {
+      var existing = input.base(stored);
       RailGraph finalGraph = fresh;
       int preservedEdges = 0;
       if (existing.isPresent()) {
@@ -7104,49 +7707,14 @@ public final class FtaGraphCommand {
       }
       finalGraph = markRefreshInterlockingCatalogIncomplete(finalGraph);
 
-      List<RailNodeRecord> finalNodes = nodeRecordsFromGraph(worldId, finalGraph);
-      RailGraphBuildResult result =
-          new RailGraphBuildResult(
-              finalGraph,
-              Instant.now(),
-              RailGraphSignature.signatureForNodes(finalNodes),
-              finalNodes,
-              List.of(),
-              List.of());
       return new RefreshPlan(
-          result,
+          input.prepare(stored, buildResult(input.world(), finalGraph), Optional.of(fresh)),
           fresh,
-          preservedEdges,
-          service == null ? null : service.prepareSnapshot(worldId, finalGraph));
+          preservedEdges);
     }
   }
 
-  /**
-   * 快速刷新收尾的主线程部分（后台算完回来）：核对节点表没变，再写库、切换。
-   *
-   * @param loaded 刷新开始时从库里读到的全部节点（含作废道岔）
-   */
-  private void completeRefresh(
-      CommandSender sender,
-      World world,
-      List<RailNodeRecord> loaded,
-      List<RailNodeRecord> stale,
-      RefreshPlan plan,
-      NodeToNodeEdgeExplorer explorer,
-      int missingAnchors,
-      long startNanos,
-      LocaleManager locale,
-      TrackSourceStamp source) {
-    // 写库会按世界覆盖 rail_nodes：刷新期间（含后台合并期间）放下或拆掉的牌子会被这份开始时读的节点表抹掉，所以在写库前这一刻核对。
-    if (storedNodesDiffer(world.getUID(), loaded)) {
-      sender.sendMessage(locale.component("command.graph.refresh.nodes-changed"));
-      return;
-    }
-    applyRefresh(sender, world, stale, plan, explorer, missingAnchors, startNanos, locale, source);
-  }
-
-  /** 快速刷新的落地：写库、切换，同步节点牌子登记并回显。 */
-  private void applyRefresh(
+  private void reportRefresh(
       CommandSender sender,
       World world,
       List<RailNodeRecord> stale,
@@ -7154,28 +7722,12 @@ public final class FtaGraphCommand {
       NodeToNodeEdgeExplorer explorer,
       int missingAnchors,
       long startNanos,
-      LocaleManager locale,
-      TrackSourceStamp source) {
+      LocaleManager locale) {
     long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-    RailGraphBuildResult result = plan.result();
-    RailGraph finalGraph = result.graph();
-    List<RailNodeRecord> finalNodes = result.nodes();
+    var result = plan.publication().result();
+    var finalGraph = result.graph();
+    var finalNodes = result.nodes();
     int preservedEdges = plan.preservedEdges();
-    try {
-      activatePersistedGraph(
-          sender, world, result, Optional.of(plan.explored()), locale, source, plan.prepared());
-    } catch (TrackSourceChangedException changed) {
-      reportTrackSourceChanged(sender, locale, changed);
-      return;
-    } catch (GraphPersistException exception) {
-      plugin.getLogger().warning("调度图快速刷新写库失败: " + exception.getMessage());
-      sender.sendMessage(locale.component("command.graph.build.persist-failed"));
-      return;
-    } catch (IllegalStateException exception) {
-      plugin.getLogger().warning("调度图快速刷新未激活: " + exception.getMessage());
-      sender.sendMessage(locale.component("command.graph.build.activation-blocked"));
-      return;
-    }
     syncSignNodeRegistry(world, finalNodes);
     scheduleStationAutoSync(world, finalNodes);
     reportRemovedStaleSwitchers(sender, stale, locale);
@@ -7322,36 +7874,30 @@ public final class FtaGraphCommand {
       sender.sendMessage(locale.component("command.graph.extend.no-graph"));
       return;
     }
-    if (plugin.getStorageManager() == null
-        || !plugin.getStorageManager().isReady()
-        || plugin.getStorageManager().provider().isEmpty()) {
-      sender.sendMessage(locale.component("command.graph.build.storage-not-ready"));
-      return;
-    }
-    List<RailNodeRecord> loaded;
-    try {
-      loaded = plugin.getStorageManager().provider().get().railNodes().listByWorld(worldId);
-    } catch (Exception ex) {
-      sender.sendMessage(Component.text("从存储加载节点失败: " + ex.getMessage(), NamedTextColor.RED));
-      return;
-    }
-    auditSwitchersThen(
+    loadAuditNodes(
         sender,
         world,
-        tickBudgetMs,
         locale,
-        "extend",
-        loaded,
-        audit -> {
-          if (!audit.stale().isEmpty()) {
-            sender.sendMessage(
-                locale.component(
-                    "command.graph.extend.stale-switchers",
-                    Map.of("count", String.valueOf(audit.stale().size()))));
-            return Optional.empty();
-          }
-          return startExtendExploration(sender, world, tickBudgetMs, locale, loaded, source);
-        });
+        source,
+        loaded ->
+            auditSwitchersThen(
+                sender,
+                world,
+                tickBudgetMs,
+                locale,
+                "extend",
+                loaded,
+                audit -> {
+                  if (!audit.stale().isEmpty()) {
+                    sender.sendMessage(
+                        locale.component(
+                            "command.graph.extend.stale-switchers",
+                            Map.of("count", String.valueOf(audit.stale().size()))));
+                    return Optional.empty();
+                  }
+                  return startExtendExploration(
+                      sender, world, tickBudgetMs, locale, loaded, source);
+                }));
   }
 
   /**
@@ -7488,7 +8034,7 @@ public final class FtaGraphCommand {
 
   /**
    * 增补收尾（主线程）：核验新区间（要读世界里的道岔），再把合并、受影响资源与运维限速的核算交给后台线程——它们只读不可变的图，大网上要算全网足迹；
-   * 算完回到主线程核验占用、写库、激活（{@link #completeExtend}）。期间调度图被换过就拒绝（新区间是对着旧图核验的），任务被取消就不再激活。
+   * 主线程核验占用，后台提交后回主线程激活（{@link #completeExtend}）。期间调度图被换过就拒绝（新区间是对着旧图核验的），任务被取消就不再激活。
    *
    * @param task 本世界登记的这次增补任务；交给收尾后由收尾结束时移出
    * @return 是否已交给收尾（{@link GraphSwitch}）；为 false 时已回显拒绝，由调用方移出任务
@@ -7546,33 +8092,24 @@ public final class FtaGraphCommand {
     Set<String> cautionKeys = Set.copyOf(service.componentCautions(worldId).keySet());
     Map<RailFootprintCell, String> geometry = explorer.trackGeometry();
     Set<EdgeId> explored = Set.copyOf(explorer.getExploredEdges().keySet());
-    new GraphSwitch<RailGraph, ExtendPlan>(world, task, sender, locale, "调度图增补收尾") {
+    new GraphSwitch<BuildInput, ExtendPlan>(world, task, sender, locale, "调度图增补收尾") {
       @Override
-      RailGraph capture() {
-        // 新区间是对着 base 核验的：图被换过就不能再算，交给同步兜底拒绝。
-        return currentGraph(service, world) == base ? base : null;
+      BuildInput capture() {
+        if (currentGraph(service, world) != base) {
+          throw new IllegalStateException("增补期间调度图被更新过，请重试");
+        }
+        return buildInput(world, source);
       }
 
       @Override
-      ExtendPlan compute(RailGraph graph) {
+      ExtendPlan compute(BuildInput input) {
         return ExtendPlan.compute(
-            worldId, graph, newRailNodes, verified, cautionKeys, geometry, explored, service);
+            input, base, newRailNodes, verified, cautionKeys, geometry, explored);
       }
 
       @Override
       void apply(ExtendPlan plan) {
-        completeExtend(sender, world, base, plan, explorer, startNanos, locale, source);
-      }
-
-      @Override
-      void syncFallback() {
-        if (currentGraph(service, world) != base) {
-          sendExtendRefusal(sender, locale, "增补期间调度图被更新过；请重试");
-          return;
-        }
-        apply(
-            ExtendPlan.compute(
-                worldId, base, newRailNodes, verified, cautionKeys, geometry, explored, null));
+        completeExtend(sender, world, task, plan, explorer, startNanos, locale, source);
       }
 
       @Override
@@ -7584,52 +8121,43 @@ public final class FtaGraphCommand {
     return true;
   }
 
-  /**
-   * 增补的纯计算部分（后台线程；交不出后台时在主线程）：只读不可变的旧图与新区间。
-   *
-   * @param appended 合并后的新图
-   * @param changed 键会变的旧占用资源
-   * @param lostCautions 会因分量键变化而失效的运维限速所在分量
-   * @param finalNodes 新图的全部节点记录（写库与核对用）
-   * @param prepared 切换前准备好的新图（派生索引与路网候选）；在主线程同步算时为 {@code null}
-   * @param captured 本次探索走过、几何凭据刚采集到的区间
-   */
+  /** 增补只允许增加区间。后台预先计算受影响的资源和会失效的限速，仍按增补专用条件激活。 */
   private record ExtendPlan(
-      RailGraph appended,
+      Publication publication,
       int addedNodes,
       int addedEdges,
       Set<OccupancyResource> changed,
       Set<String> lostCautions,
-      List<RailNodeRecord> finalNodes,
-      RailGraphService.PreparedSnapshot prepared,
       Set<EdgeId> captured) {
-
     static ExtendPlan compute(
-        UUID worldId,
+        BuildInput input,
         RailGraph base,
         List<RailNode> newRailNodes,
         RailGraphExtension.Verified verified,
         Set<String> cautionKeys,
         Map<RailFootprintCell, String> geometry,
-        Set<EdgeId> explored,
-        RailGraphService service) {
+        Set<EdgeId> explored) {
       RailGraph appended =
           RailTrackGeometries.captured(
               RailGraphMerger.append(base, newRailNodes, verified.edges(), verified.footprints()),
               geometry,
               explored);
-      // 激活前在本后台线程建好派生索引与路网候选，激活后主线程的第一次占用/授权查询直接命中；下面的资源核算也用上这些索引。
-      RailGraphService.PreparedSnapshot prepared =
-          service == null ? null : service.prepareSnapshot(worldId, appended);
+      var stored = input.read();
+      var result = buildResult(input.world(), appended);
+      if (storedNodesDiffer(stored.signs(), result.nodes())) {
+        throw new IllegalStateException("增补期间节点牌子有增删或移动，请重试");
+      }
+      var publication = input.prepare(stored, result, Optional.empty());
       List<NodeId> newIds = newRailNodes.stream().map(RailNode::id).toList();
+      if (publication.delta().current().writes() != 0) {
+        throw new IllegalStateException("增补期间节点内容已变化，请重试");
+      }
       return new ExtendPlan(
-          appended,
+          publication,
           newRailNodes.size(),
           verified.edges().size(),
           RailGraphExtension.changedResources(base, appended, newIds),
           RailGraphExtension.componentKeysLosingCautions(base, appended, newIds, cautionKeys),
-          nodeRecordsFromGraph(worldId, appended),
-          prepared,
           explored.stream()
               .filter(
                   edge -> {
@@ -7640,29 +8168,20 @@ public final class FtaGraphCommand {
     }
   }
 
-  /** 增补收尾的后半（主线程）：核验期间图与牌子没变、受影响资源空闲，然后写库、激活。 */
+  /** 增补收尾的后半（主线程）：核验期间图与牌子没变、受影响资源空闲，再提交后台写库并安排激活。 */
   private void completeExtend(
       CommandSender sender,
       World world,
-      RailGraph base,
+      RailGraphBuildTask task,
       ExtendPlan plan,
       NodeToNodeEdgeExplorer explorer,
       long startNanos,
       LocaleManager locale,
       TrackSourceStamp source) {
-    UUID worldId = world.getUID();
-    RailGraphService service = plugin.getRailGraphService();
-    try {
-      service.validateTrackSource(worldId, source);
-    } catch (TrackSourceChangedException changed) {
-      reportTrackSourceChanged(sender, locale, changed);
-      return;
-    }
-    if (service.getSnapshot(world).map(RailGraphService.RailGraphSnapshot::graph).orElse(null)
-        != base) {
-      sendExtendRefusal(sender, locale, "增补期间调度图被更新过；请重试");
-      return;
-    }
+    var publication = plan.publication();
+    var input = publication.input();
+    var result = publication.result();
+    checkInput(input, source);
     Optional<String> busy = findHeldResource(plan.changed());
     if (busy.isPresent()) {
       sendExtendRefusal(sender, locale, busy.get());
@@ -7677,35 +8196,50 @@ public final class FtaGraphCommand {
               + " 上的运维限速会因分量键变化而失效；请先清除这些限速或用 build 重建");
       return;
     }
-    RailGraph appended = plan.appended();
-    List<RailNodeRecord> finalNodes = plan.finalNodes();
-    // 写库会按世界覆盖 rail_nodes：探索期间放下或拆掉的牌子会被抹掉。
-    if (storedNodesDiffer(worldId, finalNodes)) {
-      sendExtendRefusal(sender, locale, "增补期间节点牌子有增删或移动；请重试");
-      return;
-    }
-    Instant now = Instant.now();
-    RailGraphBuildResult result =
-        new RailGraphBuildResult(
-            appended,
-            now,
-            RailGraphSignature.signatureForNodes(finalNodes),
-            finalNodes,
-            List.of(),
-            List.of());
-    if (!persistGraph(world, result, source)) {
-      sender.sendMessage(locale.component("command.graph.build.persist-failed"));
-      return;
-    }
-    boolean wasStale = service.getStaleState(world).isPresent();
-    if (plan.prepared() != null) {
-      service.putVerifiedAppendSnapshot(world, plan.prepared(), now, plan.captured());
-    } else {
-      service.putVerifiedAppendSnapshot(world, appended, now, plan.captured());
-    }
-    RailNodeIncrementalSync.PendingRebuildStatus pendingRebuild =
-        settlePendingRebuild(world, Optional.empty());
-    notifyRecovered(world, wasStale);
+    new GraphWrite(
+        sender,
+        world,
+        locale,
+        input.provider(),
+        source,
+        result,
+        publication.prepared(),
+        publication.delta(),
+        plan.captured()) {
+      @Override
+      void validatePublication() {
+        findHeldResource(plan.changed())
+            .ifPresent(
+                reason -> {
+                  throw new IllegalStateException(reason);
+                });
+      }
+
+      @Override
+      void install() {
+        input
+            .service()
+            .putVerifiedAppendSnapshot(
+                world, publication.prepared(), result.builtAt(), plan.captured());
+      }
+
+      @Override
+      void activated(int blockedEdges) {
+        reportExtended(sender, world, plan, explorer, startNanos, locale, blockedEdges);
+      }
+    }.start(task);
+  }
+
+  private void reportExtended(
+      CommandSender sender,
+      World world,
+      ExtendPlan plan,
+      NodeToNodeEdgeExplorer explorer,
+      long startNanos,
+      LocaleManager locale,
+      int pendingRebuild) {
+    var appended = plan.publication().result().graph();
+    var finalNodes = plan.publication().result().nodes();
     syncSignNodeRegistry(world, finalNodes);
     scheduleStationAutoSync(world, finalNodes);
 
@@ -7768,7 +8302,7 @@ public final class FtaGraphCommand {
                 + claim.trainName()
                 + " 正占用 "
                 + claim.resource().key()
-                + "，增补会改变这里的占用资源；请等列车离开后重试");
+                + "，换图会改变这里的占用资源；请等列车离开后重试");
       }
     }
     if (occupancy
@@ -7777,7 +8311,7 @@ public final class FtaGraphCommand {
         queues) {
       for (var queue : queues.snapshotQueues()) {
         if (changed.contains(queue.resource()) && !queue.entries().isEmpty()) {
-          return Optional.of("有列车正在 " + queue.resource().key() + " 排队，增补会改变这里的占用资源；请等排队清空后重试");
+          return Optional.of("有列车正在 " + queue.resource().key() + " 排队，换图会改变这里的占用资源；请等排队清空后重试");
         }
       }
     }
@@ -7788,22 +8322,10 @@ public final class FtaGraphCommand {
     sender.sendMessage(locale.component("command.graph.extend.refused", Map.of("reason", reason)));
   }
 
-  /** 库里的节点（ID 与坐标）与 {@code expected} 不一致时为真；存储不可用或读库失败也按不一致处理。 */
-  private boolean storedNodesDiffer(UUID worldId, Collection<RailNodeRecord> expected) {
-    if (plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()) {
-      return true;
-    }
-    Optional<StorageProvider> provider = plugin.getStorageManager().provider();
-    if (provider.isEmpty()) {
-      return true;
-    }
-    try {
-      return !nodePositions(provider.get().railNodes().listByWorld(worldId))
-          .equals(nodePositions(expected));
-    } catch (Exception ex) {
-      plugin.getLogger().warning("重新读取节点失败: " + ex.getMessage());
-      return true;
-    }
+  /** 后台核对增补过程中是否有牌子新增、拆除或移动。 */
+  static boolean storedNodesDiffer(
+      Collection<RailNodeRecord> stored, Collection<RailNodeRecord> expected) {
+    return !nodePositions(stored).equals(nodePositions(expected));
   }
 
   private static Map<NodeId, RailBlockPos> nodePositions(Collection<RailNodeRecord> nodes) {
@@ -7814,37 +8336,13 @@ public final class FtaGraphCommand {
     return positions;
   }
 
-  /**
-   * 激活新图之后整理待重建的位置（TCC 改轨、有交路在用的牌子变化）：解封本次重新走过的位置；剩下的写进库，仍有封锁时把图重新标为失效（继续使用）， 判不了时让整张图失效。
-   *
-   * <p>必须在换上新图之后、{@link #notifyRecovered} 之前调用：仍有封锁时图仍算失效，不能报恢复。
-   *
-   * @param explored 本次重新走过的部分（合并前的探索结果）；没有重新走任何轨道时为空
-   */
-  private RailNodeIncrementalSync.PendingRebuildStatus settlePendingRebuild(
-      World world, Optional<RailGraph> explored) {
-    Optional<RailNodeIncrementalSync> sync = plugin.getRailNodeSync();
-    if (sync.isPresent()) {
-      return sync.get().settleAfterActivation(world, explored);
-    }
-    RailGraphService service = plugin.getRailGraphService();
-    service.resolvePendingRebuild(world.getUID(), explored);
-    return new RailNodeIncrementalSync.PendingRebuildStatus(
-        service.pendingRebuildBlockedOperatorEdges(world.getUID()).size(),
-        !service.pendingRebuildLocatable(world.getUID()));
-  }
-
   private static void reportPendingRebuild(
-      CommandSender sender,
-      LocaleManager locale,
-      RailNodeIncrementalSync.PendingRebuildStatus status) {
-    if (status.evicted()) {
-      sender.sendMessage(locale.component("command.graph.build.pending-rebuild-evicted"));
-    } else if (status.blockedEdges() > 0) {
+      CommandSender sender, LocaleManager locale, int blockedEdges) {
+    if (blockedEdges > 0) {
       sender.sendMessage(
           locale.component(
               "command.graph.build.pending-rebuild-remaining",
-              Map.of("count", String.valueOf(status.blockedEdges()))));
+              Map.of("count", String.valueOf(blockedEdges))));
     }
   }
 
@@ -7855,42 +8353,6 @@ public final class FtaGraphCommand {
         && notifier != null
         && plugin.getRailGraphService().getStaleState(world).isEmpty()) {
       notifier.onRecovered(world);
-    }
-  }
-
-  /**
-   * 尝试从存储加载旧图作为 merge base。
-   *
-   * <p>用途：当图处于 stale 状态时，内存快照会被清空；若此时执行 HERE build 并直接 replace，会把其他连通分量误删。 因此这里在需要时从 SQL
-   * 读取上一版快照（即使签名不一致）用于合并。
-   */
-  private Optional<RailGraph> loadGraphFromStorage(World world) {
-    Objects.requireNonNull(world, "world");
-    ;
-    if (plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()) {
-      return Optional.empty();
-    }
-    Optional<StorageProvider> providerOpt = plugin.getStorageManager().provider();
-    if (providerOpt.isEmpty()) {
-      return Optional.empty();
-    }
-    StorageProvider provider = providerOpt.get();
-    UUID worldId = world.getUID();
-    try {
-      List<RailNodeRecord> nodes = provider.railNodes().listByWorld(worldId);
-      List<RailEdgeRecord> edges = provider.railEdges().listByWorld(worldId);
-      if (nodes.isEmpty() && edges.isEmpty()) {
-        return Optional.empty();
-      }
-      Optional<RailInterlockingSnapshotRecord> interlockingSnapshot =
-          provider.railInterlockingSnapshots().findByWorld(worldId);
-      return Optional.of(
-          RailGraphService.buildGraphFromRecords(nodes, edges, interlockingSnapshot));
-    } catch (Exception ex) {
-      plugin
-          .getLogger()
-          .warning("从存储加载调度图失败: world=" + world.getName() + " msg=" + ex.getMessage());
-      return Optional.empty();
     }
   }
 
@@ -7930,7 +8392,7 @@ public final class FtaGraphCommand {
    *
    * <p>注意：这里会按 nodeId 排序，确保签名计算/持久化输出稳定（deterministic），避免因迭代顺序不稳定导致的“重复快照”。
    */
-  private static List<RailNodeRecord> nodeRecordsFromGraph(UUID worldId, RailGraph graph) {
+  static List<RailNodeRecord> nodeRecordsFromGraph(UUID worldId, RailGraph graph) {
     Objects.requireNonNull(worldId, "worldId");
     Objects.requireNonNull(graph, "graph");
     List<RailNodeRecord> records = new ArrayList<>();
@@ -7970,102 +8432,96 @@ public final class FtaGraphCommand {
   private record RouteValidationSummary(
       int routesChecked, int routeIssueCount, List<RouteValidationEntry> entries) {}
 
-  /**
-   * 先提交持久化事务，再激活同一份内存快照；被占用拦下时把完整候选交给后台保存。
-   *
-   * <p>调用发生在 Bukkit 主线程。激活前校验先阻止 active claim 下的资源投影切换；随后 SQL 任一步失败都会终止流程，旧内存快照、Sign registry
-   * 和运行时联锁定义均保持不变。
-   *
-   * <p>被拦下时候选的基线（生效图版本与节点签名）当场在主线程取：节点表只在主线程改，晚取会把拦下之后的改牌算进基线，旧候选就可能盖掉它们。 整图序列化与写盘交给后台线程，保存结果另行告知
-   * {@code sender}。
-   *
-   * <p>激活后仍有 TCC 改轨封锁（本次没有重新走到改动处）时告诉 {@code sender}。
-   *
-   * @param explored 本次重新走过的部分（合并前的探索结果），用来解除改轨封锁；没有重新走任何轨道时为空
-   * @param source 原始构建的来源凭据，候选等待占用释放期间也保持不变
-   * @throws ActivationBlockedException 仍有占用，旧图保持生效
-   * @throws GraphPersistException 写库失败，或取不到候选基线
-   */
-  void activatePersistedGraph(
-      CommandSender sender,
-      World world,
-      RailGraphBuildResult result,
-      Optional<RailGraph> explored,
-      LocaleManager locale,
-      TrackSourceStamp source) {
-    activatePersistedGraph(sender, world, result, explored, locale, source, null);
+  /** 只有建图被阻挡时才保存新候选，删除分量须由操作者重新选择和核对。 */
+  private enum Submission {
+    BUILD,
+    ACTIVATE,
+    DELETE
   }
 
-  /** 激活后台准备的图，并核对首次探索的来源凭据。 */
-  private void activatePersistedGraph(
+  /** 首次投影检查在写库之前。占用冲突时保留探索时的来源和旧图基线，供玩家稍后激活。 写库后由 GraphWrite 在主线程重新检查，期间新出现的占用会触发后台撤回。 */
+  private void submitGraph(
       CommandSender sender,
       World world,
-      RailGraphBuildResult result,
-      Optional<RailGraph> explored,
       LocaleManager locale,
+      RailGraphBuildTask task,
+      Publication plan,
       TrackSourceStamp source,
-      RailGraphService.PreparedSnapshot prepared) {
+      Submission submission,
+      Runnable success,
+      java.util.function.Consumer<Boolean> onBlockedOrAborted) {
+    var input = plan.input();
+    var service = input.service();
+    var id = input.world();
+    var result = plan.result();
+    checkInput(input, source);
     try {
-      reportPendingRebuild(sender, locale, commitGraph(world, result, explored, source, prepared));
-    } catch (ActivationBlockedException blocked) {
-      PendingRailGraphStore.Candidate candidate;
-      try {
-        candidate =
+      service.validatePreparedActivation(world, plan.prepared());
+    } catch (IllegalStateException blocked) {
+      if (submission == Submission.DELETE) {
+        throw blocked;
+      }
+      if (submission == Submission.BUILD) {
+        savePendingGraphAsync(
+            sender,
+            id,
             new PendingRailGraphStore.Candidate(
                 result,
-                currentGraphBuiltAt(world),
-                currentNodeSignature(world),
-                Optional.of(source));
-      } catch (RuntimeException failure) {
-        throw new GraphPersistException("候选图基线读取失败: " + failure.getMessage());
+                input.builtAt(plan.delta().before()),
+                plan.baseSignature(),
+                Optional.of(source)),
+            locale);
       }
-      savePendingGraphAsync(sender, world.getUID(), candidate, locale);
-      throw blocked;
+      onBlockedOrAborted.accept(true);
+      sender.sendMessage(
+          locale.component(
+              submission == Submission.ACTIVATE
+                  ? "command.graph.pending.still-blocked"
+                  : "command.graph.build.activation-blocked"));
+      return;
     }
+    new GraphWrite(
+        sender,
+        world,
+        locale,
+        input.provider(),
+        source,
+        result,
+        plan.prepared(),
+        plan.delta(),
+        plan.captured()) {
+      @Override
+      void validatePublication() {
+        service.validatePreparedActivation(world, plan.prepared());
+      }
+
+      @Override
+      void activated(int blockedEdges) {
+        clearPendingGraph(id);
+        reportPendingRebuild(sender, locale, blockedEdges);
+        success.run();
+      }
+
+      @Override
+      void aborted() {
+        onBlockedOrAborted.accept(false);
+      }
+    }.start(task);
   }
 
-  /**
-   * 先 SQL 后内存地激活一份图，整理 TCC 改轨封锁，成功后清掉该世界的候选。
-   *
-   * @param explored 见 {@link #settlePendingRebuild}
-   * @return 换上新图之后的待重建状态
-   * @throws ActivationBlockedException 仍有占用，未改动任何东西
-   * @throws GraphPersistException 写库失败，旧内存快照保持不变
-   */
-  private RailNodeIncrementalSync.PendingRebuildStatus commitGraph(
-      World world,
-      RailGraphBuildResult result,
-      Optional<RailGraph> explored,
-      TrackSourceStamp source,
-      RailGraphService.PreparedSnapshot prepared) {
-    RailGraphService service = plugin.getRailGraphService();
-    // 来源校验必须在占用闸之外：改轨结果不可转换为等待占用释放的候选。
-    service.validateTrackSource(world.getUID(), source);
-    try {
-      service.validateSnapshotActivation(world, result.graph());
-    } catch (IllegalStateException blocked) {
-      throw new ActivationBlockedException(blocked.getMessage());
+  /** 计算期间切过存储或更改了封锁时，不允许使用旧的差异清单。 */
+  private void checkInput(BuildInput input, TrackSourceStamp source) {
+    var service = plugin.getRailGraphService();
+    service.validateTrackSource(input.world(), source);
+    if (service != input.service()
+        || input.provider() != graphProvider()
+        || input.version() != service.snapshotVersion()) {
+      throw new IllegalStateException("建图期间服务或调度图已变化，请重试");
     }
-    if (!persistGraph(world, result, source)) {
-      throw new GraphPersistException("调度图持久化失败，保留旧内存快照");
-    }
-    boolean wasStale = service.getStaleState(world).isPresent();
-    Set<EdgeId> captured =
-        explored.map(walked -> freshlyCaptured(walked, result.graph())).orElse(Set.of());
-    if (prepared != null && prepared.graph() == result.graph()) {
-      service.putSnapshot(world, prepared, result.builtAt(), captured);
-    } else {
-      service.putSnapshot(world, result.graph(), result.builtAt(), captured);
-    }
-    RailNodeIncrementalSync.PendingRebuildStatus pendingRebuild =
-        settlePendingRebuild(world, explored);
-    notifyRecovered(world, wasStale);
-    clearPendingGraph(world.getUID());
-    return pendingRebuild;
   }
 
   /** 本次探索采集的几何凭据原样进了新图的区间；局部合并没选这次的走法、凭据被拿掉的不算。 */
-  private static Set<EdgeId> freshlyCaptured(RailGraph walked, RailGraph result) {
+  static Set<EdgeId> freshlyCaptured(RailGraph walked, RailGraph result) {
     Set<EdgeId> captured = new HashSet<>();
     walked
         .trackGeometry()
@@ -8123,23 +8579,8 @@ public final class FtaGraphCommand {
           });
     } catch (RuntimeException ex) {
       pendingSaveTickets.remove(worldId, ticket);
-      throw new GraphPersistException("候选图缓存保存失败: " + ex.getMessage());
+      throw new IllegalStateException("候选图缓存保存失败", ex);
     }
-  }
-
-  /** 候选基线取生效快照；重启预热后仍能校验同一份 SQL 图。 */
-  private Optional<Instant> currentGraphBuiltAt(World world) {
-    Optional<Instant> active =
-        plugin
-            .getRailGraphService()
-            .getSnapshot(world)
-            .map(RailGraphService.RailGraphSnapshot::builtAt);
-    return active.isPresent()
-        ? active
-        : graphProvider()
-            .railGraphSnapshots()
-            .findByWorld(world.getUID())
-            .map(RailGraphSnapshotRecord::builtAt);
   }
 
   private StorageProvider graphProvider() {
@@ -8148,12 +8589,6 @@ public final class FtaGraphCommand {
       throw new IllegalStateException("调度图存储未就绪");
     }
     return storage.provider().orElseThrow(() -> new IllegalStateException("调度图存储不可用"));
-  }
-
-  /** 增量建牌/拆牌会改节点签名，等待期间发生此类变化时必须重建。 */
-  private String currentNodeSignature(World world) {
-    return RailGraphSignature.signatureForNodes(
-        graphProvider().railNodes().listByWorld(world.getUID()));
   }
 
   /** 删除候选文件，并让还在后台的保存作废，免得清理之后又写出旧候选。 */
@@ -8204,126 +8639,85 @@ public final class FtaGraphCommand {
       sender.sendMessage(locale.component("command.graph.build.storage-not-ready"));
       return;
     }
-    try {
-      Optional<PendingRailGraphStore.Candidate> pending = pendingGraphs.load(world.getUID());
-      if (pending.isEmpty()) {
-        sender.sendMessage(locale.component("command.graph.pending.none"));
-        return;
+    UUID id = world.getUID();
+    var task = new SwitchTask();
+    if (jobs.putIfAbsent(id, task) != null) {
+      sender.sendMessage(locale.component("command.graph.build.running"));
+      return;
+    }
+    record Pending(Publication plan, TrackSourceStamp source) {}
+    new GraphSwitch<BuildInput, Optional<Pending>>(world, task, sender, locale, "激活候选图") {
+      @Override
+      BuildInput capture() {
+        var service = plugin.getRailGraphService();
+        return buildInput(world, service.captureTrackSource(id));
       }
-      var candidate = pending.orElseThrow();
-      TrackSourceStamp source =
-          candidate
-              .sourceStamp()
-              .orElseThrow(() -> new TrackSourceChangedException("候选缺少轨道来源凭据，请重新构建"));
-      plugin.getRailGraphService().validateTrackSource(world.getUID(), source);
-      if (!candidate.matchesBase(currentGraphBuiltAt(world), currentNodeSignature(world))) {
-        sender.sendMessage(locale.component("command.graph.pending.outdated"));
-        return;
+
+      @Override
+      Optional<Pending> compute(BuildInput input) {
+        try {
+          var pending = pendingGraphs.load(id);
+          if (pending.isEmpty()) {
+            return Optional.empty();
+          }
+          var candidate = pending.get();
+          var source =
+              candidate
+                  .sourceStamp()
+                  .orElseThrow(() -> new TrackSourceChangedException("候选缺少轨道来源凭据，请重新构建"));
+          input.service().validateTrackSource(id, source);
+          var stored = input.read();
+          if (!candidate.matchesBase(
+              input.builtAt(stored),
+              RailGraphSignature.signatureForNodes(List.copyOf(stored.signs())))) {
+            throw new TrackSourceChangedException("候选图基线已变化");
+          }
+          return Optional.of(
+              new Pending(input.prepare(stored, candidate.result(), Optional.empty()), source));
+        } catch (java.io.IOException ex) {
+          throw new java.io.UncheckedIOException(ex);
+        }
       }
-      RailNodeIncrementalSync.PendingRebuildStatus pendingRebuild =
-          commitGraph(world, candidate.result(), Optional.empty(), source, null);
-      syncSignNodeRegistry(world, candidate.result().nodes());
-      scheduleStationAutoSync(world, candidate.result().nodes());
-      sender.sendMessage(locale.component("command.graph.pending.activated"));
-      reportPendingRebuild(sender, locale, pendingRebuild);
-    } catch (TrackSourceChangedException ex) {
-      sender.sendMessage(locale.component("command.graph.pending.outdated"));
-    } catch (ActivationBlockedException ex) {
-      sender.sendMessage(locale.component("command.graph.pending.still-blocked"));
-    } catch (GraphPersistException | java.io.IOException ex) {
-      sender.sendMessage(
-          locale.component("command.graph.pending.failed", Map.of("error", ex.getMessage())));
-    } catch (RuntimeException ex) {
-      plugin.getLogger().warning("候选调度图激活失败: " + ex);
-      String error = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-      sender.sendMessage(locale.component("command.graph.pending.failed", Map.of("error", error)));
-    }
-  }
 
-  /**
-   * 把调度图快照写入存储（SQL）。
-   *
-   * <p>实现为“按世界 replace”：每次写入会覆盖该世界原有的 rail_nodes/rail_edges/rail_graph_snapshots 记录。
-   *
-   * <p>当存储未就绪（例如启动失败回退为占位存储）时，该方法会直接 no-op。
-   */
-  private boolean persistGraph(World world, RailGraphBuildResult result, TrackSourceStamp source) {
-    plugin.getRailGraphService().validateTrackSource(world.getUID(), source);
-    if (plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()) {
-      return false;
-    }
-    Optional<StorageProvider> providerOpt = plugin.getStorageManager().provider();
-    if (providerOpt.isEmpty()) {
-      return false;
-    }
-    StorageProvider provider = providerOpt.get();
-    java.time.Instant builtAt = result.builtAt();
-    java.util.UUID worldId = world.getUID();
-
-    // 逐边足迹必须跟着一起写库，否则下次启动从快照恢复时 cell→edge 索引必然为空、
-    // cellCoverageAvailable() 为假，一切以实测覆盖为放行条件的机制（尾部保护释放 / Phase 4）
-    // 全部 fail-closed 到一个都不放。
-    //
-    // 足迹在图对象上不再单独持有（建索引时被消费），所以从 cell→edge 索引反转回来。
-    // **覆盖不可用时一律写空**：那种情况下反转结果是空 Map，若当成"这些边没有足迹"写进去，
-    // 就会用一份空足迹覆盖掉库里原有的好数据——所以下面显式区分。
-    java.util.Map<EdgeId, java.util.Set<RailFootprintCell>> footprints =
-        (result.graph() instanceof RailGraphInterlockingSupport support
-                && support.interlockingState().cellCoverageAvailable())
-            ? support.interlockingState().footprintCellsByEdge()
-            : java.util.Map.of();
-    List<RailEdgeRecord> edges =
-        result.graph().edges().stream()
-            .map(
-                edge ->
-                    new RailEdgeRecord(
-                        worldId,
-                        edge.id(),
-                        edge.lengthBlocks(),
-                        edge.baseSpeedLimit(),
-                        edge.bidirectional(),
-                        footprints.getOrDefault(edge.id(), java.util.Set.of()),
-                        Optional.ofNullable(result.graph().trackGeometry().get(edge.id()))))
-            .toList();
-    List<RailNodeRecord> nodes = result.nodes();
-
-    try {
-      provider
-          .transactionManager()
-          .execute(
+      @Override
+      void apply(Optional<Pending> prepared) {
+        if (prepared.isEmpty()) {
+          sender.sendMessage(locale.component("command.graph.pending.none"));
+          return;
+        }
+        var pending = prepared.get();
+        try {
+          submitGraph(
+              sender,
+              world,
+              locale,
+              task,
+              pending.plan(),
+              pending.source(),
+              Submission.ACTIVATE,
               () -> {
-                provider.railNodes().replaceWorld(worldId, nodes);
-                // 建图时的节点另存一份：之后改牌子时 rail_nodes 会变，载入图要用这一份（见 RailGraphService#loadFromStorage）。
-                provider.railSnapshotNodes().replaceWorld(worldId, nodes);
-                provider.railEdges().replaceWorld(worldId, edges);
-                RailInterlockingState interlocking =
-                    result.graph() instanceof RailGraphInterlockingSupport support
-                        ? support.interlockingState()
-                        : RailInterlockingState.unavailable();
-                if (!interlocking.available()) {
-                  throw new IllegalStateException("图快照缺少可持久化的世界级稀疏联锁状态");
-                }
-                provider
-                    .railInterlockingSnapshots()
-                    .save(
-                        new RailInterlockingSnapshotRecord(
-                            worldId,
-                            RailInterlockingSnapshotRecord.CURRENT_FORMAT_VERSION,
-                            RailInterlockingEdgeSignature.of(interlocking.expectedEdges()),
-                            interlocking.coverage(),
-                            interlocking.exactZones()));
-                provider
-                    .railGraphSnapshots()
-                    .save(
-                        new RailGraphSnapshotRecord(
-                            worldId, builtAt, nodes.size(), edges.size(), result.nodeSignature()));
-                return null;
-              });
-      return true;
-    } catch (Exception ex) {
-      plugin.getLogger().warning("持久化调度图失败: " + ex.getMessage());
-      return false;
-    }
+                var nodes = pending.plan().result().nodes();
+                syncSignNodeRegistry(world, nodes);
+                scheduleStationAutoSync(world, nodes);
+                sender.sendMessage(locale.component("command.graph.pending.activated"));
+              },
+              ignored -> {});
+        } catch (RuntimeException ex) {
+          failed(ex);
+        }
+      }
+
+      @Override
+      void failed(Throwable ex) {
+        if (ex instanceof TrackSourceChangedException) {
+          sender.sendMessage(locale.component("command.graph.pending.outdated"));
+        } else {
+          plugin.getLogger().warning("候选调度图激活失败: " + ex);
+          sender.sendMessage(
+              locale.component("command.graph.pending.failed", Map.of("error", ex.toString())));
+        }
+      }
+    }.start();
   }
 
   /**
@@ -8332,37 +8726,24 @@ public final class FtaGraphCommand {
    * @return 存储中是否存在该世界的快照记录（用于命令提示“没有可删的快照”）
    */
   private boolean deleteGraphFromStorage(World world, boolean hard) {
-    Objects.requireNonNull(world, "world");
-    if (plugin.getStorageManager() == null || !plugin.getStorageManager().isReady()) {
-      return false;
-    }
-    Optional<StorageProvider> providerOpt = plugin.getStorageManager().provider();
-    if (providerOpt.isEmpty()) {
-      return false;
-    }
-    StorageProvider provider = providerOpt.get();
+    StorageProvider provider = graphProvider();
     UUID worldId = world.getUID();
-    try {
-      return provider
-          .transactionManager()
-          .execute(
-              () -> {
-                boolean existed = provider.railGraphSnapshots().findByWorld(worldId).isPresent();
-                provider.railEdges().deleteWorld(worldId);
-                provider.railSnapshotNodes().deleteWorld(worldId);
-                provider.railPendingRebuildCells().deleteWorld(worldId);
-                provider.railInterlockingSnapshots().delete(worldId);
-                provider.railGraphSnapshots().delete(worldId);
-                if (hard) {
-                  provider.railNodes().deleteWorld(worldId);
-                  provider.railEdgeOverrides().deleteWorld(worldId);
-                }
-                return existed;
-              });
-    } catch (Exception ex) {
-      plugin.getLogger().warning("删除调度图失败: " + ex.getMessage());
-      return false;
-    }
+    return provider
+        .transactionManager()
+        .execute(
+            () -> {
+              boolean existed = provider.railGraphSnapshots().findByWorld(worldId).isPresent();
+              provider.railEdges().deleteWorld(worldId);
+              provider.railSnapshotNodes().deleteWorld(worldId);
+              provider.railPendingRebuildCells().deleteWorld(worldId);
+              provider.railInterlockingSnapshots().delete(worldId);
+              provider.railGraphSnapshots().delete(worldId);
+              if (hard) {
+                provider.railNodes().deleteWorld(worldId);
+                provider.railEdgeOverrides().deleteWorld(worldId);
+              }
+              return existed;
+            });
   }
 
   private static int flagValue(Integer value, int fallback) {
@@ -8419,65 +8800,94 @@ public final class FtaGraphCommand {
    *
    * <p>任务在收尾期间被取消时不再激活，只释放结果里暂停的发现会话的区块票（续跑表还在用的不动）；后台合并出错按没切换处理，丢掉续跑状态。
    */
-  private java.util.function.Consumer<RailGraphBuildOutcome> buildFinished(
-      CommandSender sender,
-      World world,
-      GraphBuildCacheKey cacheKey,
-      long startNanos,
-      LocaleManager locale,
-      TrackSourceStamp source) {
+  java.util.function.BiConsumer<
+          Optional<RailGraphBuildContinuation>, java.util.function.Supplier<RailGraphBuildOutcome>>
+      buildFinished(
+          CommandSender sender,
+          World world,
+          long startNanos,
+          LocaleManager locale,
+          TrackSourceStamp source) {
     UUID worldId = world.getUID();
-    return outcome -> {
-      RailGraphService service = plugin.getRailGraphService();
-      new GraphSwitch<Optional<RailGraph>, BuildPlan>(
-          world, jobs.get(worldId), sender, locale, "调度图构建收尾") {
+    var cacheKey = cacheKey(worldId, sender);
+    return (paused, assemble) -> {
+      var task = jobs.get(worldId);
+      if (task == null) {
+        releaseUnusedContinuation(paused);
+        return;
+      }
+      new GraphSwitch<BuildInput, BuildPlan>(world, task, sender, locale, "调度图构建收尾") {
+        // 切换前若需重新合并，复用已组装的实测图，不再访问轨道。
+        private RailGraphBuildOutcome outcome;
+
         @Override
-        Optional<RailGraph> capture() {
-          return resolveMergeBase(world);
+        BuildInput capture() {
+          return buildInput(world, source);
         }
 
         @Override
-        BuildPlan compute(Optional<RailGraph> base) {
-          return BuildPlan.compute(worldId, base, outcome.result(), outcome.completion(), service);
+        BuildPlan compute(BuildInput input) {
+          if (outcome == null) {
+            outcome = assemble.get();
+          }
+          return BuildPlan.compute(input, outcome.result(), outcome.completion());
         }
 
         @Override
         void apply(BuildPlan plan) {
-          completeBuild(
-              sender,
-              world,
-              cacheKey,
-              outcome,
-              () -> applyBuildPlan(sender, world, plan, locale, source),
-              startNanos,
-              locale,
-              source);
+          var result = plan.publication().result();
+          try {
+            submitGraph(
+                sender,
+                world,
+                locale,
+                task,
+                plan.publication(),
+                source,
+                Submission.BUILD,
+                () -> {
+                  keepContinuation();
+                  syncSignNodeRegistry(world, result.nodes());
+                  scheduleStationAutoSync(world, result.nodes());
+                  var applied = new AppliedGraphBuild(result, plan.merge());
+                  long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+                  plugin
+                      .getServer()
+                      .getScheduler()
+                      .runTask(
+                          plugin,
+                          () ->
+                              reportBuildApplied(sender, world, outcome, applied, tookMs, locale));
+                },
+                blocked -> {
+                  if (blocked) {
+                    keepContinuation();
+                  } else {
+                    discardContinuation(cacheKey, paused);
+                  }
+                });
+          } catch (RuntimeException ex) {
+            failed(ex);
+          }
         }
 
-        @Override
-        void syncFallback() {
-          completeBuild(
-              sender,
-              world,
-              cacheKey,
-              outcome,
-              () ->
-                  applyBuildSuccess(
-                      sender, world, outcome.result(), outcome.completion(), locale, source),
-              startNanos,
-              locale,
-              source);
+        private void keepContinuation() {
+          replaceContinuation(cacheKey, paused.map(cont -> cont.withSourceStamp(source)));
         }
 
         @Override
         void failed(Throwable ex) {
-          discardContinuation(cacheKey, outcome);
+          if (ex instanceof IllegalArgumentException && paused.isPresent()) {
+            replaceContinuation(cacheKey, paused.map(cont -> cont.withSourceStamp(source)));
+          } else {
+            discardContinuation(cacheKey, paused);
+          }
           super.failed(ex);
         }
 
         @Override
         void abandoned() {
-          releaseUnusedContinuation(outcome);
+          releaseUnusedContinuation(paused);
         }
       }.start();
     };
@@ -8498,47 +8908,6 @@ public final class FtaGraphCommand {
       CommandSender sender, LocaleManager locale, TrackSourceChangedException changed) {
     sender.sendMessage(
         locale.component("command.graph.build.failed", Map.of("error", changed.getMessage())));
-  }
-
-  /**
-   * build 收尾的主线程部分：写库、激活、更新续跑状态并回显。
-   *
-   * @param apply 写库并切换：后台已合并好时只切换，否则在主线程同步合并（{@link #applyBuildSuccess}）
-   */
-  private void completeBuild(
-      CommandSender sender,
-      World world,
-      GraphBuildCacheKey cacheKey,
-      RailGraphBuildOutcome outcome,
-      java.util.function.Supplier<AppliedGraphBuild> apply,
-      long startNanos,
-      LocaleManager locale,
-      TrackSourceStamp source) {
-    AppliedGraphBuild applied;
-    try {
-      applied = apply.get();
-    } catch (TrackSourceChangedException changed) {
-      discardContinuation(cacheKey, outcome);
-      reportTrackSourceChanged(sender, locale, changed);
-      return;
-    } catch (GraphPersistException exception) {
-      plugin.getLogger().warning("调度图写库失败: " + exception.getMessage());
-      discardContinuation(cacheKey, outcome);
-      sender.sendMessage(locale.component("command.graph.build.persist-failed"));
-      return;
-    } catch (IllegalStateException exception) {
-      plugin.getLogger().warning("调度图构建未激活: " + exception.getMessage());
-      replaceContinuation(
-          cacheKey, outcome.continuation().map(cont -> cont.withSourceStamp(source)));
-      sender.sendMessage(locale.component("command.graph.build.activation-blocked"));
-      return;
-    }
-    replaceContinuation(cacheKey, outcome.continuation().map(cont -> cont.withSourceStamp(source)));
-    long tookMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-    plugin
-        .getServer()
-        .getScheduler()
-        .runTask(plugin, () -> reportBuildApplied(sender, world, outcome, applied, tookMs, locale));
   }
 
   private void reportBuildApplied(
@@ -8620,9 +8989,10 @@ public final class FtaGraphCommand {
   }
 
   /** 激活失败时不留续跑状态：暂停的发现会话持有区块票，留着会一直强制加载这些区块。 */
-  private void discardContinuation(GraphBuildCacheKey key, RailGraphBuildOutcome outcome) {
+  private void discardContinuation(
+      GraphBuildCacheKey key, Optional<RailGraphBuildContinuation> paused) {
+    releaseUnusedContinuation(paused);
     replaceContinuation(key, Optional.empty());
-    outcome.continuation().ifPresent(cont -> cont.discoverySession().releaseChunkTickets());
   }
 
   /** 换上新的续跑状态；被换下、且不是同一个发现会话的旧状态要释放它持有的区块票。 */
@@ -8648,24 +9018,6 @@ public final class FtaGraphCommand {
               entry.getValue().discoverySession().releaseChunkTickets();
               return true;
             });
-  }
-
-  /** 写库失败：与"仍有列车占用、拒绝切换"分开回显。 */
-  private static final class GraphPersistException extends IllegalStateException {
-    private static final long serialVersionUID = 1L;
-
-    private GraphPersistException(String message) {
-      super(message);
-    }
-  }
-
-  /** 物理联锁资源投影变了且仍有列车占用：拒绝切换，旧图保持生效。 */
-  private static final class ActivationBlockedException extends IllegalStateException {
-    private static final long serialVersionUID = 1L;
-
-    private ActivationBlockedException(String message) {
-      super(message);
-    }
   }
 
   private World resolveWorld(CommandSender sender) {

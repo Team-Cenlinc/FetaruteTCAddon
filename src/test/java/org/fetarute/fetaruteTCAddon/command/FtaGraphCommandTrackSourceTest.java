@@ -2,7 +2,6 @@ package org.fetarute.fetaruteTCAddon.command;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -31,7 +30,6 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.ConnectedRailNodeDiscoverySession;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.NodeToNodeEdgeExplorer;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphBuildCompletion;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphBuildContinuation;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphBuildResult;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphSignature;
@@ -148,56 +146,46 @@ final class FtaGraphCommandTrackSourceTest {
     f.graphs().recordTrackSourceChange(f.worldId());
     f.graphs().setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
 
-    assertThrows(
-        RailGraphService.TrackSourceChangedException.class,
-        () ->
-            f.command()
-                .applyBuildSuccess(
-                    f.sender(),
-                    f.world(),
-                    f.result(),
-                    RailGraphBuildCompletion.COMPLETE,
-                    f.locale(),
-                    source));
+    FtaGraphCommandApplyBuildSuccessTest.finishBuild(
+        f.command(), f.sender(), f.world(), f.result(), f.locale(), source);
+    verify(f.locale())
+        .component(
+            org.mockito.ArgumentMatchers.eq("command.graph.build.failed"),
+            org.mockito.ArgumentMatchers.anyMap());
 
     assertSame(old.graph(), f.graphs().getSnapshot(f.world()).orElseThrow().graph());
     assertEquals(pending, f.graphs().pendingRebuildCells(f.worldId()));
     verify(f.provider(), never()).transactionManager();
-    verify(f.sync(), never()).settleAfterActivation(any(), any());
+    verify(f.sync(), never()).retainPendingBlocks(any());
     assertTrue(f.store().load(f.worldId()).isEmpty());
   }
 
   @Test
-  void firstBuildAlsoRejectsEditsWithoutAnExistingGraph() {
+  void firstBuildAlsoRejectsEditsWithoutAnExistingGraph() throws Exception {
     Fixture f = fixture(new RailGraphService());
     f.graphs().clearSnapshot(f.world());
     var source = f.graphs().captureTrackSource(f.worldId());
     f.graphs().recordTrackSourceChange(f.worldId());
 
-    assertThrows(
-        RailGraphService.TrackSourceChangedException.class,
-        () ->
-            f.command()
-                .activatePersistedGraph(
-                    f.sender(),
-                    f.world(),
-                    f.result(),
-                    Optional.of(f.result().graph()),
-                    f.locale(),
-                    source));
+    FtaGraphCommandApplyBuildSuccessTest.finishBuild(
+        f.command(), f.sender(), f.world(), f.result(), f.locale(), source);
+    verify(f.locale())
+        .component(
+            org.mockito.ArgumentMatchers.eq("command.graph.build.failed"),
+            org.mockito.ArgumentMatchers.anyMap());
 
     verify(f.provider(), never()).transactionManager();
     assertTrue(f.graphs().getSnapshot(f.world()).isEmpty());
   }
 
   @Test
-  void refreshRejectsChangedTracksEvenWhenStoredNodePositionsAreUnchanged() {
+  void refreshRejectsChangedTracksEvenWhenStoredNodePositionsAreUnchanged() throws Exception {
     Fixture f = fixture(new RailGraphService());
     var source = f.graphs().captureTrackSource(f.worldId());
     f.graphs().recordTrackSourceChange(f.worldId());
 
     f.command()
-        .finishRefresh(
+        .startRefreshSwitch(
             f.sender(),
             f.world(),
             f.result().nodes(),
@@ -206,11 +194,12 @@ final class FtaGraphCommandTrackSourceTest {
             0,
             System.nanoTime(),
             f.locale(),
+            FtaGraphCommandApplyBuildSuccessTest.registerTask(f.command(), f.world()),
             source);
 
     verify(f.nodes(), never()).replaceWorld(any(), any());
     verify(f.provider(), never()).transactionManager();
-    verify(f.sync(), never()).settleAfterActivation(any(), any());
+    verify(f.sync(), never()).retainPendingBlocks(any());
   }
 
   @Test
@@ -227,11 +216,13 @@ final class FtaGraphCommandTrackSourceTest {
                 Optional.of(source)));
     f.graphs().recordTrackSourceChange(f.worldId());
 
+    var scheduled = FtaGraphCommandApplyBuildSuccessTest.scheduled(f.plugin());
     f.command().activatePendingGraph(f.sender(), f.world(), f.locale());
+    scheduled.runAll();
 
     verify(f.locale()).component("command.graph.pending.outdated");
     verify(f.provider(), never()).transactionManager();
-    verify(f.sync(), never()).settleAfterActivation(any(), any());
+    verify(f.sync(), never()).retainPendingBlocks(any());
   }
 
   @Test
@@ -247,7 +238,9 @@ final class FtaGraphCommandTrackSourceTest {
                 RailGraphSignature.signatureForNodes(f.result().nodes()),
                 Optional.of(previousSource)));
 
+    var scheduled = FtaGraphCommandApplyBuildSuccessTest.scheduled(f.plugin());
     f.command().activatePendingGraph(f.sender(), f.world(), f.locale());
+    scheduled.runAll();
 
     verify(f.locale()).component("command.graph.pending.outdated");
     verify(f.provider(), never()).transactionManager();
@@ -264,7 +257,9 @@ final class FtaGraphCommandTrackSourceTest {
                 Optional.of(Instant.EPOCH),
                 RailGraphSignature.signatureForNodes(f.result().nodes())));
 
+    var scheduled = FtaGraphCommandApplyBuildSuccessTest.scheduled(f.plugin());
     f.command().activatePendingGraph(f.sender(), f.world(), f.locale());
+    scheduled.runAll();
 
     verify(f.locale()).component("command.graph.pending.outdated");
     verify(f.provider(), never()).transactionManager();

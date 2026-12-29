@@ -14,6 +14,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -62,6 +63,33 @@ public final class RailGraphService {
     private final Set<Object> activeEdits = Collections.newSetFromMap(new IdentityHashMap<>());
   }
 
+  /** 图提交至发布或撤销之间，读库不能把尚未生效的快照当作恢复依据。运行时照常读旧内存图。 */
+  private final ConcurrentMap<UUID, CompletableFuture<Void>> graphWrites =
+      new ConcurrentHashMap<>();
+
+  /** 由主线程登记一次图写入。正常收尾在主线程完成信号，插件停用回不来时取消信号。 */
+  public void beginGraphWrite(UUID worldId, CompletableFuture<Void> done) {
+    if (graphWrites.putIfAbsent(worldId, done) != null) {
+      throw new IllegalStateException("本世界仍在提交调度图");
+    }
+    done.whenComplete((ignored, failure) -> graphWrites.remove(worldId, done));
+  }
+
+  /** 牌子同步用。信号只用于登记后续回调，调用线程不能等待它。 */
+  public boolean deferUntilGraphWriteDone(UUID worldId, Runnable action) {
+    var done = graphWrites.get(worldId);
+    if (done == null || done.isDone()) {
+      return false;
+    }
+    done.thenRun(action);
+    return true;
+  }
+
+  private boolean graphWriteInProgress(UUID worldId) {
+    var done = graphWrites.get(worldId);
+    return done != null && !done.isDone();
+  }
+
   private final ConcurrentMap<UUID, RailGraphSnapshot> snapshots = new ConcurrentHashMap<>();
   private final ConcurrentMap<UUID, RailInterlockingState> lastActivatedInterlockingStates =
       new ConcurrentHashMap<>();
@@ -90,8 +118,8 @@ public final class RailGraphService {
   /**
    * 待重建的位置：TCC 改轨与有交路在用的节点牌子变化处（见 {@link PendingRebuildCell}）。
    *
-   * <p>生效图里足迹含这些方块的区间（连同整段有名区间）在 {@link #edgeOverrides(UUID)} 里按封锁处理；激活新图后由 {@link
-   * #resolvePendingRebuild} 去掉本次重新走过的方块。持久化由 {@code RailNodeIncrementalSync} 负责，载入图时一并读回。与覆盖快照同锁。
+   * <p>生效图里足迹含这些方块的区间（连同整段有名区间）在 {@link #edgeOverrides(UUID)} 里按封锁处理；激活新图后由 {@link #applyReleases}
+   * 去掉事务已解封的方块。封锁随牌子和轨道编辑写入，载入图时一并读回。与覆盖快照同锁。
    */
   private final ConcurrentMap<UUID, Set<PendingRebuildCell>> pendingRebuild =
       new ConcurrentHashMap<>();
@@ -380,15 +408,19 @@ public final class RailGraphService {
   /**
    * 在持久化新快照前校验其物理联锁资源投影是否允许切换。
    *
-   * <p>图构建命令在同一主线程调用链中先执行本校验、再提交 SQL 事务、最后调用 {@link #putSnapshot(World, RailGraph, Instant)}。这样既不会在
-   * active claim 存在时先改磁盘，也不会在 SQL 失败时先改内存。
+   * <p>建图和局部维护在后台写库前与回到主线程后分别复核， 期间有新占用则保留内存图并按原差异撤回写入。
    *
    * @throws IllegalStateException 资源投影变化且当前仍有占用 claim
    */
   public void validateSnapshotActivation(World world, RailGraph graph) {
     Objects.requireNonNull(world, "world");
     Objects.requireNonNull(graph, "graph");
-    validateSnapshotActivation(world.getUID(), graph);
+    validateSnapshotActivation(world.getUID(), graph, null);
+  }
+
+  /** 复用后台核对的投影差异和检查范围，阻挡列车仍按此刻的占用和排队判断。 */
+  public void validatePreparedActivation(World world, PreparedSnapshot prepared) {
+    validateSnapshotActivation(world.getUID(), prepared.graph(), prepared);
   }
 
   /**
@@ -460,19 +492,31 @@ public final class RailGraphService {
     if (graph instanceof SimpleRailGraph simple && !simple.prewarmIndexes()) {
       debugLogger.accept("调度图索引预建失败，第一次查询时再建: world=" + worldId);
     }
+    var projection =
+        Optional.ofNullable(snapshots.get(worldId))
+            .map(
+                previous -> {
+                  var state = interlockingState(previous.graph());
+                  var scope =
+                      state.sameResourceProjection(interlockingState(graph))
+                          ? Optional.<GraphSwitchScope>empty()
+                          : Optional.of(switchScope(previous, state, graph));
+                  return new PreparedProjection(previous, state, scope);
+                });
     org.fetarute.fetaruteTCAddon.dispatcher.graph.portal.PortalLinkRegistry links = portalLinks;
     if (!crossWorld || links == null) {
-      return new PreparedSnapshot(graph, null, null, Map.of());
+      return new PreparedSnapshot(graph, projection, null, null, Map.of());
     }
     // 先记版本与连接修订号，再读快照与连接：期间有任何变化，切换时版本或修订号就对不上。
     long version = snapshotVersion.get();
     long revision = links.revision();
     RailNetworkCache.Inputs inputs = networkInputs(version, revision, links, worldId, graph);
     if (inputs.links().isEmpty()) {
-      return new PreparedSnapshot(graph, null, null, Map.of());
+      return new PreparedSnapshot(graph, projection, null, null, Map.of());
     }
     return new PreparedSnapshot(
         graph,
+        projection,
         networkCache.prebuild(inputs),
         links,
         inputs.overrides().getOrDefault(worldId, Map.of()));
@@ -490,16 +534,15 @@ public final class RailGraphService {
       PreparedSnapshot prepared,
       Set<EdgeId> captured) {
     if (enforceProjectionGuard) {
-      validateSnapshotActivation(worldId, graph);
+      validateSnapshotActivation(worldId, graph, prepared);
     }
     RailInterlockingState nextState = interlockingState(graph);
     RailGraphComponentIndex nextComponentIndex = componentIndexOf(graph);
     long previousVersion = snapshotVersion.get();
-    Map<EdgeId, List<EdgeId>> subEdges = new HashMap<>();
-    AutoBlockSpans.byNamedEdge(graph)
-        .forEach((namedEdge, span) -> subEdges.put(namedEdge, span.subEdges()));
+    var subEdges =
+        prepared != null && prepared.graph() == graph ? prepared.subEdges : subEdgesOf(graph);
     synchronized (edgeOverrideLock) {
-      autoBlockSubEdges.put(worldId, Map.copyOf(subEdges));
+      autoBlockSubEdges.put(worldId, subEdges);
       if (verifyTrackGeometry) {
         // 旧图换上时还没开认证（没有核验表）就不能信它：没核过不等于核过了
         RailGraphSnapshot previous =
@@ -539,6 +582,14 @@ public final class RailGraphService {
     installPreparedNetwork(worldId, prepared, graph, previousVersion, version);
     fireRuntimeGraphChanged();
     schedulePrewarm(worldId, graph);
+  }
+
+  /** 和其他拓扑索引一同预建，避免切换快照时再次在主线程遍历全图的自动闭塞点。 */
+  private static Map<EdgeId, List<EdgeId>> subEdgesOf(RailGraph graph) {
+    Map<EdgeId, List<EdgeId>> subEdges = new HashMap<>();
+    AutoBlockSpans.byNamedEdge(graph)
+        .forEach((namedEdge, span) -> subEdges.put(namedEdge, span.subEdges()));
+    return Map.copyOf(subEdges);
   }
 
   private static RailGraphComponentIndex componentIndexOf(RailGraph graph) {
@@ -637,7 +688,8 @@ public final class RailGraphService {
             + state.multiZoneCellCount());
   }
 
-  private void validateSnapshotActivation(UUID worldId, RailGraph graph) {
+  private void validateSnapshotActivation(
+      UUID worldId, RailGraph graph, PreparedSnapshot prepared) {
     RailGraphSnapshot current = snapshots.get(worldId);
     RailInterlockingState currentState =
         lastActivatedInterlockingStates.getOrDefault(
@@ -645,16 +697,26 @@ public final class RailGraphService {
             current == null
                 ? RailInterlockingState.unavailable()
                 : interlockingState(current.graph()));
-    RailInterlockingState nextState = interlockingState(graph);
-    if ((current != null || lastActivatedInterlockingStates.containsKey(worldId))
-        && !currentState.sameResourceProjection(nextState)) {
-      snapshotActivationGuard
-          .blockingTrain(switchScope(current, currentState, graph))
-          .ifPresent(
-              train -> {
-                throw new IllegalStateException("仍有列车占用 claim，拒绝切换物理联锁资源投影: train=" + train);
-              });
+    if (prepared != null && prepared.graph() == graph && prepared.projection.isPresent()) {
+      var projection = prepared.projection.get();
+      if (projection.previous() == current && projection.state() == currentState) {
+        projection.scope().ifPresent(this::checkOccupied);
+        return;
+      }
     }
+    if ((current != null || lastActivatedInterlockingStates.containsKey(worldId))
+        && !currentState.sameResourceProjection(interlockingState(graph))) {
+      checkOccupied(switchScope(current, currentState, graph));
+    }
+  }
+
+  private void checkOccupied(GraphSwitchScope scope) {
+    snapshotActivationGuard
+        .blockingTrain(scope)
+        .ifPresent(
+            train -> {
+              throw new IllegalStateException("仍有列车占用 claim，拒绝切换物理联锁资源投影: train=" + train);
+            });
   }
 
   /**
@@ -1284,24 +1346,44 @@ public final class RailGraphService {
     return removePendingIf(worldId, cell -> cell.cause().filter(cause::equals).isPresent());
   }
 
-  /**
-   * 激活新图后整理待重建的位置：本次重新走过（探索结果的足迹里有）的不再封锁；与生效图已经无关的也去掉（它们不再封锁任何区间，
-   * 留着只会让以后在原处新铺的轨道被误封）。可能落在没进索引的区间上的留着，由调用方按判不了处理（见 {@link #pendingRebuildLocatable}）。
-   *
-   * <p>局部构建没走到的位置继续封锁；合并时保留下来的旧区间若仍含这些方块，也继续封锁。
-   *
-   * @param explored 本次探索得到的图（合并前）；没有探索结果（局部删除、激活候选图等）时为空，只做第二步
-   * @return 是否去掉了方块
-   */
-  public boolean resolvePendingRebuild(UUID worldId, Optional<RailGraph> explored) {
-    Objects.requireNonNull(worldId, "worldId");
-    Objects.requireNonNull(explored, "explored");
-    Optional<RailInterlockingState> walked = explored.flatMap(RailGraphService::cellIndexOf);
-    return removePendingIf(
-        worldId,
-        pending ->
-            walked.map(state -> !state.edgesForCell(pending.cell()).isEmpty()).orElse(false)
-                || placementOf(worldId, pending.cell()) == CellPlacement.OFF_GRAPH);
+  /** 完整建图在后台按候选图预判这次能解除的封锁。仅重走的位置与确已离图的位置可以撤销。 无法在新图上定位剩余封锁时保留原图，不能先发布再把整个世界移出服务。 */
+  public static Set<PendingRebuildCell> planReleases(
+      RailGraph next, Optional<RailGraph> explored, Set<PendingRebuildCell> pending) {
+    if (pending.isEmpty()) {
+      return Set.of();
+    }
+    var walked = explored.flatMap(RailGraphService::cellIndexOf);
+    var index = cellIndexOf(next);
+    var indexed = index.map(state -> state.footprintCellsByEdge().keySet()).orElse(Set.of());
+    Set<PendingRebuildCell> released = new HashSet<>();
+    for (var entry : pending) {
+      var cell = entry.cell();
+      // 一处平交可能同时承载多家运营商。只重走其中一条边不能替其余边解除封锁。
+      var retained = index.map(state -> state.edgesForCell(cell)).orElse(Set.of());
+      if (retained.isEmpty()) {
+        if (mayTouchUnindexedEdge(next, indexed, cell)) {
+          throw new IllegalStateException("新图不能定位待重建封锁，请完整重扫 " + cell);
+        }
+        released.add(entry);
+      } else if (walked.filter(state -> state.edgesForCell(cell).containsAll(retained)).isPresent()
+          && entry
+              .cause()
+              .filter(
+                  id ->
+                      next.findNode(id).isPresent()
+                          && explored.orElseThrow().findNode(id).isEmpty())
+              .isEmpty()) {
+        released.add(entry);
+      }
+    }
+    return Set.copyOf(released);
+  }
+
+  /** 按后台已提交的解封清单更新内存。不得对未包含在事务中的旁线封锁重新做推断。 */
+  public void applyReleases(UUID worldId, Set<PendingRebuildCell> released) {
+    if (!released.isEmpty()) {
+      removePendingIf(worldId, released::contains);
+    }
   }
 
   private boolean removePendingIf(
@@ -1546,6 +1628,9 @@ public final class RailGraphService {
       if (world == null) {
         continue;
       }
+      if (graphWriteInProgress(world.getUID())) {
+        continue;
+      }
       StoredGraph stored = readStoredGraph(provider, world.getUID());
       if (stored != null) {
         activateStored(stored, stored.build(), null);
@@ -1569,6 +1654,10 @@ public final class RailGraphService {
     Objects.requireNonNull(world, "world");
     Objects.requireNonNull(afterLoad, "afterLoad");
     UUID worldId = world.getUID();
+    if (graphWriteInProgress(worldId)) {
+      afterLoad.run();
+      return;
+    }
     StoredGraph stored = readStoredGraph(provider, worldId);
     if (stored == null) {
       afterLoad.run();
@@ -1588,7 +1677,8 @@ public final class RailGraphService {
                 PreparedSnapshot prepared = prepareSnapshot(worldId, graph);
                 back =
                     () -> {
-                      if (snapshots.get(worldId) == snapshotBefore
+                      if (!graphWriteInProgress(worldId)
+                          && snapshots.get(worldId) == snapshotBefore
                           && staleStates.get(worldId) == staleBefore) {
                         activateStored(stored, graph, prepared);
                       } else {
@@ -2028,21 +2118,30 @@ public final class RailGraphService {
     }
   }
 
+  /** 仅当原图与联锁状态仍是准备时的对象才可复用。空范围表示两图投影完全相同。 */
+  private record PreparedProjection(
+      RailGraphSnapshot previous, RailInterlockingState state, Optional<GraphSwitchScope> scope) {}
+
   /** {@link #prepareSnapshot} 的结果：派生索引已建好的新图，跨世界开启时附带路网候选。交给带它的切换入口。 */
   public static final class PreparedSnapshot {
 
     private final RailGraph graph;
+    private final Optional<PreparedProjection> projection;
+    private final Map<EdgeId, List<EdgeId>> subEdges;
     private final RailNetworkCache.Prebuilt network;
     private final Map<EdgeId, RailEdgeOverrideRecord> overrides;
     private final org.fetarute.fetaruteTCAddon.dispatcher.graph.portal.PortalLinkRegistry links;
 
     private PreparedSnapshot(
         RailGraph graph,
+        Optional<PreparedProjection> projection,
         RailNetworkCache.Prebuilt network,
         org.fetarute.fetaruteTCAddon.dispatcher.graph.portal.PortalLinkRegistry links,
         Map<EdgeId, RailEdgeOverrideRecord> overrides) {
       this.overrides = Map.copyOf(overrides);
       this.graph = graph;
+      this.projection = projection;
+      this.subEdges = subEdgesOf(graph);
       this.network = network;
       this.links = links;
     }

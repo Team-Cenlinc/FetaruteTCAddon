@@ -10,6 +10,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.repository.RailNodeRepository;
@@ -35,6 +37,16 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
   public static final String SNAPSHOT_NODES_TABLE = "rail_snapshot_nodes";
 
   private final String baseTable;
+  private final Map<UUID, AtomicLong> revisions = new ConcurrentHashMap<>();
+
+  @Override
+  public long revision(UUID worldId) {
+    return revisions.computeIfAbsent(worldId, ignored -> new AtomicLong()).get();
+  }
+
+  private void changed(UUID worldId) {
+    revisions.computeIfAbsent(worldId, ignored -> new AtomicLong()).incrementAndGet();
+  }
 
   public JdbcRailNodeRepository(
       DataSource dataSource,
@@ -114,6 +126,10 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
                 statement.addBatch();
               }
               executeCheckedBatch(statement, changes.size());
+              changes.keySet().stream()
+                  .map(RailNodeRecord::worldId)
+                  .distinct()
+                  .forEach(this::changed);
             }
             return true;
           });
@@ -153,6 +169,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       writeRow(statement, node);
       statement.executeUpdate();
       connection.commitIfNecessary();
+      changed(node.worldId());
     } catch (SQLException ex) {
       throw new StorageException("写入 " + baseTable + " 失败", ex);
     }
@@ -194,6 +211,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       statement.setString(2, nodeId.value());
       int removed = statement.executeUpdate();
       connection.commitIfNecessary();
+      changed(worldId);
       return removed;
     } catch (SQLException ex) {
       throw new StorageException("删除 " + baseTable + " 失败", ex);
@@ -213,6 +231,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       statement.setInt(4, z);
       statement.executeUpdate();
       connection.commitIfNecessary();
+      changed(worldId);
     } catch (SQLException ex) {
       throw new StorageException("删除 " + baseTable + " 失败", ex);
     }
@@ -241,6 +260,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       }
       statement.executeBatch();
       connection.commitIfNecessary();
+      changed(worldId);
     } catch (SQLException ex) {
       throw new StorageException("写入 " + baseTable + " 失败", ex);
     }
@@ -255,6 +275,7 @@ public final class JdbcRailNodeRepository extends JdbcRepositorySupport
       setUuid(statement, 1, worldId);
       statement.executeUpdate();
       connection.commitIfNecessary();
+      changed(worldId);
     } catch (SQLException ex) {
       throw new StorageException("清空 " + baseTable + " 失败", ex);
     }
