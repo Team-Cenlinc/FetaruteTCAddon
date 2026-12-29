@@ -64,6 +64,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometryS
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailComponentCautionRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailGraphSnapshotRecord;
@@ -158,6 +159,30 @@ final class LocalGraphPreviewTest {
         geometry);
   }
 
+  private static RailEdgeOverrideRecord block(EdgeId edge, Optional<Instant> until) {
+    return new RailEdgeOverrideRecord(
+        WORLD,
+        edge,
+        OptionalDouble.empty(),
+        OptionalDouble.empty(),
+        Optional.empty(),
+        until.isEmpty(),
+        until,
+        Instant.now());
+  }
+
+  private static RailEdgeOverrideRecord foreignOverride() {
+    return new RailEdgeOverrideRecord(
+        WORLD,
+        FOREIGN,
+        OptionalDouble.of(18),
+        OptionalDouble.empty(),
+        Optional.empty(),
+        true,
+        Optional.empty(),
+        Instant.ofEpochMilli(100));
+  }
+
   private static RailGraph base(NodeId middle) {
     return graph(
         List.of(station(A, 0), station(middle, 10), station(B, 20), station(Z, 30), station(T, 40)),
@@ -175,10 +200,14 @@ final class LocalGraphPreviewTest {
   }
 
   private static RailGraphBuildOutcome measured(RailGraph graph) {
+    return measured(graph, Instant.now());
+  }
+
+  private static RailGraphBuildOutcome measured(RailGraph graph, Instant builtAt) {
     var result =
         new RailGraphBuildResult(
             graph,
-            Instant.now(),
+            builtAt,
             RailGraphSignature.signatureForNodes(
                 FtaGraphCommand.nodeRecordsFromGraph(WORLD, graph)),
             FtaGraphCommand.nodeRecordsFromGraph(WORLD, graph),
@@ -214,8 +243,7 @@ final class LocalGraphPreviewTest {
         Set.copyOf(rows),
         0,
         0,
-        Set.of(),
-        Set.of(FOREIGN));
+        Map.of(FOREIGN, foreignOverride()));
   }
 
   private static void assertOtherOperator(RailGraph base, RailGraph result) {
@@ -278,12 +306,12 @@ final class LocalGraphPreviewTest {
   void deleteDoesNotBridgeTheGapAndARebuildCanReconnectIt() {
     var before = base(X);
     var delete = RailGraphLocalEdit.delete(before, X);
-    assertTrue(delete.validate(Set.of(), FOREIGN::equals).contains(OccupancyResource.forNode(X)));
+    assertTrue(delete.validate(FOREIGN::equals).resources().contains(OccupancyResource.forNode(X)));
     assertEquals(Set.of(X), delete.removed());
     assertEquals(2, delete.graph().edges().size());
     assertOtherOperator(before, delete.graph());
     var reconnected = repair(delete.graph());
-    reconnected.validate(Set.of(), FOREIGN::equals);
+    reconnected.validate(FOREIGN::equals);
     assertOtherOperator(before, reconnected.graph());
     assertEquals(4, reconnected.graph().edges().size());
   }
@@ -327,6 +355,50 @@ final class LocalGraphPreviewTest {
     assertThrows(IllegalArgumentException.class, () -> RailGraphLocalEdit.delete(before, AUTO));
   }
 
+  /** 有名区间由直连改为两个子段时，覆盖按新图展开，预览不能改动当前覆盖。 */
+  @Test
+  void candidateUsesItsOwnAutomaticBlockSpans() {
+    var direct = graph(List.of(station(A, 0), station(B, 20)), edge(A, B));
+    var split =
+        graph(
+            List.of(station(A, 0), station(AUTO, 5), station(B, 20)), edge(A, AUTO), edge(AUTO, B));
+    var world = mock(World.class);
+    when(world.getUID()).thenReturn(WORLD);
+    service.putSnapshot(world, direct, Instant.EPOCH);
+    var block = block(edge(A, B), Optional.empty());
+    service.putEdgeOverride(block);
+    var prepared = service.prepareSnapshot(WORLD, split);
+    var candidate = service.candidateEdgeOverrides(WORLD, prepared, Set.of(), Set.of());
+    assertEquals(block, candidate.get(edge(A, AUTO)));
+    assertEquals(block, candidate.get(edge(AUTO, B)));
+    assertEquals(Map.of(edge(A, B), block), service.edgeOverrides(WORLD));
+    service.putSnapshot(world, prepared, Instant.now());
+    assertEquals(candidate, service.edgeOverrides(WORLD));
+  }
+
+  /** 无关运营商的独立分量有临时封锁时，当前预览仍能用满两分钟。 */
+  @Test
+  void unrelatedBlockDoesNotShortenConfirmation() {
+    var isolated =
+        graph(
+            List.of(station(A, 0), station(X, 10), station(B, 20), station(Z, 30), station(T, 40)),
+            edge(A, X),
+            edge(X, B),
+            FOREIGN);
+    var now = Instant.now();
+    var expires = now.plusSeconds(120);
+    var block = block(FOREIGN, Optional.of(now.plusSeconds(3)));
+    assertEquals(
+        expires,
+        LocalRouteImpact.validateOverrides(
+            repair(isolated),
+            List.of(route("ZZ", Z, T)),
+            Map.of(FOREIGN, block),
+            Map.of(FOREIGN, block),
+            now,
+            expires));
+  }
+
   @Test
   void directAndIndirectCrossOperatorChangesFailClosed() {
     var before = base(X);
@@ -346,7 +418,7 @@ final class LocalGraphPreviewTest {
             edge(B, T));
     assertThrows(
         IllegalArgumentException.class,
-        () -> RailGraphLocalEdit.delete(shared, X).validate(Set.of(), ignored -> false));
+        () -> RailGraphLocalEdit.delete(shared, X).validate(ignored -> false));
     var branch =
         graph(
             List.of(station(A, 0), station(SW, 10), station(B, 20), station(Z, 30)),
@@ -388,11 +460,14 @@ final class LocalGraphPreviewTest {
   void preventsOrphanLimitsAndComponentCautionLoss() {
     var before = base(X);
     var edit = repair(before);
-    assertThrows(IllegalArgumentException.class, () -> edit.validate(Set.of(), edge(A, X)::equals));
+    assertThrows(IllegalArgumentException.class, () -> edit.validate(edge(A, X)::equals));
     var key = RailGraphComponentIndex.fromGraph(before).componentKey(A);
+    service.putComponentCaution(new RailComponentCautionRecord(WORLD, key, 4, Instant.now()));
     assertThrows(
         IllegalArgumentException.class,
-        () -> RailGraphLocalEdit.delete(before, X).validate(Set.of(key), ignored -> false));
+        () ->
+            LocalGraphPreview.create(
+                baseline(before), RailGraphLocalEdit.delete(before, X), service));
     assertOtherOperator(before, edit.graph());
   }
 
@@ -443,13 +518,7 @@ final class LocalGraphPreviewTest {
     stored.removeIf(node -> node.nodeId().equals(Z));
     var dirty =
         new LocalGraphPreview.Baseline(
-            baseline(before).inputs(),
-            preview.baseline().snapshot(),
-            stored,
-            0,
-            0,
-            Set.of(),
-            Set.of());
+            baseline(before).inputs(), preview.baseline().snapshot(), stored, 0, 0, Map.of());
     assertThrows(
         IllegalArgumentException.class,
         () -> LocalGraphPreview.create(dirty, repair(before), service));
@@ -664,7 +733,7 @@ final class LocalGraphPreviewTest {
       provider.railGraphSnapshots().save(base.snapshot());
       provider.railNodes().replaceWorld(WORLD, rows);
       provider.railSnapshotNodes().replaceWorld(WORLD, rows);
-      var stored = LocalGraphPreview.Baseline.read(base.inputs(), provider, service);
+      var stored = LocalGraphPreview.Baseline.read(base.inputs(), provider);
       var preview = LocalGraphPreview.create(stored, repair(before), service);
       stored.verifyStorage(provider);
       provider.railNodes().replaceWorld(UUID.randomUUID(), List.of());
@@ -699,13 +768,7 @@ final class LocalGraphPreviewTest {
     var old = baseline(before);
     var corrected =
         new LocalGraphPreview.Baseline(
-            old.inputs(),
-            old.snapshot(),
-            baseline(base(K)).stored(),
-            0,
-            0,
-            Set.of(),
-            Set.of(FOREIGN));
+            old.inputs(), old.snapshot(), baseline(base(K)).stored(), 0, 0, old.overrides());
     var delta = LocalGraphPreview.create(corrected, repair(before), service).delta();
     assertTrue(delta.current().changed().isEmpty() && delta.current().removed().isEmpty());
     assertEquals(Set.of(X), delta.snapshot().removed());
@@ -832,16 +895,7 @@ final class LocalGraphPreviewTest {
       GraphDelta.full(GraphDelta.Stored.read(provider, WORLD), built, Set.of())
           .commit(provider, () -> {});
       protectRetainedRows(dir);
-      override =
-          new RailEdgeOverrideRecord(
-              WORLD,
-              FOREIGN,
-              OptionalDouble.of(18),
-              OptionalDouble.empty(),
-              Optional.empty(),
-              true,
-              Optional.empty(),
-              Instant.ofEpochMilli(100));
+      override = foreignOverride();
       provider.railEdgeOverrides().upsert(override);
       service.putSnapshot(world, before, built.builtAt());
       service.putEdgeOverride(override);
@@ -880,7 +934,7 @@ final class LocalGraphPreviewTest {
       provider.railPendingRebuildCells().replaceWorld(WORLD, pending);
       var preview =
           LocalGraphPreview.create(
-              LocalGraphPreview.Baseline.read(command.localInputs(world), provider, service),
+              LocalGraphPreview.Baseline.read(command.localInputs(world), provider),
               rebuild ? repair(before) : RailGraphLocalEdit.delete(before, X),
               service);
       assertEquals(Set.of(local), preview.delta().released());
@@ -938,9 +992,7 @@ final class LocalGraphPreviewTest {
       var edit = rebuild ? repair(before) : RailGraphLocalEdit.delete(before, X);
       var preview =
           LocalGraphPreview.create(
-              LocalGraphPreview.Baseline.read(command.localInputs(world), provider, service),
-              edit,
-              service);
+              LocalGraphPreview.Baseline.read(command.localInputs(world), provider), edit, service);
       command.showLocalPreview(player, preview);
       var token = preview.token().toString();
       command.applyLocalEdit(player, "other");
@@ -986,9 +1038,7 @@ final class LocalGraphPreviewTest {
       when(storage.provider()).thenReturn(Optional.of(provider));
       var fresh =
           LocalGraphPreview.create(
-              LocalGraphPreview.Baseline.read(command.localInputs(world), provider, service),
-              edit,
-              service);
+              LocalGraphPreview.Baseline.read(command.localInputs(world), provider), edit, service);
       command.showLocalPreview(player, fresh);
       var manager = manager();
       command.applyLocalEdit(player, fresh.token().toString());
@@ -1033,6 +1083,10 @@ final class LocalGraphPreviewTest {
 
     /** 完整建图只实测 31 的一段，另一端连接 ZZ。触发器也禁止把 ZZ 原行删掉再写回。 */
     private void fullBuild() throws Exception {
+      fullBuild(Instant.now());
+    }
+
+    private void fullBuild(Instant builtAt) throws Exception {
       FtaGraphCommandApplyBuildSuccessTest.registerTask(command, world);
       command
           .buildFinished(
@@ -1042,7 +1096,7 @@ final class LocalGraphPreviewTest {
               () -> {
                 org.junit.jupiter.api.Assertions.assertNotSame(
                     primary, Thread.currentThread(), "组图和签名计算必须在后台");
-                return measured(scan(K));
+                return measured(scan(K), builtAt);
               });
     }
 
@@ -1070,6 +1124,199 @@ final class LocalGraphPreviewTest {
       assertOtherOperator(before, active);
       assertEquals(Set.of(foreign), service.pendingRebuildCells(WORLD));
       assertEquals(List.of(override), provider.railEdgeOverrides().listByWorld(WORLD));
+    }
+
+    /** 同一快照从整秒列读回时，局部预览和完整建图对截断、四舍五入的判断应一致。 */
+    @ParameterizedTest
+    @ValueSource(ints = {0, 123, 875})
+    void fullBuildAcceptsSameSnapshotAtSecondPrecision(int millis) throws Exception {
+      var second = Instant.parse("2026-12-20T10:30:01Z");
+      var live = second.plusMillis(millis);
+      var saved = millis < 500 ? second : second.plusSeconds(1);
+      // 在写入和事务内读回之间模拟 MySQL TIMESTAMP 列的整秒精度。
+      try (var connection =
+              java.sql.DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("transit.sqlite"));
+          var statement = connection.createStatement()) {
+        statement.execute(
+            "CREATE TRIGGER round_snapshot AFTER UPDATE OF built_at ON fta_rail_graph_snapshots"
+                + " WHEN NEW.built_at % 1000 != 0 BEGIN UPDATE fta_rail_graph_snapshots"
+                + " SET built_at = ((NEW.built_at + 500) / 1000) * 1000"
+                + " WHERE world_id = NEW.world_id; END");
+      }
+      fullBuild(live);
+      finish();
+      finish();
+      assertEquals(saved, provider.railGraphSnapshots().findByWorld(WORLD).orElseThrow().builtAt());
+      assertEquals(saved, service.getSnapshot(world).orElseThrow().builtAt());
+      LocalGraphPreview.Baseline.read(command.localInputs(world), provider);
+      var secondBuild = second.plusSeconds(10);
+      fullBuild(secondBuild);
+      // 同时跑完首轮的站点同步与结果通知，按实际发布的第二份快照验收。
+      while (!worker.isEmpty() || !main.isEmpty()) {
+        if (!worker.isEmpty()) {
+          background();
+        }
+        if (!main.isEmpty()) {
+          main.remove().run();
+        }
+      }
+      assertEquals(secondBuild, service.getSnapshot(world).orElseThrow().builtAt());
+      assertEquals(
+          secondBuild, provider.railGraphSnapshots().findByWorld(WORLD).orElseThrow().builtAt());
+    }
+
+    /** 相邻的整秒快照也可能是后继写入，不能靠放宽时间窗口消除误报。 */
+    @Test
+    void nextSecondIsNotTheSameSnapshot() throws Exception {
+      var snapshot = provider.railGraphSnapshots().findByWorld(WORLD).orElseThrow();
+      var next = Instant.parse("2026-12-20T10:30:02Z");
+      service.putSnapshot(world, before, next.minusMillis(125));
+      provider
+          .railGraphSnapshots()
+          .save(
+              new RailGraphSnapshotRecord(
+                  WORLD,
+                  next,
+                  snapshot.nodeCount(),
+                  snapshot.edgeCount(),
+                  snapshot.nodeSignature()));
+      assertThrows(
+          IllegalStateException.class,
+          () -> LocalGraphPreview.Baseline.read(command.localInputs(world), provider));
+      fullBuild();
+      finish();
+      assertTrue(worker.isEmpty());
+      assertTrue(writers.isEmpty());
+    }
+
+    /** 预览后或事务提交后新增分量限速，切换前须重新检查分量归属。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void lateComponentCautionPreventsSplit(boolean afterCommit) throws Exception {
+      var key = service.componentKey(WORLD, A).orElseThrow();
+      var preview = begin(false);
+      assertTrue(preview.impact().changedComponentKeys().contains(key));
+      if (afterCommit) {
+        finish();
+        background();
+      }
+      var record = new RailComponentCautionRecord(WORLD, key, 4.0, Instant.now());
+      provider.railComponentCautions().upsert(record);
+      service.putComponentCaution(record);
+      if (afterCommit) {
+        main.remove().run();
+      }
+      while (!worker.isEmpty()) {
+        finish();
+      }
+      String current = service.componentKey(WORLD, A).orElseThrow();
+      assertTrue(
+          service.componentCautionSpeedBlocksPerSecond(WORLD, current).isPresent(),
+          "分量限速脱落，原键为 " + key + "，当前键为 " + current);
+      assertSame(before, service.getSnapshot(world).orElseThrow().graph());
+      assertEquals(afterCommit ? 2 : 0, writers.size());
+      assertEquals(Set.copyOf(rows), Set.copyOf(provider.railSnapshotNodes().listByWorld(WORLD)));
+      assertEquals(
+          Set.of(local, foreign),
+          Set.copyOf(provider.railPendingRebuildCells().listByWorld(WORLD)));
+    }
+
+    /** 待重建与几何核验封锁同时存在时，候选只解除批准的位置，且与实际换图结果相同。 */
+    @Test
+    void predictedClosuresMatchPublication() {
+      service.requireTrackGeometryVerification();
+      service.putSnapshot(world, before, Instant.EPOCH, Set.of(edge(A, X), SHARED, FOREIGN));
+      var other = PendingRebuildCell.signChange(new RailFootprintCell(SHARED.hashCode(), 70, 0), Z);
+      service.markPendingRebuild(WORLD, Set.of(local, other));
+      var prepared = service.prepareSnapshot(WORLD, before);
+      var predicted = service.candidateEdgeOverrides(WORLD, prepared, Set.of(), Set.of(local));
+      assertTrue(service.edgeOverrides(WORLD).containsKey(edge(A, X)));
+      assertEquals(Set.of(edge(X, B), SHARED, FOREIGN), predicted.keySet());
+      service.applyReleases(WORLD, Set.of(local));
+      service.putSnapshot(world, prepared, Instant.now());
+      assertEquals(predicted, service.edgeOverrides(WORLD));
+    }
+
+    /** 无关分量新增限速不妨碍当前操作，也不丢失该限速。 */
+    @Test
+    void unrelatedCautionSurvivesLocalPublication() {
+      var preview = confirm(false);
+      background();
+      String other = "ZZ:S:OTHER:1";
+      service.putComponentCaution(new RailComponentCautionRecord(WORLD, other, 7, Instant.now()));
+      main.remove().run();
+      assertSame(preview.edit().graph(), service.getSnapshot(world).orElseThrow().graph());
+      assertEquals(7, service.componentCautionSpeedBlocksPerSecond(WORLD, other).orElseThrow());
+    }
+
+    /** 备用线路被手动或临时封锁时，单删会切断另一运营商实际可用的唯一路径。 */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void activeBlockProtectsForeignThroughRoute(boolean manual, @TempDir Path probe)
+        throws Exception {
+      var ring =
+          graph(
+              List.of(
+                  station(A, 0), station(X, 10), station(B, 20), station(Z, 30), station(T, 40)),
+              edge(A, X),
+              edge(X, B),
+              edge(A, Z),
+              SHARED,
+              FOREIGN);
+      var original = remeasure(ring, 20, false);
+      var edit = RailGraphLocalEdit.delete(original, X);
+      var limit =
+          block(edge(A, Z), manual ? Optional.empty() : Optional.of(Instant.now().plusSeconds(60)));
+      var finder = new RailGraphPathFinder();
+      var options = RailGraphPathFinder.Options.shortestDistance();
+      var built = measured(original).result();
+      service.putSnapshot(world, original, built.builtAt());
+      service.putEdgeOverride(limit);
+      var active = service.runtimeQueryGraph(WORLD, Instant.now()).orElseThrow();
+      assertEquals(
+          List.of(A, X, B), finder.shortestPath(active, A, B, options).orElseThrow().nodes());
+      var next = new RailGraphService();
+      next.putSnapshot(world, edit.graph(), built.builtAt());
+      next.putEdgeOverride(limit);
+      assertTrue(
+          finder
+              .shortestPath(
+                  next.runtimeQueryGraph(WORLD, Instant.now()).orElseThrow(), A, B, options)
+              .isEmpty());
+      var through = route("ZZ", A, B);
+      when(cache.entries()).thenReturn(List.of(through));
+      try (var sample = TransitTestStorage.open(probe)) {
+        var sql = sample.provider();
+        GraphDelta.full(GraphDelta.Stored.read(sql, WORLD), built, Set.of()).commit(sql, () -> {});
+        sql.railEdgeOverrides().upsert(limit);
+        var baseline = LocalGraphPreview.Baseline.read(command.localInputs(world), sql);
+        assertTrue(baseline.overrides().containsKey(edge(A, Z)));
+        var error =
+            assertThrows(
+                IllegalArgumentException.class,
+                () -> LocalGraphPreview.create(baseline, edit, service));
+        assertTrue(error.getMessage().contains("ZZ:Z:UP"), error::getMessage);
+      }
+    }
+
+    /** TTL 到期不会修改图版本。预览有效期不能越过当时生效的临时封锁。 */
+    @Test
+    void expiryAndSameKeyOverrideChangeInvalidatePreview() {
+      Instant until = Instant.now().plusSeconds(60);
+      var block = block(SHARED, Optional.of(until));
+      service.putEdgeOverride(block);
+      provider.railEdgeOverrides().upsert(block);
+      doReturn(List.of(route("ZZ", B, Z))).when(cache).entries();
+      var inputs = command.localInputs(world);
+      var baseline = LocalGraphPreview.Baseline.read(inputs, provider);
+      var preview = LocalGraphPreview.create(baseline, repair(before), service);
+      assertEquals(until, preview.expiresAt());
+      preview.verify(preview.token().toString(), inputs, until.minusMillis(1));
+      assertThrows(
+          IllegalStateException.class,
+          () -> preview.verify(preview.token().toString(), inputs, until));
+      provider.railEdgeOverrides().upsert(block(SHARED, Optional.empty()));
+      assertThrows(IllegalStateException.class, () -> baseline.verifyStorage(provider));
     }
 
     @Test
@@ -1469,7 +1716,7 @@ final class LocalGraphPreviewTest {
     var measured =
         graph(List.of(station(SW, 5), station(K, 10), station(B, 20)), edge(SW, K), edge(K, B));
     var edit = RailGraphLocalEdit.rebuild(branch, SW, B, measured(measured));
-    edit.validate(Set.of(), edge(A, SW)::equals);
+    edit.validate(edge(A, SW)::equals);
     assertEquals(branch.findEdge(edge(A, SW)), edit.graph().findEdge(edge(A, SW)));
     assertEquals(branch.findEdge(edge(local, SW)), edit.graph().findEdge(edge(local, SW)));
     assertEquals(Set.of(X), RailGraphLocalEdit.delete(branch, X).removed());

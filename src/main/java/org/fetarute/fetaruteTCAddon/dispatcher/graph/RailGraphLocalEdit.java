@@ -122,7 +122,7 @@ public record RailGraphLocalEdit(
     Set<NodeId> inside = new HashSet<>(previous);
     inside.removeAll(Set.of(from, to));
     if (previous.isEmpty()) {
-      var components = RailGraphComponentIndex.fromGraph(base);
+      var components = RailGraphService.componentIndexOf(base);
       if (components.componentKey(from).equals(components.componentKey(to))
           || base.edgesFrom(from).size() > 1
           || base.edgesFrom(to).size() > 1) {
@@ -343,9 +343,18 @@ public record RailGraphLocalEdit(
     return Set.copyOf(released);
   }
 
-  /** 核验保留边的联锁和足迹、其他运营商的连通性、分量限速及已有运维覆盖。返回提交前须确认空闲的资源。 */
-  public Set<OccupancyResource> validate(Set<String> cautions, Predicate<EdgeId> overridden) {
+  /** 后台算出需要在写库及发布前复查的占用资源和分量键，主线程不再遍历图。 */
+  public record Impact(Set<OccupancyResource> resources, Set<String> changedComponentKeys) {
+    public Impact {
+      resources = Set.copyOf(resources);
+      changedComponentKeys = Set.copyOf(changedComponentKeys);
+    }
+  }
+
+  /** 核验保留边的联锁和足迹、其他运营商的连通性及已有运维覆盖。分量归属变化同时影响新旧两个键。 */
+  public Impact validate(Predicate<EdgeId> overridden) {
     Set<OccupancyResource> resources = new HashSet<>();
+    Set<String> changedKeys = new HashSet<>();
     Set<NodeId> scope = scope();
     scope.forEach(id -> resources.add(OccupancyResource.forNode(id)));
     explored.ifPresent(
@@ -354,14 +363,8 @@ public record RailGraphLocalEdit(
                 .forEach(
                     edge ->
                         resources.addAll(OccupancyResourceResolver.resourcesForEdge(graph, edge))));
-    var before =
-        original instanceof SimpleRailGraph simple
-            ? simple.componentIndex()
-            : RailGraphComponentIndex.fromGraph(original);
-    var after =
-        graph instanceof SimpleRailGraph simple
-            ? simple.componentIndex()
-            : RailGraphComponentIndex.fromGraph(graph);
+    var before = RailGraphService.componentIndexOf(original);
+    var after = RailGraphService.componentIndexOf(graph);
     Map<String, String> foreign = new HashMap<>();
     Map<String, String> inverse = new HashMap<>();
     for (RailNode node : original.nodes()) {
@@ -374,8 +377,9 @@ public record RailGraphLocalEdit(
       }
       String oldKey = before.componentKey(node.id());
       String newKey = after.componentKey(node.id());
-      if (!oldKey.equals(newKey) && (cautions.contains(oldKey) || cautions.contains(newKey))) {
-        throw new IllegalArgumentException("会改变分量限速归属 " + oldKey);
+      if (!oldKey.equals(newKey)) {
+        changedKeys.add(oldKey);
+        changedKeys.add(newKey);
       }
       if (GraphSignReplacement.operator(node)
               .filter(code -> !operator.equalsIgnoreCase(code))
@@ -417,6 +421,6 @@ public record RailGraphLocalEdit(
         resources.addAll(occupied);
       }
     }
-    return Set.copyOf(resources);
+    return new Impact(resources, changedKeys);
   }
 }

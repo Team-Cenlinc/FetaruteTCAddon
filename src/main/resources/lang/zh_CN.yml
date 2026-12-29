@@ -569,7 +569,7 @@ command:
       before: "<gray>原区间（格）</gray> <red><edges></red>"
       after: "<gray>重测区间（格）</gray> <green><edges></green>"
       disconnect: "<yellow>单删会移除相邻区间，不接回两侧。现场牌子仍在时，下次建图会重新发现。</yellow>"
-      confirm: "<gray>两分钟内点击填入并发送确认命令</gray> <aqua><command></aqua>"
+      confirm: "<gray>点击填入确认命令，请在 <seconds> 秒内发送</gray> <aqua><command></aqua>"
       retry: "<prefix> <yellow>预览已失效或无权确认，请重新预览。</yellow>"
       cancelling: "<prefix> <yellow>已请求取消，等后台事务结束后再开始本世界的维护。</yellow>"
       reverted: "<prefix> <yellow>换图条件已变化或任务已取消。已撤回本次写入，请重试。</yellow>"

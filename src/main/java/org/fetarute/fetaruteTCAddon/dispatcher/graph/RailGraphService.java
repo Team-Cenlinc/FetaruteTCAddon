@@ -544,30 +544,7 @@ public final class RailGraphService {
     synchronized (edgeOverrideLock) {
       autoBlockSubEdges.put(worldId, subEdges);
       if (verifyTrackGeometry) {
-        // 旧图换上时还没开认证（没有核验表）就不能信它：没核过不等于核过了
-        RailGraphSnapshot previous =
-            trackGeometryIssues.containsKey(worldId) ? snapshots.get(worldId) : null;
-        Map<EdgeId, TrackGeometryIssue> previousIssues = trackGeometryIssues(worldId);
-        ConcurrentMap<EdgeId, TrackGeometryIssue> issues = new ConcurrentHashMap<>();
-        Instant now = Instant.now();
-        for (RailEdge edge : graph.edges()) {
-          RailTrackGeometry geometry = graph.trackGeometry().get(edge.id());
-          boolean credited = geometry != null && !geometry.cells().isEmpty();
-          boolean trusted =
-              credited
-                  && (captured.contains(edge.id())
-                      || (previous != null
-                          && !previousIssues.containsKey(edge.id())
-                          && geometry.equals(previous.graph().trackGeometry().get(edge.id()))));
-          if (!trusted) {
-            TrackGeometryIssue earlier = previousIssues.get(edge.id());
-            issues.put(
-                edge.id(),
-                new TrackGeometryIssue(
-                    TrackGeometryStatus.WAITING, earlier == null ? now : earlier.since()));
-          }
-        }
-        trackGeometryIssues.put(worldId, issues);
+        trackGeometryIssues.put(worldId, nextGeometryIssues(worldId, graph, captured));
       }
       edgeOverrideSnapshots.remove(worldId);
     }
@@ -584,6 +561,35 @@ public final class RailGraphService {
     schedulePrewarm(worldId, graph);
   }
 
+  /** 预览和换图按同一标准判断哪些凭据仍需认证，避免用未认证的曲线代替已开放区间。 */
+  private ConcurrentMap<EdgeId, TrackGeometryIssue> nextGeometryIssues(
+      UUID worldId, RailGraph graph, Set<EdgeId> captured) {
+    // 旧图换上时还没开认证（没有核验表）就不能信它：没核过不等于核过了
+    RailGraphSnapshot previous =
+        trackGeometryIssues.containsKey(worldId) ? snapshots.get(worldId) : null;
+    Map<EdgeId, TrackGeometryIssue> previousIssues = trackGeometryIssues(worldId);
+    ConcurrentMap<EdgeId, TrackGeometryIssue> issues = new ConcurrentHashMap<>();
+    Instant now = Instant.now();
+    for (RailEdge edge : graph.edges()) {
+      RailTrackGeometry geometry = graph.trackGeometry().get(edge.id());
+      boolean credited = geometry != null && !geometry.cells().isEmpty();
+      boolean trusted =
+          credited
+              && (captured.contains(edge.id())
+                  || (previous != null
+                      && !previousIssues.containsKey(edge.id())
+                      && geometry.equals(previous.graph().trackGeometry().get(edge.id()))));
+      if (!trusted) {
+        TrackGeometryIssue earlier = previousIssues.get(edge.id());
+        issues.put(
+            edge.id(),
+            new TrackGeometryIssue(
+                TrackGeometryStatus.WAITING, earlier == null ? now : earlier.since()));
+      }
+    }
+    return issues;
+  }
+
   /** 和其他拓扑索引一同预建，避免切换快照时再次在主线程遍历全图的自动闭塞点。 */
   private static Map<EdgeId, List<EdgeId>> subEdgesOf(RailGraph graph) {
     Map<EdgeId, List<EdgeId>> subEdges = new HashMap<>();
@@ -592,7 +598,8 @@ public final class RailGraphService {
     return Map.copyOf(subEdges);
   }
 
-  private static RailGraphComponentIndex componentIndexOf(RailGraph graph) {
+  /** 取指定图自己的分量索引，供后台比较不同版本，复用不可变图已缓存的结果。 */
+  public static RailGraphComponentIndex componentIndexOf(RailGraph graph) {
     return graph instanceof SimpleRailGraph simple
         ? simple.componentIndex()
         : RailGraphComponentIndex.fromGraph(graph);
@@ -1129,6 +1136,19 @@ public final class RailGraphService {
     return OptionalDouble.of(record.cautionSpeedBlocksPerSecond());
   }
 
+  /** 只查本轮会改变归属的分量。运维可在探索或写库期间加限速，发布前也要按当前值复查。 */
+  public void validateComponentCautions(UUID worldId, Set<String> changedKeys) {
+    var current = componentCautions.get(worldId);
+    if (current == null) {
+      return;
+    }
+    for (String key : changedKeys) {
+      if (current.containsKey(key)) {
+        throw new IllegalArgumentException("会改变分量限速归属 " + key + "，请先核对该分量的限速");
+      }
+    }
+  }
+
   /** 写入或更新某连通分量的 caution 速度覆盖（仅更新内存）。 */
   public void putComponentCaution(RailComponentCautionRecord record) {
     Objects.requireNonNull(record, "record");
@@ -1179,11 +1199,33 @@ public final class RailGraphService {
    * <p>待重建的区间最后叠上手动封锁（保留原有的限速等字段），见 {@link #pendingRebuildBlockedEdges}。
    */
   private Map<EdgeId, RailEdgeOverrideRecord> expandedEdgeOverrides(UUID worldId) {
+    Set<EdgeId> blocked = new HashSet<>(pendingRebuildBlockedEdges(worldId));
+    blocked.addAll(trackGeometryBlockedEdges(worldId));
+    return expandedEdgeOverrides(
+        worldId, autoBlockSubEdges.getOrDefault(worldId, Map.of()), blocked);
+  }
+
+  /** 在后台按候选图的足迹和自动闭塞子段展开覆盖，不修改运行时缓存。只撤下本次获准解除的待重建封锁。 */
+  public Map<EdgeId, RailEdgeOverrideRecord> candidateEdgeOverrides(
+      UUID worldId, PreparedSnapshot next, Set<EdgeId> captured, Set<PendingRebuildCell> released) {
+    var remaining =
+        pendingRebuildCells(worldId).stream()
+            .filter(entry -> !released.contains(entry))
+            .map(PendingRebuildCell::cell)
+            .toList();
+    Set<EdgeId> blocked = new HashSet<>();
+    if (verifyTrackGeometry) {
+      blocked.addAll(nextGeometryIssues(worldId, next.graph, captured).keySet());
+      expandBlockedSpans(next.subEdges, blocked);
+    }
+    blocked.addAll(edgesAffectedByCells(next.graph, next.subEdges, remaining));
+    return expandedEdgeOverrides(worldId, next.subEdges, blocked);
+  }
+
+  private Map<EdgeId, RailEdgeOverrideRecord> expandedEdgeOverrides(
+      UUID worldId, Map<EdgeId, List<EdgeId>> spans, Set<EdgeId> pendingBlocked) {
     Map<EdgeId, RailEdgeOverrideRecord> raw =
         edgeOverrides.getOrDefault(worldId, new ConcurrentHashMap<>());
-    Map<EdgeId, List<EdgeId>> spans = autoBlockSubEdges.getOrDefault(worldId, Map.of());
-    Set<EdgeId> pendingBlocked = new java.util.HashSet<>(pendingRebuildBlockedEdges(worldId));
-    pendingBlocked.addAll(trackGeometryBlockedEdges(worldId));
     if (spans.isEmpty() && pendingBlocked.isEmpty()) {
       return Map.copyOf(raw);
     }
@@ -1203,16 +1245,18 @@ public final class RailGraphService {
   /** 几何未认证的子区间扩展为整个有名区间，避免同一旧曲线的其他闭塞点继续取得授权。 */
   public Set<EdgeId> trackGeometryBlockedEdges(UUID worldId) {
     Set<EdgeId> blocked = new java.util.HashSet<>(trackGeometryIssues(worldId).keySet());
-    autoBlockSubEdges
-        .getOrDefault(worldId, Map.of())
-        .forEach(
-            (named, subs) -> {
-              if (subs.stream().anyMatch(blocked::contains)) {
-                blocked.add(named);
-                blocked.addAll(subs);
-              }
-            });
+    expandBlockedSpans(autoBlockSubEdges.getOrDefault(worldId, Map.of()), blocked);
     return Set.copyOf(blocked);
+  }
+
+  private static void expandBlockedSpans(Map<EdgeId, List<EdgeId>> spans, Set<EdgeId> blocked) {
+    spans.forEach(
+        (named, subs) -> {
+          if (subs.stream().anyMatch(blocked::contains)) {
+            blocked.add(named);
+            blocked.addAll(subs);
+          }
+        });
   }
 
   /** 在原有覆盖上叠一层手动封锁；没有覆盖时新建一条只封锁的记录。 */
@@ -1476,15 +1520,22 @@ public final class RailGraphService {
     Objects.requireNonNull(worldId, "worldId");
     Objects.requireNonNull(cells, "cells");
     RailGraphSnapshot snapshot = snapshots.get(worldId);
-    if (cells.isEmpty() || snapshot == null) {
+    return snapshot == null
+        ? Set.of()
+        : edgesAffectedByCells(
+            snapshot.graph(), autoBlockSubEdges.getOrDefault(worldId, Map.of()), cells);
+  }
+
+  private static Set<EdgeId> edgesAffectedByCells(
+      RailGraph graph, Map<EdgeId, List<EdgeId>> spans, Collection<RailFootprintCell> cells) {
+    if (cells.isEmpty()) {
       return Set.of();
     }
-    Optional<RailInterlockingState> index = cellIndexOf(snapshot.graph());
+    Optional<RailInterlockingState> index = cellIndexOf(graph);
     if (index.isEmpty()) {
       return Set.of();
     }
     RailInterlockingState state = index.get();
-    Map<EdgeId, List<EdgeId>> spans = autoBlockSubEdges.getOrDefault(worldId, Map.of());
     Map<EdgeId, EdgeId> namedBySub = new HashMap<>();
     spans.forEach((named, subs) -> subs.forEach(sub -> namedBySub.put(sub, named)));
     Set<EdgeId> blocked = new java.util.HashSet<>();

@@ -355,7 +355,7 @@ record GraphDelta(
     metadata.ifPresent(row -> provider.railGraphSnapshots().save(row));
   }
 
-  /** 后台一次借还连接。复核必须在事务里再做一次，排队等连接期间玩家可能已取消或改牌。 取回数据库实际保存的时间精度，供换图被拒时识别本轮快照。 */
+  /** 后台一次借还连接。复核必须在事务里再做一次，排队等连接期间玩家可能已取消或改牌。 取回数据库实际保存的时间精度，用于发布及换图被拒时识别本轮快照。 */
   Receipt commit(StorageProvider provider, Runnable verify) {
     return provider
         .transactionManager()

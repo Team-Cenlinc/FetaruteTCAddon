@@ -8,6 +8,11 @@ import java.util.UUID;
 public record RailGraphSnapshotRecord(
     UUID worldId, Instant builtAt, int nodeCount, int edgeCount, String nodeSignature) {
 
+  /** 建图与局部维护都按存储支持的毫秒精度核对，不给相邻版本留整秒容差。 */
+  public boolean matchesBuildTime(Instant active) {
+    return builtAt.toEpochMilli() == active.toEpochMilli();
+  }
+
   public RailGraphSnapshotRecord {
     Objects.requireNonNull(worldId, "worldId");
     Objects.requireNonNull(builtAt, "builtAt");

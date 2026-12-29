@@ -23,7 +23,6 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache.RouteEntry;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteNodeUsage;
-import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 
@@ -34,7 +33,7 @@ record LocalGraphPreview(
     RailGraphLocalEdit edit,
     RailGraphBuildResult result,
     RailGraphService.PreparedSnapshot prepared,
-    Set<OccupancyResource> resources,
+    RailGraphLocalEdit.Impact impact,
     GraphDelta delta,
     Set<NodeId> registryScope,
     List<RailNodeRecord> registryNodes,
@@ -61,15 +60,13 @@ record LocalGraphPreview(
       Set<RailNodeRecord> stored,
       long currentRevision,
       long snapshotRevision,
-      Set<String> cautions,
-      Set<EdgeId> overrides) {
+      Map<EdgeId, RailEdgeOverrideRecord> overrides) {
     Baseline {
       stored = Set.copyOf(stored);
-      cautions = Set.copyOf(cautions);
-      overrides = Set.copyOf(overrides);
+      overrides = Map.copyOf(overrides);
     }
 
-    static Baseline read(Inputs inputs, StorageProvider provider, RailGraphService service) {
+    static Baseline read(Inputs inputs, StorageProvider provider) {
       var id = inputs.world();
       long currentRevision = provider.railNodes().revision(id);
       long snapshotRevision = provider.railSnapshotNodes().revision(id);
@@ -79,7 +76,7 @@ record LocalGraphPreview(
               .findByWorld(id)
               .orElseThrow(() -> new IllegalStateException("缺少已保存的建图快照，请先完整建图"));
       var original = provider.railSnapshotNodes().listByWorld(id);
-      if (!matchesBuildTime(snapshot.builtAt(), inputs.builtAt())
+      if (!snapshot.matchesBuildTime(inputs.builtAt())
           || snapshot.nodeCount() != original.size()
           || snapshot.edgeCount() != inputs.graph().edges().size()
           || !snapshot.nodeSignature().equals(RailGraphSignature.signatureForNodes(original))
@@ -93,17 +90,7 @@ record LocalGraphPreview(
           Set.copyOf(provider.railNodes().listByWorld(id)),
           currentRevision,
           snapshotRevision,
-          service.componentCautions(id).keySet(),
           readOverrides(provider, id));
-    }
-
-    /** SQLite 保存毫秒，已有 MySQL 表的 TIMESTAMP 列只保存整秒，写入时可能向上取整。 */
-    private static boolean matchesBuildTime(Instant stored, Instant live) {
-      return stored.toEpochMilli() == live.toEpochMilli()
-          || (stored.getNano() == 0
-              && (stored.getEpochSecond() == live.getEpochSecond()
-                  || (live.getNano() >= 500_000_000
-                      && stored.getEpochSecond() == live.getEpochSecond() + 1)));
     }
 
     /** 节点表和运维覆盖表只在后台重新读取。事务内再检查两个仓库的写入版本。 */
@@ -125,10 +112,10 @@ record LocalGraphPreview(
       }
     }
 
-    private static Set<EdgeId> readOverrides(StorageProvider provider, UUID world) {
+    private static Map<EdgeId, RailEdgeOverrideRecord> readOverrides(
+        StorageProvider provider, UUID world) {
       return provider.railEdgeOverrides().listByWorld(world).stream()
-          .map(RailEdgeOverrideRecord::edgeId)
-          .collect(Collectors.toUnmodifiableSet());
+          .collect(Collectors.toUnmodifiableMap(RailEdgeOverrideRecord::edgeId, row -> row));
     }
   }
 
@@ -139,10 +126,11 @@ record LocalGraphPreview(
     if (baseline.inputs().graph() != edit.original()) {
       throw new IllegalArgumentException("预览基线已变化");
     }
-    Set<OccupancyResource> resources =
-        edit.validate(baseline.cautions(), baseline.overrides()::contains);
+    var impact = edit.validate(baseline.overrides()::containsKey);
+    service.validateComponentCautions(world, impact.changedComponentKeys());
     var released = edit.validatePending(service.pendingRebuildCells(world));
-    validateRoutes(edit, baseline.inputs().routes().entries());
+    var routes = baseline.inputs().routes().entries();
+    validateRoutes(edit, routes);
     List<RailNodeRecord> nodes = FtaGraphCommand.nodeRecordsFromGraph(world, edit.graph());
     var old = Set.copyOf(FtaGraphCommand.nodeRecordsFromGraph(world, edit.original()));
     verifyStored(baseline, edit, nodes, old);
@@ -163,26 +151,41 @@ record LocalGraphPreview(
             nodes,
             List.of(),
             List.of());
+    var prepared = service.prepareSnapshot(world, edit.graph());
+    var captured =
+        edit.explored()
+            .map(walked -> FtaGraphCommand.freshlyCaptured(walked, edit.graph()))
+            .orElse(Set.of());
+    var now = Instant.now();
+    var expires = now.plusSeconds(120);
+    if (!routes.isEmpty()) {
+      expires =
+          LocalRouteImpact.validateOverrides(
+              edit,
+              routes,
+              service.edgeOverrides(world),
+              service.candidateEdgeOverrides(world, prepared, captured, released),
+              now,
+              expires);
+    }
     return new LocalGraphPreview(
         UUID.randomUUID(),
         baseline,
         edit,
         result,
-        service.prepareSnapshot(world, edit.graph()),
-        resources,
+        prepared,
+        impact,
         delta,
         scope,
         registryNodes(nodes, scope),
-        edit.explored()
-            .map(walked -> FtaGraphCommand.freshlyCaptured(walked, edit.graph()))
-            .orElse(Set.of()),
+        captured,
         edit.removed().stream()
             .sorted()
             .map(NodeId::value)
             .collect(Collectors.joining(", ", "[", "]")),
         describeEdges(edit.original(), edit.oldEdges()),
         describeEdges(edit.graph(), scanned),
-        Instant.now().plusSeconds(120));
+        expires);
   }
 
   /** 未入图的其他改牌也要保护。范围内的存储行只能对应旧牌或本轮实测牌，异地同号不能覆盖。 */
@@ -222,7 +225,7 @@ record LocalGraphPreview(
                 });
       }
     }
-    LocalRouteImpact.validate(edit, routes);
+    LocalRouteImpact.validate(edit, routes, edit.original(), edit.graph());
   }
 
   /** 命令确认绑定的是预览编号及其输入，任何变化都须重新预览。 */

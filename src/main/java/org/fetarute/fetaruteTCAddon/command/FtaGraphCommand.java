@@ -6098,7 +6098,6 @@ public final class FtaGraphCommand {
     try {
       var inputs = localInputs(world);
       var provider = graphProvider();
-      var service = plugin.getRailGraphService();
       if (to.isEmpty()) {
         var task = new SwitchTask();
         jobs.put(id, task);
@@ -6107,7 +6106,7 @@ public final class FtaGraphCommand {
             world,
             task,
             inputs,
-            () -> LocalGraphPreview.Baseline.read(inputs, provider, service),
+            () -> LocalGraphPreview.Baseline.read(inputs, provider),
             () -> RailGraphLocalEdit.delete(inputs.graph(), from));
         return;
       }
@@ -6133,7 +6132,7 @@ public final class FtaGraphCommand {
         @Override
         LocalGraphPreview.Baseline compute(LocalGraphPreview.Inputs current) {
           RailGraphLocalEdit.sectionOwner(current.graph(), from, end);
-          return LocalGraphPreview.Baseline.read(current, provider, service);
+          return LocalGraphPreview.Baseline.read(current, provider);
         }
 
         @Override
@@ -6235,6 +6234,10 @@ public final class FtaGraphCommand {
     verifyLocalRegistry(preview);
     localPreviews.put(owner, preview);
     UUID token = preview.token();
+    long seconds =
+        Math.max(
+            1L,
+            Math.ceilDiv(Duration.between(Instant.now(), preview.expiresAt()).toMillis(), 1000L));
     plugin
         .getServer()
         .getScheduler()
@@ -6246,7 +6249,7 @@ public final class FtaGraphCommand {
                 localPreviews.remove(owner);
               }
             },
-            2400L);
+            seconds * 20L);
     String command = "/fta graph apply " + preview.token();
     player.sendMessage(
         locale.component(
@@ -6268,7 +6271,9 @@ public final class FtaGraphCommand {
     }
     player.sendMessage(
         locale
-            .component("command.graph.local.confirm", Map.of("command", command))
+            .component(
+                "command.graph.local.confirm",
+                Map.of("command", command, "seconds", Long.toString(seconds)))
             .clickEvent(ClickEvent.suggestCommand(command)));
   }
 
@@ -6412,7 +6417,8 @@ public final class FtaGraphCommand {
     if (!released.equals(preview.delta().released())) {
       throw new IllegalStateException("局部待重建封锁已变化，请重新预览");
     }
-    findHeldResource(preview.resources())
+    service.validateComponentCautions(world.getUID(), preview.impact().changedComponentKeys());
+    findHeldResource(preview.impact().resources())
         .ifPresent(
             reason -> {
               throw new IllegalStateException(reason);
@@ -6480,12 +6486,9 @@ public final class FtaGraphCommand {
 
     void aborted() {}
 
-    void install() {
-      if (delta.clearSnapshot()) {
-        service.clearSnapshot(world);
-      } else {
-        service.putSnapshot(world, prepared, result.builtAt(), captured);
-      }
+    /** 按事务读回的时间发布，兼容只存整秒的快照列，避免后续建图误判版本冲突。 */
+    void install(Instant builtAt) {
+      service.putSnapshot(world, prepared, builtAt, captured);
     }
 
     final void start(RailGraphBuildTask previous) {
@@ -6558,7 +6561,11 @@ public final class FtaGraphCommand {
         validatePublication();
         wasStale = service.getStaleState(world).isPresent();
         installing = true;
-        install();
+        if (delta.clearSnapshot()) {
+          service.clearSnapshot(world);
+        } else {
+          install(receipt.saved().orElseThrow().builtAt());
+        }
       } catch (Throwable ex) {
         if (installing
             && service
@@ -6690,8 +6697,7 @@ public final class FtaGraphCommand {
       var stored = GraphDelta.Stored.read(provider, world);
       if (active.isPresent()
           && stored.metadata().isPresent()
-          && active.get().builtAt().toEpochMilli()
-              != stored.metadata().get().builtAt().toEpochMilli()) {
+          && !stored.metadata().get().matchesBuildTime(active.get().builtAt())) {
         throw new IllegalStateException("存储与生效图版本不一致，请先核对快照");
       }
       active.ifPresent(snapshot -> stored.checkCoverage(snapshot.graph()));
@@ -8089,7 +8095,6 @@ public final class FtaGraphCommand {
       sendExtendRefusal(sender, locale, verified.refusal().get());
       return false;
     }
-    Set<String> cautionKeys = Set.copyOf(service.componentCautions(worldId).keySet());
     Map<RailFootprintCell, String> geometry = explorer.trackGeometry();
     Set<EdgeId> explored = Set.copyOf(explorer.getExploredEdges().keySet());
     new GraphSwitch<BuildInput, ExtendPlan>(world, task, sender, locale, "调度图增补收尾") {
@@ -8103,8 +8108,7 @@ public final class FtaGraphCommand {
 
       @Override
       ExtendPlan compute(BuildInput input) {
-        return ExtendPlan.compute(
-            input, base, newRailNodes, verified, cautionKeys, geometry, explored);
+        return ExtendPlan.compute(input, base, newRailNodes, verified, geometry, explored);
       }
 
       @Override
@@ -8127,14 +8131,13 @@ public final class FtaGraphCommand {
       int addedNodes,
       int addedEdges,
       Set<OccupancyResource> changed,
-      Set<String> lostCautions,
+      Set<String> changedComponentKeys,
       Set<EdgeId> captured) {
     static ExtendPlan compute(
         BuildInput input,
         RailGraph base,
         List<RailNode> newRailNodes,
         RailGraphExtension.Verified verified,
-        Set<String> cautionKeys,
         Map<RailFootprintCell, String> geometry,
         Set<EdgeId> explored) {
       RailGraph appended =
@@ -8157,7 +8160,7 @@ public final class FtaGraphCommand {
           newRailNodes.size(),
           verified.edges().size(),
           RailGraphExtension.changedResources(base, appended, newIds),
-          RailGraphExtension.componentKeysLosingCautions(base, appended, newIds, cautionKeys),
+          RailGraphExtension.changedComponentKeys(base, appended, newIds),
           explored.stream()
               .filter(
                   edge -> {
@@ -8187,13 +8190,10 @@ public final class FtaGraphCommand {
       sendExtendRefusal(sender, locale, busy.get());
       return;
     }
-    if (!plan.lostCautions().isEmpty()) {
-      sendExtendRefusal(
-          sender,
-          locale,
-          "连通分量 "
-              + String.join("、", plan.lostCautions())
-              + " 上的运维限速会因分量键变化而失效；请先清除这些限速或用 build 重建");
+    try {
+      input.service().validateComponentCautions(input.world(), plan.changedComponentKeys());
+    } catch (IllegalArgumentException ex) {
+      sendExtendRefusal(sender, locale, ex.getMessage());
       return;
     }
     new GraphWrite(
@@ -8208,6 +8208,7 @@ public final class FtaGraphCommand {
         plan.captured()) {
       @Override
       void validatePublication() {
+        input.service().validateComponentCautions(input.world(), plan.changedComponentKeys());
         findHeldResource(plan.changed())
             .ifPresent(
                 reason -> {
@@ -8216,11 +8217,10 @@ public final class FtaGraphCommand {
       }
 
       @Override
-      void install() {
+      void install(Instant builtAt) {
         input
             .service()
-            .putVerifiedAppendSnapshot(
-                world, publication.prepared(), result.builtAt(), plan.captured());
+            .putVerifiedAppendSnapshot(world, publication.prepared(), builtAt, plan.captured());
       }
 
       @Override

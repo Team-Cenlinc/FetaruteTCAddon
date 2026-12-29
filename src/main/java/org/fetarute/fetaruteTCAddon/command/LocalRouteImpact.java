@@ -1,16 +1,22 @@
 package org.fetarute.fetaruteTCAddon.command;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphComponentIndex;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphLocalEdit;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache.RouteEntry;
@@ -24,7 +30,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache.RouteE
 final class LocalRouteImpact {
   private record Leg(NodeId from, NodeId to) {}
 
-  private final RailGraphLocalEdit edit;
+  private final RailGraph original;
+  private final RailGraph updated;
   private final RailGraphComponentIndex unchanged;
   private final Set<String> multipleExits = new HashSet<>();
   private final RailGraphPathFinder finder = new RailGraphPathFinder();
@@ -33,12 +40,12 @@ final class LocalRouteImpact {
   private RailGraphComponentIndex before;
   private RailGraphComponentIndex after;
 
-  private LocalRouteImpact(RailGraphLocalEdit edit, Set<EdgeId> changes) {
-    this.edit = edit;
+  private LocalRouteImpact(RailGraph original, RailGraph updated, Set<EdgeId> changes) {
+    this.original = original;
+    this.updated = updated;
     unchanged =
         RailGraphComponentIndex.fromGraph(
-            edit.original(),
-            edge -> !changes.contains(edge.id()) && passable(edit.original(), edge));
+            original, edge -> !changes.contains(edge.id()) && passable(original, edge));
     Map<String, NodeId> first = new HashMap<>();
     for (var edge : changes) {
       for (var node : java.util.List.of(edge.a(), edge.b())) {
@@ -50,20 +57,64 @@ final class LocalRouteImpact {
     }
   }
 
+  /** 基础拓扑保护解封后的交路。有额外封锁时，两张图按同一时刻再核对实际可走的路径。 临时封锁到期不会推进图版本，只让同一连通分量里的到期时间缩短确认窗口。 */
+  static Instant validateOverrides(
+      RailGraphLocalEdit edit,
+      Collection<RouteEntry> routes,
+      Map<EdgeId, RailEdgeOverrideRecord> before,
+      Map<EdgeId, RailEdgeOverrideRecord> after,
+      Instant now,
+      Instant expires) {
+    var active = new EdgeOverrideRailGraph(edit.original(), before, now);
+    var candidate = new EdgeOverrideRailGraph(edit.graph(), after, now);
+    if (active.overrideBlockedEdges().isEmpty() && candidate.overrideBlockedEdges().isEmpty()) {
+      return expires;
+    }
+    var index = RailGraphService.componentIndexOf(edit.original());
+    var keys = edit.oldNodes().stream().map(index::componentKey).collect(Collectors.toSet());
+    var scope = edit.scope();
+    var deadline =
+        Stream.concat(
+                active.overrideBlockedEdges().stream().map(before::get),
+                candidate.overrideBlockedEdges().stream().map(after::get))
+            .filter(
+                row ->
+                    scope.contains(row.edgeId().a())
+                        || keys.contains(index.componentKey(row.edgeId().a())))
+            .map(row -> row.blockedManual() ? expires : row.blockedUntil().orElseThrow())
+            .min(Instant::compareTo);
+    if (deadline.isEmpty()) {
+      return expires;
+    }
+    validate(edit, routes, active, candidate);
+    return deadline.get().isBefore(expires) ? deadline.get() : expires;
+  }
+
   /** 直接引用另由 RouteNodeUsage 检查。纯足迹或几何变化不改变距离路径。 */
-  static void validate(RailGraphLocalEdit edit, Collection<RouteEntry> routes) {
+  static void validate(
+      RailGraphLocalEdit edit,
+      Collection<RouteEntry> routes,
+      RailGraph original,
+      RailGraph updated) {
     Set<EdgeId> changes = new HashSet<>();
-    for (var id : edit.touchedEdges()) {
-      if (!usableEdge(edit.original(), id).equals(usableEdge(edit.graph(), id))) {
+    var affected = new HashSet<>(edit.touchedEdges());
+    if (original instanceof EdgeOverrideRailGraph before
+        && updated instanceof EdgeOverrideRailGraph after) {
+      // 解除待重建或几何封锁可能同时改变同一有名区间的其他闭塞子段。
+      affected.addAll(before.overrideBlockedEdges());
+      affected.addAll(after.overrideBlockedEdges());
+    }
+    for (var id : affected) {
+      if (!usableEdge(original, id).equals(usableEdge(updated, id))) {
         changes.add(id);
       }
     }
     if (changes.isEmpty()
         && edit.removed().isEmpty()
-        && edit.graph().nodes().size() == edit.original().nodes().size()) {
+        && updated.nodes().size() == original.nodes().size()) {
       return;
     }
-    var impact = new LocalRouteImpact(edit, changes);
+    var impact = new LocalRouteImpact(original, updated, changes);
     for (var route : routes) {
       boolean foreign = !route.record().operator().code().equalsIgnoreCase(edit.operator());
       if (!foreign && edit.explored().isPresent()) {
@@ -93,18 +144,15 @@ final class LocalRouteImpact {
     String key = unchanged.componentKey(leg.from());
     if (key != null
         && key.equals(unchanged.componentKey(leg.to()))
-        && edit.graph().findNode(leg.from()).isPresent()
-        && edit.graph().findNode(leg.to()).isPresent()) {
+        && updated.findNode(leg.from()).isPresent()
+        && updated.findNode(leg.to()).isPresent()) {
       if (!foreign || !multipleExits.contains(key)) {
         return false;
       }
     } else {
       if (before == null) {
-        before =
-            RailGraphComponentIndex.fromGraph(
-                edit.original(), edge -> passable(edit.original(), edge));
-        after =
-            RailGraphComponentIndex.fromGraph(edit.graph(), edge -> passable(edit.graph(), edge));
+        before = RailGraphComponentIndex.fromGraph(original, edge -> passable(original, edge));
+        after = RailGraphComponentIndex.fromGraph(updated, edge -> passable(updated, edge));
       }
       boolean was = connected(before, leg);
       boolean now = connected(after, leg);
@@ -114,8 +162,8 @@ final class LocalRouteImpact {
     }
     var options = RailGraphPathFinder.Options.shortestDistance();
     return !finder
-        .shortestPath(edit.original(), leg.from(), leg.to(), options)
-        .equals(finder.shortestPath(edit.graph(), leg.from(), leg.to(), options));
+        .shortestPath(original, leg.from(), leg.to(), options)
+        .equals(finder.shortestPath(updated, leg.from(), leg.to(), options));
   }
 
   private static boolean connected(RailGraphComponentIndex index, Leg leg) {
