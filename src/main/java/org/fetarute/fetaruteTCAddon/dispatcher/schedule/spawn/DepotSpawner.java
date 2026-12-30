@@ -5,6 +5,8 @@ import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeTrainHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
@@ -39,9 +41,20 @@ public interface DepotSpawner {
     }
   }
 
-  /** 已通过发车预检的股道是否还在加载。返回 true 时释放预检资源并延后原票，下次必须重新验权。 无需预加载的实现直接进入实体化。 */
-  default boolean preloadDepotChunks(NodeId depot) {
-    return false;
+  /** 区块尚未就绪时，只有仍在进行的请求可以无损延后。 */
+  enum ChunkStatus {
+    READY,
+    LOADING,
+    FAILED
+  }
+
+  /**
+   * 异步准备车库锚点。预测只预热区块，不认领股道、不消费正式出库要处理的失败。
+   *
+   * @param forecast 是否为到点前的推测请求，正式出库必须以最终选定的股道重新检查
+   */
+  default ChunkStatus preloadDepotChunks(NodeId depot, boolean forecast) {
+    return ChunkStatus.READY;
   }
 
   /**
@@ -58,13 +71,23 @@ public interface DepotSpawner {
    * 交路中途的区间生成点（叫车）。
    *
    * @param index 生成点在交路节点表里的下标
-   * @param node 生成点（区间点）
+   * @param node 生成点（实体或自动区间点）
+   * @param worldId 核验本次授权所用的世界
+   * @param virtualApproach 自动点车身所在的已核验入边，实体牌沿用原来的生成方式
    * @param towardX 下一个节点相对生成点的水平方向 X 分量
    * @param towardZ 下一个节点相对生成点的水平方向 Z 分量
    */
-  record EntrySpawn(int index, NodeId node, double towardX, double towardZ) {
+  record EntrySpawn(
+      int index,
+      NodeId node,
+      UUID worldId,
+      Optional<RailEdge> virtualApproach,
+      double towardX,
+      double towardZ) {
     public EntrySpawn {
       Objects.requireNonNull(node, "node");
+      Objects.requireNonNull(worldId, "worldId");
+      Objects.requireNonNull(virtualApproach, "virtualApproach");
     }
   }
 

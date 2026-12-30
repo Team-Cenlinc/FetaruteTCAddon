@@ -1,7 +1,10 @@
 package org.fetarute.fetaruteTCAddon.call;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -18,11 +21,18 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometry;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometrySources;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -35,6 +45,58 @@ class CallPlannerGeometryTest {
 
   private static final long TRAIN_LENGTH = 30L;
   private static final UUID ROUTE = UUID.randomUUID();
+
+  /** 只有站牌的交路可从图上的自动点入路，车长或轨形凭据不符时不用该点。 */
+  @Test
+  void virtualEntryRequiresOrdinaryTrackAndRoomOnTheApproach() {
+    var nodes = new LinkedHashMap<NodeId, RailNode>();
+    node(nodes, "OP:D:DEP:1", NodeType.DEPOT, Optional.empty());
+    node(nodes, "OP:S:A:1", NodeType.STATION, Optional.empty());
+    node(nodes, "AUTO:Towny:20:64:0", NodeType.AUTO_BLOCK, Optional.empty());
+    node(nodes, "OP:S:B:1", NodeType.STATION, Optional.empty());
+    node(nodes, "OP:S:C:1", NodeType.STATION, Optional.empty());
+    var ids = List.copyOf(nodes.keySet());
+    var route = List.of(ids.get(0), ids.get(1), ids.get(3), ids.get(4));
+    var edges = new LinkedHashMap<EdgeId, RailEdge>();
+    for (int i = 0; i < 4; i++) {
+      EdgeId id = EdgeId.undirected(ids.get(i), ids.get(i + 1));
+      edges.put(id, new RailEdge(id, id.a(), id.b(), 128, 8, true, Optional.empty()));
+    }
+    var cell = new RailFootprintCell(20, 64, 0);
+    var prev = EdgeId.undirected(ids.get(1), ids.get(2));
+    var next = EdgeId.undirected(ids.get(2), ids.get(3));
+    var ordinary = new RailTrackGeometry(Map.of(cell, RailTrackGeometrySources.NO_TCC));
+    var tcc = new RailTrackGeometry(Map.of(cell, "tcc"));
+    for (var geometry :
+        List.of(
+            Map.of(prev, ordinary, next, ordinary),
+            Map.of(prev, ordinary, next, tcc),
+            Map.of(prev, ordinary))) {
+      var graph =
+          new SimpleRailGraph(
+              nodes, edges, Set.of(), RailInterlockingState.unavailable(), geometry);
+      for (long length : List.of(63L, 124L)) {
+        var plan =
+            CallPlanner.RouteGeometry.build(
+                Instant.EPOCH, length, route, stops(false), graph, new RailGraphPathFinder());
+        var points = plan.candidatesFor(2);
+        assertEquals(ordinary.equals(geometry.get(next)) && length == 63 ? 1 : 0, points.size());
+        if (!points.isEmpty()) {
+          var entry = plan.entryAt(points.getFirst());
+          assertEquals(1, entry.index());
+          assertEquals(ids.get(2), entry.node());
+          assertEquals(128, entry.offsetBlocks());
+          for (var edge : List.of(prev, next)) {
+            var occupancy = mock(OccupancyManager.class);
+            assertTrue(CallPlanner.entryAvailable(graph, entry.node(), occupancy));
+            when(occupancy.getClaim(OccupancyResource.forEdge(edge)))
+                .thenReturn(Optional.of(mock(OccupancyClaim.class)));
+            assertFalse(CallPlanner.entryAvailable(graph, entry.node(), occupancy));
+          }
+        }
+      }
+    }
+  }
 
   @Test
   void entryPointsComeFromTheGraphPathBetweenRouteNodes() {

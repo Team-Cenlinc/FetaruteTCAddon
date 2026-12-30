@@ -357,6 +357,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
     }
     initTimetable();
     initSpawnScheduler();
+    if (spawnTicketAssigner != null && configManager.current().spawnSettings().enabled()) {
+      getServer().getWorlds().stream()
+          .findFirst()
+          .ifPresent(TrainCartsDepotSpawner::prepareMinecart);
+    }
     initReclaimManager();
     initCallService();
     initHudTemplateService();
@@ -1522,6 +1527,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
                 task -> getServer().getScheduler().runTask(this, task),
                 loggerManager::debug);
         railGraphService.addRuntimeGraphListener(prewarmer::requestPrewarm);
+        railGraphService.addRuntimeGraphListener(
+            () ->
+                getCallService()
+                    .ifPresent(org.fetarute.fetaruteTCAddon.call.CallService::invalidatePaths));
         routeDefinitionCache.addChangeListener(prewarmer::requestPrewarm);
         this.routePathPrewarmer = prewarmer;
       }
@@ -2900,7 +2909,9 @@ public final class FetaruteTCAddon extends JavaPlugin {
             java.time.Duration.ZERO,
             spawnSettings.maxBacklogPerService(),
             spawnSettings.maxGeneratePerTick(),
-            Math.max(1, spawnSettings.maxSpawnPerTick()),
+            // 本轮生成的一批票能在同一轮受理，避免两张等折返的票让已预热的车多等两轮。
+            // 实际生成列车的上限仍由 SimpleTicketAssigner 在出库前逐列扣减。
+            Math.max(spawnSettings.maxGeneratePerTick(), spawnSettings.maxSpawnPerTick()),
             java.time.Duration.ofSeconds(spawnSettings.queuedTicketMaxAgeSeconds()));
     SpawnManager baseSpawnManager = new StorageSpawnManager(managerSettings, loggerManager::debug);
     // 按表运行打开时才套上装饰器：关闭状态下发车链路里完全看不到时刻表这一层。

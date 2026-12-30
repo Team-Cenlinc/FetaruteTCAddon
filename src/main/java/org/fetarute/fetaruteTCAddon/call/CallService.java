@@ -427,13 +427,18 @@ public final class CallService {
     }
   }
 
-  /** 交路或线路改了：丢掉缓存的走行时分与线路开关。 */
-  public void invalidate() {
+  /** 轨道图更换时同步丢弃旧路径、自动生成点及其到站提示，不触发线路开关读库。 */
+  public void invalidatePaths() {
     planner.clearTimings();
+    hints.clear();
+  }
+
+  /** 交路或线路改变时一并重新查询车源和线路开关。 */
+  public void invalidate() {
+    invalidatePaths();
     depotDepartures = new DepotDepartures(Instant.EPOCH, List.of());
     linesGeneration.incrementAndGet();
     linesLoadedAt = Instant.EPOCH;
-    hints.clear();
   }
 
   /** 异步存库队列未排空时拒绝改码，防止延迟写入把旧方向覆盖回来。 */

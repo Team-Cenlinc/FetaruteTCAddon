@@ -768,6 +768,29 @@ public final class OccupancyRequestBuilder {
           OccupancyResourceResolver.resourcesForEdge(graph, edge),
           ResourceIntent.MOVEMENT_REQUIRED);
     }
+    // 虚拟点落车时车身占用反向的紧邻边。预检和实体化后申请都要包含这条边，尾保只能保留已有占用。
+    if (purpose == AuthorizationPurpose.DEPOT_SPAWN
+        && graph
+            .findNode(expandedNodes.getFirst())
+            .filter(n -> n.type() == NodeType.AUTO_BLOCK)
+            .isPresent()) {
+      var adjacent = graph.edgesFrom(expandedNodes.getFirst());
+      if (adjacent.size() != 2) {
+        return Optional.empty();
+      }
+      for (RailEdge edge : adjacent) {
+        if (!edge.id().equals(edges.getFirst().id())) {
+          if (graph.isBlocked(edge.id())) {
+            return Optional.empty();
+          }
+          addResources(
+              resources,
+              intents,
+              OccupancyResourceResolver.resourcesForEdge(graph, edge),
+              ResourceIntent.MOVEMENT_REQUIRED);
+        }
+      }
+    }
     applySwitcherZoneConflicts(resources, intents, expandedNodes, atomicWindow.resolved());
     appendRearGuardResources(resources, intents, rearExpanded, rearEdges);
     CorridorDirectionResolution windowDirections =

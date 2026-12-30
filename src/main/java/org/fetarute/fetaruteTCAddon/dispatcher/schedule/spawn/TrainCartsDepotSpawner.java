@@ -1,7 +1,9 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn;
 
+import com.bergerkiller.bukkit.common.entity.CommonEntityType;
 import com.bergerkiller.bukkit.tc.TrainCarts;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
+import com.bergerkiller.bukkit.tc.controller.MinecartMemberStore;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.controller.components.RailState;
 import com.bergerkiller.bukkit.tc.controller.spawnable.SpawnableGroup;
@@ -19,11 +21,14 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.entity.EntityType;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.company.model.Route;
@@ -31,6 +36,7 @@ import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.coupler.CarTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.consist.CompositeSpawnPattern;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsRailBlockAccess;
@@ -85,9 +91,26 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
   private final Map<String, Long> offlineWarnAtMillis = new ConcurrentHashMap<>();
 
   /** 车库与区间生成共用同一批加载请求，避免不同票据重复加载。 */
-  private final Set<SpawnChunk> chunkLoads = ConcurrentHashMap.newKeySet();
+  private final Map<SpawnChunk, CompletableFuture<?>> chunkLoads = new HashMap<>();
 
   private record SpawnChunk(UUID worldId, int x, int z) {}
+
+  /**
+   * 开服主线程预先完成普通矿车控制器的类加载和 BKCommonLib 的首次实体类生成。
+   *
+   * <p>只构造未入世的句柄与未绑定的控制器，不调用 spawn、不注册编组，也不触碰车库区块。 仅在插件启用时执行，重载和每班预测都不重复。若依赖库不支持提前初始化，仍由 TrainCarts
+   * 在实际生成时处理。
+   *
+   * @param world 已加载的世界，供实体构造器取得世界上下文
+   */
+  public static void prepareMinecart(World world) {
+    try {
+      MinecartMemberStore.createController(TrainCarts.plugin, EntityType.MINECART);
+      CommonEntityType.MINECART.createNMSHookEntity(world.getSpawnLocation());
+    } catch (RuntimeException | LinkageError error) {
+      Bukkit.getLogger().warning("无法提前初始化矿车控制器: " + error);
+    }
+  }
 
   public TrainCartsDepotSpawner(
       FetaruteTCAddon plugin, SignNodeRegistry signNodeRegistry, Consumer<String> debugLogger) {
@@ -250,21 +273,17 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
       return Optional.empty();
     }
     Route route = routeOpt.get();
-    Optional<SignNodeRegistry.SignNodeInfo> nodeInfo =
-        signNodeRegistry.snapshotInfos().values().stream()
-            .filter(info -> info != null && info.definition() != null)
-            .filter(info -> entry.node().equals(info.definition().nodeId()))
-            .findFirst();
-    if (nodeInfo.isEmpty()) {
-      debugLogger.accept("区间生成失败: 未找到区间点牌子 node=" + entry.node().value());
-      return Optional.empty();
-    }
-    SignNodeRegistry.SignNodeInfo info = nodeInfo.get();
-    World world = Bukkit.getWorld(info.worldId());
+    World world = Bukkit.getWorld(entry.worldId());
     if (world == null) {
       debugLogger.accept("区间生成失败: 世界未加载 node=" + entry.node().value());
       return Optional.empty();
     }
+    Optional<DepotInfo> location = entryLocation(entry, world);
+    if (location.isEmpty()) {
+      debugLogger.accept("区间生成失败: 未找到有效区间点 node=" + entry.node().value());
+      return Optional.empty();
+    }
+    DepotInfo info = location.get();
     double limit = ENTRY_PLAYER_RADIUS_BLOCKS * ENTRY_PLAYER_RADIUS_BLOCKS;
     Vector center = new Vector(info.x() + 0.5D, info.y() + 0.5D, info.z() + 0.5D);
     for (org.bukkit.entity.Player player : world.getPlayers()) {
@@ -301,22 +320,29 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
       return Optional.empty();
     }
     SpawnableGroup spawnable = parsed.get().group();
+    if (entry.virtualApproach().isPresent()
+        && !(spawnable.getTotalLength() + OnDemandTrip.BODY_MARGIN_BLOCKS
+            < entry.virtualApproach().get().lengthBlocks())) {
+      debugLogger.accept("区间生成失败: 实际编组超过已核验入边 node=" + entry.node().value());
+      return Optional.empty();
+    }
     // 区间点离玩家远，车身那一带常常没加载；TrainCarts 生成时会在主线程把每节车周围的区块同步读进来，几十个区块会卡服。
     // 还有没加载的就先在后台加载并挂票，这一次不生成，发车侧稍后再试。
     if (preloadChunks(
-        world,
-        entryBodyChunks(
-            info.x(), info.z(), entry.towardX(), entry.towardZ(), spawnable.getTotalLength()))) {
+            world,
+            entryBodyChunks(
+                info.x(), info.z(), entry.towardX(), entry.towardZ(), spawnable.getTotalLength()),
+            false)
+        != ChunkStatus.READY) {
       debugLogger.accept("区间生成推迟: 车身一带的区块在后台加载 node=" + entry.node().value());
       return Optional.empty();
     }
     loadNearbyChunks(world, info.x(), info.z(), 4, plugin, DEPOT_CHUNK_TICKET_TICKS);
     TrainCartsRailBlockAccess access = new TrainCartsRailBlockAccess(world);
     Set<RailBlockPos> anchors =
-        findAnchorRails(
-            access,
-            new DepotInfo(
-                entry.node(), info.worldId(), info.x(), info.y(), info.z(), info.locationText()));
+        entry.virtualApproach().isPresent()
+            ? virtualEntryAnchor(access, world, new RailBlockPos(info.x(), info.y(), info.z()))
+            : findAnchorRails(access, info);
     if (anchors.isEmpty()) {
       debugLogger.accept("区间生成失败: 区间点附近无轨道 node=" + entry.node().value());
       return Optional.empty();
@@ -346,6 +372,51 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
                     now,
                     choice.tags(),
                     entry.index())));
+  }
+
+  /** 自动点来自已核验的本世界快照，实体牌仍须实际登记在同一个世界。 */
+  private Optional<DepotInfo> entryLocation(EntrySpawn entry, World world) {
+    if (entry.virtualApproach().isPresent()) {
+      return AutoBlockIds.tryParseAnchorBlock(entry.node())
+          .filter(pos -> AutoBlockIds.nodeIdFor(world.getName(), pos).equals(entry.node()))
+          .map(
+              pos ->
+                  new DepotInfo(
+                      entry.node(),
+                      entry.worldId(),
+                      pos.x(),
+                      pos.y(),
+                      pos.z(),
+                      entry.node().value()));
+    }
+    return signNodeRegistry.snapshotInfos().values().stream()
+        .filter(
+            info ->
+                info != null && info.definition() != null && entry.worldId().equals(info.worldId()))
+        .filter(info -> entry.node().equals(info.definition().nodeId()))
+        .map(
+            info ->
+                new DepotInfo(
+                    entry.node(),
+                    entry.worldId(),
+                    info.x(),
+                    info.y(),
+                    info.z(),
+                    info.locationText()))
+        .findFirst();
+  }
+
+  /** 实体化前只认锚点本格的唯一普通轨，不向相邻股道搜索，也不沿用建图时的牌面和岔路状态。 */
+  static Set<RailBlockPos> virtualEntryAnchor(
+      TrainCartsRailBlockAccess access, World world, RailBlockPos anchor) {
+    if (access.uniqueRailAtPosition(anchor).filter(anchor::equals).isEmpty()) {
+      return Set.of();
+    }
+    RailPiece piece = RailPiece.create(world.getBlockAt(anchor.x(), anchor.y(), anchor.z()));
+    return TrainCartsAutoBlockTrackProbe.regular(piece)
+            && new TrainCartsAutoBlockTrackProbe(access).eligible(piece)
+        ? Set.of(anchor)
+        : Set.of();
   }
 
   /**
@@ -462,7 +533,11 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
         continue;
       }
       Vector direction = state.motionVector().clone();
-      if (direction.getX() * towardX + direction.getZ() * towardZ < 0.0) {
+      double dot = direction.getX() * towardX + direction.getZ() * towardZ;
+      if (!Double.isFinite(dot) || Math.abs(dot) < 1.0e-6) {
+        continue;
+      }
+      if (dot < 0.0) {
         direction.multiply(-1.0);
       }
       SpawnLocationList locations =
@@ -863,74 +938,100 @@ public final class TrainCartsDepotSpawner implements DepotSpawner {
     return (((long) cx) << 32) ^ (cz & 0xffffffffL);
   }
 
-  /** 共享区监督期间，远端冷车库同步加载也会打断两帧间的连续观测。 只为已选股道预取 TrainCarts 在锚点必需的两圈，车身落点、牌子及占用仍在实际出库时复查。 */
+  /** 预报时只异步加载。到点时仍按原规则，仅在共享区受保护时推迟冷车库出车。 */
   @Override
-  public boolean preloadDepotChunks(NodeId depot) {
-    if (plugin.getSectionDiagnostics().filter(d -> !d.protectedNodes().isEmpty()).isEmpty()) {
-      return false;
+  public ChunkStatus preloadDepotChunks(NodeId depot, boolean forecast) {
+    if (!forecast
+        && plugin.getSectionDiagnostics().filter(d -> !d.protectedNodes().isEmpty()).isEmpty()) {
+      return ChunkStatus.READY;
     }
     var info =
         signNodeRegistry
             .findByNodeId(depot, null)
             .filter(i -> i.definition().nodeType() == NodeType.DEPOT);
     if (info.isEmpty()) {
-      return false;
+      return ChunkStatus.READY;
     }
     var anchor = info.get();
     var world = Bukkit.getWorld(anchor.worldId());
     if (world == null) {
-      return false;
+      return ChunkStatus.READY;
     }
     Set<Long> chunks = new java.util.HashSet<>();
     addChunkSquare(chunks, anchor.x() >> 4, anchor.z() >> 4, TC_SPAWN_CHUNK_RADIUS);
-    return preloadChunks(world, chunks);
+    return preloadChunks(world, chunks, forecast);
   }
 
-  /**
-   * 还没加载的区块在后台加载，加载好后挂插件票保留 {@link #PRELOAD_TICKET_TICKS}，免得发车侧再试之前又被卸掉。
-   *
-   * @return 还有区块没加载（这一次先不生成）
-   */
-  boolean preloadChunks(World world, Set<Long> chunks) {
-    boolean missing = false;
+  /** 仅主线程读写请求表。失败留给实际出车消费，同一批多个区块失败只计一次。 预取时也短暂留住已加载的区块，避免到点前卸载。未完成的请求与预取票共用时间上限。 */
+  ChunkStatus preloadChunks(World world, Set<Long> chunks, boolean forecast) {
+    ChunkStatus status = ChunkStatus.READY;
     for (long key : chunks) {
       int cx = (int) (key >> 32);
       int cz = (int) key;
-      if (world.isChunkLoaded(cx, cz)) {
-        continue;
-      }
-      missing = true;
       SpawnChunk chunk = new SpawnChunk(world.getUID(), cx, cz);
-      if (!chunkLoads.add(chunk)) {
-        continue;
-      }
-      java.util.concurrent.CompletableFuture<org.bukkit.Chunk> loading;
-      try {
-        loading = world.getChunkAtAsync(cx, cz);
-      } catch (RuntimeException ex) {
-        loading = null;
-      }
-      if (loading == null) {
+      if (world.isChunkLoaded(cx, cz)) {
         chunkLoads.remove(chunk);
+        if (forecast) {
+          holdChunk(world, cx, cz, PRELOAD_TICKET_TICKS);
+        }
         continue;
       }
-      loading.whenComplete(
-          (loaded, error) -> {
-            if (error == null && loaded != null) {
-              runOnMainThread(() -> holdChunk(world, cx, cz, PRELOAD_TICKET_TICKS));
-            }
-            chunkLoads.remove(chunk);
-          });
+      CompletableFuture<?> loading = chunkLoads.get(chunk);
+      if (loading == null) {
+        try {
+          // 不在 Paper 共享的 future 上设置超时。
+          loading =
+              world
+                  .getChunkAtAsync(cx, cz)
+                  .thenAccept(Objects::requireNonNull)
+                  .orTimeout(PRELOAD_TICKET_TICKS * 50, TimeUnit.MILLISECONDS);
+        } catch (RuntimeException ex) {
+          loading = CompletableFuture.failedFuture(ex);
+        }
+        chunkLoads.put(chunk, loading);
+        watchChunk(world, chunk, loading);
+      }
+      if (loading.isCompletedExceptionally()) {
+        if (!forecast) {
+          chunkLoads.remove(chunk, loading);
+        }
+        status = ChunkStatus.FAILED;
+      } else if (status == ChunkStatus.READY) {
+        status = ChunkStatus.LOADING;
+      }
     }
-    return missing;
+    return status;
   }
 
-  private void runOnMainThread(Runnable task) {
-    if (Bukkit.isPrimaryThread() || !plugin.isEnabled()) {
-      task.run();
-    } else {
-      Bukkit.getScheduler().runTask(plugin, task);
-    }
+  /** 成功后保留区块，失败后限时保留结果，取消的车次不会遗留请求。旧回调不得删除后续重试。 */
+  private void watchChunk(World world, SpawnChunk chunk, CompletableFuture<?> loading) {
+    loading.whenComplete(
+        (ignored, error) -> {
+          if (!plugin.isEnabled()) {
+            return;
+          }
+          if (error != null) {
+            Bukkit.getScheduler()
+                .runTaskLater(
+                    plugin,
+                    () -> {
+                      chunkLoads.remove(chunk, loading);
+                    },
+                    PRELOAD_TICKET_TICKS);
+            return;
+          }
+          Runnable hold =
+              () -> {
+                if (chunkLoads.remove(chunk, loading)) {
+                  holdChunk(world, chunk.x(), chunk.z(), PRELOAD_TICKET_TICKS);
+                }
+              };
+          if (Bukkit.isPrimaryThread()) {
+            hold.run();
+          } else {
+            Bukkit.getScheduler().runTask(plugin, hold);
+          }
+        });
   }
 
   /** 给已加载的区块挂插件票，到时摘掉；已经挂着本插件的票就不动（摘票归挂票的那一方）。 */

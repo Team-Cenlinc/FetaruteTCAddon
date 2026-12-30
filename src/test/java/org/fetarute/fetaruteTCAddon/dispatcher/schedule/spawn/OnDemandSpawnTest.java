@@ -14,21 +14,107 @@ import com.bergerkiller.bukkit.tc.properties.standard.type.CollisionOptions;
 import com.bergerkiller.bukkit.tc.properties.standard.type.SlowdownMode;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometries;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometrySources;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingState;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationPurpose;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequestBuilder;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ResourceIntent;
 import org.junit.jupiter.api.Test;
 
 /** 叫车在发车侧的规则：待命车配对、区间生成的首个 destination、出车物理属性。 */
 class OnDemandSpawnTest {
 
   private static final Instant NOW = Instant.parse("2026-10-08T00:00:00Z");
+
+  /** 无区间牌时使用同一条最短路、同一世界和真实足迹定向。车身压着的入边须纳入发车硬授权。 */
+  @Test
+  void virtualCallReservesTheBodyEvenWithoutHistoricalRearClaims() {
+    UUID world = UUID.randomUUID();
+    var start = NodeId.of("OP:D:DEP:1");
+    var from = NodeId.of("OP:S:A:1");
+    var anchor = NodeId.of("AUTO:Towny:200:64:0");
+    var to = NodeId.of("OP:S:B:1");
+    var route =
+        new RouteDefinition(RouteId.of("route"), List.of(start, from, to), Optional.empty());
+    var ids = List.of(start, from, anchor, to);
+    Map<NodeId, RailNode> nodes = new HashMap<>();
+    Map<EdgeId, RailEdge> edges = new HashMap<>();
+    Map<EdgeId, RailEdgeFootprint> feet = new HashMap<>();
+    Map<RailFootprintCell, String> geometry = new HashMap<>();
+    for (int i = 0; i < 4; i++) {
+      NodeType type = i == 2 ? NodeType.AUTO_BLOCK : i == 0 ? NodeType.DEPOT : NodeType.STATION;
+      nodes.put(
+          ids.get(i),
+          new SignRailNode(
+              ids.get(i), type, new Vector(100 * i, 64, 0), Optional.empty(), Optional.empty()));
+      if (i == 0) {
+        continue;
+      }
+      var id = EdgeId.undirected(ids.get(i - 1), ids.get(i));
+      edges.put(id, new RailEdge(id, id.a(), id.b(), 100, 12, true, Optional.empty()));
+      Set<RailFootprintCell> cells = new HashSet<>();
+      for (int x = 100 * (i - 1); x <= 100 * i; x++) {
+        var cell = new RailFootprintCell(x, 64, 0);
+        cells.add(cell);
+        geometry.put(cell, RailTrackGeometrySources.NO_TCC);
+      }
+      feet.put(id, new RailEdgeFootprint(1, true, cells));
+    }
+    var state = RailInterlockingState.from(world, edges.keySet(), feet);
+    var graph =
+        RailTrackGeometries.captured(
+            new SimpleRailGraph(nodes, edges, Set.of(), state), geometry, edges.keySet());
+    var entry = new OnDemandTrip.Entry(1, Optional.of(anchor));
+    var physical =
+        SimpleTicketAssigner.entrySpawnGeometry(world, graph, route, entry).orElseThrow();
+    var body = EdgeId.undirected(from, anchor);
+    assertEquals(body, physical.virtualApproach().orElseThrow().id());
+    assertTrue(physical.towardX() > 0);
+    var waypoints = SimpleTicketAssigner.entrySpawnWaypoints(route.waypoints(), entry);
+    var context =
+        new OccupancyRequestBuilder(graph, 1, 0, 0, 0)
+            .buildContextFromNodes(
+                "call",
+                Optional.of(route.id()),
+                waypoints,
+                1,
+                Instant.EPOCH,
+                0,
+                AuthorizationPurpose.DEPOT_SPAWN)
+            .orElseThrow();
+    for (var edge : List.of(body, EdgeId.undirected(anchor, to))) {
+      var resource = OccupancyResource.forEdge(edge);
+      assertTrue(context.request().resources().contains(resource));
+      assertEquals(ResourceIntent.MOVEMENT_REQUIRED, context.request().intentFor(resource));
+    }
+    var blocked = new SimpleRailGraph(nodes, edges, Set.of(body), state, graph.trackGeometry());
+    assertTrue(SimpleTicketAssigner.entrySpawnGeometry(world, blocked, route, entry).isEmpty());
+  }
 
   @Test
   void tutorialTrainIsNeverATurnbackSource() {

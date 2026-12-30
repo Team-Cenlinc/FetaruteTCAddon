@@ -3271,16 +3271,75 @@ class SimpleTicketAssignerLayoverTest {
    */
   @Test
   void spawnBudgetStillCapsMaterializationsPerTick() {
-    verifyDepotBudget(false);
+    verifyDepotBudget(DepotSpawner.ChunkStatus.READY);
+  }
+
+  /** 只读间隔发车的预测，不出票、不占进路，重复股道只加载一次，缩短轮询不重复扫描。 */
+  @Test
+  void intervalForecastWarmsTheDepotOnceWithoutIssuingOrReadingStorage() {
+    UUID routeId = UUID.randomUUID();
+    NodeId depot = NodeId.of("SURN:D:DEPOT:1");
+    SpawnTicket ticket = buildTicket(routeId);
+    Instant now = ticket.dueAt().minusSeconds(8);
+    StorageSpawnManager manager = mock(StorageSpawnManager.class);
+    when(manager.snapshotForecast(now, Duration.ofSeconds(10), 1))
+        .thenReturn(List.of(ticket, ticket));
+    DepotSpawner spawner = mock(DepotSpawner.class);
+    when(spawner.preloadDepotChunks(depot, true)).thenReturn(DepotSpawner.ChunkStatus.LOADING);
+    var definition = routeDefinition("OP:L1:R1", depot.value());
+    RouteDefinitionCache cache = mockRouteDefinitions(Map.of(routeId, definition));
+    var record = mock(RouteDefinitionCache.RouteRecord.class);
+    Route route = mock(Route.class);
+    when(route.operationType()).thenReturn(RouteOperationType.OPERATION);
+    when(record.route()).thenReturn(route);
+    Line line = mock(Line.class);
+    when(line.metadata()).thenReturn(Map.of());
+    when(record.line()).thenReturn(line);
+    when(cache.findRecord(routeId)).thenReturn(Optional.of(record));
+    var stop = directiveStop(routeId, 0, "CRET " + depot.value());
+    when(cache.listStops(definition.id())).thenReturn(List.of(stop));
+    var occupancy = mock(PreviewOccupancyManager.class);
+    var assigner =
+        new SimpleTicketAssigner(
+            manager,
+            spawner,
+            occupancy,
+            mock(RailGraphService.class),
+            cache,
+            mockRuntimeDispatchServiceAllowingSmartAdmission(),
+            mockConfigManager(),
+            mock(SignNodeRegistry.class),
+            mock(LayoverRegistry.class),
+            null,
+            Duration.ofSeconds(2),
+            1,
+            10);
+    StorageProvider provider = mock(StorageProvider.class);
+    assigner.tick(provider, now);
+    assigner.tick(provider, now.plusMillis(50));
+    verify(manager, times(1)).snapshotForecast(any(), any(), anyInt());
+    verify(spawner).preloadDepotChunks(depot, true);
+    verify(spawner, never()).spawn(any(), any(), any(), any());
+    verify(manager, never()).requeue(any());
+    verify(occupancy, never()).canEnterPreview(any());
+    verify(provider, never()).routes();
+    verify(provider, never()).routeStops();
   }
 
   /** 共享监督期间，第一张票等区块，第二张票仍能正常使用本轮的实体化名额。 */
   @Test
   void waitingForDepotChunksKeepsTicketAndSpawnBudget() {
-    verifyDepotBudget(true);
+    verifyDepotBudget(DepotSpawner.ChunkStatus.LOADING);
   }
 
-  private void verifyDepotBudget(boolean coldFirst) {
+  /** 预取失败只扣本票一次重试，不占本轮生成名额。 */
+  @Test
+  void failedDepotChunksConsumeAnAttemptButNoSpawnBudget() {
+    verifyDepotBudget(DepotSpawner.ChunkStatus.FAILED);
+  }
+
+  private void verifyDepotBudget(DepotSpawner.ChunkStatus status) {
+    boolean coldFirst = status != DepotSpawner.ChunkStatus.READY;
     UUID lineId = UUID.randomUUID();
     UUID routeOneId = UUID.randomUUID();
     UUID routeTwoId = UUID.randomUUID();
@@ -3320,7 +3379,7 @@ class SimpleTicketAssignerLayoverTest {
                     List.of()));
     DepotSpawner depotSpawner = mock(DepotSpawner.class);
     if (coldFirst) {
-      when(depotSpawner.preloadDepotChunks(depotOne)).thenReturn(true);
+      when(depotSpawner.preloadDepotChunks(depotOne, false)).thenReturn(status);
     }
     when(depotSpawner.spawn(any(), any(), any(), any())).thenReturn(Optional.empty());
     SimpleTicketAssigner assigner =
@@ -3346,23 +3405,30 @@ class SimpleTicketAssignerLayoverTest {
             null,
             Duration.ofSeconds(1),
             1,
-            10);
+            2);
 
     assigner.tick(provider, Instant.now());
 
     verify(depotSpawner, times(1)).spawn(any(), any(), any(), any());
     ArgumentCaptor<SpawnTicket> requeued = ArgumentCaptor.forClass(SpawnTicket.class);
     verify(spawnManager, times(2)).requeue(requeued.capture());
-    String reason = coldFirst ? "depot-chunks-loading" : "spawn-per-tick-limit";
+    String reason =
+        switch (status) {
+          case READY -> "spawn-per-tick-limit";
+          case LOADING -> "depot-chunks-loading";
+          case FAILED -> "depot-chunks-failed";
+        };
     SpawnTicket deferred =
         requeued.getAllValues().stream()
             .filter(ticket -> ticket.lastError().equals(Optional.of(reason)))
             .findFirst()
             .orElseThrow(() -> new AssertionError(requeued.getAllValues().toString()));
-    assertEquals(0, deferred.attempts(), "等区块和名额均不算失败");
+    assertEquals(status == DepotSpawner.ChunkStatus.FAILED ? 1 : 0, deferred.attempts());
     if (coldFirst) {
       assertEquals(depotOneTicket.id(), deferred.id());
-      assertEquals(depotOneTicket.selectedDepotNodeId(), deferred.selectedDepotNodeId());
+      if (status == DepotSpawner.ChunkStatus.LOADING) {
+        assertEquals(depotOneTicket.selectedDepotNodeId(), deferred.selectedDepotNodeId());
+      }
       verify(depotSpawner)
           .spawn(
               any(),
@@ -3370,6 +3436,16 @@ class SimpleTicketAssignerLayoverTest {
                   ticket -> ticket.id().equals(depotTwoTicket.id())),
               any(),
               any());
+    }
+    if (status == DepotSpawner.ChunkStatus.FAILED) {
+      // 原票再次选定同一股道，第二次失败触及上限，不能再回到队列。
+      SpawnTicket retry = deferred.withSelectedDepot(depotOne.value());
+      when(spawnManager.pollDueTickets(eq(provider), any())).thenReturn(List.of(retry));
+      assigner.tick(provider, retry.notBefore());
+      verify(depotSpawner, times(2)).preloadDepotChunks(depotOne, false);
+      verify(spawnManager)
+          .complete(org.mockito.ArgumentMatchers.argThat(t -> t.id().equals(retry.id())));
+      verify(spawnManager, times(2)).requeue(any());
     }
   }
 
