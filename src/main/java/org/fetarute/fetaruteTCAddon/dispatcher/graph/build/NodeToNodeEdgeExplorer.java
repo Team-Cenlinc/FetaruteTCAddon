@@ -429,7 +429,12 @@ public final class NodeToNodeEdgeExplorer {
       ws.previousRailPos = currentTask.startAnchor;
       if (ws.samples != null) {
         WalkSample start =
-            new WalkSample(currentTask.startAnchor, 0.0, endBlocker(walker), null, null);
+            new WalkSample(
+                currentTask.startAnchor,
+                0.0,
+                Optional.of(AutoBlockShortfall.Reason.SIGNED),
+                null,
+                null);
         start.cells.addAll(startCells);
         ws.samples.add(start);
       }
@@ -623,24 +628,19 @@ public final class NodeToNodeEdgeExplorer {
    */
   private WalkSample sampleAt(WalkerState ws, RailBlockPos pos, boolean notNodeAnchor) {
     TrackWalkingPoint walker = ws.walker;
-    Optional<AutoBlockShortfall.Reason> blocker =
-        notNodeAnchor ? autoBlockProbe.blocker(walker.state.railPiece()) : endBlocker(walker);
     double entry = walker.movedTotal + ws.startSegment;
+    RailPiece piece = walker.state.railPiece();
+    // 普通轨锚点就是轨道格。仅在规划器真正选中该格时查侧线与牌子，不给数千个格子逐一复制 RailState。
+    if (notNodeAnchor && TrainCartsAutoBlockTrackProbe.regular(piece)) {
+      return new WalkSample(pos, entry, piece);
+    }
+    var blocker =
+        notNodeAnchor
+            ? autoBlockProbe.blocker(piece)
+            : Optional.of(AutoBlockShortfall.Reason.SIGNED);
     return blocker.isEmpty()
         ? new WalkSample(pos, entry, blocker, walker.state.clone(), walker.currentRailPath)
         : new WalkSample(pos, entry, blocker, null, null);
-  }
-
-  /**
-   * 两端节点自己的轨道段：本来就不放点，只用来判断这是不是 TCC 区间（全是普通轨道的区间不切，也不算少切）。
-   *
-   * <p>不走完整的现场查询：节点段必带牌子，查了也放不了点。
-   */
-  private Optional<AutoBlockShortfall.Reason> endBlocker(TrackWalkingPoint walker) {
-    return Optional.of(
-        spansConnections.test(walker.state.railPiece())
-            ? AutoBlockShortfall.Reason.SIGNED
-            : AutoBlockShortfall.Reason.NOT_TCC);
   }
 
   /**
@@ -730,7 +730,10 @@ public final class NodeToNodeEdgeExplorer {
     for (int index = 0; index < samples.size(); index++) {
       WalkSample sample = samples.get(index);
       double exit = index + 1 < samples.size() ? samples.get(index + 1).entry : measuredDistance;
-      pieces.add(new AutoBlockPlanner.Piece(sample.entry, exit, sample.blocker));
+      pieces.add(
+          sample.regular != null
+              ? AutoBlockPlanner.Piece.regular(sample.entry, exit)
+              : new AutoBlockPlanner.Piece(sample.entry, exit, sample.blocker));
     }
     Map<AutoBlockPlanner.Cut, RailBlockPos> anchorBlocks = new HashMap<>();
     // 逐格重试时相邻几格常落在同一个方块：反查过、不行的方块不再查世界
@@ -742,6 +745,17 @@ public final class NodeToNodeEdgeExplorer {
             autoBlockSettings,
             (pieceIndex, distance) -> {
               WalkSample sample = samples.get(pieceIndex);
+              if (sample.regular != null) {
+                if (!world.isChunkLoaded(sample.rail.x() >> 4, sample.rail.z() >> 4)
+                    || !autoBlockProbe.resolvesUniquely(sample.rail, sample.rail)) {
+                  return Optional.of(AutoBlockShortfall.Reason.ANCHOR_AMBIGUOUS);
+                }
+                var blocked = autoBlockProbe.blocker(sample.regular);
+                if (blocked.isEmpty()) {
+                  anchorBlocks.put(new AutoBlockPlanner.Cut(pieceIndex, distance), sample.rail);
+                }
+                return blocked;
+              }
               RailState state = sample.entryState.clone();
               double offset = distance - sample.entry;
               // 同一轨道方块下换了路径时，进入时的那条路径可能不够长；走不到就换位置，锚点不能比图里的位置靠前。
@@ -975,7 +989,18 @@ public final class NodeToNodeEdgeExplorer {
     /** 不能放闭塞点的原因；能放时为空。 */
     final Optional<AutoBlockShortfall.Reason> blocker;
 
-    /** 进入该段时的状态与路径；不能放闭塞点的段为 null。 */
+    /** 普通轨按方块中心取点，只有 TCC 等长段需要保存入段状态与路径。 */
+    final RailPiece regular;
+
+    WalkSample(RailBlockPos rail, double entry, RailPiece regular) {
+      this.rail = rail;
+      this.entry = entry;
+      this.regular = regular;
+      blocker = Optional.empty();
+      entryState = null;
+      path = null;
+    }
+
     final RailState entryState;
 
     final RailPath path;
@@ -987,6 +1012,7 @@ public final class NodeToNodeEdgeExplorer {
         Optional<AutoBlockShortfall.Reason> blocker,
         RailState entryState,
         RailPath path) {
+      this.regular = null;
       boolean placeable = blocker.isEmpty() && entryState != null && path != null;
       this.rail = rail;
       this.entry = entry;

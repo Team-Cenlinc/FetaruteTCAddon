@@ -3,7 +3,6 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -32,7 +31,7 @@ public record AutoBlockShortfallReport(
   /**
    * 按组好的图核对每条区间实际切成了什么，列出少切的。
    *
-   * <p>以组好的图为准，不以方案为准：原区间还在图里而方案里的闭塞点不在，说明组图时因闭塞点与别的区间或节点重叠整段没切；原区间与切出的子区间都不在图里， 说明区间被跨股道过滤掉了，不汇报。
+   * <p>沿用有名区间反查实设点。部分冲突时只报没有保留的点，跨股道过滤后整条不在图中的区间不报。
    *
    * @param explored 探索到的区间证据
    * @param graph 用这些证据组好的图
@@ -42,23 +41,11 @@ public record AutoBlockShortfallReport(
       Map<EdgeId, ExploredRailEdge> explored, RailGraph graph) {
     Objects.requireNonNull(explored, "explored");
     Objects.requireNonNull(graph, "graph");
-    // 与组图切分同一个判法：一个闭塞点出现在两条区间的方案里就是重叠
-    Map<NodeId, Integer> anchorUses = new HashMap<>();
-    explored
-        .values()
-        .forEach(
-            edge ->
-                edge.autoBlockSplit()
-                    .ifPresent(
-                        split ->
-                            split
-                                .anchors()
-                                .forEach(
-                                    anchor -> anchorUses.merge(anchor.nodeId(), 1, Integer::sum))));
+    var spans = AutoBlockSpans.byNamedEdge(graph);
     List<AutoBlockShortfallReport> reports = new ArrayList<>();
     explored.forEach(
         (edgeId, edge) ->
-            missing(edgeId, edge, graph, anchorUses)
+            missing(edgeId, edge, graph, spans)
                 .ifPresent(
                     shortfall ->
                         reports.add(
@@ -68,33 +55,31 @@ public record AutoBlockShortfallReport(
   }
 
   private static Optional<AutoBlockShortfall> missing(
-      EdgeId edgeId, ExploredRailEdge edge, RailGraph graph, Map<NodeId, Integer> anchorUses) {
-    boolean unsplit = graph.findEdge(edgeId).isPresent();
-    Optional<AutoBlockSplit> split = edge.autoBlockSplit();
+      EdgeId edgeId,
+      ExploredRailEdge edge,
+      RailGraph graph,
+      Map<EdgeId, AutoBlockSpans.Span> spans) {
+    var span = spans.get(edgeId);
+    if (span == null && graph.findEdge(edgeId).isEmpty()) {
+      return Optional.empty();
+    }
+    var split = edge.autoBlockSplit();
     if (split.isEmpty()) {
-      return unsplit ? edge.autoBlockShortfall() : Optional.empty();
+      return edge.autoBlockShortfall();
     }
-    List<AutoBlockSplit.Anchor> anchors = split.get().anchors();
-    if (!unsplit) {
-      boolean applied =
-          graph
-              .findEdge(EdgeId.undirected(split.get().from(), anchors.get(0).nodeId()))
-              .isPresent();
-      return applied ? edge.autoBlockShortfall() : Optional.empty();
+    var anchors = split.get().anchors();
+    int placed = span == null ? 0 : span.autoBlocks().size();
+    if (placed == anchors.size()) {
+      return edge.autoBlockShortfall();
     }
-    // 核对位置指向重叠的那个闭塞点；找不出是哪一个时退回第一个
-    AutoBlockSplit.Anchor conflicting =
-        anchors.stream()
-            .filter(
-                anchor ->
-                    anchorUses.getOrDefault(anchor.nodeId(), 0) > 1
-                        || graph.findNode(anchor.nodeId()).isPresent())
-            .findFirst()
-            .orElse(anchors.get(0));
+    Set<NodeId> retained = span == null ? Set.of() : Set.copyOf(span.autoBlocks());
+    var missing =
+        anchors.stream().filter(anchor -> !retained.contains(anchor.nodeId())).findFirst();
     Set<AutoBlockShortfall.Reason> reasons = EnumSet.of(AutoBlockShortfall.Reason.ANCHOR_CONFLICT);
     edge.autoBlockShortfall().ifPresent(partial -> reasons.addAll(partial.reasons()));
     int wanted = edge.autoBlockShortfall().map(AutoBlockShortfall::wanted).orElse(anchors.size());
     return Optional.of(
-        new AutoBlockShortfall(wanted, 0, reasons, Optional.of(conflicting.anchorBlock())));
+        new AutoBlockShortfall(
+            wanted, placed, reasons, missing.map(AutoBlockSplit.Anchor::anchorBlock)));
   }
 }

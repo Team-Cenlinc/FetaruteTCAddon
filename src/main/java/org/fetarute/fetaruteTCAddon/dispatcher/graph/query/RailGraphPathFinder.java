@@ -17,6 +17,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.control.EdgeOverrideRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.network.RailNetwork;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -227,7 +228,7 @@ public final class RailGraphPathFinder {
         }
 
         Double bestKnown = dist.get(neighbor);
-        int nextHops = hops.get(current) + 1;
+        int nextHops = hops.get(current) + (AutoBlockIds.isAutoBlock(neighbor) ? 0 : 1);
         if (bestKnown == null || nextDistance + COST_EPSILON < bestKnown) {
           dist.put(neighbor, nextDistance);
           hops.put(neighbor, nextHops);
@@ -236,6 +237,7 @@ public final class RailGraphPathFinder {
           queue.add(new Entry(neighbor, nextDistance));
         } else if (nextDistance <= bestKnown + COST_EPSILON
             && prefersPredecessor(
+                prev,
                 nextHops,
                 current,
                 edge,
@@ -295,6 +297,7 @@ public final class RailGraphPathFinder {
 
   /** 等长平局时，候选前驱是否优于已记录的前驱：先比区间数，再比节点，同节点再比区间。 */
   private static boolean prefersPredecessor(
+      Map<NodeId, NodeId> previous,
       int candidateHops,
       NodeId candidate,
       RailEdge candidateEdge,
@@ -307,11 +310,20 @@ public final class RailGraphPathFinder {
     if (candidateHops != recordedHops) {
       return candidateHops < recordedHops;
     }
-    int byNode = candidate.compareTo(recorded);
+    int byNode =
+        namedPredecessor(previous, candidate).compareTo(namedPredecessor(previous, recorded));
     if (byNode != 0) {
       return byNode < 0;
     }
     return candidateEdge.id().compareTo(recordedEdge.id()) < 0;
+  }
+
+  /** 只在等价、同有名区间数的平局中回看原节点。自动点坐标的字典序不应改变原进路。 */
+  private static NodeId namedPredecessor(Map<NodeId, NodeId> previous, NodeId node) {
+    while (AutoBlockIds.isAutoBlock(node) && previous.containsKey(node)) {
+      node = previous.get(node);
+    }
+    return node;
   }
 
   private record MemoKey(NodeId from, NodeId to, Set<EdgeId> overrideBlocked) {}

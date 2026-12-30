@@ -43,6 +43,13 @@ public final class AutoBlockPlanner {
       Objects.requireNonNull(blocker, "blocker");
     }
 
+    /** TC 在轨段交界略微前移。普通平轨按一格定中心，弯道、坡道和残段不能据此放点。 */
+    public static Piece regular(double entry, double exit) {
+      return Math.abs(exit - entry - 1.0) < 1.0e-4
+          ? new Piece(entry, entry + 1.0, Optional.empty())
+          : new Piece(entry, exit, Optional.of(AutoBlockShortfall.Reason.UNSUPPORTED));
+    }
+
     /** 只给本包测试用：不能放点的段一律按带牌子计，汇报原因不准，正式代码要写明原因。 */
     Piece(double entryDistance, double exitDistance, boolean eligible) {
       this(
@@ -54,10 +61,6 @@ public final class AutoBlockPlanner {
     /** 能否在段内放点。 */
     public boolean eligible() {
       return blocker.isEmpty();
-    }
-
-    boolean ordinaryTrack() {
-      return blocker.filter(AutoBlockShortfall.Reason.NOT_TCC::equals).isPresent();
     }
   }
 
@@ -125,8 +128,7 @@ public final class AutoBlockPlanner {
   /**
    * 挑选闭塞点。
    *
-   * <p>第一段与最后一段是两端节点自己的轨道，不放点。中间全是普通轨道的区间本来就不切，不算少切；两端节点是 TCC 节点也一样。
-   * 中间没有别的轨道段时才看两端节点段：两端都是普通轨道不切，否则是两个 TCC 节点直连，算少切。
+   * <p>第一段与最后一段是两端节点自己的轨道，不放点。
    *
    * @param pieces 行走依次经过的轨道段
    * @param length 区间长度
@@ -140,11 +142,7 @@ public final class AutoBlockPlanner {
     Objects.requireNonNull(settings, "settings");
     Objects.requireNonNull(check, "check");
     int spacing = settings.spacingBlocks();
-    List<Piece> track = pieces.size() < 3 ? pieces : pieces.subList(1, pieces.size() - 1);
-    if (!settings.enabled()
-        || !(length > spacing)
-        || pieces.isEmpty()
-        || track.stream().allMatch(Piece::ordinaryTrack)) {
+    if (!settings.enabled() || !(length > spacing) || pieces.isEmpty()) {
       return Plan.NONE;
     }
     int segments = (int) Math.ceil(length / spacing);
@@ -211,10 +209,21 @@ public final class AutoBlockPlanner {
     if (low > high) {
       return candidates;
     }
-    for (int pieceIndex = 1; pieceIndex < pieces.size() - 1; pieceIndex++) {
+    // 轨段按里程连续排列，普通轨一格一段，逐目标只看本窗口。
+    int start = 1;
+    int end = pieces.size() - 1;
+    while (start < end) {
+      int mid = (start + end) >>> 1;
+      if (pieces.get(mid).exitDistance() <= low) {
+        start = mid + 1;
+      } else {
+        end = mid;
+      }
+    }
+    for (int pieceIndex = start; pieceIndex < pieces.size() - 1; pieceIndex++) {
       Piece piece = pieces.get(pieceIndex);
-      if (piece.exitDistance() <= low || piece.entryDistance() >= high) {
-        continue;
+      if (piece.entryDistance() >= high) {
+        break;
       }
       if (!piece.eligible()) {
         blocked.add(piece.blocker().orElseThrow());

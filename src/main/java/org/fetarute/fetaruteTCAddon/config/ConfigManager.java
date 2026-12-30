@@ -2454,7 +2454,7 @@ public final class ConfigManager {
   /**
    * 调度图相关配置（默认速度、牌子锚点搜索半径、跨世界与自动闭塞点）。
    *
-   * @param autoBlock 长 TCC 区间的自动闭塞点
+   * @param autoBlock 普通轨与 TCC 长区间的自动闭塞点
    */
   public record GraphSettings(
       double defaultSpeedBlocksPerSecond,

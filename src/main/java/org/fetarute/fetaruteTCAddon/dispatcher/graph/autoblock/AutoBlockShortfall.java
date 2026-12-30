@@ -9,7 +9,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 /**
  * 一条长区间没能按间隔切够闭塞点：应切几个、切了几个、为什么。
  *
- * <p>只对 TCC 区间记：普通轨道本来就不切。建图结束后汇报给管理员，便于到现场核对是改轨道还是改牌子。
+ * <p>建图结束后汇报给管理员，便于到现场核对是改轨道还是改牌子。
  *
  * @param wanted 按间隔应切的闭塞点个数
  * @param placed 实际切出的个数，少于 {@code wanted}
@@ -23,8 +23,8 @@ public record AutoBlockShortfall(
   public enum Reason {
     /** 两端节点之间没有别的轨道段：整段都是两端节点自己的轨道。 */
     NO_INTERIOR_TRACK,
-    /** 目标附近是普通轨道。 */
-    NOT_TCC,
+    /** 附近没有支持的轨道或平直普通轨。 */
+    UNSUPPORTED,
     /** 目标附近的轨道段是道岔。 */
     JUNCTION,
     /** 目标附近的轨道段上有牌子。 */

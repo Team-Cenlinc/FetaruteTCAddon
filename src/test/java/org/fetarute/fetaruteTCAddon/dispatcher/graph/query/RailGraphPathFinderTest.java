@@ -19,6 +19,46 @@ import org.junit.jupiter.api.Test;
 
 final class RailGraphPathFinderTest {
 
+  /** 拆成多条边后不能改走多一个道岔的路径。正反向仍复查内部封锁。 */
+  @Test
+  void splittingDoesNotChangeCostsOrPhysicalBlockage() {
+    String a = "AUTO:world:10:0:0";
+    String b = "AUTO:world:20:0:0";
+    String c = "AUTO:world:30:0:0";
+    var nodes = Set.of(node("START"), node("END"), node("SW"), node(a), node(b), node(c));
+    var edges =
+        Set.of(
+            edge("START", a, 10),
+            edge(a, b, 10),
+            edge(b, c, 10),
+            edge(c, "END", 10),
+            edge("START", "SW", 20),
+            edge("SW", "END", 20));
+    for (String start : List.of("START", "END")) {
+      NodeId from = NodeId.of(start), to = NodeId.of(start.equals("START") ? "END" : "START");
+      var finder = new RailGraphPathFinder();
+      var open =
+          finder
+              .shortestPath(
+                  graph(nodes, edges, Set.of()),
+                  from,
+                  to,
+                  RailGraphPathFinder.Options.shortestDistance())
+              .orElseThrow();
+      assertEquals(40, open.totalLengthBlocks());
+      assertEquals(4, open.edges().size());
+      var closed =
+          finder
+              .shortestPath(
+                  graph(nodes, edges, Set.of(EdgeId.undirected(NodeId.of(a), NodeId.of(b)))),
+                  from,
+                  to,
+                  RailGraphPathFinder.Options.shortestDistance())
+              .orElseThrow();
+      assertEquals(List.of(from, NodeId.of("SW"), to), closed.nodes());
+    }
+  }
+
   @Test
   void returnsEmptyWhenNodeMissing() {
     RailGraph graph = SimpleRailGraph.empty();

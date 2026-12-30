@@ -4,22 +4,30 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.UUID;
+import org.bukkit.World;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.ExploredRailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfallReport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplit;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailNodeRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
@@ -126,6 +134,77 @@ class RailGraphBuildJobTest {
     assertEquals(0, state.exactZoneCount(), "相邻子区间只在闭塞点那段轨道上重合，不生成联锁区");
     assertEquals(
         List.of(a, AUTO_1, AUTO_2, b), AutoBlockSpans.byNamedEdge(graph).get(named).nodes());
+  }
+
+  @Test
+  void sharedFirstAnchorKeepsSeparatePathsAndPhysicalInterlocking() {
+    UUID world = UUID.randomUUID();
+    var a = NodeId.of("A");
+    var b = NodeId.of("B");
+    var c = NodeId.of("C");
+    var d = NodeId.of("D");
+    var ab = EdgeId.undirected(a, b);
+    var cd = EdgeId.undirected(c, d);
+    var last = new RailBlockPos(450, 64, 0);
+    var other = AutoBlockIds.nodeIdFor("world", last);
+    var second =
+        new AutoBlockSplit(
+            c,
+            List.of(
+                new AutoBlockSplit.Anchor(AUTO_1, BLOCK_1), new AutoBlockSplit.Anchor(other, last)),
+            List.of(100, 110, 90),
+            List.of(cells(400, 100), cells(100, 450), cells(450, 500)));
+    var edges =
+        Map.of(
+            ab,
+            splitEdge(a),
+            cd,
+            new ExploredRailEdge(
+                300,
+                new RailEdgeFootprint(1, true, cells(400, 100, 450, 500)),
+                Optional.of(second)));
+    var graph =
+        RailGraphBuildJob.buildGraph(
+            world,
+            List.of(
+                node(world, a, 0), node(world, b, 300), node(world, c, 400), node(world, d, 500)),
+            edges);
+    assertTrue(graph.findNode(AUTO_1).isEmpty());
+    var spans = AutoBlockSpans.byNamedEdge(graph);
+    assertEquals(List.of(a, AUTO_2, b), spans.get(ab).nodes());
+    assertEquals(List.of(c, other, d), spans.get(cd).nodes());
+    var state = ((RailGraphInterlockingSupport) graph).interlockingState();
+    var firstZone = state.zoneKeysForEdge(EdgeId.undirected(a, AUTO_2));
+    assertFalse(firstZone.isEmpty());
+    assertEquals(firstZone, state.zoneKeysForEdge(EdgeId.undirected(c, other)));
+    World level = mock(World.class);
+    when(level.getUID()).thenReturn(world);
+    when(level.getName()).thenReturn("world");
+    var service = new RailGraphService();
+    service.putSnapshot(level, graph, Instant.EPOCH);
+    service.putEdgeOverride(
+        new RailEdgeOverrideRecord(
+            world,
+            ab,
+            OptionalDouble.of(5.0),
+            OptionalDouble.empty(),
+            Optional.empty(),
+            true,
+            Optional.empty(),
+            Instant.EPOCH));
+    var overrides = service.edgeOverrides(world);
+    for (var sub : spans.get(ab).subEdges()) {
+      assertTrue(overrides.get(sub).blockedManual());
+      assertEquals(OptionalDouble.of(5.0), overrides.get(sub).speedLimitBlocksPerSecond());
+    }
+    assertTrue(spans.get(cd).subEdges().stream().noneMatch(overrides::containsKey));
+    var reports = AutoBlockShortfallReport.collect(edges, graph);
+    assertEquals(2, reports.size());
+    for (var report : reports) {
+      assertEquals(2, report.shortfall().wanted());
+      assertEquals(1, report.shortfall().placed());
+      assertEquals(Optional.of(BLOCK_1), report.shortfall().location());
+    }
   }
 
   @Test

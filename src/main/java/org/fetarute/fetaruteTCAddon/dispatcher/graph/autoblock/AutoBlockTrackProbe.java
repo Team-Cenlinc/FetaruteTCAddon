@@ -11,12 +11,12 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
  */
 public interface AutoBlockTrackProbe {
 
-  /** 不放任何闭塞点，所有轨道都按普通轨道看待。 */
+  /** 不支持自动闭塞的探索器。 */
   AutoBlockTrackProbe NONE =
       new AutoBlockTrackProbe() {
         @Override
         public Optional<AutoBlockShortfall.Reason> blocker(RailPiece piece) {
-          return Optional.of(AutoBlockShortfall.Reason.NOT_TCC);
+          return Optional.of(AutoBlockShortfall.Reason.UNSUPPORTED);
         }
 
         @Override
@@ -26,7 +26,7 @@ public interface AutoBlockTrackProbe {
       };
 
   /**
-   * 这段轨道为什么不能放闭塞点：只认 TCC 轨道，且不是道岔、段上没有任何牌子、几何不会随动画变化。
+   * 这段轨道为什么不能放闭塞点：普通轨只选平直轨，TCC 排除动画，均检查道岔和牌子。
    *
    * @param piece 行走当前所在的轨道段
    * @return 能放时为空

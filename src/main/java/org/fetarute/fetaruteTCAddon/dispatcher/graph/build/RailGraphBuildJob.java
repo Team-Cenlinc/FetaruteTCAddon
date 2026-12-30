@@ -92,7 +92,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
    * @param seedRails HERE 模式的起始轨道锚点集合（优先来自 TCC 编辑器选中位置，其次来自牌子/脚下轨道）
    * @param tickBudgetMs 每 tick 可消耗的时间预算（毫秒）；越小越不易卡服但构建更慢
    * @param chunkLoadOptions 是否启用沿轨道异步加载区块（HERE 模式默认开启）
-   * @param autoBlockSettings 长 TCC 区间的自动闭塞点
+   * @param autoBlockSettings 长区间的自动闭塞点
    */
   public RailGraphBuildJob(
       JavaPlugin plugin,
@@ -182,7 +182,7 @@ public final class RailGraphBuildJob implements Runnable, RailGraphBuildTask {
    * @param continuation 续跑状态快照
    * @param tickBudgetMs 每 tick 可消耗的时间预算（毫秒）
    * @param chunkLoadOptions 本次续跑允许加载的 chunk 配额
-   * @param autoBlockSettings 长 TCC 区间的自动闭塞点
+   * @param autoBlockSettings 长区间的自动闭塞点
    */
   public RailGraphBuildJob(
       JavaPlugin plugin,

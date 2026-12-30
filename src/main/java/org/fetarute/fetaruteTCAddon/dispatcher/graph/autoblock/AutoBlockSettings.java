@@ -3,7 +3,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock;
 /**
  * 自动闭塞点的建图配置（{@code graph.auto-block}）。
  *
- * @param enabled 是否在长 TCC 区间里自动生成闭塞点
+ * @param enabled 是否在长区间里自动生成闭塞点
  * @param spacingBlocks 目标间隔（格）：区间长度超过它才切，切出的各段尽量等长
  */
 public record AutoBlockSettings(boolean enabled, int spacingBlocks) {

@@ -9293,7 +9293,7 @@ public final class FtaGraphCommand {
   }
 
   /**
-   * 汇报没按间隔切够自动闭塞点的 TCC 区间。
+   * 汇报没按间隔切够自动闭塞点的区间。
    *
    * <p>只是诊断：算不出或发不出时记一行日志，不打断后面的收尾（通知 TrainCarts 登记节点等）。
    */
@@ -9318,7 +9318,7 @@ public final class FtaGraphCommand {
     plugin
         .getLogger()
         .warning(
-            "调度图构建：以下 TCC 区间未按间隔切够自动闭塞点: world="
+            "调度图构建：以下区间未按间隔切够自动闭塞点: world="
                 + world.getName()
                 + " "
                 + reports.stream()
