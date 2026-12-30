@@ -11,6 +11,7 @@ import java.util.OptionalLong;
 import java.util.TreeMap;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
+import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.plan.Band;
 
 /**
@@ -71,6 +72,7 @@ public record TimetableBuildOptions(
    * @param departureGateEdges 停站发车前要先拿到的前方边数（{@code max(lookahead-edges, min-clear-edges)}），
    *     不足授权余量时继续往前要，不在下一停车点截止；零表示发车只按制动距离加余量要
    * @param trainLengthBlocks 各交路的保守车长（格），按出车编组算，与运行时尾部保护量车身的口径一致；没有的交路车长未知
+   * @param cbtc 运行时允许移动授权与速度曲线时，才核对可共享的站间边
    * @param softMarginSeconds 软余量（{@code timetable.soft-margin-seconds}）：周期层里闭塞格放出之后再加的缓冲秒数。
    *     闭塞时间里已含运行时的全部硬要求，余量为 0 的车对表上不撞，但前车稍一晚点后车就要刹车等信号；缓冲让周期层把前后车在同一闭塞分区上 隔开这么多秒。只加在周期层，预订表与终判仍按 0
    *     秒判冲突；编表按 b、⌈b/2⌉ 降档试，每档与不加缓冲的表逐项比过才采用（{@code TimetableBuilder#softMarginWorse}：车数、间隔、冲突、
@@ -83,7 +85,31 @@ public record TimetableBuildOptions(
       double tickSeconds,
       int departureGateEdges,
       Map<UUID, Long> trainLengthBlocks,
-      int softMarginSeconds) {
+      int softMarginSeconds,
+      boolean cbtc) {
+
+    /** 命令与离线回放共用运行时的制动、授权余量、发车前瞻与 CBTC 开关。车长由编表时的编组补齐。 */
+    public static Following fromConfig(ConfigManager.ConfigView config) {
+      if (config == null) {
+        return Following.NONE;
+      }
+      ConfigManager.RuntimeSettings runtime = config.runtimeSettings();
+      double margin =
+          Math.max(
+              runtime.followingMinClearBlocks(),
+              runtime.followingStopMarginBlocks() + runtime.movementAuthorityCautionMarginBlocks());
+      // 后车在信号与移动授权前按常用制动刹停（不乘自动运行的舒适比例），闭塞时间按它算。
+      ConfigManager.TrainConfigSettings trains = config.trainConfigSettings();
+      return new Following(
+          trains.forType(trains.defaultTrainType()).decelBps2(),
+          margin,
+          runtime.rearGuardEdges(),
+          runtime.dispatchTickIntervalTicks() / 20.0D,
+          Math.max(runtime.lookaheadEdges(), runtime.minClearEdges()),
+          Map.of(),
+          config.timetableSettings().softMarginSeconds(),
+          runtime.supportsCbtc());
+    }
 
     /** 不按闭塞时间算。 */
     public static final Following NONE = new Following(0.0D, 0.0D, 0, 0.0D, Map.of());
@@ -113,7 +139,8 @@ public record TimetableBuildOptions(
           tickSeconds,
           departureGateEdges,
           trainLengthBlocks,
-          0);
+          0,
+          false);
     }
 
     public Following {
@@ -131,6 +158,7 @@ public record TimetableBuildOptions(
         rearGuardEdges = 0;
         tickSeconds = 0.0D;
       }
+      cbtc = valid && cbtc;
       departureGateEdges = valid ? Math.max(0, departureGateEdges) : 0;
       // 不按闭塞时间算时没有闭塞格，软余量无处可加。
       softMarginSeconds = valid ? Math.max(0, softMarginSeconds) : 0;
@@ -166,7 +194,8 @@ public record TimetableBuildOptions(
           tickSeconds,
           departureGateEdges,
           lengths,
-          softMarginSeconds);
+          softMarginSeconds,
+          cbtc);
     }
 
     /** 换一个软余量，其它规则不变。 */
@@ -178,7 +207,8 @@ public record TimetableBuildOptions(
           tickSeconds,
           departureGateEdges,
           trainLengthBlocks,
-          seconds);
+          seconds,
+          cbtc);
     }
 
     /** 实际生效的软余量：不按闭塞时间算时为 0。 */

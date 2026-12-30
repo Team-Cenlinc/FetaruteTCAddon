@@ -543,7 +543,7 @@ public final class FtaTimetableCommand {
       }
     }
     TimetableBuildOptions.Following following =
-        followingRules(
+        TimetableBuildOptions.Following.fromConfig(
                 plugin.getConfigManager() == null ? null : plugin.getConfigManager().current())
             .withTrainLengths(trainLengths);
     if (!unknownLength.isEmpty()) {
@@ -2969,33 +2969,6 @@ public final class FtaTimetableCommand {
         run.approach().windowBlocks(),
         run.approach().depotSpeedBps(),
         run.stationStopOverheadSeconds());
-  }
-
-  /**
-   * 编表的跟车规则：与运行时控车读同一组配置，快车被卡按它算闭塞时间。减速度按默认车种（与 {@link #runCurveSettings} 同一来源）。 车长不在配置里，由 build
-   * 按出车编组补上（{@link #trainLengthsOf}）。软余量取 {@code timetable.soft-margin-seconds}。
-   *
-   * @param config 当前配置；为空时（插件未加载配置）不按闭塞时间算
-   */
-  static TimetableBuildOptions.Following followingRules(ConfigManager.ConfigView config) {
-    if (config == null) {
-      return TimetableBuildOptions.Following.NONE;
-    }
-    ConfigManager.RuntimeSettings runtime = config.runtimeSettings();
-    double margin =
-        Math.max(
-            runtime.followingMinClearBlocks(),
-            runtime.followingStopMarginBlocks() + runtime.movementAuthorityCautionMarginBlocks());
-    // 后车在信号与移动授权前按常用制动刹停（不乘自动运行的舒适比例），闭塞时间按它算。
-    ConfigManager.TrainConfigSettings trains = config.trainConfigSettings();
-    return new TimetableBuildOptions.Following(
-        trains.forType(trains.defaultTrainType()).decelBps2(),
-        margin,
-        runtime.rearGuardEdges(),
-        runtime.dispatchTickIntervalTicks() / 20.0D,
-        Math.max(runtime.lookaheadEdges(), runtime.minClearEdges()),
-        Map.of(),
-        config.timetableSettings().softMarginSeconds());
   }
 
   /**

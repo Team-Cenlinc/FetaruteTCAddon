@@ -38,6 +38,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.RunCurveModel;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.persist.RailEdgeOverrideRecord;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
@@ -110,6 +111,15 @@ class TimetableReplayProbeTest {
     for (RailEdgeOverrideRecord record : provider.railEdgeOverrides().listByWorld(world)) {
       overrides.put(record.edgeId(), record);
     }
+    // 离线直接读库时也要把有名区间的限速带给子边，与 RailGraphService 的运行快照一致。
+    AutoBlockSpans.byNamedEdge(graph)
+        .forEach(
+            (id, span) -> {
+              var override = overrides.get(id);
+              if (override != null) {
+                span.subEdges().forEach(edge -> overrides.putIfAbsent(edge, override));
+              }
+            });
     RunCurveModel model =
         new RunCurveModel(
             RunCurveModel.Settings.forTimetable(config), TimetableEdgeSpeeds.resolver(overrides));
@@ -229,7 +239,7 @@ class TimetableReplayProbeTest {
             groupIntervals,
             new TimetableBuildOptions.Repair(
                 Duration.ofSeconds(tolerance), Duration.ofSeconds(tolerance)),
-            followingRules(config).withTrainLengths(lengths),
+            TimetableBuildOptions.Following.fromConfig(config).withTrainLengths(lengths),
             timetable.recoveryMinDwellSeconds(),
             Integer.parseInt(
                 env(
@@ -427,24 +437,6 @@ class TimetableReplayProbeTest {
     return configured > 0 && configured <= NO_IDLE_LIMIT_SECONDS
         ? (int) configured
         : VehicleDutyPlanner.Limits.DEFAULT_MAX_IDLE_SECONDS;
-  }
-
-  /** 与 {@code FtaTimetableCommand#followingRules} 同一口径。 */
-  private static TimetableBuildOptions.Following followingRules(ConfigManager.ConfigView config) {
-    ConfigManager.RuntimeSettings runtime = config.runtimeSettings();
-    double margin =
-        Math.max(
-            runtime.followingMinClearBlocks(),
-            runtime.followingStopMarginBlocks() + runtime.movementAuthorityCautionMarginBlocks());
-    ConfigManager.TrainConfigSettings trains = config.trainConfigSettings();
-    return new TimetableBuildOptions.Following(
-        trains.forType(trains.defaultTrainType()).decelBps2(),
-        margin,
-        runtime.rearGuardEdges(),
-        runtime.dispatchTickIntervalTicks() / 20.0D,
-        Math.max(runtime.lookaheadEdges(), runtime.minClearEdges()),
-        Map.of(),
-        config.timetableSettings().softMarginSeconds());
   }
 
   // ---------------------------------------------------------------- 报告

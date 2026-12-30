@@ -33,6 +33,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.RearGuardWindo
  * 两车之间真正需要的间隔因此随地点变，一个全网通用的裕量要么在这里不够、要么在那里白占。这里把同一套规则搬过来逐个资源算， 两条交路 A 在前、B 在后时，B 至少要比 A 晚发 {@code
  * max(A 放出 − B 要用)} 秒才一路不受阻（见 {@link #lead}）。
  *
+ * <p>站间共享仅替换 {@link StationSharing} 选中的整段站间走行。跟驰间隔和双车容量分开计时，交接范围以外仍由原前瞻和尾部保护约束。
+ *
  * <p>尾部保护的范围与运行时共用 {@link RearGuardWindow}，车长取自出车编组（{@link
  * TimetableBuildOptions.Following#trainLength}）。 车长未知的交路只有"要用"、没有"放出"：作为前车量不出间隔，调用方按占用区间算。
  */
@@ -129,7 +131,7 @@ final class BlockingTimes {
       TimetableConflictChecker.GraphIndex index,
       TimetableBuildOptions.Following rules,
       Trajectories trajectories) {
-    Path path = Path.of(profile);
+    Path path = new Path(profile, index.blocking().sharing(profile.routeId()));
     int points = path.nodes.size();
     if (points < 2) {
       return new BlockingTimes(Map.of(), Map.of());
@@ -152,13 +154,28 @@ final class BlockingTimes {
       // 尾部保护按整条边往回量，边 k 与点 k 同时落到保护之外；可它的终点 k+1 是下一条边的起点，要随边 k+1 才放出，
       // 而后车伸进边 k 时连 k+1 一起要——路径点不单独登记，这一截算在边上。
       String key = TimetableConflictChecker.edgeKey(path.edges.get(k));
-      put(needOut, releaseOut, key, front.edges[k] - tick, release, k + 1);
+      var sharing = path.entries.get(k);
+      if (sharing != null && release != null) {
+        // 整段只登记一次追踪和一次两列容量。更早车站发车的实际申请时刻仍从原有前瞻读取。
+        int exit = k + sharing.span().edges().size();
+        int start = (int) path.departure[k];
+        int clear = (int) path.departure[exit] + sharing.exitClear();
+        int need = (int) Math.floor(front.edges[k] - tick);
+        needOut.put(key, need);
+        releaseOut.put(key, (int) Math.ceil(start + sharing.headway(start, clear) + tick));
+        needOut.put(key + StationSharing.CAPACITY, need);
+        releaseOut.put(key + StationSharing.CAPACITY, (int) Math.ceil(clear + tick));
+        k = exit - 1;
+      } else {
+        put(needOut, releaseOut, key, front.edges[k] - tick, release, k + 1);
+      }
     }
     for (int k = 0; k < points; k++) {
       NodeId node = path.nodes.get(k);
       NodeType type = types.get(node);
-      // 点 k 在前沿伸进驶入它的那条边时就要用，不等前沿走到它。
-      double need = (k == 0 ? front.points[0] : front.edges[k - 1]) - tick;
+      // 固定边一进就要终点。共享边到制动前沿碰到站界时才要到达站。
+      double need =
+          (k == 0 || path.exits.containsKey(k) ? front.points[k] : front.edges[k - 1]) - tick;
       if (type == NodeType.SWITCHER) {
         put(needOut, releaseOut, TimetableConflictChecker.junctionKey(node), need, release, k);
       } else if (type == NodeType.STATION) {
@@ -201,10 +218,27 @@ final class BlockingTimes {
         front.hold(path.departure[from]);
         front.advance(path.departure[from], departureGate(path, from, rules));
       }
+      // 固定直连边起步即整边申请。共享段只含普通通过点，直接用选区时量出的站界时刻，
+      // 不为相同走行再生成一次逐格曲线。
+      if ((to == from + 1 || path.entries.containsKey(from) && path.exits.containsKey(to))
+          && path.stop[from]
+          && path.stop[to]) {
+        double at = path.departure[from];
+        if (path.entries.containsKey(from)) {
+          front.advance(at, path.x[from] + rules.marginBlocks());
+          at += path.entries.get(from).stationNeed();
+          front.hold(at);
+        }
+        front.advance(at, path.x[to]);
+        from = to;
+        continue;
+      }
       Optional<RunTimeModel.Trajectory> trajectory =
-          trajectories.of(
-              new RunTimeModel.Run(
-                  path.nodes.subList(from, to + 1), path.edges.subList(from, to), 0.0D, true));
+          path.exits.containsKey(from)
+              ? path.exits.get(from).exitTrajectory()
+              : trajectories.of(
+                  new RunTimeModel.Run(
+                      path.nodes.subList(from, to + 1), path.edges.subList(from, to), 0.0D, true));
       if (trajectory.isPresent() && trajectory.get().samples() >= 2) {
         sampled(path, from, to, trajectory.get(), rules, front);
       } else {
@@ -353,11 +387,16 @@ final class BlockingTimes {
     while (to < last && path.x[to] - path.x[from] < rules.marginBlocks()) {
       to++;
     }
+    // 只有后车已完整进入选区，才可在共享站间按制动前沿估算。前一站出发时车尾仍在入口外，
+    // MovingAuthority 不能接管，先前要求的固定资源不能被之后的曲线覆盖。
+    if (path.entries.containsKey(from)) {
+      return Math.min(path.x[to], path.x[from] + Math.max(1.0D, rules.marginBlocks()));
+    }
     return path.x[to];
   }
 
   /** 制动距离加授权余量。 */
-  private static double reach(double speed, TimetableBuildOptions.Following rules) {
+  static double reach(double speed, TimetableBuildOptions.Following rules) {
     return speed * speed / (2.0D * rules.decelBps2()) + rules.marginBlocks();
   }
 
@@ -396,6 +435,12 @@ final class BlockingTimes {
     for (; released < points; released++) {
       release[released] = path.arrival[points - 1] + tick;
     }
+    for (var selected : path.entries.entrySet()) {
+      // 只有入口节点可解除整条站间边的额外拖延。不得提前释放入口固定边自己的车身和尾部保护。
+      int entry = selected.getKey();
+      double clear = path.departure[entry] + selected.getValue().enterClear() + tick;
+      release[entry] = Math.min(release[entry], Math.max(release[entry - 1], clear));
+    }
     return release;
   }
 
@@ -409,16 +454,16 @@ final class BlockingTimes {
     final boolean[] routeNode;
     final boolean[] stop;
 
-    static Path of(TimetableConflictChecker.RouteProfile profile) {
-      return new Path(profile);
-    }
+    final Map<Integer, StationSharing> entries = new HashMap<>();
+    final Map<Integer, StationSharing> exits = new HashMap<>();
 
-    private Path(TimetableConflictChecker.RouteProfile profile) {
+    private Path(TimetableConflictChecker.RouteProfile profile, List<StationSharing> sharing) {
       List<Double> x = new ArrayList<>();
       List<Double> arrival = new ArrayList<>();
       List<Double> departure = new ArrayList<>();
       List<Boolean> routeNode = new ArrayList<>();
       List<Boolean> stop = new ArrayList<>();
+
       List<TimetableStop> stops = profile.stops();
       for (TimetableTimingCalculator.SegmentTiming segment : profile.segments()) {
         List<NodeId> segmentNodes = segment.nodes();
@@ -448,6 +493,22 @@ final class BlockingTimes {
           routeNode.add(end);
           stop.add(end && stopsAt(stops, segment.toStop()));
         }
+      }
+      // 选区已按交路顺序排列，整条路径只向前扫描一次。
+      int entry = 0;
+      for (var span : sharing) {
+        while (entry < edges.size() && !edges.get(entry).id().equals(span.edge())) {
+          entry++;
+        }
+        int exit = entry + span.span().edges().size();
+        if (entry < 1
+            || exit >= nodes.size()
+            || !nodes.subList(entry, exit + 1).equals(span.span().nodes())) {
+          throw new IllegalArgumentException("shared-path");
+        }
+        entries.put(entry, span);
+        exits.put(exit, span);
+        entry = exit;
       }
       int n = nodes.size();
       this.x = new double[n];
