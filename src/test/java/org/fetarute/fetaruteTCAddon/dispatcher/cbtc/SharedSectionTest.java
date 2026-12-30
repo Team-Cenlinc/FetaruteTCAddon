@@ -15,7 +15,9 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import org.bukkit.Server;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
@@ -147,6 +149,15 @@ class SharedSectionTest {
 
   private MovingAuthority.Batch publish(
       SharedSection section, long sequence, List<ShadowFrame.Train> items, double room) {
+    return publish(section, sequence, items, room, () -> true);
+  }
+
+  private MovingAuthority.Batch publish(
+      SharedSection section,
+      long sequence,
+      List<ShadowFrame.Train> items,
+      double room,
+      BooleanSupplier current) {
     var evidence = new HashMap<UUID, FixedReplay.Evidence>();
     var grants = new ArrayList<MovingAuthority.Grant>();
     for (var t : items) {
@@ -189,7 +200,8 @@ class SharedSectionTest {
               source.fixedReplay(),
               OptionalDouble.of(720));
     }
-    section.renew(source, batch, .75, new TrainObservations.Budget(clock.get(), clock::get));
+    section.renew(
+        source, batch, .75, current, new TrainObservations.Budget(clock.get(), clock::get));
     return batch;
   }
 
@@ -330,11 +342,15 @@ class SharedSectionTest {
   }
 
   private void start() {
+    start(() -> true);
+  }
+
+  private void start(BooleanSupplier current) {
     assertTrue(ledger.acquire(forward("T1")).allowed());
     assertFalse(ledger.canEnterPreview(forward("T2")).allowed());
     assertTrue(ledger.exchangeSectionFence(ledger.version(), Optional.empty(), Optional.of(gate)));
     assertFalse(ledger.acquire(forward("T2")).allowed());
-    publish(gate, 1, trains);
+    publish(gate, 1, trains, 0, current);
   }
 
   /** 后车只跟到直接前车尾界。前车车头先过出口不算出清，独占出口不能被同向预告放行。 */
@@ -569,9 +585,8 @@ class SharedSectionTest {
 
   @Test
   void synchronousTrackChangeRevokesAdmissionAndSpeed() {
-    start();
-    var current = new java.util.concurrent.atomic.AtomicBoolean(true);
-    gate.bind(current::get);
+    var current = new AtomicBoolean(true);
+    start(current::get);
     assertEquals(gate.speed("T2"), gate.requiredSpeed("T2"));
     assertThrows(IllegalArgumentException.class, () -> gate.requiredSpeed("T2~1"));
     assertTrue(ledger.canEnterPreview(forward("T2")).allowed());
@@ -581,6 +596,65 @@ class SharedSectionTest {
     assertThrows(IllegalArgumentException.class, () -> gate.requiredSpeed("T2"));
     assertEquals(0, gate.speed("T2~1"));
     assertTrue(Double.isInfinite(gate.speed("outside")));
+  }
+
+  /** 新帧仍在核对现场时，旧帧不能借用新帧的有效条件恢复速度或准入。 */
+  @Test
+  void validationOfNextFrameCannotReviveOldPermit() {
+    var oldValid = new AtomicBoolean(true);
+    start(oldValid::get);
+    assertTrue(gate.speed("T2") > 0);
+    clock.addAndGet(50_000_000);
+    var checking = new AtomicBoolean();
+    BooleanSupplier candidate =
+        () -> {
+          if (!checking.compareAndSet(false, true)) {
+            return true;
+          }
+          oldValid.set(false);
+          assertEquals(0, gate.speed("T2"));
+          assertFalse(ledger.canEnterPreview(forward("T2")).allowed());
+          return false;
+        };
+    assertThrows(IllegalArgumentException.class, () -> publish(gate, 2, trains, 0, candidate));
+    assertTrue(checking.get());
+    assertFalse(gate.active());
+  }
+
+  /** 校验过程中撤权后，本次读取也不能把刚才取得的许可交出去。 */
+  @Test
+  void revocationDuringReadInvalidatesTheCapturedFrame() {
+    var revoke = new AtomicBoolean();
+    start(
+        () -> {
+          if (revoke.get()) {
+            gate.revoke();
+          }
+          return true;
+        });
+    assertTrue(gate.speed("T2") > 0);
+    revoke.set(true);
+    assertEquals(0, gate.speed("T2"));
+    assertFalse(gate.active());
+  }
+
+  /** 现场复核恰好跨过 150 ms 时效的当次读取也要锁闭。 */
+  @Test
+  void expiryDuringReadCannotReturnSpeed() {
+    var delay = new AtomicLong();
+    start(
+        () -> {
+          clock.addAndGet(delay.getAndSet(0));
+          return true;
+        });
+    clock.addAndGet(BrakeTrial.MAX_GAP_NANOS - 1);
+    assertTrue(gate.speed("T2") > 0);
+    delay.set(1);
+    assertEquals(0, gate.speed("T2"));
+    delay.set(1);
+    assertTrue(gate.indication("T2").orElseThrow().locked());
+    assertFalse(ledger.canEnterPreview(forward("T2")).allowed());
+    assertEquals(1, delay.get());
   }
 
   /** 确认和首次许可之间没有旧许可可查。即使名单已经写完，也必须检查这一帧的连续资格。 */
@@ -627,13 +701,14 @@ class SharedSectionTest {
   /** 最后一次同步复核也在两毫秒内，检查过程中禁止提前发布新许可。 */
   @Test
   void finalValidationCannotPublishAnOverBudgetFrame() {
-    gate.bind(
+    BooleanSupplier current =
         () -> {
           assertFalse(gate.active());
           clock.addAndGet(TrainObservations.Budget.LIMIT_NANOS);
           return true;
-        });
-    assertThrows(TrainObservations.BudgetExceeded.class, () -> publish(gate, 1, trains));
+        };
+    assertThrows(
+        TrainObservations.BudgetExceeded.class, () -> publish(gate, 1, trains, 0, current));
     assertFalse(gate.active());
     assertEquals(0, gate.speed("T2"));
     assertTrue(gate.indication("T2").orElseThrow().locked());

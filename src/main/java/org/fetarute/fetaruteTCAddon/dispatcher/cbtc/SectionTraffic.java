@@ -198,7 +198,8 @@ final class SectionTraffic {
   }
 
   Optional<SectionIndication> indication(String train) {
-    return gate(train).flatMap(gate -> gate.indication(train));
+    var section = gate(train);
+    return section.isPresent() ? section.get().indication(train) : Optional.empty();
   }
 
   /** 控制台只跳过已实际共用的硬占用。预览和未获批的申请仍按原路径查占。 */
@@ -281,7 +282,8 @@ final class SectionTraffic {
     private final Set<UUID> stopped = new HashSet<>();
 
     boolean live() {
-      return section.filter(SharedSection::fresh).isPresent();
+      var gate = section;
+      return gate.isPresent() && gate.get().fresh();
     }
 
     private void install(SharedSection next, long stamp) {
@@ -471,8 +473,7 @@ final class SectionTraffic {
       if (batch.version() != ledger.version()) {
         throw new IllegalArgumentException("section-stamp");
       }
-      gate.bind(current);
-      gate.renew(source, batch, fraction, budget);
+      gate.renew(source, batch, fraction, current, budget);
       stopped.clear();
       for (int i = 0; i < handles.size(); i++) {
         budget.check();

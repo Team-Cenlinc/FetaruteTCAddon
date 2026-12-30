@@ -5,6 +5,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -38,7 +39,8 @@ final class SharedSection implements SectionFence {
     }
   }
 
-  private record Frame(long at, long tick, Map<String, Permit> permits) {}
+  /** 许可和取得许可时的现场版本一起发布。下一拍核验期间，旧许可仍须满足原来的条件。 */
+  private record Frame(long at, long tick, Map<String, Permit> permits, BooleanSupplier current) {}
 
   private final SectionRoster roster;
   private final Map<OccupancyResource, Integer> protectedOffsets = new HashMap<>();
@@ -52,7 +54,6 @@ final class SharedSection implements SectionFence {
   private final Set<OccupancyResource> downstream = new HashSet<>();
   private final NodeId exitNode;
   private volatile boolean revoked;
-  private java.util.function.BooleanSupplier synchronizedFrame = () -> true;
   private final LongSupplier clock;
   private volatile Optional<Frame> live = Optional.empty();
   // 仅用于阻止提前释放。锁闭时最后一次完整车位不能给速度、共享、授权或重新申请提供证据。
@@ -106,11 +107,11 @@ final class SharedSection implements SectionFence {
 
   /** 前车已移交固定闭塞。只继承同一帧剩余成员的上限，不给新首车提前提速。 */
   void inherit(SharedSection old) {
-    if (!old.fresh() || !old.roster.following().equals(roster)) {
+    var frame = old.live;
+    if (!old.fresh(frame.orElse(null)) || !old.roster.following().equals(roster)) {
       throw new IllegalStateException("section-handoff");
     }
-    synchronizedFrame = old.synchronizedFrame;
-    live = old.live;
+    live = frame;
     lastPositions = old.lastPositions;
   }
 
@@ -149,12 +150,7 @@ final class SharedSection implements SectionFence {
     return revoked;
   }
 
-  void bind(java.util.function.BooleanSupplier current) {
-    synchronizedFrame = current;
-  }
-
   void freeze() {
-    synchronizedFrame = () -> true;
     live = Optional.empty();
   }
 
@@ -167,16 +163,20 @@ final class SharedSection implements SectionFence {
     return fresh(live.orElse(null));
   }
 
-  /** 检查与读取使用同一份许可快照，不能拿新一帧的时效验证旧许可。 */
-  private boolean fresh(Frame f) {
-    if (f == null) {
-      return false;
-    }
-    long age = clock.getAsLong() - f.at();
-    return !revoked
-        && age >= 0
-        && age < BrakeTrial.MAX_GAP_NANOS
-        && synchronizedFrame.getAsBoolean();
+  /** 同步检查期间也可能撤权或交接，读完现场再确认返回的仍是本帧。 */
+  private boolean fresh(Frame frame) {
+    return valid(frame) && live.orElse(null) == frame;
+  }
+
+  /** 候选帧尚未发布，只核对其自身的版本和时效。现场检查用时计入许可年龄。 */
+  private boolean valid(Frame frame) {
+    return frame != null && timely(frame) && frame.current().getAsBoolean() && timely(frame);
+  }
+
+  /** 过期或已撤权的帧不再触碰现场，复核结束时仍须在同一有效期内。 */
+  private boolean timely(Frame frame) {
+    long age = clock.getAsLong() - frame.at();
+    return !revoked && age >= 0 && age < BrakeTrial.MAX_GAP_NANOS;
   }
 
   @Override
@@ -222,6 +222,7 @@ final class SharedSection implements SectionFence {
       ShadowFrame source,
       MovingAuthority.Batch batch,
       double fraction,
+      BooleanSupplier current,
       TrainObservations.Budget budget) {
     var old = live.orElse(null);
     boolean success = false;
@@ -299,9 +300,9 @@ final class SharedSection implements SectionFence {
         front = t.name();
       }
       budget.check();
-      var frame = new Frame(batch.sampledAt(), batch.sequence(), Map.copyOf(permits));
+      var frame = new Frame(batch.sampledAt(), batch.sequence(), Map.copyOf(permits), current);
       // 图版本和成员复核也占用本拍预算。整帧通过前，外部只能读到旧许可或封锁。
-      if (!fresh(frame)) {
+      if (!valid(frame) || live.orElse(null) != old) {
         throw new IllegalArgumentException("section-stale");
       }
       budget.check();
@@ -351,14 +352,17 @@ final class SharedSection implements SectionFence {
           ? 0
           : Double.POSITIVE_INFINITY;
     }
-    return livePermit(name).map(Permit::speed).orElse(0.0);
+    var permit = livePermit(name);
+    return permit.isPresent() ? permit.get().speed() : 0;
   }
 
   /** 监督下发一次读取同一帧的时效与车速。失效必须撤销整批，不能作为有效零速继续续期。 */
   double requiredSpeed(String name) {
-    return livePermit(name)
-        .orElseThrow(() -> new IllegalArgumentException("section-invalidated"))
-        .speed();
+    var permit = livePermit(name);
+    if (permit.isEmpty()) {
+      throw new IllegalArgumentException("section-invalidated");
+    }
+    return permit.get().speed();
   }
 
   private Optional<Permit> livePermit(String name) {
@@ -396,8 +400,7 @@ final class SharedSection implements SectionFence {
     String name = request.trainName();
     var frame = live.orElse(null);
     var ctx = request.directedContext().orElse(null);
-    if (frame == null
-        || !fresh()
+    if (!fresh(frame)
         || (request.purpose() != AuthorizationPurpose.RUNTIME_MOVE
             && !(roster.stationSpan()
                 && request.purpose() == AuthorizationPurpose.STATION_DEPARTURE))

@@ -94,7 +94,8 @@ final class TickSupervision {
   boolean current(OccupancyManager current, long now) {
     return manager == current
         && manager.version() == version
-        && previous.filter(r -> r.fresh(now)).isPresent();
+        && previous.isPresent()
+        && previous.get().fresh(now);
   }
 
   /** 只取当前完整帧的唯一同名列车。三帧连续有效后才能点名，STOP 或无正限速时不交给执行层。 */
