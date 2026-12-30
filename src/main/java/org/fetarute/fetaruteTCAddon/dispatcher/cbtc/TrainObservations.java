@@ -39,6 +39,10 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableServi
 final class TrainObservations {
   static final int SAMPLE_TICKS = 4;
   private final Map<MinecartGroup, ObservedConsist> observed = new IdentityHashMap<>();
+  // 会话只在主线程采样。复用查重表的容量，帧间只传递不可变车序，不保留上拍的查重结论。
+  private final Identities ids = new Identities();
+  private final Set<MinecartGroup> present = Collections.newSetFromMap(new IdentityHashMap<>(2));
+  private final Map<UUID, ShadowFrame.Train> current = new HashMap<>();
   // 同一帧已定位的首车，批量收紧时不再为每个目标遍历整组选区。
   private final Map<UUID, MinecartGroup> sampledGroups = new HashMap<>();
   private final Map<MinecartGroup, ShadowFrame.Train> handedOver = new IdentityHashMap<>();
@@ -62,10 +66,11 @@ final class TrainObservations {
   /** 按刚刚封存的首车实体绑定，不允许从同名车替补。 */
   TrainCartsRuntimeHandle handle(ShadowFrame.Train train) {
     var group = sampledGroups.get(train.headId());
-    if (group == null || !observed.get(group).cars().equals(train.cars())) {
+    var consist = observed.get(group);
+    if (consist == null || !consist.cars().equals(train.cars())) {
       throw new IllegalStateException("section-identity");
     }
-    return new TrainCartsRuntimeHandle(group);
+    return consist.handle();
   }
 
   /** 只忽略仍在固定出口向外运行的原编组，折返、拆编或重新进入时中断共享。 */
@@ -96,6 +101,8 @@ final class TrainObservations {
   }
 
   private final SectionPlan plan;
+  // 站间形状在踏勘时固定，逐帧只读出口边，不再遍历通过点。
+  private final Optional<EdgeId> stationApproach;
   private final Function<String, Optional<RouteProgressEntry>> progress;
   private final World world;
   private final Plans plans;
@@ -124,8 +131,12 @@ final class TrainObservations {
   record Budget(long begin, LongSupplier clock) {
     static final long LIMIT_NANOS = 2_000_000L;
 
+    boolean expired() {
+      return clock.getAsLong() - begin >= LIMIT_NANOS;
+    }
+
     void check() {
-      if (clock.getAsLong() - begin >= LIMIT_NANOS) {
+      if (expired()) {
         throw new BudgetExceeded();
       }
     }
@@ -153,6 +164,10 @@ final class TrainObservations {
     this.world = world;
     this.index = index;
     this.plan = plan;
+    this.stationApproach =
+        plan.stationSpan()
+            ? Optional.of(plan.edges().get(plan.edges().size() - 3))
+            : Optional.empty();
     this.progress = progress;
     this.plans = plans;
     for (int i = 0; i < plan.edges().size(); i++) {
@@ -165,6 +180,40 @@ final class TrainObservations {
     private final Set<String> trains = new HashSet<>();
     private final Set<String> tickets = new HashSet<>();
     private final Set<DutyKey> duties = new HashSet<>();
+    private final Set<UUID> cars = new HashSet<>();
+
+    /** 即使上次超时或中途拒帧，也要从空表开始核对全部身份。 */
+    void clear() {
+      trains.clear();
+      tickets.clear();
+      duties.clear();
+      cars.clear();
+    }
+
+    /** 只在装入名单时建立跨区身份索引，复用观测帧的运营日和运行 ID 规则。 */
+    void add(SectionRoster.Member member) {
+      var service =
+          new ShadowFrame.Service(
+              nonBlank(member.ticket()),
+              nonBlank(member.duty()),
+              nonBlank(member.uid()),
+              nonBlank(member.run()));
+      add(
+          ObservedConsist.Binding.bind(
+              Optional.empty(), member.name(), member.route(), service, Instant.EPOCH));
+      cars.addAll(member.cars());
+    }
+
+    private static Optional<String> nonBlank(String value) {
+      return value.isBlank() ? Optional.empty() : Optional.of(value);
+    }
+
+    boolean overlaps(Identities other) {
+      return !java.util.Collections.disjoint(trains, other.trains)
+          || !java.util.Collections.disjoint(tickets, other.tickets)
+          || !java.util.Collections.disjoint(duties, other.duties)
+          || !java.util.Collections.disjoint(cars, other.cars);
+    }
 
     void add(ObservedConsist.Binding binding) {
       var service = binding.service();
@@ -204,16 +253,17 @@ final class TrainObservations {
     if (lookup == null || !lookup.isValidForWorld(world)) {
       throw new IllegalArgumentException("lookup");
     }
-    var present =
-        candidates(
-            lookup,
-            index,
-            budget,
-            group -> {
-              if (!downstream(group) && !observed.containsKey(group)) {
-                observed.put(group, new ObservedConsist(group, world, budget));
-              }
-            });
+    present.clear();
+    collectCandidates(
+        lookup,
+        index,
+        budget,
+        present,
+        group -> {
+          if (!downstream(group) && !observed.containsKey(group)) {
+            observed.put(group, new ObservedConsist(group, world, budget));
+          }
+        });
     if (!handedOver.isEmpty()) {
       handedOver.keySet().removeIf(group -> !present.contains(group));
     }
@@ -232,16 +282,16 @@ final class TrainObservations {
     if (waiting) {
       throw new IllegalArgumentException("handover clearance");
     }
-    Map<UUID, ShadowFrame.Train> current = new HashMap<>();
-    var ids = new Identities();
+    current.clear();
+    ids.clear();
     boolean geometryChanged = false;
     Optional<String> missing = Optional.empty();
-    Set<UUID> members = new HashSet<>();
     for (var item : observed.entrySet()) {
       budget.check();
       var group = item.getKey();
       var consist = item.getValue();
-      var properties = existingCart(group.head()).getTrainProperties();
+      var headCart = existingCart(group.get(0));
+      var properties = headCart.getTrainProperties();
       if (properties.getHolder() != group) {
         throw new IllegalArgumentException("tracker");
       }
@@ -259,7 +309,8 @@ final class TrainObservations {
         missing = Optional.of(name);
         continue;
       }
-      var train = read(group, consist, binding, entry, movement.get(), properties, budget);
+      var train =
+          read(group, consist, binding, entry, movement.get(), headCart, properties, budget);
       if (fixed.isPresent()) {
         fixed.get().capture(train, movement.get(), now);
         sampledGroups.put(train.headId(), group);
@@ -268,7 +319,7 @@ final class TrainObservations {
       geometryChanged |= consist.consumeGeometryChange();
       consist.sampled(entry, movement.get(), now, maxPlanAgeMillis);
       for (var car : train.cars()) {
-        if (!members.add(car)) {
+        if (!ids.cars.add(car)) {
           throw new IllegalArgumentException("duplicate car");
         }
       }
@@ -281,8 +332,8 @@ final class TrainObservations {
     }
     budget.check();
     if (!current.isEmpty()) {
-      members.addAll(exitCars);
-      index.checkEnds(world, members, budget);
+      ids.cars.addAll(exitCars);
+      index.checkEnds(world, ids.cars, budget);
       budget.check();
     }
     long elapsed = begin - sampledAt;
@@ -308,12 +359,14 @@ final class TrainObservations {
               Math.max(settings.followingMinClearBlocks(), settings.followingStopMarginBlocks()));
     }
     java.util.OptionalDouble stationBoundary = java.util.OptionalDouble.empty();
-    if (supervise && plan.stationSpan() && previous.size() >= 2) {
+    if (supervise && stationApproach.isPresent() && previous.size() >= 2) {
       double longest = 0;
       for (var train : previous) {
         longest = Math.max(longest, train.head() - train.tail());
       }
-      stationBoundary = java.util.OptionalDouble.of(ends.get(plan.edges().get(1)) - longest - 16);
+      stationBoundary =
+          java.util.OptionalDouble.of(
+              ends.get(stationApproach.orElseThrow()) - StationSpan.clearance(longest));
     }
     return new ShadowFrame(
         sequence,
@@ -330,12 +383,13 @@ final class TrainObservations {
   Optional<BrakeTrial.Target> target(ShadowFrame.Train train, Budget budget) {
     budget.check();
     var group = sampledGroups.get(train.headId());
-    if (group == null || !observed.get(group).cars().equals(train.cars())) {
+    var consist = observed.get(group);
+    if (consist == null || !consist.cars().equals(train.cars())) {
       return Optional.empty();
     }
     return fixed
         .flatMap(replay -> replay.token(train.headId()))
-        .map(token -> new BrakeTrial.Target(new TrainCartsRuntimeHandle(group), token));
+        .map(token -> new BrakeTrial.Target(consist.handle(), token));
   }
 
   /** 按原编组对象查本轮已核验成员，避免每 tick 再扫选区或跳到同车名的新实体。 */
@@ -397,12 +451,17 @@ final class TrainObservations {
 
   /** 只读已初始化的 TC 轨道成员表。先确认已有编组，避免 getGroup 为游离车辆创建真实编组。 */
   static Set<MinecartGroup> candidates(WorldRailLookup lookup, SectionIndex index, Budget budget) {
-    return candidates(lookup, index, budget, group -> {});
+    Set<MinecartGroup> groups = Collections.newSetFromMap(new IdentityHashMap<>(2));
+    collectCandidates(lookup, index, budget, groups, group -> {});
+    return groups;
   }
 
-  private static Set<MinecartGroup> candidates(
-      WorldRailLookup lookup, SectionIndex index, Budget budget, Consumer<MinecartGroup> found) {
-    Set<MinecartGroup> groups = Collections.newSetFromMap(new IdentityHashMap<>(2));
+  private static void collectCandidates(
+      WorldRailLookup lookup,
+      SectionIndex index,
+      Budget budget,
+      Set<MinecartGroup> groups,
+      Consumer<MinecartGroup> found) {
     // TC 轨道成员查询和 getBlockIndex 共用同一张按轨道原点建的表。每帧只遍历较短一侧，
     // 仍需同步核对所有交集成员，不能只查已知两车或沿用上一拍的空闲结论。
     var cached = lookup.getBlockIndex();
@@ -425,7 +484,6 @@ final class TrainObservations {
       }
     }
     budget.check();
-    return groups;
   }
 
   private static void checkMembers(
@@ -522,7 +580,7 @@ final class TrainObservations {
     // 站间试验的整段方向已经在交路声明上核验，固定窗口可在下一站截断，绝不补发后续边。
     if (start == null
         || (edges.size() < plan.edges().size() - start
-            && !(plan.stationSpan() && plan.routes().containsKey(entry.routeUuid())))) {
+            && !(stationApproach.isPresent() && plan.routes().containsKey(entry.routeUuid())))) {
       return false;
     }
     if (!head.edges().contains(first)) {
@@ -614,6 +672,7 @@ final class TrainObservations {
       ObservedConsist.Binding binding,
       RouteProgressEntry entry,
       MovementPlanSnapshot movement,
+      CartProperties headCart,
       TrainProperties properties,
       Budget budget) {
     String name = binding.name();
@@ -633,7 +692,7 @@ final class TrainObservations {
       budget.check();
       var tracked = member.getRailTracker().getRail();
       var rail = checkedRail(tracked, name);
-      var cart = existingCart(member);
+      var cart = carIndex == 0 ? headCart : existingCart(member);
       if (cart.getTrainProperties() != properties) {
         throw new IllegalArgumentException("tracker " + name);
       }
@@ -667,7 +726,7 @@ final class TrainObservations {
         entry.currentIndex(),
         head,
         tail,
-        new TrainCartsRuntimeHandle(group).currentSpeedBlocksPerTick() * 20,
+        consist.handle().currentSpeedBlocksPerTick() * 20,
         motion.accelBps2(),
         motion.decelBps2(),
         entry.lastSignal());

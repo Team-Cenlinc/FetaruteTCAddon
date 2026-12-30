@@ -5,11 +5,13 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
+import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
@@ -32,6 +34,8 @@ record SectionPlan(
     Map<UUID, String> routes,
     Set<String> reverse,
     long length) {
+
+  static final int MAX_LENGTH = 8192;
 
   SectionPlan {
     nodes = List.copyOf(nodes);
@@ -59,7 +63,11 @@ record SectionPlan(
 
   /** 核验原图上的全部边资源。覆盖视图可能未透传冲突组接口，不能只在包装图上判断。 */
   boolean independent(RailGraph graph, Runnable check) {
-    if (!canObserve() || edges.isEmpty()) {
+    return canObserve() && independent(graph, edges, check);
+  }
+
+  private static boolean independent(RailGraph graph, List<EdgeId> edges, Runnable check) {
+    if (edges.isEmpty()) {
       return false;
     }
     for (var edge : edges) {
@@ -76,28 +84,46 @@ record SectionPlan(
 
   /** 实车启用还须有本世界完整的物理联锁证据。旧图没有单线或足迹数据时不能以空冲突表放行。 */
   boolean supportsMoving(RailGraph graph, UUID world, Runnable check) {
+    return canObserve() && certified(graph, edges, Optional.of(world), check);
+  }
+
+  /** 编表以图快照为准，现场还必须与所选世界一致。两者都须有完整联锁覆盖且全部边独立。 */
+  static boolean certified(
+      RailGraph graph, List<EdgeId> edges, Optional<UUID> world, Runnable check) {
     if (!(graph instanceof RailGraphSectionSupport)
         || !(graph instanceof RailGraphInterlockingSupport support)) {
       return false;
     }
     var state = support.interlockingState();
     return state != null
-        && state.worldId().filter(world::equals).isPresent()
+        && state.worldId().isPresent()
+        && (world.isEmpty() || state.worldId().equals(world))
         && state.coverage().complete()
         && state.expectedEdges().containsAll(edges)
-        && independent(graph, check);
+        && independent(graph, edges, check);
   }
 
-  /** 中间一条站间边共用，入口一条和出口两条仍由原图固定保护。无需把里程采样点写回图中。 */
+  /** 两站之间共用原有边，入口一条和出口两条仍由原图固定保护。无需把里程采样点写回图中。 */
   boolean stationSpan() {
     return stationSpan(nodes);
   }
 
   static boolean stationSpan(List<RailNode> nodes) {
-    return nodes.size() == 5
-        && nodes.get(1).type() == NodeType.STATION
-        && nodes.get(2).type() == NodeType.STATION
-        && nodes.stream().allMatch(node -> eligible(node, true));
+    int exit = nodes.size() - 3;
+    if (exit < 2
+        || !StationSpan.withinWindow(nodes, n -> n.type() == NodeType.AUTO_BLOCK)
+        || nodes.get(1).type() != NodeType.STATION
+        || nodes.get(exit).type() != NodeType.STATION) {
+      return false;
+    }
+    for (int i = 0; i < nodes.size(); i++) {
+      // 固定保护边也可以由建图产生。两个站台身份已在上方单独核对，其他位置不许借自动点越过岔路。
+      if (nodes.get(i).type() != NodeType.AUTO_BLOCK
+          && !eligible(nodes.get(i), i <= 1 || i >= exit)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** 一般选区站点只可作为边界，内部只接受普通区间点和既有自动闭塞点。 */
@@ -129,7 +155,7 @@ record SectionPlan(
                 new RailGraphPathFinder.Options(
                     RailEdgeCostModels.lengthPlusIntervalBlocks(), false))
             .orElseThrow(() -> new IllegalArgumentException("disconnected " + from + " → " + to));
-    if (path.totalLengthBlocks() > 8192 || path.nodes().size() > 512) {
+    if (path.totalLengthBlocks() > MAX_LENGTH || path.nodes().size() > StationSpan.MAX_NODES) {
       throw new IllegalArgumentException("limit");
     }
     List<RailNode> nodes = new ArrayList<>();
@@ -168,8 +194,7 @@ record SectionPlan(
       if (stops.size() != points.size() && !stops.isEmpty()) {
         throw new IllegalArgumentException("stops " + route.id());
       }
-      boolean declared =
-          !stations || java.util.Collections.indexOfSubList(points, path.nodes()) >= 0;
+      boolean declared = !stations || directions.declaresSpan(points, stops, nodes);
       List<NodeId> previous = List.of();
       for (int i = 0; i < points.size(); i++) {
         if (Thread.currentThread().isInterrupted()) {
@@ -182,7 +207,7 @@ record SectionPlan(
         boolean forward = !previous.isEmpty() && !next.isEmpty();
         for (var a : previous) {
           for (var b : next) {
-            int direction = directions.direction(a, b);
+            int direction = directions.passage(a, b).direction();
             if (direction < 0) {
               reverse.add(route.id().value());
             }
@@ -206,7 +231,7 @@ record SectionPlan(
 
     private final RailGraph graph;
     private final Map<NodeId, Integer> offsets;
-    private final Map<Leg, Integer> legs = new HashMap<>();
+    private final Map<Leg, Passage> legs = new HashMap<>();
     private final Map<DynamicStopMatcher.DynamicSpec, List<NodeId>> platforms = new HashMap<>();
     private final RailGraphPathFinder finder = new RailGraphPathFinder();
     private final RailGraphPathFinder.Options options;
@@ -250,39 +275,96 @@ record SectionPlan(
                   }));
     }
 
-    int direction(NodeId from, NodeId to) {
+    /** 只缓存每条交路腿在选区内连续经过的首尾下标，既查反向车，又能验证未明写的图节点。 */
+    private record Passage(int from, int to) {
+      static final Passage NONE = new Passage(-1, -1);
+
+      int direction() {
+        return Integer.compare(to, from);
+      }
+    }
+
+    /** 交路实际展开后必须按顺序覆盖入口、整个站间和两条出口边，且每个车站都须明写。 普通通过点可以只在图中存在，动态选台、缺边或中途离开选区的走行不能拼成声明。 */
+    boolean declaresSpan(List<NodeId> points, List<RouteStop> stops, List<RailNode> nodes) {
+      int through = 0;
+      for (int i = 1; i < points.size(); i++) {
+        NodeId from = points.get(i - 1);
+        NodeId to = points.get(i);
+        var leg = passage(from, to);
+        if (leg.direction() <= 0
+            || leg.from() != 0 && leg.from() != through
+            || !stops.isEmpty()
+                && (DynamicStopMatcher.isDynamicStop(stops.get(i - 1))
+                    || DynamicStopMatcher.isDynamicStop(stops.get(i)))) {
+          through = 0;
+          continue;
+        }
+        through = leg.to();
+        for (int j = leg.from(); j <= leg.to(); j++) {
+          var node = nodes.get(j);
+          if (node.type() == NodeType.STATION && !node.id().equals(from) && !node.id().equals(to)
+              || j > 1
+                  && j < nodes.size() - 3
+                  && node.id().equals(to)
+                  && !stops.isEmpty()
+                  && stops.get(i).passType() != RouteStopPassType.PASS) {
+            through = 0;
+            break;
+          }
+        }
+        if (through == nodes.size() - 1) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    Passage passage(NodeId from, NodeId to) {
       if (from.equals(to)) {
-        return 0;
+        return Passage.NONE;
       }
       var id = EdgeId.undirected(from, to);
       if (graph.findEdge(id).isPresent()) {
-        return graph.isBlocked(id) ? 0 : step(from, to);
+        return graph.isBlocked(id) ? Passage.NONE : step(from, to);
       }
-      if (legs.size() >= 32768) {
+      var leg = new Leg(from, to);
+      if (legs.size() >= 32768 && !legs.containsKey(leg)) {
         throw new IllegalArgumentException("direction-budget");
       }
-      return legs.computeIfAbsent(new Leg(from, to), this::expand);
+      return legs.computeIfAbsent(leg, this::expand);
     }
 
-    private int expand(Leg leg) {
+    private Passage expand(Leg leg) {
       var path = finder.shortestPath(graph, leg.from(), leg.to(), options);
       if (path.isEmpty()) {
-        return 0;
+        return Passage.NONE;
       }
       var nodes = path.get().nodes();
+      int first = -1;
+      int last = -1;
       for (int i = 1; i < nodes.size(); i++) {
-        int direction = step(nodes.get(i - 1), nodes.get(i));
-        if (direction != 0) {
-          return direction;
+        var part = step(nodes.get(i - 1), nodes.get(i));
+        if (part.direction() < 0) {
+          return part;
+        }
+        if (part.direction() > 0) {
+          if (first < 0) {
+            first = part.from();
+          } else if (last != part.from()) {
+            throw new IllegalArgumentException("discontinuous " + leg);
+          }
+          last = part.to();
         }
       }
-      return 0;
+      return first < 0 ? Passage.NONE : new Passage(first, last);
     }
 
-    private int step(NodeId a, NodeId b) {
+    private Passage step(NodeId a, NodeId b) {
       var left = offsets.get(a);
       var right = offsets.get(b);
-      return left != null && right != null && Math.abs(left - right) == 1 ? right - left : 0;
+      return left != null && right != null && Math.abs(left - right) == 1
+          ? new Passage(left, right)
+          : Passage.NONE;
     }
   }
 }

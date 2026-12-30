@@ -143,6 +143,33 @@ import org.mockito.stubbing.Answer;
  * </ul>
  */
 class RuntimeDispatchServiceTest {
+  @Test
+  void sectionStopInvalidatesAuthorityWithoutScanningOrReleasingClaims() {
+    var config = mock(ConfigManager.class);
+    when(config.current()).thenReturn(testConfigView(20, 20.0));
+    var manager = mockOccupancyManager();
+    var service =
+        new RuntimeDispatchService(
+            manager,
+            mock(RailGraphService.class),
+            mock(RouteDefinitionCache.class),
+            new RouteProgressRegistry(),
+            mock(SignNodeRegistry.class),
+            mock(LayoverRegistry.class),
+            new DwellRegistry(),
+            config,
+            null,
+            new TrainConfigResolver(),
+            null);
+    var train = new FakeTrain(UUID.randomUUID(), new TagStore("T").properties(), true, 1.0);
+    clearInvocations(manager);
+    service.stopSectionTrain(train);
+    assertEquals(1, train.hardStopCalls);
+    assertTrue(service.isMovementInhibited("T"));
+    assertTrue(service.getActiveStopState("T").orElseThrow().invalidatesAuthority());
+    verify(manager, never()).snapshotClaims();
+    verify(manager, never()).releaseByTrain(anyString());
+  }
 
   @Test
   void handleSignalTickFailsClosedAndRetainsTurnbackGuardWhenRouteIndexMissing() {

@@ -175,8 +175,12 @@ final class SectionWatch implements Listener {
   }
 
   boolean shapeChanged(RailBlockPos pos, Block block) {
+    var expected = rails.get(pos);
+    if (block.isEmpty()) {
+      return expected != null;
+    }
     var data = block.getBlockData();
-    return data instanceof Rail rail ? rail.getShape() != rails.get(pos) : rails.containsKey(pos);
+    return data instanceof Rail rail ? rail.getShape() != expected : expected != null;
   }
 
   private void edit(Block block) {

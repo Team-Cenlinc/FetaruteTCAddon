@@ -145,6 +145,8 @@ class TrainObservationsTest {
     var id = UUID.randomUUID();
     var member = member(group, world, id);
     var consist = new ObservedConsist(group, world, budget);
+    assertSame(group, consist.handle().physicalRuntimeIdentity());
+    assertSame(consist.handle(), consist.handle());
     var state = new RailState();
     var piece = mock(RailPiece.class);
     var block = mock(Block.class);
@@ -415,6 +417,11 @@ class TrainObservationsTest {
         IllegalArgumentException.class,
         () -> ids.add(binding("d", "d", "fourth", dutyToken(1, 2))));
     ids.add(binding("e", "e", "fifth", dutyToken(2, 1)));
+
+    ids.clear();
+    ids.add(binding("a", "a", "first", dutyToken(1, 1)));
+    assertThrows(
+        IllegalArgumentException.class, () -> ids.add(binding("b", "b", "first", dutyToken(2, 1))));
   }
 
   @Test

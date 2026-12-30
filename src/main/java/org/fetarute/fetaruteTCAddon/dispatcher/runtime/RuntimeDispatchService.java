@@ -10914,12 +10914,15 @@ public final class RuntimeDispatchService {
   /** 仅供主线程只读回放查看已经提交的授权。每次均核对当前硬资源归属，不申请资源、不发布信号。 超长窗口留给离线排查，避免一次诊断在主线程核验无界的资源集合。 */
   public Optional<MovementAuthorizationToken> peekActiveMovementAuthority(
       String trainName, Instant now) {
+    // 三张表共用同一个归一化键。令牌与占用仍按完整车名核对，分裂出的同名别车不能借用授权。
+    String key = normalizeTrainKey(trainName);
     if (!(occupancyManager instanceof SimpleOccupancyManager manager)
-        || isMovementInhibited(trainName)
-        || getActiveStopState(trainName).isPresent()) {
+        || key.isEmpty()
+        || movementInhibitors.containsKey(key)
+        || activeStopStates.containsKey(key)) {
       return Optional.empty();
     }
-    return movementToken(trainName)
+    return Optional.ofNullable(movementAuthorizationTokens.get(key))
         .filter(
             token ->
                 token.active()
@@ -19879,35 +19882,52 @@ public final class RuntimeDispatchService {
       runtimeTrainController.stopHard(train, properties);
     }
     updateSignalOrWarn(trainName, SignalAspect.STOP, stoppedAt);
+    var progress = progressRegistry.get(trainName);
+    int rawIndex = progress.map(RouteProgressRegistry.RouteProgressEntry::currentIndex).orElse(-1);
+    String reasonText =
+        reason == null ? HardStopReason.UNKNOWN.name() : reason.name().toLowerCase(Locale.ROOT);
+    if (SignalComputationTrace.enabled()) {
+      var lastNode =
+          progress.flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode);
+      SignalComputationTrace.emit(
+          signalTrace(
+                  trainName,
+                  properties,
+                  sourceForHardStop(reason),
+                  progress.map(RouteProgressRegistry.RouteProgressEntry::lastSignal).orElse(null),
+                  SignalAspect.STOP,
+                  "hard-stop:" + reasonText)
+              .nodes(currentNode, nextNode)
+              .progress(progressRegistry.version(), rawIndex, rawIndex, lastNode, lastNode)
+              .request(request)
+              .decision(decision, request)
+              .distances(
+                  OptionalLong.empty(),
+                  OptionalLong.empty(),
+                  OptionalLong.empty(),
+                  authorityEnd.distanceBlocks(),
+                  authorityEnd.resource(),
+                  authorityEnd.authorizedEdgeCount()));
+    }
+    // 无交路的安全停车已直接执行。控制器不会消费资源摘要，避免为此遍历全服实占。
+    if (route == null) {
+      return;
+    }
+    int index = Math.max(0, rawIndex);
+    Set<OccupancyResource> authority =
+        request == null ? Set.of() : Set.copyOf(request.resourceList());
     ControlDebugResources debugResources =
         new ControlDebugResources(
             summarizeClaims(
-                decision != null ? decision.blockers() : List.of(),
+                decision == null ? List.of() : decision.blockers(),
                 trainName,
                 route,
-                Math.max(
-                    0,
-                    progressRegistry
-                        .get(trainName)
-                        .map(RouteProgressRegistry.RouteProgressEntry::currentIndex)
-                        .orElse(0)),
-                request != null ? Set.copyOf(request.resourceList()) : Set.of()),
-            request != null ? summarizeResources(request.resourceList(), 12) : List.of(),
-            summarizeTrainClaims(
-                trainName,
-                route,
-                Math.max(
-                    0,
-                    progressRegistry
-                        .get(trainName)
-                        .map(RouteProgressRegistry.RouteProgressEntry::currentIndex)
-                        .orElse(0)),
-                request != null ? Set.copyOf(request.resourceList()) : Set.of(),
-                12));
+                index,
+                authority),
+            request == null ? List.of() : summarizeResources(request.resourceList(), 12),
+            summarizeTrainClaims(trainName, route, index, authority, 12));
     BlockedDestinationDiagnostic blockedDestination =
         resolveBlockedDestinationDiagnostic(properties, SignalAspect.STOP, false, decision);
-    String reasonText =
-        reason == null ? HardStopReason.UNKNOWN.name() : reason.name().toLowerCase(Locale.ROOT);
     if ("authorization-blocked".equals(blockedDestination.blockedReason())
         || "signal-stop".equals(blockedDestination.blockedReason())
         || "none".equals(blockedDestination.blockedReason())) {
@@ -19917,43 +19937,6 @@ public final class RuntimeDispatchService {
               blockedDestination.retainedDestination(),
               reasonText);
     }
-    SignalComputationTrace.emit(
-        signalTrace(
-                trainName,
-                properties,
-                sourceForHardStop(reason),
-                progressRegistry
-                    .get(trainName)
-                    .map(RouteProgressRegistry.RouteProgressEntry::lastSignal)
-                    .orElse(null),
-                SignalAspect.STOP,
-                "hard-stop:" + reasonText)
-            .nodes(currentNode, nextNode)
-            .progress(
-                progressRegistry.version(),
-                progressRegistry
-                    .get(trainName)
-                    .map(RouteProgressRegistry.RouteProgressEntry::currentIndex)
-                    .orElse(-1),
-                progressRegistry
-                    .get(trainName)
-                    .map(RouteProgressRegistry.RouteProgressEntry::currentIndex)
-                    .orElse(-1),
-                progressRegistry
-                    .get(trainName)
-                    .flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode),
-                progressRegistry
-                    .get(trainName)
-                    .flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode))
-            .request(request)
-            .decision(decision, request)
-            .distances(
-                OptionalLong.empty(),
-                OptionalLong.empty(),
-                OptionalLong.empty(),
-                authorityEnd.distanceBlocks(),
-                authorityEnd.resource(),
-                authorityEnd.authorizedEdgeCount()));
     applyControl(
         train,
         properties,
@@ -20088,18 +20071,20 @@ public final class RuntimeDispatchService {
             ? "safety-state-restored"
             : recoveryCondition;
     Instant stoppedAt = now == null ? clockNow() : now;
-    debugLogger.accept(
-        "SMART_SAFETY_STATE_UNAVAILABLE train="
-            + trainName
-            + " reason="
-            + reason
-            + " recoveryCondition="
-            + recovery
-            + " previousSignal="
-            + progressRegistry
-                .get(trainName)
-                .map(RouteProgressRegistry.RouteProgressEntry::lastSignal)
-                .orElse(SignalAspect.STOP));
+    if (DiagnosticSink.enabled(debugLogger)) {
+      debugLogger.accept(
+          "SMART_SAFETY_STATE_UNAVAILABLE train="
+              + trainName
+              + " reason="
+              + reason
+              + " recoveryCondition="
+              + recovery
+              + " previousSignal="
+              + progressRegistry
+                  .get(trainName)
+                  .map(RouteProgressRegistry.RouteProgressEntry::lastSignal)
+                  .orElse(SignalAspect.STOP));
+    }
     OccupancyDecision blocked =
         new OccupancyDecision(
             false,

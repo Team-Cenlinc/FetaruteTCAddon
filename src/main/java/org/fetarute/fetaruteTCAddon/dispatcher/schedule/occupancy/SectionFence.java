@@ -5,6 +5,9 @@ public interface SectionFence {
   /** 即使原 claim 因卸载或清理消失，也要保留区内保护。 */
   boolean permits(OccupancyRequest request);
 
+  /** 只在换入名单时检查。不同会话不能共用保护范围、逻辑列车或车厢。 */
+  boolean conflictsWith(SectionFence other);
+
   boolean protects(OccupancyResource resource);
 
   /** 本车实测车体（含两次观测出清前的车尾）是否仍压着内部边。只能阻止释放，不能申请新资源。 */

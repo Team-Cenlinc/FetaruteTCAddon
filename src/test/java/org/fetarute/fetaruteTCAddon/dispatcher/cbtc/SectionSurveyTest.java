@@ -78,7 +78,7 @@ class SectionSurveyTest {
   void unloadedAnchorDoesNotCauseWorldRead() {
     var survey = new SectionSurvey(world, graph, plan);
     assertTrue(
-        assertThrows(IllegalArgumentException.class, survey::tick)
+        assertThrows(IllegalArgumentException.class, () -> survey.tick(budget))
             .getMessage()
             .startsWith("unloaded"));
     verify(world, never()).getBlockAt(anyInt(), anyInt(), anyInt());
@@ -89,7 +89,7 @@ class SectionSurveyTest {
   void loadedSignAtChunkEdgeCannotStartUncheckedTrainCartsLookup() {
     when(world.isChunkLoaded(0, 0)).thenReturn(true);
     var survey = new SectionSurvey(world, graph, plan);
-    assertThrows(IllegalArgumentException.class, survey::tick);
+    assertThrows(IllegalArgumentException.class, () -> survey.tick(budget));
     verify(world, never()).getBlockAt(anyInt(), anyInt(), anyInt());
   }
 
@@ -244,7 +244,7 @@ class SectionSurveyTest {
       }
       states.when(() -> RailState.getSpawnState(pieces[0])).thenReturn(state);
       var survey = new SectionSurvey(world, graph, selection);
-      for (int i = 0; i < 20 && !survey.tick(); i++) {
+      for (int i = 0; i < 20 && !survey.tick(budget); i++) {
         assertThrows(IllegalStateException.class, survey::result);
       }
       assertEquals(2, survey.result().length(), 1e-8);

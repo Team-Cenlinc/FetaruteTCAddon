@@ -162,15 +162,12 @@ record ShadowFrame(
 
   /** 固定信号、前车及硬授权共同收紧终点。STOP 只显示车头，不能展示为可用余量。 */
   Prediction replay(Train train, Optional<String> leader, double ahead, double hardEnd) {
-    var bounded = predict(train, leader, Math.min(ahead, hardEnd), train.fixed());
-    boolean stopped = bounded.aspect() == SignalAspect.STOP;
-    return new Prediction(
+    return predict(
         train,
         leader,
-        stopped ? train.head() : bounded.limit(),
-        stopped ? 0 : bounded.remaining(),
-        bounded.aspect(),
-        stopped ? OptionalDouble.of(0) : bounded.speedCap(),
+        Math.min(ahead, hardEnd),
+        train.fixed(),
+        stopMargin,
         OptionalDouble.of(hardEnd));
   }
 
@@ -190,7 +187,7 @@ record ShadowFrame(
   /** 跟驰旁路和离线授权复用延时、制动和取整规则。回放可叠加更近的硬边界和更严格的原始信号。 */
   Prediction predict(
       Train train, Optional<String> leader, double boundary, SignalAspect requested) {
-    return predict(train, leader, boundary, requested, stopMargin);
+    return predict(train, leader, boundary, requested, stopMargin, OptionalDouble.empty());
   }
 
   /** 跟驰对照还须遵守当前跟车停车余量。固定回放继续按原授权参数计算。 */
@@ -200,6 +197,16 @@ record ShadowFrame(
       double boundary,
       SignalAspect requested,
       double minimumMargin) {
+    return predict(train, leader, boundary, requested, minimumMargin, OptionalDouble.empty());
+  }
+
+  private Prediction predict(
+      Train train,
+      Optional<String> leader,
+      double boundary,
+      SignalAspect requested,
+      double minimumMargin,
+      OptionalDouble fixedEnd) {
     double delay = MAX_AGE_NANOS / 1e9;
     double limit = boundary - delay * (train.speed() + 0.5 * delay * train.accel());
     long remaining = (long) Math.floor(Math.max(0, limit - train.head()));
@@ -212,13 +219,16 @@ record ShadowFrame(
                 OptionalLong.of(remaining),
                 minimumMargin,
                 cautionMargin));
+    var aspect = remaining == 0 ? SignalAspect.STOP : decision.effectiveAspect();
+    // 一次构造最终结果。固定回放的停车许可收至车头，跟驰对照仍保留实测余量。
+    boolean stopped = fixedEnd.isPresent() && aspect == SignalAspect.STOP;
     return new Prediction(
         train,
         leader,
-        Math.max(train.head(), limit),
-        remaining,
-        remaining == 0 ? SignalAspect.STOP : decision.effectiveAspect(),
-        decision.recommendedMaxSpeedBps(),
-        OptionalDouble.empty());
+        stopped ? train.head() : Math.max(train.head(), limit),
+        stopped ? 0 : remaining,
+        aspect,
+        stopped ? OptionalDouble.of(0) : decision.recommendedMaxSpeedBps(),
+        fixedEnd);
   }
 }

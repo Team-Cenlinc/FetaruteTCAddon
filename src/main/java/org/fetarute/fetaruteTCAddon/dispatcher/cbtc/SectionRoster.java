@@ -8,10 +8,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.TrainNameNormalizer;
 
 /** 封闭区间的一批车，从前到后排列。日志只保存禁止通行的范围与身份，绝不保存速度许可。 重启必须按同一物理区间重新踏勘、恢复固定实占并逐车核对，不能按同名或时间推断出清。 */
@@ -78,12 +80,15 @@ record SectionRoster(
     ends = List.copyOf(ends);
     members = List.copyOf(members);
     if ((format != 1 && format != 2)
-        || (format == 2 && (ends.size() != 4 || exit != 2 || members.size() != 2))
+        || (format == 2
+            && (!StationSpan.withinWindow(nodes, n -> n.startsWith(AutoBlockIds.PREFIX))
+                || exit != ends.size() - 2
+                || members.size() != 2))
         || nodes.size() != ends.size() + 1
         || exit < 2
         || exit >= ends.size()
         || members.size() < 2
-        || nodes.size() > 512
+        || nodes.size() > StationSpan.MAX_NODES
         || new HashSet<>(nodes).size() != nodes.size()) {
       throw new IllegalArgumentException("section");
     }
@@ -97,9 +102,13 @@ record SectionRoster(
     var names = new HashSet<String>();
     var cars = new HashSet<UUID>();
     for (var m : members) {
-      if (!names.add(TrainNameNormalizer.normalizeKey(m.name()))
-          || !m.cars().stream().allMatch(cars::add)) {
+      if (!names.add(TrainNameNormalizer.normalizeKey(m.name()))) {
         throw new IllegalArgumentException("duplicate");
+      }
+      for (var car : m.cars()) {
+        if (!cars.add(car)) {
+          throw new IllegalArgumentException("duplicate");
+        }
       }
     }
   }
@@ -107,33 +116,38 @@ record SectionRoster(
   /** 入口至少留一条固定边，出口按最长车长再留一段完整的交接距离。 */
   static SectionRoster create(
       String server, UUID world, SectionPlan plan, List<Double> ends, MovingAuthority.Batch batch) {
-    var trains = batch.grants().stream().map(MovingAuthority.Grant::train).toList();
-    double length = trains.stream().mapToDouble(t -> t.head() - t.tail()).max().orElseThrow();
+    var grants = batch.grants();
+    var members = new ArrayList<Member>(grants.size());
+    double length = 0;
+    for (var grant : grants) {
+      var train = grant.train();
+      members.add(Member.of(train));
+      length = Math.max(length, train.head() - train.tail());
+    }
     int exit = ends.size() - 2;
     while (exit >= 2
-        && (ends.getLast() - ends.get(exit - 1) < length + 16
-            || ends.getLast() - ends.get(exit) < 16)) {
+        && (ends.getLast() - ends.get(exit - 1) < StationSpan.clearance(length)
+            || ends.getLast() - ends.get(exit) < StationSpan.HANDOVER)) {
       exit--;
     }
     if (exit < 2) {
       throw new IllegalArgumentException("handover distance");
     }
     if (plan.stationSpan()) {
-      if (trains.size() != 2
+      if (exit != ends.size() - 2
+          || grants.size() != 2
           || ends.getFirst() <= length
-          || batch.grants().getFirst().tail() <= ends.getFirst() + length + 16
-          || trains.getLast().head() >= ends.get(1) - length - 16) {
+          || grants.getFirst().tail() <= ends.getFirst() + StationSpan.clearance(length)
+          || grants.getLast().train().head()
+              >= ends.get(exit - 1) - StationSpan.clearance(length)) {
         throw new IllegalArgumentException("station-clearance");
       }
     }
-    return new SectionRoster(
-        plan.stationSpan() ? 2 : 1,
-        server,
-        world,
-        plan.nodes().stream().map(n -> n.id().value()).toList(),
-        ends,
-        exit,
-        trains.stream().map(Member::of).toList());
+    var nodes = new ArrayList<String>(plan.nodes().size());
+    for (var node : plan.nodes()) {
+      nodes.add(node.id().value());
+    }
+    return new SectionRoster(plan.stationSpan() ? 2 : 1, server, world, nodes, ends, exit, members);
   }
 
   /** 日志格式 2 标记两站之间的双车共享。不能把这种封锁按普通通过点恢复。 */
@@ -167,21 +181,30 @@ record SectionRoster(
       file = directory.resolve("cbtc-occupied.json");
     }
 
-    java.util.Optional<SectionRoster> read() throws IOException {
+    /** 单份旧封锁也必须恢复。空数组、空元素或损坏的名单不能按无车处理。 */
+    List<SectionRoster> read() throws IOException {
       if (Files.notExists(file)) {
-        return java.util.Optional.empty();
+        return List.of();
       }
-      return java.util.Optional.of(
-          new Gson().fromJson(Files.readString(file), SectionRoster.class));
+      String json = Files.readString(file).stripLeading();
+      var gson = new Gson();
+      if (!json.startsWith("[")) {
+        return List.of(gson.fromJson(json, SectionRoster.class));
+      }
+      var saved = gson.fromJson(json, SectionRoster[].class);
+      if (saved.length == 0) {
+        throw new IOException("empty-section-journal");
+      }
+      return List.of(saved);
     }
 
-    void replace(java.util.Optional<SectionRoster> next) throws IOException {
+    void replace(List<SectionRoster> next) throws IOException {
       if (next.isEmpty()) {
         Files.delete(file);
       } else {
         var bytes =
             ByteBuffer.wrap(
-                new Gson().toJson(next.get()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                new Gson().toJson(next).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var tmp = file.resolveSibling("cbtc-occupied.tmp");
         try (var out =
             FileChannel.open(

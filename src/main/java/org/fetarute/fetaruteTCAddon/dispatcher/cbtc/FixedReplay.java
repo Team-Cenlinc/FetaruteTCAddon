@@ -79,16 +79,13 @@ final class FixedReplay {
         verifyPath(held, train);
       }
       double limit = 0;
-      for (int i = 0; i < count; i++) {
-        var step = edges.get(i);
-        // 选区外不猜弧长。授权超过选区时也只显示到出口，绝不使用 destination 补算。
-        if (limit < length) {
-          var point = ends.get(step.edgeId());
-          if (point == null || !Double.isFinite(point) || point <= limit || point > length) {
-            throw missing(train);
-          }
-          limit = point;
+      // 完整授权已在 verifyPath 核验。里程只读到本选区出口，选区外不猜弧长。
+      for (int i = 0; i < count && limit < length; i++) {
+        var point = ends.get(edges.get(i).edgeId());
+        if (point == null || !Double.isFinite(point) || point <= limit || point > length) {
+          throw missing(train);
         }
+        limit = point;
       }
       if (limit < train.head()) {
         throw missing(train);
@@ -133,11 +130,9 @@ final class FixedReplay {
     }
   }
 
-  private final Map<EdgeId, Double> ends;
   private final Lookup lookup;
   private final Optional<WaitComparison.Source> comparison;
-  private final OptionalDouble compareMargin;
-  private Map<UUID, Evidence> previous = Map.of();
+  private Frame previous;
   private final Map<UUID, Evidence> sampled = new HashMap<>();
 
   FixedReplay(Map<EdgeId, Double> ends, Lookup lookup) {
@@ -146,11 +141,11 @@ final class FixedReplay {
 
   FixedReplay(Map<EdgeId, Double> ends, Lookup lookup, Optional<WaitComparison.Source> comparison) {
     this.comparison = comparison;
-    this.compareMargin =
+    var compareMargin =
         comparison.isPresent()
             ? OptionalDouble.of(comparison.get().margin())
             : OptionalDouble.empty();
-    this.ends = Map.copyOf(ends);
+    previous = new Frame(ends, Map.of(), compareMargin);
     this.lookup = lookup;
   }
 
@@ -169,7 +164,7 @@ final class FixedReplay {
         throw missing(train);
       }
       // 每拍先查实占。只有同一车头仍持有原令牌和原计划才可沿用覆盖证明，停车证据必须重采。
-      var prior = previous.get(train.headId());
+      var prior = previous.evidence().get(train.headId());
       if (prior != null && prior.plan() == plan && prior.token().orElse(null) == token.get()) {
         sampled.put(train.headId(), prior);
         return;
@@ -187,10 +182,12 @@ final class FixedReplay {
     return Optional.ofNullable(sampled.get(headId)).flatMap(Evidence::token);
   }
 
+  /** 每拍重新核实令牌。只有所有车头及其计划、令牌证据对象都没变才复用不可变前瞻，车位与停车证据不跨拍缓存。 */
   Frame snapshot() {
-    var frame = new Frame(ends, sampled, compareMargin);
-    previous = frame.evidence();
-    return frame;
+    if (!sampled.equals(previous.evidence())) {
+      previous = new Frame(previous.ends(), sampled, previous.compareMargin());
+    }
+    return previous;
   }
 
   /** 领取和显示时再核一次持有者。原计划、车次与信号由原有编组采样器检查。 */

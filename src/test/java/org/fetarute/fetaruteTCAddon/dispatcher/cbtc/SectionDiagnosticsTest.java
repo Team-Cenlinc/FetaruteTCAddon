@@ -85,6 +85,9 @@ class SectionDiagnosticsTest {
     verify(initial, never()).cancel();
     scan.getValue().run();
     verify(plugin).getRuntimeDispatchService();
+    diagnostics.share(console);
+    verify(plugin.getLocaleManager())
+        .component("command.graph.block-section.share-unavailable", Map.of());
     diagnostics.execute(console, "info");
     verify(console).sendMessage("CBTC_AUTO_READY mode=FIXED scans=1 surveys=0");
 

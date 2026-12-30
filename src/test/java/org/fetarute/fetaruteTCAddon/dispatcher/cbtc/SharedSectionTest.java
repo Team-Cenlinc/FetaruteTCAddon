@@ -150,12 +150,14 @@ class SharedSectionTest {
     var evidence = new HashMap<UUID, FixedReplay.Evidence>();
     var grants = new ArrayList<MovingAuthority.Grant>();
     for (var t : items) {
+      var span = section.roster();
+      int at = SectionPlan.edgeAt(span.ends(), t.head());
       var req =
-          t.head() > 800
-              ? request(t.name(), c, d, AuthorizationPurpose.RUNTIME_MOVE)
-              : t.head() <= 100
-                  ? request(t.name(), a, b, AuthorizationPurpose.RUNTIME_MOVE)
-                  : forward(t.name());
+          request(
+              t.name(),
+              NodeId.of(span.nodes().get(at)),
+              NodeId.of(span.nodes().get(at + 1)),
+              AuthorizationPurpose.RUNTIME_MOVE);
       evidence.put(
           t.headId(),
           new FixedReplay.Evidence(req.movementPlanSnapshot().orElseThrow(), Optional.empty()));
@@ -292,6 +294,39 @@ class SharedSectionTest {
     assertFalse(section.fresh());
     assertEquals(2, ledger.claimsOn(edge).size());
     assertEquals(0, section.speed("T1"));
+  }
+
+  /** 后车已过第一个通过点时仍按实际到达站封顶，不能把第一个通过点当作到达站。 */
+  @Test
+  void stationPairUsesLastSharedEdgeAndKeepsBothFixedExits() {
+    var pair = trains.subList(0, 2);
+    var span =
+        new SectionRoster(
+            2,
+            "local",
+            roster.world(),
+            List.of("A", "B", "WP1", "WP2", "C", "D", "E"),
+            List.of(100., 300., 450., 800., 1000., 1200.),
+            4,
+            pair.stream().map(SectionRoster.Member::of).toList());
+    var section = new SharedSection(span, clock::get);
+    publish(section, 1, pair);
+    assertEquals(Optional.of(c), section.followingStop("T2"));
+    assertTrue(
+        section.permits(request("T2", NodeId.of("WP2"), c, AuthorizationPurpose.RUNTIME_MOVE)));
+    assertFalse(section.permits(request("T2", c, d, AuthorizationPurpose.STATION_DEPARTURE)));
+    assertFalse(
+        section.permits(request("T2", NodeId.of("WP2"), b, AuthorizationPurpose.RUNTIME_MOVE)));
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new SectionRoster(
+                2, "local", roster.world(), span.nodes(), span.ends(), 3, span.members()));
+    clock.addAndGet(50_000_000);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> publish(section, 2, List.of(train(1, 940), train(2, 720, 0))));
+    assertFalse(section.fresh());
   }
 
   private void start() {
@@ -563,10 +598,15 @@ class SharedSectionTest {
     var guard = mock(TickSupervision.class);
     var observations = mock(TrainObservations.class);
     assertTrue(ledger.acquire(forward("T1")).allowed());
-    traffic.arm(
-        roster, ledger.version(), new TrainObservations.Budget(clock.get(), clock::get), Map.of());
+    var zone =
+        traffic.arm(
+            roster,
+            ledger.version(),
+            new TrainObservations.Budget(clock.get(), clock::get),
+            Map.of(),
+            false);
     traffic.finish();
-    assertEquals(roster, new SectionRoster.Journal(directory).read().orElseThrow());
+    assertEquals(roster, new SectionRoster.Journal(directory).read().getFirst());
 
     clock.addAndGet(BrakeTrial.MAX_GAP_NANOS);
     var budget = new TrainObservations.Budget(clock.get(), clock::get);
@@ -576,7 +616,7 @@ class SharedSectionTest {
     var failure =
         assertThrows(
             IllegalArgumentException.class,
-            () -> traffic.advance(frame, batch, observations, guard, .75, () -> true, budget));
+            () -> zone.advance(frame, batch, observations, guard, .75, () -> true, budget));
     assertEquals("section-continuity", failure.getMessage());
     verifyNoInteractions(observations);
     assertEquals("LOCKED", traffic.mode());
@@ -756,12 +796,106 @@ class SharedSectionTest {
     assertEquals(3, SectionPlan.lastCoveredEdge(longer.ends(), 1450.));
   }
 
+  private SectionRoster secondRoster(List<String> nodes) {
+    return new SectionRoster(
+        1,
+        "local",
+        roster.world(),
+        nodes,
+        roster.ends(),
+        2,
+        List.of(train(4, 750), train(5, 500)).stream().map(SectionRoster.Member::of).toList());
+  }
+
+  /** 两份同交路名单可以并存，固定缓冲、运营身份和车身不能跨区复用。 */
+  @Test
+  void independentFencesRevokeOnlyTheirOwnMembers() {
+    start();
+    var second = secondRoster(List.of("E", "F", "G", "H"));
+    var other = new SharedSection(second, clock::get);
+    var overlap = new SharedSection(secondRoster(List.of("C", "D", "G", "H")), clock::get);
+    assertFalse(
+        ledger.exchangeSectionFence(ledger.version(), Optional.empty(), Optional.of(overlap)));
+    var member = second.members().getFirst();
+    var alias =
+        new SectionRoster.Member(member.name(), route, "R", member.cars(), "UID4", "UID1", "", "");
+    var duplicate =
+        new SectionRoster(
+            1,
+            "local",
+            roster.world(),
+            second.nodes(),
+            second.ends(),
+            2,
+            List.of(alias, second.members().getLast()));
+    assertTrue(gate.conflictsWith(new SharedSection(duplicate, clock::get)));
+    var f = NodeId.of("F");
+    var g = NodeId.of("G");
+    var leader = request("T4", f, g, AuthorizationPurpose.RUNTIME_MOVE);
+    var follower = request("T5", f, g, AuthorizationPurpose.RUNTIME_MOVE);
+    assertTrue(ledger.acquire(leader).allowed());
+    assertFalse(ledger.canEnterPreview(follower).allowed());
+    assertTrue(ledger.exchangeSectionFence(ledger.version(), Optional.empty(), Optional.of(other)));
+    publish(other, 1, List.of(train(4, 750), train(5, 500)));
+    assertTrue(ledger.acquire(follower).allowed());
+    assertTrue(ledger.acquire(forward("T2")).allowed());
+    assertFalse(
+        ledger.canEnterPreview(request("T2", f, g, AuthorizationPurpose.RUNTIME_MOVE)).allowed());
+    assertTrue(ledger.releaseByTrain("T1") > 0);
+    assertFalse(gate.fresh());
+    assertTrue(other.fresh());
+    assertTrue(ledger.canEnterPreview(follower).allowed());
+    assertFalse(ledger.canEnterPreview(forward("outsider")).allowed());
+  }
+
+  /** 新区登记和交接使用同一份快照，既有区间的封锁不能被后写覆盖。 */
+  @Test
+  void twoZonesShareWatchdogAndPersistTogether(@TempDir Path directory) throws IOException {
+    var plugin = mock(FetaruteTCAddon.class);
+    var server = mock(Server.class);
+    var scheduler = mock(BukkitScheduler.class);
+    when(plugin.getDataFolder()).thenReturn(directory.toFile());
+    when(plugin.getServer()).thenReturn(server);
+    when(server.getScheduler()).thenReturn(scheduler);
+    when(scheduler.runTaskTimer(eq(plugin), any(Runnable.class), eq(1L), eq(1L)))
+        .thenReturn(mock(BukkitTask.class));
+    var traffic = new SectionTraffic(plugin, ledger, mock(RuntimeDispatchService.class));
+    var journal = new SectionRoster.Journal(directory);
+    var second = secondRoster(List.of("E", "F", "G", "H"));
+    var budget = new TrainObservations.Budget(clock.get(), clock::get);
+    traffic.arm(roster, ledger.version(), budget, Map.of(), true);
+    traffic.finish();
+    clock.addAndGet(TrainObservations.Budget.LIMIT_NANOS);
+    assertThrows(
+        TrainObservations.BudgetExceeded.class,
+        () -> traffic.arm(second, ledger.version(), budget, Map.of(), true));
+    assertEquals(List.of(roster), journal.read());
+    traffic.arm(
+        second,
+        ledger.version(),
+        new TrainObservations.Budget(clock.get(), clock::get),
+        Map.of(),
+        true);
+    traffic.finish();
+    verify(scheduler, times(1)).runTaskTimer(eq(plugin), any(Runnable.class), eq(1L), eq(1L));
+    assertEquals(List.of(roster, second), journal.read());
+    assertEquals(8, traffic.protectedNodes().size());
+    assertEquals("LOCKED", traffic.mode());
+    journal.replace(List.of(second));
+    assertEquals(List.of(second), journal.read());
+    var file = directory.resolve("cbtc-occupied.json");
+    java.nio.file.Files.writeString(file, new com.google.gson.Gson().toJson(roster));
+    assertEquals(List.of(roster), journal.read());
+    java.nio.file.Files.writeString(file, "[]");
+    assertThrows(IOException.class, journal::read);
+  }
+
   @Test
   void restartRestoresOnlyLockAndRequiresExactIdentity(@TempDir Path dir) throws IOException {
     var journal = new SectionRoster.Journal(dir);
     assertTrue(journal.read().isEmpty());
-    journal.replace(Optional.of(roster));
-    var restored = new SectionRoster.Journal(dir).read().orElseThrow();
+    journal.replace(List.of(roster));
+    var restored = new SectionRoster.Journal(dir).read().getFirst();
     assertEquals(roster, restored);
     var frozen = new SharedSection(restored, clock::get);
     assertTrue(
@@ -775,9 +909,9 @@ class SharedSectionTest {
     assertFalse(frozen.active());
     publish(frozen, 2, trains);
     assertTrue(ledger.acquire(forward("T1")).allowed());
-    journal.replace(Optional.of(roster.following()));
-    assertEquals(2, journal.read().orElseThrow().members().size());
-    journal.replace(Optional.empty());
+    journal.replace(List.of(roster.following()));
+    assertEquals(2, journal.read().getFirst().members().size());
+    journal.replace(List.of());
     assertTrue(journal.read().isEmpty());
   }
 

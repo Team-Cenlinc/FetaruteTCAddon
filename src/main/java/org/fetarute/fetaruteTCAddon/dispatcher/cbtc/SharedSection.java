@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -38,13 +39,13 @@ final class SharedSection implements SectionFence {
   private final SectionRoster roster;
   private final Map<OccupancyResource, Integer> protectedOffsets = new HashMap<>();
   private final Map<EdgeId, Integer> offsets = new HashMap<>();
-  private final Set<String> names;
-  private final Set<String> logical;
+  private final Set<String> names = new HashSet<>();
   private final Map<String, Integer> positions = new HashMap<>();
   private final Set<String> followers;
-  private final Set<OccupancyResource> edges = new java.util.HashSet<>();
+  private final Set<OccupancyResource> edges = new HashSet<>();
   private final Set<OccupancyResource> resources;
-  private final Set<OccupancyResource> downstream = new java.util.HashSet<>();
+  private final TrainObservations.Identities identities = new TrainObservations.Identities();
+  private final Set<OccupancyResource> downstream = new HashSet<>();
   private final NodeId exitNode;
   private volatile boolean revoked;
   private java.util.function.BooleanSupplier synchronizedFrame = () -> true;
@@ -56,35 +57,33 @@ final class SharedSection implements SectionFence {
   SharedSection(SectionRoster roster, LongSupplier clock) {
     this.roster = roster;
     this.clock = clock;
-    this.names =
-        roster.members().stream()
-            .map(SectionRoster.Member::name)
-            .collect(java.util.stream.Collectors.toUnmodifiableSet());
-    logical =
-        names.stream()
-            .map(TrainNameNormalizer::normalizeKey)
-            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    // 名单只装载一次，车序表同时就是跨区逻辑车名索引。实车授权仍精确匹配原名。
+    var following = new HashSet<String>();
     for (var member : roster.members()) {
-      positions.put(TrainNameNormalizer.normalizeKey(member.name()), positions.size() + 1);
+      identities.add(member);
+      names.add(member.name());
+      String key = TrainNameNormalizer.normalizeKey(member.name());
+      if (!positions.isEmpty()) {
+        following.add(key);
+      }
+      positions.put(key, positions.size() + 1);
     }
-    followers =
-        roster.members().stream()
-            .skip(1)
-            .map(member -> TrainNameNormalizer.normalizeKey(member.name()))
-            .collect(java.util.stream.Collectors.toUnmodifiableSet());
+    followers = Set.copyOf(following);
     var nodes = roster.nodes();
     exitNode = NodeId.of(nodes.get(roster.exit()));
     for (int i = 0; i < roster.ends().size(); i++) {
       var from = NodeId.of(nodes.get(i));
-      var edge = EdgeId.undirected(from, NodeId.of(nodes.get(i + 1)));
+      var to = NodeId.of(nodes.get(i + 1));
+      var edge = EdgeId.undirected(from, to);
+      var resource = OccupancyResource.forEdge(edge);
       offsets.put(edge, i);
-      edges.add(OccupancyResource.forEdge(edge));
+      edges.add(resource);
       if (i >= roster.exit()) {
-        downstream.add(OccupancyResource.forEdge(edge));
-        downstream.add(OccupancyResource.forNode(NodeId.of(nodes.get(i + 1))));
+        downstream.add(resource);
+        downstream.add(OccupancyResource.forNode(to));
       }
       if (i > 0 && i < roster.exit()) {
-        protectedOffsets.put(OccupancyResource.forEdge(edge), i);
+        protectedOffsets.put(resource, i);
       }
       if (i > 0 && i <= roster.exit()) {
         protectedOffsets.put(OccupancyResource.forNode(from), i);
@@ -158,7 +157,11 @@ final class SharedSection implements SectionFence {
 
   @Override
   public boolean fresh() {
-    var f = live.orElse(null);
+    return fresh(live.orElse(null));
+  }
+
+  /** 检查与读取使用同一份许可快照，不能拿新一帧的时效验证旧许可。 */
+  private boolean fresh(Frame f) {
     if (f == null) {
       return false;
     }
@@ -176,7 +179,16 @@ final class SharedSection implements SectionFence {
 
   @Override
   public boolean coversTrain(String train) {
-    return member(train) || logical.contains(TrainNameNormalizer.normalizeKey(train));
+    return member(train) || positions.containsKey(TrainNameNormalizer.normalizeKey(train));
+  }
+
+  @Override
+  public boolean conflictsWith(SectionFence other) {
+    return !(other instanceof SharedSection gate)
+        || !java.util.Collections.disjoint(positions.keySet(), gate.positions.keySet())
+        || !java.util.Collections.disjoint(edges, gate.edges)
+        || !java.util.Collections.disjoint(resources, gate.resources)
+        || identities.overlaps(gate.identities);
   }
 
   @Override
@@ -204,7 +216,7 @@ final class SharedSection implements SectionFence {
       MovingAuthority.Batch batch,
       double fraction,
       TrainObservations.Budget budget) {
-    var old = live;
+    var old = live.orElse(null);
     boolean success = false;
     try {
       if (revoked
@@ -212,23 +224,21 @@ final class SharedSection implements SectionFence {
           || source.sequence() != batch.sequence()
           || source.sampledAt() != batch.sampledAt()
           || !(fraction > 0 && fraction <= 1)
-          || old.filter(
-                  f ->
-                      f.tick() + 1 != batch.sequence()
-                          || batch.sampledAt() <= f.at()
-                          || batch.sampledAt() - f.at() >= BrakeTrial.MAX_GAP_NANOS)
-              .isPresent()) {
+          || (old != null
+              && (old.tick() + 1 != batch.sequence()
+                  || batch.sampledAt() <= old.at()
+                  || batch.sampledAt() - old.at() >= BrakeTrial.MAX_GAP_NANOS))) {
         throw new IllegalArgumentException("section-continuity");
       }
       if (roster.stationSpan()) {
         var frontGrant = batch.grants().getFirst();
         var rearGrant = batch.grants().getLast();
         double clearance =
-            Math.max(
+            StationSpan.clearance(
+                Math.max(
                     frontGrant.train().head() - frontGrant.train().tail(),
-                    rearGrant.train().head() - rearGrant.train().tail())
-                + 16;
-        double end = roster.ends().get(1) - clearance;
+                    rearGrant.train().head() - rearGrant.train().tail()));
+        double end = roster.ends().get(roster.exit() - 1) - clearance;
         if (frontGrant.tail() <= roster.ends().getFirst() + clearance
             || !(source.stationBoundary().orElseThrow() <= end)
             || rearGrant.through() >= end
@@ -333,7 +343,7 @@ final class SharedSection implements SectionFence {
   /** 每次下发时再夹紧，不能被同 tick 稍后的周期下发或健康监控重发覆盖。 */
   double speed(String name) {
     if (!member(name)) {
-      return logical.contains(TrainNameNormalizer.normalizeKey(name))
+      return positions.containsKey(TrainNameNormalizer.normalizeKey(name))
           ? 0
           : Double.POSITIVE_INFINITY;
     }
@@ -348,7 +358,11 @@ final class SharedSection implements SectionFence {
   }
 
   private Optional<Permit> livePermit(String name) {
-    return live.filter(frame -> fresh()).map(frame -> frame.permits().get(name));
+    var frame = live.orElse(null);
+    if (!fresh(frame)) {
+      return Optional.empty();
+    }
+    return Optional.ofNullable(frame.permits().get(name));
   }
 
   /** 正式窗口必须走本帧同一有向路径。分支、跳边、倒序、拆分别名和解锁申请均不获得共享资格。 */
@@ -359,7 +373,7 @@ final class SharedSection implements SectionFence {
     }
     String name = request.trainName();
     if (!member(name)) {
-      if (logical.contains(TrainNameNormalizer.normalizeKey(name))) {
+      if (positions.containsKey(TrainNameNormalizer.normalizeKey(name))) {
         return false;
       }
       for (var resource : request.resourceList()) {

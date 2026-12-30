@@ -136,6 +136,24 @@ class SectionWatchTest {
   }
 
   @Test
+  void emptySideStillDetectsNewTrackAndRemovedRail() {
+    var side = block(15);
+    watch.watch(pos);
+    when(side.isEmpty()).thenReturn(true);
+    assertFalse(watch.shapeChanged(pos, side));
+    verify(side, never()).getBlockData();
+    when(side.isEmpty()).thenReturn(false);
+    var rail = mock(Rail.class);
+    when(side.getBlockData()).thenReturn(rail);
+    when(rail.getShape()).thenReturn(Rail.Shape.EAST_WEST);
+    assertTrue(watch.shapeChanged(pos, side));
+    watch.track(pos, Rail.Shape.EAST_WEST);
+    assertFalse(watch.shapeChanged(pos, side));
+    when(side.isEmpty()).thenReturn(true);
+    assertTrue(watch.shapeChanged(pos, side));
+  }
+
+  @Test
   void lateReplacementIsRejectedByNextSample() {
     var local = block(15);
     var event = mock(BlockPhysicsEvent.class);

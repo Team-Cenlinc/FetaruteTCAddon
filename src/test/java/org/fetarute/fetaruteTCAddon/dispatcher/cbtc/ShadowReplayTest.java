@@ -50,6 +50,13 @@ class ShadowReplayTest {
     assertEquals(240 - 8 - 0.16, p.limit(), 1e-8);
     assertEquals(31, p.remaining());
     assertEquals(SignalAspect.STOP, p.aspect());
+    // 同一距离，固定回放必须把停车界限收至车头，旁路对照仍保留实际间距。
+    var fixed = frame(4, follower, front).replay(follower, p.leader(), front.tail(), 500);
+    assertEquals(SignalAspect.STOP, fixed.aspect());
+    assertEquals(500, fixed.fixedEnd().orElseThrow());
+    assertEquals(follower.head(), fixed.limit());
+    assertEquals(0, fixed.remaining());
+    assertEquals(0, fixed.speedCap().orElseThrow());
     assertEquals(p, frame(5, train(2, 250, 30), follower).evaluate().predictions().getLast());
     assertEquals(SignalAspect.PROCEED, follower.fixed());
     assertEquals(

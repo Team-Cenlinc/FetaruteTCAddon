@@ -199,14 +199,20 @@ class SpeedLimitRampTest {
         Tightening.UNAVAILABLE,
         new TrainLaunchManager(ramp, authority)
             .tightenAutomaticLimit(train, props, 12, () -> true));
+    var live = ControlAuthority.pluginLookup();
+    assertFalse(live.isDriverControlledName(props.getTrainName()));
     ShuntingRegistry.begin(props.getTrainName());
     try {
+      assertTrue(live.isDriverControlled(props));
+      assertTrue(live.isDriverControlledName(props.getTrainName()));
       assertEquals(
           Tightening.UNAVAILABLE,
           new TrainLaunchManager(ramp).tightenAutomaticLimit(train, props, 12, () -> true));
     } finally {
       ShuntingRegistry.end(props.getTrainName());
     }
+    assertFalse(live.isDriverControlled(props));
+    assertFalse(live.isDriverControlledName(props.getTrainName()));
     assertEquals(0, store.writes());
   }
 

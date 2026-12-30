@@ -75,6 +75,11 @@ final class MovingAuthority {
     this.brakeFraction = brakeFraction;
   }
 
+  /** 接管名单沿用本次监督按进路排序并校验过的实测里程。 */
+  List<Double> measuredEnds() {
+    return ends;
+  }
+
   /** 与逐 tick 监督共用按车头降序的结果，不再排序、投影或重算路径。丢帧只取消本批执行资格，不写固定资源。 */
   Batch prepare(
       SimpleOccupancyManager manager,

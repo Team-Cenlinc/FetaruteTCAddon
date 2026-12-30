@@ -370,18 +370,21 @@ class FixedReplayTest {
     replay.reset();
     replay.capture(train, plan, Instant.EPOCH);
     var next = replay.snapshot();
-    assertSame(first.evidence().get(train.headId()), next.evidence().get(train.headId()));
+    assertSame(first, next);
     assertThrows(
         IllegalArgumentException.class, () -> next.end(train(1, 311, SignalAspect.PROCEED), 640));
     replay.reset();
     current.set(grant(b, resources));
     replay.capture(train, plan, Instant.EPOCH);
+    assertNotSame(next, replay.snapshot());
     var replaced = replay.snapshot().evidence().get(train.headId());
     assertNotSame(next.evidence().get(train.headId()), replaced);
     replay.reset();
     replay.capture(train, plan(train), Instant.EPOCH);
     assertNotSame(replaced, replay.snapshot().evidence().get(train.headId()));
     replay.reset();
+    assertTrue(replay.snapshot().evidence().isEmpty());
+    assertTrue(next.evidence().containsKey(train.headId()));
     current.set(null);
     assertThrows(IllegalArgumentException.class, () -> replay.capture(train, plan, Instant.EPOCH));
   }

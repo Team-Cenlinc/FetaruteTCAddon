@@ -38,6 +38,8 @@ final class SectionSurvey {
   private static final List<BlockFace> FACES =
       List.of(BlockFace.NORTH, BlockFace.EAST, BlockFace.SOUTH, BlockFace.WEST);
   private final World world;
+  private final int minHeight;
+  private final int maxHeight;
   private final SectionWatch watch;
 
   SectionWatch watch() {
@@ -77,6 +79,8 @@ final class SectionSurvey {
 
   SectionSurvey(World world, RailGraph graph, SectionPlan plan) {
     this.world = world;
+    minHeight = world.getMinHeight();
+    maxHeight = world.getMaxHeight();
     this.watch = new SectionWatch(world);
     this.graph = graph;
     this.plan = plan;
@@ -85,9 +89,9 @@ final class SectionSurvey {
   }
 
   /** 每 tick 最多 48 步或约 1ms，不在服务器线程同步走完整条长线。 */
-  boolean tick() {
+  boolean tick(TrainObservations.Budget budget) {
     long begin = System.nanoTime();
-    for (int step = 0; step < 48 && !done; step++) {
+    for (int step = 0; step < 48 && !done && !budget.expired(); step++) {
       if (anchors.size() < plan.nodes().size()) {
         anchor(plan.nodes().get(anchors.size()));
       } else if (walker == null) {
@@ -470,7 +474,7 @@ final class SectionSurvey {
       case SOUTH_EAST, SOUTH_WEST, NORTH_EAST, NORTH_WEST -> FACES.stream()
           .anyMatch(
               face ->
-                  connects(shape, face)
+                  TrainCartsAutoBlockTrackProbe.connects(shape, face)
                       && rail.offset(face.getModX(), 0, face.getModZ()).equals(anchor));
       default -> false;
     };
@@ -509,13 +513,13 @@ final class SectionSurvey {
   /** 只排除能接入本段的侧线。平行直轨不因隔一格就算道岔，下层上坡也可能接入。 */
   private void checkSides(RailBlockPos rail, Rail.Shape shape) {
     for (BlockFace face : FACES) {
-      if (connects(shape, face)) {
+      if (TrainCartsAutoBlockTrackProbe.connects(shape, face)) {
         continue;
       }
       var side = rail.offset(face.getModX(), 0, face.getModZ());
       // 踏勘和轮检均已先检查半径两格内的区块，同一主线程步骤内不再逐列查询。
       for (int dy = -1; dy <= 1; dy++) {
-        if (side.y() + dy < world.getMinHeight() || side.y() + dy >= world.getMaxHeight()) {
+        if (side.y() + dy < minHeight || side.y() + dy >= maxHeight) {
           continue;
         }
         var pos = side.offset(0, dy, 0);
@@ -526,7 +530,7 @@ final class SectionSurvey {
             throw problem("changed", pos);
           }
         } else if (block.getBlockData() instanceof Rail other) {
-          if (feeds(shape, face, other.getShape(), dy)) {
+          if (TrainCartsAutoBlockTrackProbe.feeds(shape, face, other.getShape(), dy)) {
             throw problem("branch", rail);
           }
           watch.track(pos, other.getShape());
@@ -535,22 +539,6 @@ final class SectionSurvey {
         }
       }
     }
-  }
-
-  static boolean feeds(Rail.Shape main, BlockFace side, Rail.Shape other, int dy) {
-    if (connects(main, side) || !connects(other, side.getOppositeFace())) {
-      return false;
-    }
-    int height = dy + (other.name().equals("ASCENDING_" + side.getOppositeFace().name()) ? 1 : 0);
-    return height == 0 || height == 1 && main.name().startsWith("ASCENDING_");
-  }
-
-  private static boolean connects(Rail.Shape shape, BlockFace face) {
-    if (!shape.name().startsWith("ASCENDING_")) {
-      return shape.name().contains(face.name());
-    }
-    return shape.name().endsWith(face.name())
-        || shape.name().endsWith(face.getOppositeFace().name());
   }
 
   /** 旁路期间分摊普通轨形状复查。TCC 编辑由图源版本阻断。 */

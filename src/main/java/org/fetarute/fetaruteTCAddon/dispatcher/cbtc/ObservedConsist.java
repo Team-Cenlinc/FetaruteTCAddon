@@ -19,6 +19,7 @@ import org.bukkit.World;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry.RouteProgressEntry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsTimetableDutyStore;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
@@ -48,6 +49,7 @@ final class ObservedConsist {
           TrainConfigResolver.TAG_TRAIN_MAX_BPS);
   private static final String UPDATED = RouteProgressRegistry.TAG_ROUTE_UPDATED_AT + "=";
 
+  private final TrainCartsRuntimeHandle handle;
   private final List<UUID> cars;
   private final double[] paddings;
   private boolean geometryChanged;
@@ -238,8 +240,14 @@ final class ObservedConsist {
     if (ids.isEmpty()) {
       throw new IllegalStateException("handover empty");
     }
+    handle = new TrainCartsRuntimeHandle(group);
     cars = List.copyOf(ids);
     paddings = new double[cars.size()];
+  }
+
+  /** 编组按实体引用登记，采样、试制动和续权共用同一实时句柄。速度与驾驶权仍按次读取。 */
+  TrainCartsRuntimeHandle handle() {
+    return handle;
   }
 
   private static UUID id(MinecartMember<?> member, MinecartGroup group, World world) {

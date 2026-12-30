@@ -2,6 +2,7 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime.control;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.Optional;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
@@ -15,6 +16,9 @@ import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
  * <p>正在调车（{@link ShuntingRegistry}）的列车与驾驶员接管同样算作人工控制，不经驾驶会话。
  */
 final class PluginControlAuthority implements ControlAuthority {
+
+  /** 与控制权入口一起绑定调车查询，避免首次共享准入才加载登记表。每次调用都查当前车名。 */
+  private static final Predicate<String> SHUNTING = ShuntingRegistry::isShunting;
 
   static final PluginControlAuthority INSTANCE = new PluginControlAuthority();
 
@@ -77,7 +81,7 @@ final class PluginControlAuthority implements ControlAuthority {
   public boolean isDriverControlled(TrainProperties properties) {
     try {
       return properties != null
-          && (ShuntingRegistry.isShunting(properties.getTrainName())
+          && (SHUNTING.test(properties.getTrainName())
               || delegate().isDriverControlled(properties));
     } catch (RuntimeException ex) {
       return false;
@@ -88,8 +92,7 @@ final class PluginControlAuthority implements ControlAuthority {
   public boolean isDriverControlledName(String trainName) {
     try {
       return trainName != null
-          && (ShuntingRegistry.isShunting(trainName)
-              || delegate().isDriverControlledName(trainName));
+          && (SHUNTING.test(trainName) || delegate().isDriverControlledName(trainName));
     } catch (RuntimeException ex) {
       return false;
     }
