@@ -488,6 +488,29 @@ class TrainObservationsTest {
     verify(lookup, never()).findMembersOnRail(section.at(200).origin());
   }
 
+  /** 等量替换轨块和在原轨块换车都不得复用上一拍的成员。 */
+  @Test
+  void sparseIndexRechecksBothKeysAndOccupants() {
+    var lookup = mock(WorldRailLookup.class);
+    var section = index(640);
+    var first = section.at(0).origin();
+    var end = section.at(639).origin();
+    var keys = new java.util.HashSet<>(Set.of(first));
+    when(lookup.getBlockIndex()).thenReturn(keys);
+    assertTrue(TrainObservations.candidates(lookup, section, budget).isEmpty());
+    var group = existingGroup();
+    MinecartMember<?> member = mock(MinecartMember.class);
+    when(member.hasInitializedGroup()).thenReturn(true);
+    when(member.getGroup()).thenReturn(group);
+    when(lookup.findMembersOnRail(first)).thenReturn(List.of(member));
+    assertTrue(TrainObservations.candidates(lookup, section, budget).contains(group));
+    keys.remove(first);
+    keys.add(end);
+    assertTrue(TrainObservations.candidates(lookup, section, budget).isEmpty());
+    verify(lookup, times(2)).findMembersOnRail(first);
+    verify(lookup).findMembersOnRail(end);
+  }
+
   @Test
   void budgetStopsInsideBusyRailAndLongEmptySection() {
     var lookup = mock(WorldRailLookup.class);

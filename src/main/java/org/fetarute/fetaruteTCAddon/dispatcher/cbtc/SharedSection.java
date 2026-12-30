@@ -29,10 +29,14 @@ final class SharedSection implements SectionFence {
       ShadowFrame.Train train,
       double tail,
       int first,
-      double speed,
-      double room,
+      Optional<SectionIndication.Limit> limit,
       boolean coversNext,
-      boolean boundedByExit) {}
+      boolean boundedByExit) {
+    /** 车序交接的首帧仍须保留前一帧的上限，车载显示与执行读取同一份约束。 */
+    double speed() {
+      return limit.isPresent() ? limit.get().capBps() : Double.POSITIVE_INFINITY;
+    }
+  }
 
   private record Frame(long at, long tick, Map<String, Permit> permits) {}
 
@@ -40,7 +44,7 @@ final class SharedSection implements SectionFence {
   private final Map<OccupancyResource, Integer> protectedOffsets = new HashMap<>();
   private final Map<EdgeId, Integer> offsets = new HashMap<>();
   private final Set<String> names = new HashSet<>();
-  private final Map<String, Integer> positions = new HashMap<>();
+  private final Map<String, SectionIndication> positions = new HashMap<>();
   private final Set<String> followers;
   private final Set<OccupancyResource> edges = new HashSet<>();
   private final Set<OccupancyResource> resources;
@@ -66,7 +70,10 @@ final class SharedSection implements SectionFence {
       if (!positions.isEmpty()) {
         following.add(key);
       }
-      positions.put(key, positions.size() + 1);
+      positions.put(
+          key,
+          new SectionIndication(
+              positions.size() + 1, roster.members().size(), true, Optional.empty()));
     }
     followers = Set.copyOf(following);
     var nodes = roster.nodes();
@@ -269,18 +276,15 @@ final class SharedSection implements SectionFence {
         if (first == null) {
           throw new IllegalArgumentException("section-edge");
         }
-        double speed = Double.POSITIVE_INFINITY;
-        double room = 0;
+        Optional<SectionIndication.Limit> limit = Optional.empty();
         if (i > 0) {
           var p = source.predict(t, Optional.of(front), ahead, SignalAspect.PROCEED);
-          room = Math.max(0, p.remaining() - source.stopMargin());
-          speed =
+          double room = Math.max(0, p.remaining() - source.stopMargin());
+          double speed =
               p.aspect() == SignalAspect.STOP
                   ? 0
                   : Math.min(p.speedCap().orElse(0), Math.sqrt(2 * t.decel() * fraction * room));
-          if (!Double.isFinite(speed)) {
-            throw new IllegalArgumentException("section-brake");
-          }
+          limit = Optional.of(new SectionIndication.Limit(room, speed));
         }
         // 首车前端可能已过牌，中心仍在入边。只缓存上一帧已有的覆盖证据，不提前推进进度。
         boolean coversNext =
@@ -290,17 +294,18 @@ final class SharedSection implements SectionFence {
                 && t.fixed().requiresActiveMovementAuthority();
         boolean boundedByExit =
             i > 0 && (roster.stationSpan() || ahead <= roster.ends().get(roster.exit() - 1));
-        permits.put(
-            t.name(), new Permit(t, g.tail(), first, speed, room, coversNext, boundedByExit));
+        permits.put(t.name(), new Permit(t, g.tail(), first, limit, coversNext, boundedByExit));
         ahead = source.followingBoundary(g.tail());
         front = t.name();
       }
       budget.check();
       var frame = new Frame(batch.sampledAt(), batch.sequence(), Map.copyOf(permits));
-      live = Optional.of(frame);
-      if (!fresh()) {
+      // 图版本和成员复核也占用本拍预算。整帧通过前，外部只能读到旧许可或封锁。
+      if (!fresh(frame)) {
         throw new IllegalArgumentException("section-stale");
       }
+      budget.check();
+      live = Optional.of(frame);
       lastPositions = frame.permits();
       success = true;
     } finally {
@@ -312,16 +317,15 @@ final class SharedSection implements SectionFence {
 
   /** 仅向本区成员展示正式车序。别名或过期帧只能显示封锁，不外推前车位置。 */
   Optional<SectionIndication> indication(String name) {
-    Integer position = positions.get(TrainNameNormalizer.normalizeKey(name));
-    if (position == null) {
+    var locked = positions.get(TrainNameNormalizer.normalizeKey(name));
+    if (locked == null) {
       return Optional.empty();
     }
     var permit = livePermit(name);
-    Optional<SectionIndication.Limit> limit =
-        permit
-            .filter(p -> Double.isFinite(p.speed()))
-            .map(p -> new SectionIndication.Limit(p.room(), p.speed()));
-    return Optional.of(new SectionIndication(position, positions.size(), permit.isEmpty(), limit));
+    return permit.isEmpty()
+        ? Optional.of(locked)
+        : Optional.of(
+            new SectionIndication(locked.position(), locked.count(), false, permit.get().limit()));
   }
 
   /** 控制台只对当前两列车都在正式车序内、且实际允许共用的内部资源消除重复占用提示。 */

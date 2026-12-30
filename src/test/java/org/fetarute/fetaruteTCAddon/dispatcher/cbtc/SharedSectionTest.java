@@ -624,6 +624,22 @@ class SharedSectionTest {
     assertEquals(1, ledger.claimsOn(edge).size());
   }
 
+  /** 最后一次同步复核也在两毫秒内，检查过程中禁止提前发布新许可。 */
+  @Test
+  void finalValidationCannotPublishAnOverBudgetFrame() {
+    gate.bind(
+        () -> {
+          assertFalse(gate.active());
+          clock.addAndGet(TrainObservations.Budget.LIMIT_NANOS);
+          return true;
+        });
+    assertThrows(TrainObservations.BudgetExceeded.class, () -> publish(gate, 1, trains));
+    assertFalse(gate.active());
+    assertEquals(0, gate.speed("T2"));
+    assertTrue(gate.indication("T2").orElseThrow().locked());
+    assertFalse(gate.coversBody("T2", edge));
+  }
+
   /** 已同边运行时，临界超时必须同时封住旧许可和新准入，时钟恢复也不能清除任何车的占用。 */
   @Test
   void delayedSharedFrameLocksBothOwnersUntilReverified() {
@@ -805,6 +821,36 @@ class SharedSectionTest {
         roster.ends(),
         2,
         List.of(train(4, 750), train(5, 500)).stream().map(SectionRoster.Member::of).toList());
+  }
+
+  /** 人工恢复和逐拍监督必须核对相同字段。单独换票、换任务或调转编组也须拒绝原授权。 */
+  @Test
+  void recoveryAndRenewalRequireTheSameOrderedIdentity() {
+    var cars = List.of(UUID.randomUUID(), UUID.randomUUID());
+    var service =
+        new ShadowFrame.Service(
+            Optional.of("ticket"), Optional.of("duty"), Optional.of("uid"), Optional.of("run"));
+    var train =
+        new ShadowFrame.Train(
+            "T", cars, service, "R", route, 1, 500, 450, 0, 1, 2, SignalAspect.PROCEED);
+    var expected = SectionRoster.Member.of(train);
+    assertTrue(expected.matches(train));
+    assertEquals(expected, SectionRoster.Member.of(train));
+    for (var changed :
+        List.of(
+            new SectionRoster.Member("t", route, "R", cars, "uid", "run", "ticket", "duty"),
+            new SectionRoster.Member(
+                "T", UUID.randomUUID(), "R", cars, "uid", "run", "ticket", "duty"),
+            new SectionRoster.Member("T", route, "S", cars, "uid", "run", "ticket", "duty"),
+            new SectionRoster.Member(
+                "T", route, "R", cars.reversed(), "uid", "run", "ticket", "duty"),
+            new SectionRoster.Member("T", route, "R", cars, "", "run", "ticket", "duty"),
+            new SectionRoster.Member("T", route, "R", cars, "uid", "", "ticket", "duty"),
+            new SectionRoster.Member("T", route, "R", cars, "uid", "run", "", "duty"),
+            new SectionRoster.Member("T", route, "R", cars, "uid", "run", "ticket", ""))) {
+      assertFalse(changed.matches(train));
+      assertFalse(expected.equals(changed));
+    }
   }
 
   /** 两份同交路名单可以并存，固定缓冲、运营身份和车身不能跨区复用。 */

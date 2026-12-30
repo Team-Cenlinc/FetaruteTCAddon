@@ -970,6 +970,8 @@ public final class SectionDiagnostics {
                                     && blocks.current(Instant.now())
                                     && choice.server.equals(ServerIdentity.id()),
                             budget);
+                // 出口交接和车载下发也受同一截止时间约束，包括本轮最后一个区间。
+                budget.check();
                 if (automatic && !activeLogged && zone.orElseThrow().live()) {
                   activeLogged = true;
                   plugin.getLoggerManager().info("CBTC_AUTO_SHARING " + choice);

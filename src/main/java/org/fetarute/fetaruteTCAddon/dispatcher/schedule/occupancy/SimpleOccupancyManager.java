@@ -77,7 +77,7 @@ public final class SimpleOccupancyManager
   private volatile List<SectionFence> sectionFences = List.of();
 
   /** 仅名单变更时复制。按对象身份交接，拒绝旧会话、重复成员和相交的保护区。 */
-  private boolean canExchange(SectionFence previous, Optional<SectionFence> next) {
+  private boolean canExchange(SectionFence previous, Optional<? extends SectionFence> next) {
     boolean found = previous == null;
     for (var fence : sectionFences) {
       if (fence == previous) {
@@ -89,7 +89,7 @@ public final class SimpleOccupancyManager
     return found;
   }
 
-  private void exchange(SectionFence previous, Optional<SectionFence> next) {
+  private void exchange(SectionFence previous, Optional<? extends SectionFence> next) {
     var updated = new ArrayList<>(sectionFences);
     updated.removeIf(fence -> fence == previous);
     next.ifPresent(updated::add);
@@ -107,7 +107,9 @@ public final class SimpleOccupancyManager
 
   /** 与 acquire 共用账本锁。禁止过期会话拆除新会话的保护。 */
   public synchronized boolean exchangeSectionFence(
-      long expectedVersion, Optional<SectionFence> previous, Optional<SectionFence> next) {
+      long expectedVersion,
+      Optional<? extends SectionFence> previous,
+      Optional<? extends SectionFence> next) {
     if (version.get() != expectedVersion || !canExchange(previous.orElse(null), next)) {
       return false;
     }
@@ -120,7 +122,7 @@ public final class SimpleOccupancyManager
   public synchronized boolean handoverSection(
       long expectedVersion,
       SectionFence previous,
-      Optional<SectionFence> next,
+      Optional<? extends SectionFence> next,
       String owner,
       Set<OccupancyResource> cleared) {
     if (version.get() != expectedVersion

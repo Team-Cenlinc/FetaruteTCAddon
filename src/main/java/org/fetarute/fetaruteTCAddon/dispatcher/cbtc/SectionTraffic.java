@@ -14,6 +14,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Predicate;
 import java.util.function.ToDoubleFunction;
 import org.bukkit.scheduler.BukkitTask;
@@ -54,6 +55,7 @@ final class SectionTraffic {
         var section = gate(name);
         return section.isPresent() ? section.get().followingStop(name) : Optional.empty();
       };
+  private static final LongSupplier CLOCK = System::nanoTime;
   private static final Consumer<Zone> CHECK_ZONE = Zone::check;
   private final Runnable checkZones = () -> zones.forEach(CHECK_ZONE);
   private Optional<BukkitTask> watchdog = Optional.empty();
@@ -99,7 +101,7 @@ final class SectionTraffic {
     try {
       for (var roster : journal.read()) {
         var zone = new Zone();
-        zone.install(new SharedSection(roster, System::nanoTime), ledger.version());
+        zone.install(new SharedSection(roster, CLOCK), ledger.version());
         plugin
             .getLoggerManager()
             .warn("CBTC 恢复封锁，待重新踏勘 " + roster.nodes() + " " + roster.members().size());
@@ -274,7 +276,7 @@ final class SectionTraffic {
     }
 
     private void install(SharedSection next, long stamp) {
-      if (!ledger.exchangeSectionFence(stamp, section.map(s -> s), Optional.of(next))) {
+      if (!ledger.exchangeSectionFence(stamp, section, Optional.of(next))) {
         throw new IllegalStateException("section-ledger");
       }
       attach(Optional.of(next));
@@ -326,7 +328,7 @@ final class SectionTraffic {
       var gate =
           section.isPresent()
               ? section.get().lockedReplacement()
-              : new SharedSection(proposal, System::nanoTime);
+              : new SharedSection(proposal, CLOCK);
       for (var resource : gate.resources()) {
         budget.check();
         for (var owner : ledger.claimsOn(resource)) {
@@ -518,14 +520,13 @@ final class SectionTraffic {
       // 令牌仍压住出口时每帧都可能来到这里，等真正可交接后再构造下一批的索引。
       Optional<SharedSection> next = Optional.empty();
       if (handles.size() > 2) {
-        var remaining = new SharedSection(gate.roster().following(), System::nanoTime);
+        var remaining = new SharedSection(gate.roster().following(), CLOCK);
         remaining.inherit(gate);
         next = Optional.of(remaining);
       }
       budget.check();
       if (!gate.fresh()
-          || !ledger.handoverSection(
-              batch.version(), gate, next.map(s -> s), front.name(), cleared)) {
+          || !ledger.handoverSection(batch.version(), gate, next, front.name(), cleared)) {
         throw new IllegalStateException("section-exit");
       }
       attach(next);

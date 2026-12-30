@@ -62,14 +62,31 @@ record SectionRoster(
 
     boolean matches(ShadowFrame.Train t) {
       var s = t.service();
-      return name.equals(t.name())
-          && route.equals(t.route())
-          && code.equals(t.routeCode())
-          && cars.equals(t.cars())
-          && uid.equals(s.uid().orElse(""))
-          && run.equals(s.run().orElse(""))
-          && ticket.equals(s.ticket().orElse(""))
-          && duty.equals(s.duty().orElse(""));
+      return sameConsist(t.name(), t.route(), t.routeCode(), t.cars())
+          && sameService(
+              s.uid().orElse(""), s.run().orElse(""), s.ticket().orElse(""), s.duty().orElse(""));
+    }
+
+    /** 重新确认与逐帧续权共用身份核验，避免首次恢复在监督预算内链接 record 的动态比较器。 */
+    @Override
+    public boolean equals(Object other) {
+      return other instanceof Member m
+          && sameConsist(m.name, m.route, m.code, m.cars)
+          && sameService(m.uid, m.run, m.ticket, m.duty);
+    }
+
+    private boolean sameConsist(String name, UUID route, String code, List<UUID> cars) {
+      return this.name.equals(name)
+          && this.route.equals(route)
+          && this.code.equals(code)
+          && this.cars.equals(cars);
+    }
+
+    private boolean sameService(String uid, String run, String ticket, String duty) {
+      return this.uid.equals(uid)
+          && this.run.equals(run)
+          && this.ticket.equals(ticket)
+          && this.duty.equals(duty);
     }
   }
 

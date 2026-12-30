@@ -3,7 +3,6 @@ package org.fetarute.fetaruteTCAddon.dispatcher.runtime.control;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.Optional;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 
@@ -23,7 +22,7 @@ final class PluginControlAuthority implements ControlAuthority {
   static final PluginControlAuthority INSTANCE = new PluginControlAuthority();
 
   private volatile boolean resolved;
-  private volatile Supplier<ControlAuthority> source;
+  private volatile FetaruteTCAddon source;
 
   private PluginControlAuthority() {}
 
@@ -31,11 +30,11 @@ final class PluginControlAuthority implements ControlAuthority {
     if (!resolved) {
       resolve();
     }
-    Supplier<ControlAuthority> current = source;
+    FetaruteTCAddon current = source;
     if (current == null) {
       return NONE;
     }
-    ControlAuthority authority = current.get();
+    ControlAuthority authority = current.getControlAuthority();
     return authority == null ? NONE : authority;
   }
 
@@ -46,7 +45,7 @@ final class PluginControlAuthority implements ControlAuthority {
     try {
       JavaPlugin plugin = JavaPlugin.getProvidingPlugin(ControlAuthority.class);
       if (plugin instanceof FetaruteTCAddon addon) {
-        source = addon::getControlAuthority;
+        source = addon;
       }
     } catch (RuntimeException | LinkageError ex) {
       source = null;
@@ -62,7 +61,7 @@ final class PluginControlAuthority implements ControlAuthority {
         resolve();
       }
       var current = source;
-      return current != null && current.get().permitsBrakeTrial(properties);
+      return current != null && current.getControlAuthority().permitsBrakeTrial(properties);
     } catch (RuntimeException | LinkageError unavailable) {
       return false;
     }
