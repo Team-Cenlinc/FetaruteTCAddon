@@ -894,18 +894,25 @@ class SharedSectionTest {
     assertFalse(ledger.canEnterPreview(forward("outsider")).allowed());
   }
 
-  /** 新区登记和交接使用同一份快照，既有区间的封锁不能被后写覆盖。 */
-  @Test
-  void twoZonesShareWatchdogAndPersistTogether(@TempDir Path directory) throws IOException {
-    var plugin = mock(FetaruteTCAddon.class);
+  private SectionTraffic traffic(
+      Path directory, FetaruteTCAddon plugin, BukkitScheduler scheduler) {
     var server = mock(Server.class);
-    var scheduler = mock(BukkitScheduler.class);
+    when(plugin.getLoggerManager())
+        .thenReturn(mock(org.fetarute.fetaruteTCAddon.utils.LoggerManager.class));
     when(plugin.getDataFolder()).thenReturn(directory.toFile());
     when(plugin.getServer()).thenReturn(server);
     when(server.getScheduler()).thenReturn(scheduler);
     when(scheduler.runTaskTimer(eq(plugin), any(Runnable.class), eq(1L), eq(1L)))
         .thenReturn(mock(BukkitTask.class));
-    var traffic = new SectionTraffic(plugin, ledger, mock(RuntimeDispatchService.class));
+    return new SectionTraffic(plugin, ledger, mock(RuntimeDispatchService.class));
+  }
+
+  /** 新区登记和交接使用同一份快照，既有区间的封锁不能被后写覆盖。 */
+  @Test
+  void twoZonesShareWatchdogAndPersistTogether(@TempDir Path directory) throws IOException {
+    var scheduler = mock(BukkitScheduler.class);
+    var plugin = mock(FetaruteTCAddon.class);
+    var traffic = traffic(directory, plugin, scheduler);
     var journal = new SectionRoster.Journal(directory);
     var second = secondRoster(List.of("E", "F", "G", "H"));
     var budget = new TrainObservations.Budget(clock.get(), clock::get);
@@ -934,6 +941,26 @@ class SharedSectionTest {
     assertEquals(List.of(roster), journal.read());
     java.nio.file.Files.writeString(file, "[]");
     assertThrows(IOException.class, journal::read);
+  }
+
+  /** 日志目录不可写时第一份封锁仍在。即使文件系统恢复，另一区也不能覆盖失败的提交。 */
+  @Test
+  void failedSnapshotCannotBeOverwrittenByAnotherZone(@TempDir Path directory) throws IOException {
+    var traffic = traffic(directory, mock(FetaruteTCAddon.class), mock(BukkitScheduler.class));
+    var budget = new TrainObservations.Budget(clock.get(), clock::get);
+    var obstruction = java.nio.file.Files.createDirectory(directory.resolve("cbtc-occupied.tmp"));
+    traffic.arm(roster, ledger.version(), budget, Map.of(), true);
+    traffic.finish();
+    java.nio.file.Files.delete(obstruction);
+    var other = secondRoster(List.of("E", "F", "G", "H"));
+    var failure =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> traffic.arm(other, ledger.version(), budget, Map.of(), true));
+    assertEquals("section-storage", failure.getMessage());
+    assertEquals("LOCKED", traffic.mode());
+    assertEquals(roster.nodes(), traffic.protectedNodes());
+    assertFalse(java.nio.file.Files.exists(directory.resolve("cbtc-occupied.json")));
   }
 
   @Test

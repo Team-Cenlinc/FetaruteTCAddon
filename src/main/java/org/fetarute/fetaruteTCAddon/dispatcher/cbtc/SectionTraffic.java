@@ -41,7 +41,7 @@ final class SectionTraffic {
   private final FetaruteTCAddon plugin;
   private final SimpleOccupancyManager ledger;
   private final RuntimeDispatchService runtime;
-  private final SectionRoster.Journal journal;
+  private final Consumer<List<SectionRoster>> writeJournal;
   private volatile List<Zone> zones = List.of();
   // 随调度服务一次绑定，首次接管不在监督预算内解析回调。名单变化后仍读取当前区间。
   private final Predicate<String> protectedTrain = name -> gate(name).isPresent();
@@ -97,7 +97,15 @@ final class SectionTraffic {
     this.plugin = plugin;
     this.ledger = ledger;
     this.runtime = runtime;
-    journal = new SectionRoster.Journal(plugin.getDataFolder().toPath());
+    var journal = new SectionRoster.Journal(plugin.getDataFolder().toPath());
+    writeJournal =
+        snapshot -> {
+          try {
+            journal.replace(snapshot);
+          } catch (IOException e) {
+            throw new UncheckedIOException(e);
+          }
+        };
     try {
       for (var roster : journal.read()) {
         var zone = new Zone();
@@ -141,21 +149,22 @@ final class SectionTraffic {
     return Optional.empty();
   }
 
+  /** 登记和交接都由主线程串行提交。上一批必须已成功落盘，禁止失败后用下一份名单覆盖原封锁。 */
+  private boolean canPersist() {
+    return storage.isDone() && !storage.isCompletedExceptionally();
+  }
+
+  /** 服务启动时绑定写入方法，后台只接收不可变名单，不在首拍链接回调或访问现场。 */
   private void persist() {
+    if (!canPersist()) {
+      throw new IllegalStateException("section-storage");
+    }
     var snapshot = new ArrayList<SectionRoster>(zones.size());
     for (var zone : zones) {
       snapshot.add(zone.section.orElseThrow().roster());
     }
-    var next = List.copyOf(snapshot);
     storage =
-        storage.thenRunAsync(
-            () -> {
-              try {
-                journal.replace(next);
-              } catch (IOException e) {
-                throw new UncheckedIOException(e);
-              }
-            });
+        CompletableFuture.completedFuture(List.copyOf(snapshot)).thenAcceptAsync(writeJournal);
   }
 
   /** 确认期间需要先封锁并持久化名单，人工或在岗 ATO 只能从停稳状态加入。 */
@@ -322,7 +331,7 @@ final class SectionTraffic {
         long stamp,
         TrainObservations.Budget budget,
         Map<String, Cab> admitted) {
-      if (!storage.isDone() || storage.isCompletedExceptionally()) {
+      if (!canPersist()) {
         throw new IllegalArgumentException("section-storage");
       }
       var gate =
@@ -503,10 +512,7 @@ final class SectionTraffic {
       frontClear =
           batch.grants().getFirst().train().tail()
               > gate.roster().ends().get(gate.roster().exit() - 1);
-      if (!wasClear
-          || !frontClear
-          || !storage.isDone()
-          || !canHandover(gate.roster(), batch, ledger)) {
+      if (!wasClear || !frontClear || !canPersist() || !canHandover(gate.roster(), batch, ledger)) {
         return true;
       }
       var front = batch.grants().getFirst().train();
