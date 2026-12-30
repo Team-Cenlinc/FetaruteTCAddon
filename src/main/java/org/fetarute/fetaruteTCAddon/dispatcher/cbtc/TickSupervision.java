@@ -66,8 +66,8 @@ final class TickSupervision {
       }
       start = end;
     }
-    edges = plan.edges().stream().map(OccupancyResource::forEdge).toList();
-    nodes = plan.nodes().stream().map(node -> OccupancyResource.forNode(node.id())).toList();
+    edges = plan.path().edgeKeys;
+    nodes = plan.path().nodeKeys;
   }
 
   /** 仅在原图独立性及现场踏勘都已通过的分段会话启用，普通观察不分配范围。 */

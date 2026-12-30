@@ -30,18 +30,47 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResou
 /** 选区在现有图上的候选路径。只读计算，不调用占用预览或办理进路。 路径中的普通区间点可以出现在交路里，也可以只在图里；按实际有向边匹配两种写法。 */
 record SectionPlan(
     List<RailNode> nodes,
-    List<EdgeId> edges,
+    SectionPath path,
     Map<UUID, String> routes,
     Set<String> reverse,
     long length) {
 
   static final int MAX_LENGTH = 8192;
 
+  /** 选路返回的每条物理边必须和登记顺序相符，再供采集和账本共用。 */
+  SectionPlan(
+      List<RailNode> nodes,
+      List<EdgeId> edges,
+      Map<UUID, String> routes,
+      Set<String> reverse,
+      long length) {
+    this(
+        nodes,
+        new SectionPath(nodes.stream().map(n -> n.id().value()).toList()),
+        routes,
+        reverse,
+        length);
+    if (!path.edges.equals(edges)) {
+      throw new IllegalArgumentException("section-path");
+    }
+  }
+
   SectionPlan {
     nodes = List.copyOf(nodes);
-    edges = List.copyOf(edges);
+    if (nodes.size() != path.names.size()) {
+      throw new IllegalArgumentException("section-path");
+    }
+    for (int i = 0; i < nodes.size(); i++) {
+      if (!nodes.get(i).id().value().equals(path.names.get(i))) {
+        throw new IllegalArgumentException("section-path");
+      }
+    }
     routes = Map.copyOf(routes);
     reverse = Set.copyOf(reverse);
+  }
+
+  List<EdgeId> edges() {
+    return path.edges;
   }
 
   /** 没有已确认的正向区段或存在反向共用的可能时，只允许查看预览。 */
@@ -63,7 +92,7 @@ record SectionPlan(
 
   /** 核验原图上的全部边资源。覆盖视图可能未透传冲突组接口，不能只在包装图上判断。 */
   boolean independent(RailGraph graph, Runnable check) {
-    return canObserve() && independent(graph, edges, check);
+    return canObserve() && independent(graph, edges(), check);
   }
 
   private static boolean independent(RailGraph graph, List<EdgeId> edges, Runnable check) {
@@ -84,7 +113,7 @@ record SectionPlan(
 
   /** 实车启用还须有本世界完整的物理联锁证据。旧图没有单线或足迹数据时不能以空冲突表放行。 */
   boolean supportsMoving(RailGraph graph, UUID world, Runnable check) {
-    return canObserve() && certified(graph, edges, Optional.of(world), check);
+    return canObserve() && certified(graph, edges(), Optional.of(world), check);
   }
 
   /** 编表以图快照为准，现场还必须与所选世界一致。两者都须有完整联锁覆盖且全部边独立。 */

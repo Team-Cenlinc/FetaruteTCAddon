@@ -1,13 +1,14 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
-import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationPurpose;
@@ -43,12 +44,11 @@ final class SharedSection implements SectionFence {
   private record Frame(long at, long tick, Map<String, Permit> permits, BooleanSupplier current) {}
 
   private final SectionRoster roster;
-  private final Map<OccupancyResource, Integer> protectedOffsets = new HashMap<>();
-  private final Map<EdgeId, Integer> offsets = new HashMap<>();
+  private final Map<OccupancyResource, Integer> protectedOffsets;
+  private final SectionPath path;
   private final Set<String> names = new HashSet<>();
   private final Map<String, SectionIndication> positions = new HashMap<>();
   private final Set<String> followers;
-  private final Set<OccupancyResource> edges = new HashSet<>();
   private final Set<OccupancyResource> resources;
   private final TrainObservations.Identities identities = new TrainObservations.Identities();
   private final Set<OccupancyResource> downstream = new HashSet<>();
@@ -59,7 +59,16 @@ final class SharedSection implements SectionFence {
   // 仅用于阻止提前释放。锁闭时最后一次完整车位不能给速度、共享、授权或重新申请提供证据。
   private volatile Map<String, Permit> lastPositions = Map.of();
 
+  /** 重启时日志只有节点顺序，现场确认与交接则直接复用选路索引。 */
   SharedSection(SectionRoster roster, LongSupplier clock) {
+    this(roster, clock, new SectionPath(roster.nodes()));
+  }
+
+  SharedSection(SectionRoster roster, LongSupplier clock, SectionPath path) {
+    if (!path.names.equals(roster.nodes())) {
+      throw new IllegalArgumentException("section-path");
+    }
+    this.path = path;
     this.roster = roster;
     this.clock = clock;
     // 名单只装载一次，车序表同时就是跨区逻辑车名索引。实车授权仍精确匹配原名。
@@ -77,27 +86,18 @@ final class SharedSection implements SectionFence {
               positions.size() + 1, roster.members().size(), true, Optional.empty()));
     }
     followers = Set.copyOf(following);
-    var nodes = roster.nodes();
-    exitNode = NodeId.of(nodes.get(roster.exit()));
-    for (int i = 0; i < roster.ends().size(); i++) {
-      var from = NodeId.of(nodes.get(i));
-      var to = NodeId.of(nodes.get(i + 1));
-      var edge = EdgeId.undirected(from, to);
-      var resource = OccupancyResource.forEdge(edge);
-      offsets.put(edge, i);
-      edges.add(resource);
-      if (i >= roster.exit()) {
-        downstream.add(resource);
-        downstream.add(OccupancyResource.forNode(to));
-      }
-      if (i > 0 && i < roster.exit()) {
-        protectedOffsets.put(resource, i);
-      }
-      if (i > 0 && i <= roster.exit()) {
-        protectedOffsets.put(OccupancyResource.forNode(from), i);
-      }
+    exitNode = NodeId.of(path.names.get(roster.exit()));
+    protectedOffsets = LinkedHashMap.newLinkedHashMap(2 * roster.exit() - 1);
+    for (int i = 1; i < roster.exit(); i++) {
+      protectedOffsets.put(path.nodeKeys.get(i), i);
+      protectedOffsets.put(path.edgeKeys.get(i), i);
     }
-    resources = Set.copyOf(protectedOffsets.keySet());
+    protectedOffsets.put(path.nodeKeys.get(roster.exit()), roster.exit());
+    for (int i = roster.exit(); i < path.edges.size(); i++) {
+      downstream.add(path.edgeKeys.get(i));
+      downstream.add(path.nodeKeys.get(i + 1));
+    }
+    resources = Collections.unmodifiableSet(protectedOffsets.keySet());
   }
 
   /** 当前共享区内尚有前车的逻辑车名。封锁时保留车序，只有正式交接才改变名单。 */
@@ -105,19 +105,21 @@ final class SharedSection implements SectionFence {
     return followers;
   }
 
-  /** 前车已移交固定闭塞。只继承同一帧剩余成员的上限，不给新首车提前提速。 */
-  void inherit(SharedSection old) {
-    var frame = old.live;
-    if (!old.fresh(frame.orElse(null)) || !old.roster.following().equals(roster)) {
+  /** 前车交接时只换名单。剩余成员沿用同一帧的期限与速度上限，不给新首车提前提速。 */
+  SharedSection following() {
+    var frame = live;
+    var next = new SharedSection(roster.following(), clock, path);
+    if (!fresh(frame.orElse(null))) {
       throw new IllegalStateException("section-handoff");
     }
-    live = frame;
-    lastPositions = old.lastPositions;
+    next.live = frame;
+    next.lastPositions = lastPositions;
+    return next;
   }
 
   /** 原名单重新确认时，等待首帧的锁闭窗口也要保留车身，不继承任何行车许可。 */
-  SharedSection lockedReplacement() {
-    var replacement = new SharedSection(roster, clock);
+  SharedSection lockedReplacement(SectionPath surveyed) {
+    var replacement = new SharedSection(roster, clock, surveyed);
     replacement.lastPositions = lastPositions;
     return replacement;
   }
@@ -193,7 +195,7 @@ final class SharedSection implements SectionFence {
   public boolean conflictsWith(SectionFence other) {
     return !(other instanceof SharedSection gate)
         || !java.util.Collections.disjoint(positions.keySet(), gate.positions.keySet())
-        || !java.util.Collections.disjoint(edges, gate.edges)
+        || !java.util.Collections.disjoint(path.edgeSet, gate.path.edgeSet)
         || !java.util.Collections.disjoint(resources, gate.resources)
         || identities.overlaps(gate.identities);
   }
@@ -273,7 +275,7 @@ final class SharedSection implements SectionFence {
         if (evidence == null || evidence.plan().directedEdges().isEmpty()) {
           throw new IllegalArgumentException("section-plan");
         }
-        var first = offsets.get(evidence.plan().directedEdges().getFirst().edgeId());
+        var first = path.offsets.get(evidence.plan().directedEdges().getFirst().edgeId());
         if (first == null) {
           throw new IllegalArgumentException("section-edge");
         }
@@ -385,7 +387,7 @@ final class SharedSection implements SectionFence {
         return false;
       }
       for (var resource : request.resourceList()) {
-        if ((protects(resource) || (edges.contains(resource) && !fresh()))
+        if ((protects(resource) || (path.edgeSet.contains(resource) && !fresh()))
             && request.intentFor(resource).hardAuthority()) {
           return false;
         }
@@ -451,7 +453,7 @@ final class SharedSection implements SectionFence {
     int count = Math.min(steps.size(), roster.ends().size() - first);
     // 路径离开试验区后绕回相同物理边，不能用第一次经过的证据再次申请。
     for (int j = count; j < steps.size(); j++) {
-      if (offsets.containsKey(steps.get(j).edgeId())) {
+      if (path.offsets.containsKey(steps.get(j).edgeId())) {
         return false;
       }
     }
@@ -460,7 +462,7 @@ final class SharedSection implements SectionFence {
       int i = first + j;
       if (!ctx.expandedPathNodes().get(j).equals(step.fromNode())
           || !ctx.expandedPathNodes().get(j + 1).equals(step.toNode())
-          || offsets.getOrDefault(step.edgeId(), -1) != i
+          || path.offsets.getOrDefault(step.edgeId(), -1) != i
           || !roster.nodes().get(i).equals(step.fromNode().value())
           || !roster.nodes().get(i + 1).equals(step.toNode().value())) {
         return false;

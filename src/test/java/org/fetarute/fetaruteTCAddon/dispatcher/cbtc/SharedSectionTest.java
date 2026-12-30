@@ -73,6 +73,40 @@ class SharedSectionTest {
           trains.stream().map(SectionRoster.Member::of).toList());
   private final SharedSection gate = new SharedSection(roster, clock::get);
 
+  /** 同一组无向边反向登记时顺序相反，首次登记和重新确认均不能借用其位置表。 */
+  @Test
+  void reversedPathCannotInstallOrReplaceTheFence() {
+    var reversed = new SectionPath(roster.nodes().reversed());
+    assertThrows(
+        IllegalArgumentException.class, () -> new SharedSection(roster, clock::get, reversed));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> fail("反向路径被接纳 " + gate.lockedReplacement(reversed).roster().nodes()));
+    assertFalse(gate.active());
+  }
+
+  /** 较长编组缩短共享范围后，多留出的固定边及其末端不得跟着前一次的出口共享。 */
+  @Test
+  void sharedPathKeepsEachRostersOwnExit() {
+    var nodes = List.of("A", "B", "C", "D", "E", "F");
+    var path = new SectionPath(nodes);
+    var ends = List.of(100., 800., 1200., 1500., 1900.);
+    var full = new SectionRoster(1, "local", roster.world(), nodes, ends, 3, roster.members());
+    var shortExit = new SectionRoster(1, "local", roster.world(), nodes, ends, 2, roster.members());
+    var first = new SharedSection(full, clock::get, path);
+    var second = new SharedSection(shortExit, clock::get, path);
+    var outgoing = OccupancyResource.forEdge(EdgeId.undirected(c, d));
+    assertTrue(first.protects(outgoing));
+    assertTrue(first.protects(OccupancyResource.forNode(d)));
+    assertFalse(second.protects(outgoing));
+    assertFalse(second.protects(OccupancyResource.forNode(d)));
+    assertEquals(
+        java.util.Set.of(OccupancyResource.forNode(b), edge, OccupancyResource.forNode(c)),
+        second.resources());
+    assertThrows(UnsupportedOperationException.class, () -> second.resources().clear());
+    assertTrue(first.conflictsWith(second));
+  }
+
   private ShadowFrame.Train train(int id, double head) {
     return train(id, head, 10);
   }
@@ -488,7 +522,7 @@ class SharedSectionTest {
     start();
     assertTrue(ledger.acquire(forward("T2")).allowed());
     gate.freeze();
-    var replacement = gate.lockedReplacement();
+    var replacement = gate.lockedReplacement(new SectionPath(roster.nodes()));
     assertTrue(
         ledger.exchangeSectionFence(ledger.version(), Optional.of(gate), Optional.of(replacement)));
     for (var name : List.of("T1", "T2")) {
@@ -675,6 +709,7 @@ class SharedSectionTest {
     var zone =
         traffic.arm(
             roster,
+            new SectionPath(roster.nodes()),
             ledger.version(),
             new TrainObservations.Budget(clock.get(), clock::get),
             Map.of(),
@@ -842,8 +877,7 @@ class SharedSectionTest {
     assertFalse(SectionTraffic.canHandover(roster, after, ledger));
     assertTrue(ledger.acquire(downstream).allowed());
     assertTrue(SectionTraffic.canHandover(roster, after, ledger));
-    var remaining = new SharedSection(roster.following(), clock::get);
-    remaining.inherit(gate);
+    var remaining = gate.following();
     assertEquals(java.util.Set.of("t2", "t3"), gate.followers());
     assertEquals(java.util.Set.of("t3"), remaining.followers());
     long version = ledger.version();
@@ -991,15 +1025,18 @@ class SharedSectionTest {
     var journal = new SectionRoster.Journal(directory);
     var second = secondRoster(List.of("E", "F", "G", "H"));
     var budget = new TrainObservations.Budget(clock.get(), clock::get);
-    traffic.arm(roster, ledger.version(), budget, Map.of(), true);
+    traffic.arm(roster, new SectionPath(roster.nodes()), ledger.version(), budget, Map.of(), true);
     traffic.finish();
     clock.addAndGet(TrainObservations.Budget.LIMIT_NANOS);
     assertThrows(
         TrainObservations.BudgetExceeded.class,
-        () -> traffic.arm(second, ledger.version(), budget, Map.of(), true));
+        () ->
+            traffic.arm(
+                second, new SectionPath(second.nodes()), ledger.version(), budget, Map.of(), true));
     assertEquals(List.of(roster), journal.read());
     traffic.arm(
         second,
+        new SectionPath(second.nodes()),
         ledger.version(),
         new TrainObservations.Budget(clock.get(), clock::get),
         Map.of(),
@@ -1024,14 +1061,21 @@ class SharedSectionTest {
     var traffic = traffic(directory, mock(FetaruteTCAddon.class), mock(BukkitScheduler.class));
     var budget = new TrainObservations.Budget(clock.get(), clock::get);
     var obstruction = java.nio.file.Files.createDirectory(directory.resolve("cbtc-occupied.tmp"));
-    traffic.arm(roster, ledger.version(), budget, Map.of(), true);
+    traffic.arm(roster, new SectionPath(roster.nodes()), ledger.version(), budget, Map.of(), true);
     traffic.finish();
     java.nio.file.Files.delete(obstruction);
     var other = secondRoster(List.of("E", "F", "G", "H"));
     var failure =
         assertThrows(
             IllegalArgumentException.class,
-            () -> traffic.arm(other, ledger.version(), budget, Map.of(), true));
+            () ->
+                traffic.arm(
+                    other,
+                    new SectionPath(other.nodes()),
+                    ledger.version(),
+                    budget,
+                    Map.of(),
+                    true));
     assertEquals("section-storage", failure.getMessage());
     assertEquals("LOCKED", traffic.mode());
     assertEquals(roster.nodes(), traffic.protectedNodes());
@@ -1131,8 +1175,7 @@ class SharedSectionTest {
     var claim = ledger.claimsOn(edge).iterator().next();
     assertTrue(gate.sharedClaim("T2", claim));
     assertFalse(gate.sharedClaim("other", claim));
-    var next = new SharedSection(roster.following(), clock::get);
-    next.inherit(gate);
+    var next = gate.following();
     var leader = next.indication("T2").orElseThrow();
     assertEquals(1, leader.position());
     assertEquals(following.limit(), leader.limit());

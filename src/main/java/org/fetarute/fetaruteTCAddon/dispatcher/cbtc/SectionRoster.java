@@ -160,11 +160,8 @@ record SectionRoster(
         throw new IllegalArgumentException("station-clearance");
       }
     }
-    var nodes = new ArrayList<String>(plan.nodes().size());
-    for (var node : plan.nodes()) {
-      nodes.add(node.id().value());
-    }
-    return new SectionRoster(plan.stationSpan() ? 2 : 1, server, world, nodes, ends, exit, members);
+    return new SectionRoster(
+        plan.stationSpan() ? 2 : 1, server, world, plan.path().names, ends, exit, members);
   }
 
   /** 日志格式 2 标记两站之间的双车共享。不能把这种封锁按普通通过点恢复。 */

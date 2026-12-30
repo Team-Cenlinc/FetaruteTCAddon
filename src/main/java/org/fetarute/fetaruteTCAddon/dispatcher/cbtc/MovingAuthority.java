@@ -70,7 +70,7 @@ final class MovingAuthority {
       throw new IllegalArgumentException("section");
     }
     this.plan = plan;
-    this.edges = plan.edges().stream().map(OccupancyResource::forEdge).toList();
+    this.edges = plan.path().edgeKeys;
     this.ends = List.copyOf(ends);
     this.brakeFraction = brakeFraction;
   }

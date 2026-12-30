@@ -108,7 +108,6 @@ final class TrainObservations {
   private final Plans plans;
   private final Optional<FixedReplay> fixed;
   private final Map<EdgeId, Double> ends;
-  private final Map<EdgeId, Integer> offsets = new HashMap<>();
 
   private List<ShadowFrame.Train> previous = List.of();
   private long sampledAt;
@@ -170,9 +169,6 @@ final class TrainObservations {
             : Optional.empty();
     this.progress = progress;
     this.plans = plans;
-    for (int i = 0; i < plan.edges().size(); i++) {
-      offsets.put(plan.edges().get(i), i);
-    }
   }
 
   /** 身份按整轮核对。不同全局 ID 也不能共用运行 ID、发车票或同一运营日的车底任务。 */
@@ -576,7 +572,7 @@ final class TrainObservations {
       return false;
     }
     var first = edges.getFirst().edgeId();
-    var start = offsets.get(first);
+    var start = plan.path().offsets.get(first);
     // 站间试验的整段方向已经在交路声明上核验，固定窗口可在下一站截断，绝不补发后续边。
     if (start == null
         || (edges.size() < plan.edges().size() - start

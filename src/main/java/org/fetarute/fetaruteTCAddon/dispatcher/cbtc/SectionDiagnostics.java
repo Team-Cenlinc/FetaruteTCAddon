@@ -443,7 +443,9 @@ public final class SectionDiagnostics {
       var active = traffic.orElseThrow();
       var cabs = active.admit(batch, session.observations, budget);
       session.zone =
-          Optional.of(active.arm(proposal, batch.version(), budget, cabs, session.automatic));
+          Optional.of(
+              active.arm(
+                  proposal, session.plan.path(), batch.version(), budget, cabs, session.automatic));
       session.sharing = true;
       budget.check();
       return true;

@@ -253,6 +253,7 @@ final class SectionTraffic {
   /** 重启封锁只能由人工复核同一份名单。新会话不得借用其他区间的确认。 */
   Zone arm(
       SectionRoster proposal,
+      SectionPath path,
       long stamp,
       TrainObservations.Budget budget,
       Map<String, Cab> admitted,
@@ -264,12 +265,12 @@ final class SectionTraffic {
         if (automatic || existing.active() || zone.armed) {
           throw new IllegalArgumentException("section-recovery");
         }
-        zone.arm(proposal, stamp, budget, admitted);
+        zone.arm(proposal, path, stamp, budget, admitted);
         return zone;
       }
     }
     var zone = new Zone();
-    zone.arm(proposal, stamp, budget, admitted);
+    zone.arm(proposal, path, stamp, budget, admitted);
     return zone;
   }
 
@@ -330,6 +331,7 @@ final class SectionTraffic {
     /** 先登记禁止放行，落盘成功且收到下一份完整帧才可共享。重启恢复要求原名单、同服同图同方向。 */
     private void arm(
         SectionRoster proposal,
+        SectionPath path,
         long stamp,
         TrainObservations.Budget budget,
         Map<String, Cab> admitted) {
@@ -338,8 +340,8 @@ final class SectionTraffic {
       }
       var gate =
           section.isPresent()
-              ? section.get().lockedReplacement()
-              : new SharedSection(proposal, CLOCK);
+              ? section.get().lockedReplacement(path)
+              : new SharedSection(proposal, CLOCK, path);
       for (var resource : gate.resources()) {
         budget.check();
         for (var owner : ledger.claimsOn(resource)) {
@@ -527,9 +529,7 @@ final class SectionTraffic {
       // 令牌仍压住出口时每帧都可能来到这里，等真正可交接后再构造下一批的索引。
       Optional<SharedSection> next = Optional.empty();
       if (handles.size() > 2) {
-        var remaining = new SharedSection(gate.roster().following(), CLOCK);
-        remaining.inherit(gate);
-        next = Optional.of(remaining);
+        next = Optional.of(gate.following());
       }
       budget.check();
       if (!gate.fresh()
