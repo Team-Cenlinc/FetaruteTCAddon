@@ -27,6 +27,11 @@ public record Route(
 
   /** 临时交路仅继承这条原交路的选车与动力参照，实际停站由独立快照提供。 */
   public Optional<UUID> bookSource() {
+    return bookSource(id, code, metadata);
+  }
+
+  /** 目录投影无需加载停靠表和完整交路实体，也按与运行时相同的规则排除一次性交路。 */
+  public static Optional<UUID> bookSource(UUID id, String code, Map<String, Object> metadata) {
     if (!(metadata.get("extra_book_source") instanceof String source)
         || !code.equals(bookCode(id))) {
       return Optional.empty();

@@ -14,12 +14,19 @@ softdepend:
 commands:
   fta:
     description: FetaruteTCAddon 主命令
-    usage: /fta <info|help|reload|company|operator|line|route|consist|station|depot|graph|occupancy|spawn|speed|eta|train|template|health|pids|drive|license>
+    usage: /fta <info|help|editor|reload|company|operator|line|route|consist|station|depot|graph|occupancy|spawn|speed|eta|train|template|health|pids|drive|license>
 permissions:
+  fetarute.editor.graph.all:
+    description: 允许全局管理员主动读取全部世界路网（包含坐标和传送门）
+    default: op
+  fetarute.editor:
+    description: 创建、配对和关闭自己的加密编辑器会话
+    default: op
   fetarute.admin:
     description: 全局管理员权限
     default: op
     children:
+      fetarute.editor: true
       fetarute.graph: true
       fetarute.graph.build: true
       fetarute.graph.continue: true

@@ -26,6 +26,7 @@ import org.fetarute.fetaruteTCAddon.command.FtaAnnounceCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaCompanyCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaDepotCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaDriveCommand;
+import org.fetarute.fetaruteTCAddon.command.FtaEditorCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaEtaCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaGraphCommand;
 import org.fetarute.fetaruteTCAddon.command.FtaGraphPortalCommand;
@@ -152,6 +153,7 @@ import org.fetarute.fetaruteTCAddon.drive.driver.task.TaskBoardListener;
 import org.fetarute.fetaruteTCAddon.drive.inventory.DriveListener;
 import org.fetarute.fetaruteTCAddon.drive.license.LicenseService;
 import org.fetarute.fetaruteTCAddon.drive.session.DriveSessionManager;
+import org.fetarute.fetaruteTCAddon.editor.EditorService;
 import org.fetarute.fetaruteTCAddon.inspector.InspectorModule;
 import org.fetarute.fetaruteTCAddon.inspector.InspectorService;
 import org.fetarute.fetaruteTCAddon.integration.traincarts.TransferFunctionInputPlayerNearby;
@@ -184,6 +186,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
   private final CloudSimpleHandler cloudHandler = new CloudSimpleHandler();
   private volatile ConfigManager configManager;
   private LocaleManager localeManager;
+  private EditorService editorService;
   private StorageManager storageManager;
   private CommandManager<CommandSender> commandManager;
   private LoggerManager loggerManager;
@@ -397,6 +400,9 @@ public final class FetaruteTCAddon extends JavaPlugin {
    */
   @Override
   public void onDisable() {
+    if (editorService != null) {
+      editorService.revokeAll();
+    }
     getSectionDiagnostics().ifPresent(SectionDiagnostics::shutdown);
     // 信号员先下岗：结算要用驾驶模块（写记录、发奖励）；它出错不能拖住后面的关闭
     if (signallerModule != null) {
@@ -525,6 +531,9 @@ public final class FetaruteTCAddon extends JavaPlugin {
       return;
     }
     getSectionDiagnostics().ifPresent(SectionDiagnostics::stop);
+    if (editorService != null) {
+      editorService.revokeAll();
+    }
     beginRuntimeDispatchRecovery("command-reload");
     java.time.Instant replacementAt = java.time.Instant.now();
     boolean persistentRollbacksContained =
@@ -1295,12 +1304,14 @@ public final class FetaruteTCAddon extends JavaPlugin {
     this.cloudHandler.enable(this);
     this.commandManager = cloudHandler.getManager();
     registerCommandExceptionHandlers();
+    FtaRouteCommand routeCommand = new FtaRouteCommand(this);
+    editorService = new EditorService(this, routeCommand::validEditorStops);
+    FtaEditorCommand.register(commandManager, editorService);
     FtaInfoCommand infoCommand = new FtaInfoCommand(this);
     new FtaStorageCommand(this).register(commandManager);
     new FtaCompanyCommand(this).register(commandManager);
     new FtaOperatorCommand(this).register(commandManager);
     new FtaLineCommand(this).register(commandManager);
-    FtaRouteCommand routeCommand = new FtaRouteCommand(this);
     routeCommand.register(commandManager);
     new FtaStationCommand(this).register(commandManager);
     new FtaStationGroupCommand(this).register(commandManager);

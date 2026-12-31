@@ -58,6 +58,50 @@ public final class StorageSchema {
     ddl.add(routes(dialect));
     ddl.add(uniqueIndex("routes_code", "routes", "line_id, code"));
     ddl.add(routeStops(dialect));
+    ddl.add(
+        formatDdl(
+            """
+        CREATE TABLE IF NOT EXISTS %s (
+          preview_id %s PRIMARY KEY,
+          identity_id %s NOT NULL,
+          route_id %s NOT NULL,
+          stop_seq %s NOT NULL,
+          before_secs %s,
+          after_secs %s NOT NULL,
+          revision %s NOT NULL,
+          committed_at %s NOT NULL
+        );
+        """,
+            table("editor_dwell_receipts"),
+            dialect.uuidType(),
+            dialect.uuidType(),
+            dialect.uuidType(),
+            dialect.intType(),
+            dialect.intType(),
+            dialect.intType(),
+            dialect.stringType(),
+            dialect.timestampType()));
+    ddl.add(
+        formatDdl(
+            """
+        CREATE TABLE IF NOT EXISTS %s (
+          preview_id %s PRIMARY KEY,
+          identity_id %s NOT NULL,
+          route_id %s NOT NULL,
+          before_stop %s NOT NULL,
+          after_stop %s NOT NULL,
+          revision %s NOT NULL,
+          committed_at %s NOT NULL
+        );
+        """,
+            table("editor_stop_receipts"),
+            dialect.uuidType(),
+            dialect.uuidType(),
+            dialect.uuidType(),
+            dialect.textType(),
+            dialect.textType(),
+            dialect.stringType(),
+            dialect.timestampType()));
     ddl.add(index("route_stops_route", "route_stops", "route_id"));
     ddl.add(timetables(dialect));
     ddl.add(uniqueIndex("timetables_code", "timetables", "line_id, code"));

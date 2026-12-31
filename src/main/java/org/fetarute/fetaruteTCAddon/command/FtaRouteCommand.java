@@ -3656,6 +3656,12 @@ public final class FtaRouteCommand {
     return Optional.empty();
   }
 
+  /** 网页编辑复用书本的动作、动态站台和相邻节点可达性校验。无图时不允许改动站序。 */
+  public boolean validEditorStops(StorageProvider provider, List<RouteStop> stops) {
+    var result = validateRouteStops(provider, stops, true);
+    return !stops.isEmpty() && result.issues().isEmpty() && !result.reachabilitySkipped();
+  }
+
   private RouteValidationResult validateRouteStops(
       StorageProvider provider, List<RouteStop> stops, boolean checkReachability) {
     // 结构校验 + 可选的图可达性检查（依赖已加载的图快照）。

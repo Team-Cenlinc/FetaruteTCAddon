@@ -89,6 +89,10 @@ class ExtraRouteBookTest {
         assertEquals(Optional.of(stops.get(0).routeId()), issued.id());
       }
       assertEquals(1, storage.routes().listByLine(line.id()).size());
+      // 两张加开单的临时快照都不能出现在编辑器的正式交路目录中。
+      var catalog = storage.routes().listCatalog();
+      assertEquals(1, catalog.size());
+      assertEquals(source.id(), catalog.get(0).routeId());
       assertEquals(2, storage.routes().listBookRoutes().size());
       assertEquals(2, storage.pendingCalls().listAll().size());
       assertTrue(

@@ -26,6 +26,45 @@ public final class CompanyAccessChecker {
 
   private CompanyAccessChecker() {}
 
+  /** 已核验游戏身份的公司权限快照。目录读取和路网导出、修改分别使用两种范围。 */
+  public record Scope(Set<UUID> readable, Set<UUID> managed) {
+    public Scope {
+      readable = Set.copyOf(readable);
+      managed = Set.copyOf(managed);
+    }
+
+    /** 新授予的权限需重新邀请，已撤销的权限立即从可用范围扣除。 */
+    public Scope intersect(Scope current) {
+      return new Scope(intersect(readable, current.readable), intersect(managed, current.managed));
+    }
+
+    private static Set<UUID> intersect(Set<UUID> a, Set<UUID> b) {
+      var result = new java.util.HashSet<>(a);
+      result.retainAll(b);
+      return result;
+    }
+  }
+
+  public static Scope companyScope(Player player, StorageProvider provider, UUID identityId) {
+    Set<UUID> readable = new java.util.HashSet<>();
+    Set<UUID> managed = new java.util.HashSet<>();
+    if (player.hasPermission("fetarute.admin")) {
+      provider.companies().listAll().forEach(company -> readable.add(company.id()));
+      return new Scope(readable, readable);
+    }
+    for (CompanyMember membership : provider.companyMembers().listMemberships(identityId)) {
+      readable.add(membership.companyId());
+      if (manages(membership.roles())) {
+        managed.add(membership.companyId());
+      }
+    }
+    return new Scope(readable, managed);
+  }
+
+  private static boolean manages(Set<MemberRole> roles) {
+    return roles.contains(MemberRole.OWNER) || roles.contains(MemberRole.MANAGER);
+  }
+
   /** 改码改变全服寻路标识，仅允许公司所有者或全服管理员发起。预览不创建身份。 */
   public static boolean canRenameOperator(Player player, StorageProvider provider, UUID companyId) {
     return player.hasPermission("fetarute.admin")
@@ -73,8 +112,7 @@ public final class CompanyAccessChecker {
     if (membershipOpt.isEmpty()) {
       return false;
     }
-    Set<MemberRole> roles = membershipOpt.get().roles();
-    return roles.contains(MemberRole.OWNER) || roles.contains(MemberRole.MANAGER);
+    return manages(membershipOpt.get().roles());
   }
 
   /**
@@ -127,7 +165,6 @@ public final class CompanyAccessChecker {
     if (membershipOpt.isEmpty()) {
       return false;
     }
-    Set<MemberRole> roles = membershipOpt.get().roles();
-    return roles.contains(MemberRole.OWNER) || roles.contains(MemberRole.MANAGER);
+    return manages(membershipOpt.get().roles());
   }
 }

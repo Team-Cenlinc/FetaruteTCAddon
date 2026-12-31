@@ -2737,6 +2737,32 @@ command:
     set:
       invalid-platform-area: "<prefix> <red>Enable group mode and use OP:track, or OP:station:track if the operator has multiple stations.</red>"
       need-group: "<prefix> <red>Bind a station board to a station with at least one other group member.</red>"
+  editor:
+    stop-preview: "<prefix> <gray>[<server>] <route> · <label> · <old> → <new></gray>"
+    stop-applied: "<prefix> <gray>Stop list saved and refreshed.</gray>"
+    stop-receipt: "<prefix> <gray>Saved on <route> · <old> → <new> · <time></gray>"
+    refresh: "<prefix> <gray>Saved. Route cache not ready. Do not resubmit.</gray>"
+    applied: "<prefix> <gray>Dwell time saved and refreshed.</gray>"
+    conflict: "<prefix> <gray>Route, access or preview changed. Reload the route.</gray>"
+    cancelled: "<prefix> <gray>Change cancelled.</gray>"
+    expired: "<prefix> <gray>Preview expired. Reload the route.</gray>"
+    unknown: "<prefix> <gray>Result unknown. Check the receipt before retrying.</gray>"
+    missing-preview: "<prefix> <gray>No current preview for this login.</gray>"
+    receipt: "<prefix> <gray>Saved <seconds> s on <route> at <time>.</gray>"
+    status: "<aqua> [Receipt]</aqua>"
+    cancel: "<red> [Cancel]</red>"
+    confirm: "<green> [Confirm]</green>"
+    preview: "<prefix> <gray>[<server>] <route> · stop <seq> <label> · dwell <old> → <new> s (~ default)</gray>"
+    disabled: "<prefix> <gray>The editor is disabled.</gray>"
+    config: "<prefix> <gray>Invalid editor address. Contact an administrator.</gray>"
+    identity: "<prefix> <gray>Trusted login has not been configured.</gray>"
+    unavailable: "<prefix> <gray>Storage is unavailable.</gray>"
+    opening: "<prefix> <gray>Opening an encrypted session…</gray>"
+    invitation: "<prefix> <dark_aqua>Open editor · Pair within two minutes. Do not share this link.</dark_aqua>"
+    missing: "<prefix> <gray>No pending invitation. Run /fta editor again.</gray>"
+    paired: "<prefix> <dark_aqua>Paired. Editor connected. Run /fta editor close to disconnect.</dark_aqua>"
+    closed: "<prefix> <gray>Editor session closed.</gray>"
+    failed: "<prefix> <gray>Connection or pairing failed. Run /fta editor again.</gray>"
   route:
     info:
       training: "<gray>Learner training</gray> <dark_aqua><enabled></dark_aqua> <gray>(click to change)</gray>"
@@ -2814,6 +2840,8 @@ command:
       failure: "<yellow>Latest error</yellow> <gray><time> / <scope>: </gray><white><error></white>"
       geometry: "<gray>Track geometry: awaiting verification=<white><waiting></white>, failed=<yellow><failed></yellow>. Click to fill in the rebuild report command.</gray>"
   help:
+    entry-editor: "<gray>/fta editor</gray> <white>-</white> <dark_aqua>Open encrypted editor</dark_aqua>"
+    hover-editor: "<gray>Start an encrypted session</gray>"
     entry-passport: "<gray>/fta passport</gray> <white>-</white> <dark_aqua>Railway passport</dark_aqua>"
     hover-passport: "<gray>View your travel statistics, collections and achievements</gray>"
   train:

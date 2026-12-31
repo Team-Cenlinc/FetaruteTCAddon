@@ -74,6 +74,49 @@ public final class JdbcRouteRepository extends JdbcRepositorySupport implements 
   }
 
   @Override
+  public List<CatalogEntry> listCatalog() {
+    String sql =
+        "SELECT c.id AS company_id, c.code AS company_code, o.code AS operator_code, "
+            + "l.code AS line_code, r.id, r.code, r.metadata FROM "
+            + table("routes")
+            + " r"
+            + " JOIN "
+            + table("lines")
+            + " l ON r.line_id = l.id"
+            + " JOIN "
+            + table("operators")
+            + " o ON l.operator_id = o.id"
+            + " JOIN "
+            + table("companies")
+            + " c ON o.company_id = c.id"
+            + " ORDER BY c.code, o.code, l.code, r.code, r.id";
+    List<CatalogEntry> results = new ArrayList<>();
+    try (var connection = openConnection();
+        var statement = connection.prepareStatement(sql);
+        var rs = statement.executeQuery()) {
+      while (rs.next()) {
+        UUID id = requireUuid(rs, "id");
+        String code = rs.getString("code");
+        if (code.equals(Route.bookCode(id))
+            && Route.bookSource(id, code, fromJson(rs.getString("metadata"))).isPresent()) {
+          continue;
+        }
+        results.add(
+            new CatalogEntry(
+                requireUuid(rs, "company_id"),
+                id,
+                rs.getString("company_code"),
+                rs.getString("operator_code"),
+                rs.getString("line_code"),
+                code));
+      }
+      return List.copyOf(results);
+    } catch (SQLException ex) {
+      throw new StorageException("读取正式交路目录失败", ex);
+    }
+  }
+
+  @Override
   public List<Route> listByLine(UUID lineId) {
     return listRoutes(Optional.of(lineId), false);
   }
