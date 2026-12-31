@@ -28,7 +28,7 @@ public final class DriveCueTracker {
    * @param aspectRank 行车许可的严格程度：0 允许、1 注意、2 减速、3 停车；没有许可或 ATO 时为 -1
    * @param intervention 防护此刻的介入方式
    * @param overspeedRed 超速进入红区
-   * @param brakeAdvice 引导提示开始制动
+   * @param brakeAdvice 准备或开始制动，连续提示只在进入时响一次
    * @param stationPhase 停站阶段；不在停站时为 {@code null}
    * @param departurePending ATO 等驾驶员确认发车
    */

@@ -1,6 +1,8 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.cbtc;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -83,6 +85,9 @@ class SectionDiagnosticsTest {
     verify(initial, never()).cancel();
     scan.getValue().run();
     verify(plugin).getRuntimeDispatchService();
+    diagnostics.share(console);
+    verify(plugin.getLocaleManager())
+        .component("command.graph.block-section.share-unavailable", Map.of());
     diagnostics.execute(console, "info");
     verify(console).sendMessage("CBTC_AUTO_READY mode=FIXED scans=1 surveys=0");
 
@@ -131,6 +136,15 @@ class SectionDiagnosticsTest {
         new SectionBlocks(new EdgeOverrideRailGraph(SimpleRailGraph.empty(), temporary, now));
     blocked.validate(temporary, now, budget);
     blocked.validate(temporary, now.plusMillis(39), budget);
+    assertTrue(blocked.current(now.plusMillis(39)));
+    assertFalse(blocked.current(now.plusMillis(40)));
+    assertFalse(blocked.current(now.minusMillis(1)));
+    var remote =
+        new SectionBlocks(
+            new EdgeOverrideRailGraph(SimpleRailGraph.empty(), temporary, now), ignored -> false);
+    remote.validate(temporary, now, budget);
+    remote.validate(temporary, now.plusMillis(40), budget);
+    assertTrue(remote.current(now.plusMillis(41)));
     assertThrows(
         IllegalStateException.class, () -> blocked.validate(temporary, now.plusMillis(40), budget));
     var open = new SectionBlocks(new EdgeOverrideRailGraph(SimpleRailGraph.empty(), Map.of(), now));

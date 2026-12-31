@@ -19,6 +19,7 @@ import org.bukkit.World;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry.RouteProgressEntry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsRuntimeHandle;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainCartsTimetableDutyStore;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainSpawnTagInitializer;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
@@ -48,6 +49,7 @@ final class ObservedConsist {
           TrainConfigResolver.TAG_TRAIN_MAX_BPS);
   private static final String UPDATED = RouteProgressRegistry.TAG_ROUTE_UPDATED_AT + "=";
 
+  private final TrainCartsRuntimeHandle handle;
   private final List<UUID> cars;
   private final double[] paddings;
   private boolean geometryChanged;
@@ -70,6 +72,11 @@ final class ObservedConsist {
     maxPlanAgeMillis = maxAgeMillis;
   }
 
+  /** 只复用上次已经逐边核对的不可变拓扑。每拍仍须重读进度、实际轨道、车体和令牌。 */
+  boolean verifiedPath(MovementPlanSnapshot movement) {
+    return sampledPlan != null && sampledPlan.expandedPathPlan() == movement.expandedPathPlan();
+  }
+
   boolean current(
       MinecartGroup group,
       World world,
@@ -79,6 +86,7 @@ final class ObservedConsist {
       TrainObservations.Budget budget) {
     if (binding == null
         || sampledPlan == null
+        || sampledProgress == null
         || group.isUnloaded()
         || group.size() != cars.size()
         || group.getWorld() != world) {
@@ -232,8 +240,14 @@ final class ObservedConsist {
     if (ids.isEmpty()) {
       throw new IllegalStateException("handover empty");
     }
+    handle = new TrainCartsRuntimeHandle(group);
     cars = List.copyOf(ids);
     paddings = new double[cars.size()];
+  }
+
+  /** 编组按实体引用登记，采样、试制动和续权共用同一实时句柄。速度与驾驶权仍按次读取。 */
+  TrainCartsRuntimeHandle handle() {
+    return handle;
   }
 
   private static UUID id(MinecartMember<?> member, MinecartGroup group, World world) {
@@ -246,6 +260,29 @@ final class ObservedConsist {
       throw new IllegalStateException("handover entity");
     }
     return member.getEntity().getUniqueId();
+  }
+
+  /** 降级只对原实体制动。同名换车、拆编和卸载不能通过上一帧的句柄。 */
+  boolean matches(MinecartGroup group, World world, ShadowFrame.Train train) {
+    if (binding == null
+        || geometryChanged
+        || group.isUnloaded()
+        || group.getWorld() != world
+        || group.size() != cars.size()
+        || !binding.service().equals(train.service())
+        || !binding.route().equals(train.route())
+        || !cars.equals(train.cars())
+        || !unchanged(handle.properties().getTags())) {
+      return false;
+    }
+    for (int i = 0; i < cars.size(); i++) {
+      var member = group.get(i);
+      if (!cars.get(i).equals(id(member, group, world))
+          || Double.compare(paddings[i], padding(TrainObservations.existingCart(member))) != 0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   List<UUID> cars() {
@@ -264,7 +301,7 @@ final class ObservedConsist {
       Instant now) {
     var old = binding;
     binding = null;
-    sampledPlan = null;
+    sampledProgress = null;
     var current = properties.getTags();
     var values = snapshot(current);
     String name = properties.getTrainName();
@@ -276,6 +313,7 @@ final class ObservedConsist {
       binding = old;
       return old;
     }
+    sampledPlan = null;
     var service =
         new ShadowFrame.Service(
             Optional.ofNullable(values.get(TICKET)),

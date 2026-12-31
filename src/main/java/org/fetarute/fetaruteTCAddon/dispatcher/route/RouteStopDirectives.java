@@ -90,6 +90,20 @@ public final class RouteStopDirectives {
   /** 逐行迁移动作的结构化引用。出入库节点和同行的动态选台分别处理，不重排指令，也不改行尾或说明文字。 换线只改限定线路的运营商段，其他动作中的普通字符串不作为节点处理。 */
   public static String mapReferences(
       String notes, UnaryOperator<String> node, UnaryOperator<String> operator) {
+    return mapReferences(notes, node, operator, (op, line) -> line);
+  }
+
+  /** 按限定运营商改写换线的线路段，保留行尾说明、其他动作及原换行。 */
+  public static String mapChangeLines(
+      String notes, java.util.function.BiFunction<String, String, String> mapper) {
+    return mapReferences(notes, UnaryOperator.identity(), UnaryOperator.identity(), mapper);
+  }
+
+  private static String mapReferences(
+      String notes,
+      UnaryOperator<String> node,
+      UnaryOperator<String> operator,
+      java.util.function.BiFunction<String, String, String> mapper) {
     StringBuilder out = new StringBuilder(notes.length());
     int start = 0;
     for (int i = 0; i <= notes.length(); i++) {
@@ -99,7 +113,8 @@ public final class RouteStopDirectives {
       String line = notes.substring(start, i);
       String body = line.stripLeading();
       out.append(line, 0, line.length() - body.length());
-      out.append(DynamicStopMatcher.mapOperators(mapTarget(body, node, operator), operator));
+      out.append(
+          DynamicStopMatcher.mapOperators(mapTarget(body, node, operator, mapper), operator));
       if (i < notes.length()) {
         out.append(notes.charAt(i));
       }
@@ -109,7 +124,10 @@ public final class RouteStopDirectives {
   }
 
   private static String mapTarget(
-      String line, UnaryOperator<String> node, UnaryOperator<String> operator) {
+      String line,
+      UnaryOperator<String> node,
+      UnaryOperator<String> operator,
+      java.util.function.BiFunction<String, String, String> mapper) {
     Matcher action = ACTION_PREFIX_PATTERN.matcher(line);
     if (!action.find()) {
       return line;
@@ -130,7 +148,16 @@ public final class RouteStopDirectives {
       return line;
     }
     if (keyword.equals("CHANGE")) {
-      return line.substring(0, start) + operator.apply(value) + target.substring(value.length());
+      String suffix = target.substring(value.length() + 1);
+      int end = 0;
+      while (end < suffix.length() && !Character.isWhitespace(suffix.charAt(end))) {
+        end++;
+      }
+      return line.substring(0, start)
+          + operator.apply(value)
+          + ":"
+          + mapper.apply(value, suffix.substring(0, end))
+          + suffix.substring(end);
     }
     if (value.equalsIgnoreCase("DYNAMIC")) {
       return line;

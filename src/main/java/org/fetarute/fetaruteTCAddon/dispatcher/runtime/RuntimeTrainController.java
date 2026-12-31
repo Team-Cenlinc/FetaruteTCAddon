@@ -9,6 +9,7 @@ import org.bukkit.block.BlockFace;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 
@@ -158,6 +159,11 @@ public final class RuntimeTrainController {
     return launchManager.headProgressBlocks(train, nodeKey);
   }
 
+  /** 获取人工驾驶的独立预告接收端，不触碰授权或列车属性。 */
+  Optional<DriverSignalPreview> driverPreview(TrainProperties properties) {
+    return launchManager.authority().driverPreview(properties);
+  }
+
   /** 这列车上是否有驾驶员在岗（含 ATO；按控制权登记判断，残留的驾驶员标签不算）。 */
   boolean hasDriver(String trainName) {
     return trainName != null && launchManager.authority().hasDriver(trainName);
@@ -201,7 +207,11 @@ public final class RuntimeTrainController {
       properties.setSpeedLimit(0.0);
     }
     if (train != null) {
-      train.stopHard();
+      if (properties != null && launchManager.sectionLimit(properties) <= 0) {
+        train.stopForSection();
+      } else {
+        train.stopHard();
+      }
     }
   }
 

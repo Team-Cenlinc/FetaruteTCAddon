@@ -233,8 +233,8 @@ public final class FtaStationCommand {
         CommandFlag.<CommandSender>builder("node")
             .withComponent(
                 org.incendo.cloud.component.CommandComponent.<CommandSender, String>builder(
-                        "node", StringParser.stringParser())
-                    .suggestionProvider(placeholder("<nodeId>")))
+                        "node", StringParser.quotedStringParser())
+                    .suggestionProvider(placeholder("\"<nodeId>\"")))
             .build();
     var nodeClearFlag = CommandFlag.builder("node-clear").build();
     var hereFlag = CommandFlag.builder("here").build();

@@ -12,12 +12,13 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService.CellPlacement;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResourceResolver;
 
 /**
- * TCC 编辑许可：受影响的有名区间、端点或共享冲突资源仍有占用/授权时拒绝修改。
+ * 普通轨和 TCC 编辑许可：受影响的有名区间、端点或共享冲突资源仍有占用/授权时拒绝修改。
  *
  * <p>仅查询现有 claim，不释放或改写占用。范围与待重建封锁一致；定位证据不完整时检查该世界的全部图资源， 已失效且无生效图可查时，有任何 claim 都不能证明编辑安全。
  */
@@ -26,7 +27,18 @@ public final class TccTrackEditGuard implements BiPredicate<World, Set<RailFootp
   private final RailGraphService graphs;
   private final Supplier<List<OccupancyClaim>> claims;
 
+  private final Supplier<List<String>> protectedNodes;
+
   public TccTrackEditGuard(RailGraphService graphs, Supplier<List<OccupancyClaim>> claims) {
+    this(graphs, claims, List::of);
+  }
+
+  /** 恢复中的共享区即使尚未重新建立固定占用，也不能在其保护范围内施工。 */
+  public TccTrackEditGuard(
+      RailGraphService graphs,
+      Supplier<List<OccupancyClaim>> claims,
+      Supplier<List<String>> protectedNodes) {
+    this.protectedNodes = Objects.requireNonNull(protectedNodes);
     this.graphs = Objects.requireNonNull(graphs, "graphs");
     this.claims = Objects.requireNonNull(claims, "claims");
   }
@@ -37,12 +49,13 @@ public final class TccTrackEditGuard implements BiPredicate<World, Set<RailFootp
   @Override
   public boolean test(World world, Set<RailFootprintCell> cells) {
     List<OccupancyClaim> currentClaims = claims.get();
-    if (currentClaims.isEmpty()) {
+    var roster = protectedNodes.get();
+    if (currentClaims.isEmpty() && roster.isEmpty()) {
       return true;
     }
     var snapshot = graphs.getSnapshot(world);
     if (snapshot.isEmpty()) {
-      return graphs.getStaleState(world).isEmpty();
+      return graphs.getStaleState(world).isEmpty() && roster.isEmpty();
     }
     RailGraph graph = snapshot.get().graph();
     boolean uncertain =
@@ -76,6 +89,11 @@ public final class TccTrackEditGuard implements BiPredicate<World, Set<RailFootp
           .findEdge(edge)
           .ifPresent(
               found -> resources.addAll(OccupancyResourceResolver.resourcesForEdge(graph, found)));
+    }
+    if (roster.stream()
+        .anyMatch(
+            id -> uncertain || resources.contains(OccupancyResource.forNode(NodeId.of(id))))) {
+      return false;
     }
     return currentClaims.stream().noneMatch(claim -> resources.contains(claim.resource()));
   }

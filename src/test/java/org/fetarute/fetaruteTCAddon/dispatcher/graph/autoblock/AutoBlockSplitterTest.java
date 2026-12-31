@@ -16,7 +16,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintC
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.junit.jupiter.api.Test;
 
-/** 组图时执行切分：子区间首尾相接、长度与足迹取自方案；闭塞点重名或方案对不上区间时整条不切。 */
+/** 组图时执行切分：子区间首尾相接、长度与足迹取自方案；只合并重名点两侧，方向错误时保留原边。 */
 class AutoBlockSplitterTest {
 
   private static final NodeId A = NodeId.of("A");
@@ -101,6 +101,37 @@ class AutoBlockSplitterTest {
     assertEquals(300, result.edges().get(ab).lengthBlocks());
     assertEquals(abEdge.footprint(), result.edges().get(ab).footprint());
     assertTrue(result.autoNodes().isEmpty());
+  }
+
+  @Test
+  void consecutiveConflictsPreserveReverseOrderAndAllFootprints() {
+    var block3 = new RailBlockPos(300, 64, 0);
+    var block4 = new RailBlockPos(400, 64, 0);
+    var n3 = AutoBlockIds.nodeIdFor("world", block3);
+    var n4 = AutoBlockIds.nodeIdFor("world", block4);
+    var plan =
+        new AutoBlockSplit(
+            B,
+            List.of(
+                anchor(N1, BLOCK_1), anchor(N2, BLOCK_2), anchor(n3, block3), anchor(n4, block4)),
+            List.of(99, 100, 101, 98, 102),
+            List.of(
+                cells(0, 100), cells(100, 200), cells(200, 300), cells(300, 400), cells(400, 500)));
+    var result =
+        AutoBlockSplitter.apply(
+            Map.of(
+                EdgeId.undirected(A, B),
+                new ExploredRailEdge(
+                    500, footprint(true, 0, 100, 200, 300, 400, 500), Optional.of(plan)),
+                EdgeId.undirected(C, D),
+                splitEdge(C, N2, BLOCK_2)),
+            Set.of(A, B, C, D, n3));
+    assertEquals(Set.of(N1, n4), result.autoNodes().keySet());
+    assertEquals(4, result.edges().size());
+    assertSubEdge(result, B, N1, 99, cells(0, 100));
+    assertSubEdge(result, N1, n4, 299, cells(100, 200, 300, 400));
+    assertSubEdge(result, n4, A, 102, cells(400, 500));
+    assertSubEdge(result, C, D, 300, cells(1, 2));
   }
 
   @Test

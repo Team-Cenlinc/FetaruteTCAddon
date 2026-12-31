@@ -1,7 +1,10 @@
 package org.fetarute.fetaruteTCAddon.display.pids.render;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -222,6 +225,8 @@ final class PidsSignalboxPlan {
     if (yard.isPresent() && geometry.isPresent()) {
       signals.addAll(signals(yard.get(), geometry.get(), state, measure));
       platforms.addAll(platforms(geometry.get(), state));
+      describers =
+          placeSections(yard.get(), geometry.get(), state, describers, signals, platforms, measure);
     }
     return new PidsSignalboxPlan(
         view,
@@ -235,6 +240,99 @@ final class PidsSignalboxPlan {
         platforms,
         layout.trainList().map(list -> rows(list, state)).orElse(List.of()),
         layout.signalButtons().map(widget -> buttons(widget, view, state)).orElse(List.of()));
+  }
+
+  /** 同边车头可能只差几个像素。给共享车次窗加序号，避开股道、入口信号及普通车次窗。 */
+  private static List<PidsYardPainter.Describer> placeSections(
+      PidsLayout.Yard yard,
+      YardGeometry geometry,
+      SignalboxState state,
+      List<PidsYardPainter.Describer> original,
+      List<SignalSpot> signals,
+      List<ChoiceSpot> platforms,
+      PidsTextMeasure measure) {
+    if (original.isEmpty() || state.rows().stream().noneMatch(row -> row.section().isPresent())) {
+      return original;
+    }
+    Map<String, SignalboxState.Section> sections = new HashMap<>();
+    state
+        .rows()
+        .forEach(
+            row ->
+                row.section()
+                    .ifPresent(
+                        section ->
+                            sections.put(row.trainName().toLowerCase(Locale.ROOT), section)));
+    List<Box> occupied = new ArrayList<>();
+    signals.forEach(spot -> occupied.add(spot.hit()));
+    platforms.forEach(spot -> occupied.add(spot.hit()));
+    geometry
+        .platforms()
+        .forEach(
+            platform ->
+                occupied.add(
+                    new Box(
+                        platform.left(),
+                        platform.top(),
+                        platform.right() - platform.left(),
+                        platform.bottom() - platform.top())));
+    for (var item : original) {
+      if (!sections.containsKey(item.train().name().toLowerCase(Locale.ROOT))) {
+        occupied.add(describerBox(item).atLeast(MIN_TARGET));
+      }
+    }
+    List<PidsYardPainter.Describer> placed = new ArrayList<>();
+    for (var item : original) {
+      var section = sections.get(item.train().name().toLowerCase(Locale.ROOT));
+      if (section == null) {
+        placed.add(item);
+        continue;
+      }
+      String text = section.badge();
+      int extra = measure.width(text, yard.labelSize()) + 4;
+      int width = item.width() + extra;
+      var head = item.train().anchor();
+      Box spot = freeWindow(yard, head, width, item.height(), occupied);
+      occupied.add(spot.atLeast(MIN_TARGET));
+      placed.add(
+          new PidsYardPainter.Describer(
+              item.train(),
+              item.text(),
+              spot.x(),
+              spot.y(),
+              width,
+              item.height(),
+              Optional.of(new PidsYardPainter.Badge(text, extra, section.locked()))));
+    }
+    return placed;
+  }
+
+  /** 先试车头上下方，拥挤时左右错开，再向外排。限制试探次数，避免密集站场拖慢地图刷新。 */
+  private static Box freeWindow(
+      PidsLayout.Yard yard, YardGeometry.Point head, int width, int height, List<Box> occupied) {
+    int left = yard.x() + 3;
+    int right = Math.max(left, yard.x() + yard.width() - width - 3);
+    int top = yard.y() + 3;
+    int bottom = Math.max(top, yard.y() + yard.height() - height - 3);
+    int x = Math.clamp(head.x() - width / 2, left, right);
+    int y = head.y() - height - 5;
+    for (int level = 0; level < 5; level++) {
+      int delta = level * (Math.max(height, MIN_TARGET) + 4);
+      for (int side : new int[] {0, 1, -1}) {
+        int at = Math.clamp(x + side * (width + 5), left, right);
+        for (int row : new int[] {y - delta, head.y() + 5 + delta}) {
+          if (row < top || row > bottom) {
+            continue;
+          }
+          Box box = new Box(at, row, width, height);
+          Box hit = box.atLeast(MIN_TARGET);
+          if (occupied.stream().noneMatch(other -> overlaps(other, hit))) {
+            return box;
+          }
+        }
+      }
+    }
+    return new Box(x, Math.clamp(y, top, bottom), width, height);
   }
 
   private record Header(
@@ -571,6 +669,20 @@ final class PidsSignalboxPlan {
             .statuses()
             .getOrDefault(row.status(), row.status().name())
             .replace("<seconds>", Long.toString(Math.max(0L, row.seconds())));
+    if (row.section().isPresent()) {
+      var section = row.section().get();
+      if (section.locked()) {
+        status = labels.locked();
+      } else if (row.status() == SignalboxState.RowStatus.IN_ZONE) {
+        status =
+            section.metres().isPresent()
+                ? labels
+                    .following()
+                    .replace("<distance>", Integer.toString(section.metres().getAsInt()))
+                : labels.leading();
+      }
+      status = section.badge() + "/" + section.count() + " " + status;
+    }
     if (row.autoRouted()) {
       status = labels.autoRouted().replace("<status>", status);
     }

@@ -12,7 +12,7 @@ import org.bukkit.configuration.ConfigurationSection;
  * @param atoSeconds 强制转 ATO
  * @param handbackSeconds 交还自动运行，任务失败
  * @param rescueSeconds 交还后列车仍不动：驾驶员下车送到站台
- * @param maxTaskMinutes 一次任务的绝对上限（分钟），超过即交还并判失败
+ * @param maxTaskMinutes 单趟上限（分钟），扣除共享保护停车，超过后在共享区外交还并判失败
  * @param protectionHeldTrains 全网被扣住超过 {@code protectionHeldSeconds}
  *     的车达到这么多列、且阻挡链里有驾驶员列车自己也已挡车这么久时触发拥堵保护
  * @param protectionHeldSeconds 拥堵保护统计的扣车时长下限

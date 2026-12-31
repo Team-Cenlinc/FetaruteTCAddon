@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.function.DoubleUnaryOperator;
 import org.bukkit.inventory.ItemStack;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignalLookahead;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
@@ -617,11 +618,26 @@ public final class DriveSession implements DriveDoors.Cab {
   /** 接上调度列车的控制链路。 */
   public void attachDriverLink(DriverLink link) {
     this.driverLink = link;
+    if (link != null) {
+      link.signalPreview()
+          .configureTraction(dynamics.params().accelBps2(), dynamics.params().maxSpeedBps());
+    }
   }
 
   /** 是否在驾驶调度列车。 */
   public boolean isDispatchDriving() {
     return driverLink != null;
+  }
+
+  /** 共享准入和每帧续期只接受仍在座的同一驾驶员。离座、换端、交还、紧急扣车时不自动换控制方。 */
+  boolean sectionReady() {
+    return attended()
+        && driverLink != null
+        && !driverLink.cabHold()
+        && !driverLink.handbackRequested()
+        && !driverLink.turnbackPending()
+        && !driverLink.emergencyLatched()
+        && tutorialDrive.isEmpty();
   }
 
   /** ATO：自动运行操纵列车，驾驶员只确认发车，可拉 EB 转为人工驾驶。 */
@@ -634,6 +650,13 @@ public final class DriveSession implements DriveDoors.Cab {
     if (blocks > 0.0 && Double.isFinite(blocks)) {
       odometerBlocks += blocks;
     }
+  }
+
+  /** 过期的许可不可继续显示绿灯，也不可用旧包络推算下一信号。 */
+  public boolean hasFreshDirective() {
+    return driverLink != null
+        && driverLink.directive() != null
+        && driverLink.ticksSinceDirective() <= config.driver().directiveStaleTicks();
   }
 
   /**
@@ -650,13 +673,17 @@ public final class DriveSession implements DriveDoors.Cab {
       return Optional.empty();
     }
     boolean physically = link.controlsPhysically();
-    DriverDirective directive = physically ? link.directive() : null;
+    DriverDirective directive = physically && hasFreshDirective() ? link.directive() : null;
     DriverProtection.Decision decision = physically ? link.lastDecision() : null;
     double permitted =
         decision != null
             ? decision.permittedBps()
             : directive != null ? directive.permittedBps() : speedBps();
-    double requested = directive == null ? Double.POSITIVE_INFINITY : directive.requestedBps();
+    // STOP 的目标 0 是终点速度。途中建议速度由停车曲线和当前容许速度决定。
+    double requested =
+        directive == null || directive.isStop()
+            ? Double.POSITIVE_INFINITY
+            : directive.requestedBps();
     // 停车信号没给距离（就地停车）按停车点就在车头处。
     double stopSignal =
         directive != null && directive.isStop()
@@ -669,6 +696,7 @@ public final class DriveSession implements DriveDoors.Cab {
     DriverLink.StationTarget station = link.stationTarget().orElse(null);
     double serviceDecel =
         dynamics.params().decelBps2() * config.brakeFraction(Notch.B4) * cab.brakeScale();
+    double lead = directive == null ? 0 : config.guidanceLeadSeconds();
     DriverGuidance.Advice advice =
         DriverGuidance.evaluate(
             new DriverGuidance.Input(
@@ -681,15 +709,25 @@ public final class DriveSession implements DriveDoors.Cab {
                 edges,
                 link.travelledSinceDirective(),
                 serviceDecel,
-                1.0 / (2.0 * config.effortRatePerSecond()),
+                dynamics.serviceResponseSeconds() + cab.serviceApplyLagSeconds(),
                 config.driver().stopMarginBlocks(),
                 adviceBraking),
-            guidance);
+            guidance,
+            link.signalPreview().next(directive),
+            lead,
+            link.section(),
+            link.signalPreview().reachableSpeedBps(speedBps(), lead),
+            link.signalPreview().possibleStopBlocks(directive));
+    if (directive != null && !isStopped()) {
+      advice = advice.withCautionStatus(directive, link.signalPreview());
+    }
     if (!physically && advice.brake()) {
-      advice = new DriverGuidance.Advice(advice.target(), advice.suggestedBps(), false);
+      advice =
+          new DriverGuidance.Advice(
+              advice.target(), advice.suggestedBps(), DriverGuidance.Action.RUN, Optional.empty());
     }
     adviceBraking = advice.brake();
-    return Optional.of(advice);
+    return Optional.of(link.guideTraction(advice, speedBps(), lead > 0 && !isStopped()));
   }
 
   /**
@@ -724,7 +762,8 @@ public final class DriveSession implements DriveDoors.Cab {
         aspectRank,
         decision == null ? DriverProtection.Intervention.NONE : decision.intervention(),
         overspeedRed,
-        advice != null && advice.brake(),
+        (advice != null && (advice.brake() || advice.prepare()))
+            || link.signalPreview().active(directive),
         link.stationStop().map(DriverStationStop::phase).orElse(null),
         link.departurePrompt());
   }
@@ -756,6 +795,15 @@ public final class DriveSession implements DriveDoors.Cab {
   /** 会话累计走过的距离（格），按积分速度计。 */
   public double odometerBlocks() {
     return odometerBlocks;
+  }
+
+  /** 调度要求立即停住时同步归零积分速度并锁住手柄。共享区保护停车可以逐帧重发，只有普通强停计分。 */
+  void stopImmediately(DriverInterrupt reason) {
+    resetSpeed(0.0);
+    forceEmergency();
+    if (reason == DriverInterrupt.EMERGENCY_INSTANT && driverLink != null) {
+      driverLink.countForcedStop();
+    }
   }
 
   /** 立即施加紧急制动（停稳前不能缓解）。 */
@@ -1171,7 +1219,7 @@ public final class DriveSession implements DriveDoors.Cab {
    *
    * <p>立即停住时把积分速度清零（控车动作随之把列车速度写成 0）；紧急制动锁住手柄，停稳后才能缓解。
    */
-  private Notch superviseDriver(Notch effective, long nowTick) {
+  Notch superviseDriver(Notch effective, long nowTick) {
     DriverLink link = driverLink;
     boolean stopped = isStopped();
     // 信号变严要右键确认：行车中迟迟不确认先常用制动，再紧急制动。
@@ -1195,10 +1243,9 @@ public final class DriveSession implements DriveDoors.Cab {
     }
     double serviceDecel =
         dynamics.params().decelBps2() * config.brakeFraction(Notch.B4) * cab.brakeScale();
-    double emergencyDecel = dynamics.params().decelBps2() * config.emergencyMultiplier();
     DriverLink.StationTarget station = link.stationTarget().orElse(null);
     DriverProtection.Decision decision =
-        DriverProtection.evaluate(
+        link.supervise(
             new DriverProtection.Input(
                 dynamics.speedBps(),
                 stopped,
@@ -1206,17 +1253,26 @@ public final class DriveSession implements DriveDoors.Cab {
                 link.ticksSinceDirective(),
                 link.travelledSinceDirective(),
                 serviceDecel,
-                emergencyDecel,
-                1.0 / (2.0 * config.effortRatePerSecond()) + cab.serviceApplyLagSeconds(),
+                dynamics.emergencyStoppingDistanceBlocks(),
+                dynamics.serviceResponseSeconds() + cab.serviceApplyLagSeconds(),
                 link.serviceStopRequested(),
                 link.serviceLatched(),
                 station == null ? Double.NaN : station.remainingBlocks(),
                 station != null && station.precise(),
-                station != null && link.terminalAhead()),
-            config.driver());
-    link.recordDecision(decision);
+                station != null && link.terminalAhead(),
+                effective == Notch.B4 || effective == Notch.EB),
+            config.driver(),
+            nowTick,
+            lastCapBps);
+    // 与这一拍的制动判定共用同一份跟驰距离，不再读取或写入 TC 限速属性。
+    lastCapBps = Math.min(lastCapBps, decision.sectionCapBps());
     if (decision.handbackRequested()) {
-      link.requestHandback("directive-stale");
+      // 共享期间同样要求停车，但擅自交还会让整个共享区失去监督。新固定许可到来前维持停车。
+      if (link.inSection()) {
+        link.requestServiceStop();
+      } else {
+        link.requestHandback("directive-stale");
+      }
     }
     switch (decision.intervention()) {
       case CLAMP -> {

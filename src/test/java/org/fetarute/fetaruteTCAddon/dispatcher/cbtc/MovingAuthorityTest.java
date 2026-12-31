@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import org.bukkit.util.Vector;
@@ -16,11 +17,18 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.SpeedLimitRamp.Tightening;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.CoLocationPolicy;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
+import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveDynamics;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveMode;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveParams;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.Notch;
 import org.junit.jupiter.api.Test;
 
 /** 用同一正式管理器核对附加范围、固定否决、跨边及同步写入时的失效。 */
@@ -97,6 +105,65 @@ class MovingAuthorityTest {
   private MovingAuthority.Batch commit(ShadowFrame.Result result) {
     guard.check(manager.version(), result, at(result.sequence()), 8);
     return ranges.current().orElseThrow();
+  }
+
+  /**
+   * 人工跟驰的离线对照。授权内还有 39 格，自动上限尚高于实速，但常用制动只能发挥七成、且存在建立时间。 只把边界代入既有停车曲线验证最迟介入点，不向实车签发
+   * STOP、参与同边共享或改动账本。
+   */
+  @Test
+  void manualFollowingNeedsDistanceSupervisionEvenBelowAutomaticCap() {
+    occupants(2);
+    var claims = manager.snapshotClaims();
+    var leader = train(1, 270, 64);
+    var follower = train(2, 154, 32);
+    var grant = commit(frame(1, 310.25, leader, follower)).grants().getLast();
+    double remaining = grant.end() - follower.head();
+    assertEquals(39, remaining, 1e-9);
+    double cap = grant.capBps().orElseThrow();
+    assertTrue(cap > follower.speed());
+    var config = DriveConfig.defaults();
+    var dynamics = new DriveDynamics(new DriveParams(DriveMode.MU, 1, 2, 22, 1), config);
+    dynamics.reset(follower.speed());
+    double service = follower.decel() * config.brakeFraction(Notch.B4) * 0.7;
+    double lag = 0.5;
+    var speedOnly =
+        new DriverDirective(SignalAspect.PROCEED, null, 22, cap, true, OptionalLong.empty(), null);
+    var speedCheck =
+        DriverProtection.evaluate(
+            new DriverProtection.Input(
+                follower.speed(),
+                false,
+                speedOnly,
+                0,
+                0,
+                service,
+                dynamics.emergencyStoppingDistanceBlocks(),
+                lag,
+                false,
+                false),
+            config.driver());
+    assertEquals(DriverProtection.Intervention.NONE, speedCheck.intervention());
+    var boundary =
+        new DriverDirective(
+            SignalAspect.STOP, null, 0, cap, false, OptionalLong.of((long) remaining), null);
+    var distanceCheck =
+        DriverProtection.evaluate(
+            new DriverProtection.Input(
+                follower.speed(),
+                false,
+                boundary,
+                0,
+                0,
+                service,
+                dynamics.emergencyStoppingDistanceBlocks(),
+                lag,
+                false,
+                false),
+            config.driver());
+    assertEquals(DriverProtection.Intervention.SERVICE, distanceCheck.intervention());
+    assertTrue(distanceCheck.permittedBps() < follower.speed());
+    assertEquals(claims, manager.snapshotClaims());
   }
 
   /** 普通监督允许重新积累资格。即便 tick 序号连续，掉速期间也不能沿用上次的三帧。 */
@@ -302,6 +369,24 @@ class MovingAuthorityTest {
     assertTrue(ranges.apply(after, manager, 2, at(2), (grant, cap) -> Tightening.LOWERED));
     assertFalse(ranges.apply(after, manager, 2, at(2), (grant, cap) -> fail()));
     assertEquals(1, ranges.stats().writes());
+  }
+
+  /** 丢拍取消新增资格，上一完整批次仅用于保护既有车尾和核对恢复时的同序位移。 */
+  @Test
+  void brakingGapRetainsProtectionWithoutReplayingTheOldGrant() {
+    occupants(1);
+    var first = commit(frame(1, 310.25, train(1, 120, 24)));
+    var second = commit(frame(2, 310.25, train(1, 120.5, 24)));
+    guard.retainBaseline(second);
+    assertTrue(ranges.current().isEmpty());
+    assertFalse(ranges.apply(second, manager, 2, at(2), (grant, cap) -> fail()));
+    var after = commit(frame(4, 230, train(1, 121.5, 24)));
+    assertEquals(first.grants().getFirst().train().tail(), after.grants().getFirst().tail());
+    assertEquals(second.grants().getFirst().through(), after.grants().getFirst().through());
+    assertFalse(guard.eligible(4));
+    guard.retainBaseline(after);
+    assertThrows(IllegalArgumentException.class, () -> commit(frame(6, 230, train(1, 175, 24))));
+    assertTrue(ranges.current().isEmpty());
   }
 
   @Test

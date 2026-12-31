@@ -111,6 +111,11 @@ final class PidsSignalboxPainter {
     SignalboxState state = found.get();
     return new PidsYardPainter.Overlay() {
       @Override
+      public Optional<List<PidsYardPainter.Describer>> plannedDescribers() {
+        return Optional.of(plan.describers());
+      }
+
+      @Override
       public void routes(YardGeometry geometry) {
         drawDelegated(geometry, state);
         drawRoutes(yard, geometry, state);
@@ -414,7 +419,9 @@ final class PidsSignalboxPainter {
         size,
         box.x() + list.statusX(),
         top,
-        statusColor(theme, row.status()));
+        row.section().filter(SignalboxState.Section::locked).isPresent()
+            ? theme.red()
+            : statusColor(theme, row.status()));
     // 晚点
     Delay delay = delay(labels, row.delaySeconds(), theme);
     p.text(

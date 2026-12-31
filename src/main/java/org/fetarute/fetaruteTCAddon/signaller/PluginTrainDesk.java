@@ -191,11 +191,27 @@ final class PluginTrainDesk implements SignallerTrainDesk {
 
   // ─── 取消车次 ──────────────────────────────────────────────────────────────
 
+  /** 拆编和改名期间同时核对调度逻辑名与实体名，冻结或卸载都不能视为交接。 */
+  private boolean sectionProtected(String name, Optional<Found> found) {
+    return plugin
+        .getRuntimeDispatchService()
+        .filter(
+            runtime ->
+                runtime.isSectionProtected(name)
+                    || found
+                        .filter(
+                            train ->
+                                runtime.isSectionProtected(train.tcName())
+                                    || runtime.isSectionProtected(train.logicalName()))
+                        .isPresent())
+        .isPresent();
+  }
+
   @Override
   public Scene scene(String trainName) {
     Optional<Found> found = find(trainName);
     if (found.isEmpty()) {
-      return new Scene(false, false, false);
+      return new Scene(false, false, false, sectionProtected(trainName, found));
     }
     Found train = found.get();
     boolean players = RuntimeDispatchService.hasPlayerPassengers(train.properties());
@@ -213,7 +229,7 @@ final class PluginTrainDesk implements SignallerTrainDesk {
                         || coupler.coupling().holds(train.logicalName())
                         || coupler.coupling().approaching(train.logicalName()))
             .orElse(false);
-    return new Scene(players, atPlatform, coupled);
+    return new Scene(players, atPlatform, coupled, sectionProtected(trainName, found));
   }
 
   @Override
@@ -239,7 +255,7 @@ final class PluginTrainDesk implements SignallerTrainDesk {
   @Override
   public void cancel(String trainName) {
     Optional<Found> found = find(trainName);
-    if (found.isEmpty()) {
+    if (found.isEmpty() || sectionProtected(trainName, found)) {
       return;
     }
     Found train = found.get();

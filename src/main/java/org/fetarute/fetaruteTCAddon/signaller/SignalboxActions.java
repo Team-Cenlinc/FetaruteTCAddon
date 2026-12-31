@@ -10,6 +10,7 @@ import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerTrainDesk;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
@@ -489,7 +490,22 @@ final class SignalboxActions {
                     row.trainName().equals(trainName)
                         && (row.status() == SignalboxState.RowStatus.DWELLING
                             || row.status() == SignalboxState.RowStatus.HELD));
-    return !stopped && blocker(trainName, key).isEmpty();
+    return !stopped
+        && service.world().section(trainName).filter(SectionIndication::prohibitsMovement).isEmpty()
+        && blocker(trainName, key).isEmpty();
+  }
+
+  /** 预确认、确认与倒计时结束都必须以当时的现场为准。 */
+  static Optional<SignalboxState.NoticeKind> cancelRefusal(SignallerTrainDesk.Scene scene) {
+    if (scene.sectionProtected()) {
+      return Optional.of(SignalboxState.NoticeKind.CANCEL_SECTION);
+    }
+    if (scene.coupled()) {
+      return Optional.of(SignalboxState.NoticeKind.CANCEL_COUPLED);
+    }
+    return scene.playersAboard() && !scene.atPlatform()
+        ? Optional.of(SignalboxState.NoticeKind.CANCEL_OCCUPIED)
+        : Optional.empty();
   }
 
   /** 取消车次：第一下只记下等着确认，同一个人对同一列车再按一下才取消。两下都按此刻的现场复核：联挂中的一体车、车上有人而车又不在站台上停着时，都不能取消。 */
@@ -513,11 +529,7 @@ final class SignalboxActions {
                 ? Optional.of(SignalboxState.NoticeKind.CANCEL_IN_EXAM)
                 : !ours(train.get())
                     ? Optional.of(SignalboxState.NoticeKind.CANCEL_OUT_OF_ZONE)
-                    : scene.coupled()
-                        ? Optional.of(SignalboxState.NoticeKind.CANCEL_COUPLED)
-                        : scene.playersAboard() && !scene.atPlatform()
-                            ? Optional.of(SignalboxState.NoticeKind.CANCEL_OCCUPIED)
-                            : Optional.empty();
+                    : cancelRefusal(scene);
     if (refusal.isPresent()) {
       box.cancelArm = null;
       service.notice(box, refusal.get(), train);
@@ -687,7 +699,8 @@ final class SignalboxActions {
       if (path.contains(claim.resource())
           && !SignallerService.key(claim.trainName()).equals(key)
           && claim.role() != ClaimRole.LOOKAHEAD_PREVIEW
-          && claim.role() != ClaimRole.QUEUE_POSITION) {
+          && claim.role() != ClaimRole.QUEUE_POSITION
+          && !service.world().sharedClaim(trainName, claim)) {
         return Optional.of(service.world().info(claim.trainName()).label());
       }
     }

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -12,17 +13,24 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.SpeedCurveType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainConfig;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.config.TrainType;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.RecordingControlAuthority;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverControlRegistry;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverLink;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -47,6 +55,32 @@ class TrainLaunchManagerDriverGateTest {
     when(train.isMoving()).thenReturn(speedBps > 0.0);
     when(train.currentSpeedBlocksPerTick()).thenReturn(speedBps / 20.0);
     return train;
+  }
+
+  @Test
+  @DisplayName("共享限速归零时硬停并保留跟驰原因")
+  void sectionLimitStopsMovingTrainWithoutOrdinaryHardStop() {
+    var properties = properties("drv-section");
+    var train = train(properties, 8.0);
+    var authority = new RecordingControlAuthority().control(properties);
+    var manager = new TrainLaunchManager(new SpeedLimitRamp(), authority);
+    manager.setSectionLimit(name -> 0);
+    var result =
+        manager.applyControl(
+            train,
+            properties,
+            SignalAspect.PROCEED,
+            12.0,
+            config,
+            true,
+            OptionalLong.empty(),
+            Optional.empty(),
+            runtimeSettings());
+    assertEquals("section_stop", result.finalLimiterSource());
+    verify(properties).setSpeedLimit(0);
+    verify(train).stopForSection();
+    verify(train, never()).stopHard();
+    assertTrue(authority.directives().isEmpty());
   }
 
   @Test
@@ -305,6 +339,97 @@ class TrainLaunchManagerDriverGateTest {
 
     verify(properties).setSpeedLimit(anyDouble());
     assertTrue(authority.directives().isEmpty());
+  }
+
+  @Test
+  @DisplayName("普通自动列车和未受前车限速的首车不发布跟驰评分采样")
+  void noFollowingObservationOnOrdinaryTrains() {
+    var properties = properties("normal");
+    var train = train(properties, 10);
+    var authority = mock(ControlAuthority.class);
+    var manager = new TrainLaunchManager(new SpeedLimitRamp(), authority);
+    manager.applyControl(
+        train,
+        properties,
+        SignalAspect.PROCEED,
+        20,
+        config,
+        false,
+        OptionalLong.empty(),
+        Optional.empty(),
+        runtimeSettings());
+    manager.setSectionLimit(name -> Double.POSITIVE_INFINITY);
+    manager.applyControl(
+        train,
+        properties,
+        SignalAspect.PROCEED,
+        20,
+        config,
+        false,
+        OptionalLong.empty(),
+        Optional.empty(),
+        runtimeSettings());
+    verify(authority, never()).observeAtoCurve(any(), anyDouble(), anyDouble(), any(), anyInt());
+  }
+
+  @Test
+  @DisplayName("在岗 ATO 按共享截速前的曲线计分，TC 仍执行跟驰限速，后续固定停车撤销参照")
+  void atoFollowingKeepsOriginalCurveForScoreOnly() {
+    var properties = properties("ato-follow");
+    var train = train(properties, 10);
+    var clock = new AtomicLong();
+    double[] odometer = {0};
+    var link =
+        new DriverLink(UUID.randomUUID(), "ato-follow", properties, () -> odometer[0], clock::get);
+    var registry = new DriverControlRegistry();
+    registry.bind(properties, link);
+    link.enterAto();
+    link.score().observeDelay(OptionalLong.of(0), Optional.of("A#1"), Instant.EPOCH);
+    link.trackDistance(true);
+    var manager = new TrainLaunchManager(new SpeedLimitRamp(), registry);
+    var indication =
+        new SectionIndication(2, 2, false, Optional.of(new SectionIndication.Limit(500, 10)));
+    link.observeSection(indication, () -> true);
+    manager.setSectionLimit(name -> 10);
+    // 先以 20 格/秒进入约束，再按 10 格/秒运行 2 秒。原曲线只需 1 秒。
+    for (int tick = 0; tick <= 80; tick++) {
+      long current = clock.incrementAndGet();
+      if (tick < 41) {
+        link.observeSection(indication, () -> true);
+      } else if (tick == 41) {
+        link.releaseSection();
+        manager.setSectionLimit(null);
+        assertTrue(registry.needsAtoCurve(properties));
+      }
+      if (tick == 0 || tick == 41) {
+        boolean stop = tick == 41;
+        var result =
+            manager.applyControl(
+                train,
+                properties,
+                stop ? SignalAspect.STOP : SignalAspect.PROCEED,
+                stop ? 0 : 20,
+                config,
+                false,
+                OptionalLong.empty(),
+                Optional.empty(),
+                runtimeSettings(),
+                StopControlMode.HARD_STOP);
+        assertEquals(stop ? 0 : 10, result.finalTargetBps());
+      }
+      odometer[0] += tick == 0 ? 1 : 0.5;
+      double blocks = link.trackDistance(true);
+      assertEquals(DriverLink.Wait.NONE, link.tickStuck(DriverLink.Wait.NONE));
+      if (link.trackingFollowing()) {
+        link.trackFollowing(blocks, 1, current, DriverLink.Wait.NONE, false);
+      }
+    }
+    assertFalse(registry.needsAtoCurve(properties));
+    verify(properties).setSpeedLimit(0.5);
+    assertEquals(Long.MAX_VALUE, link.ticksSinceDirective());
+    link.score()
+        .observeDelay(OptionalLong.of(5), Optional.of("A#2"), Instant.EPOCH.plusSeconds(10));
+    assertEquals(1, link.score().delayReliefSeconds());
   }
 
   private static ConfigManager.RuntimeSettings runtimeSettings() {

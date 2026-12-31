@@ -311,32 +311,48 @@ class AutoBlockPlannerTest {
     assertEquals(OptionalInt.of(1), plan.firstMissedPiece());
   }
 
+  /** 一格一段的平直轨只能在本格中心设点。现场碰到支线时在同一窗口另选。 */
   @Test
-  void ordinaryTrackIsNeverAShortfall() {
-    List<Piece> pieces = new ArrayList<>();
-    for (int entry = 0; entry < 300; entry += 10) {
-      pieces.add(blocked(entry, entry + 10, AutoBlockShortfall.Reason.NOT_TCC));
+  void ordinaryRailsKeepLengthAndRetryOnlyNearbyAnchors() {
+    var pieces = new ArrayList<Piece>();
+    for (int i = 0; i < 3548; i++) {
+      pieces.add(Piece.regular(i, i + 1.0 - 1.0e-6));
     }
-
-    Plan plan = AutoBlockPlanner.plan(pieces, 300, SPACING_128, AnchorCheck.ACCEPT_ALL);
-
-    assertEquals(0, plan.wanted());
-    assertFalse(plan.shortfall());
+    assertFalse(Piece.regular(0, Math.sqrt(0.5)).eligible());
+    assertFalse(Piece.regular(0, Math.sqrt(2)).eligible());
+    Plan plan =
+        AutoBlockPlanner.plan(
+            pieces,
+            3548,
+            SPACING_128,
+            (index, pos) ->
+                index == 126 ? Optional.of(AutoBlockShortfall.Reason.JUNCTION) : Optional.empty());
+    assertEquals(27, plan.cuts().size());
+    assertTrue(
+        plan.cuts().stream()
+            .allMatch(
+                c ->
+                    Math.abs(c.distance() - c.pieceIndex() - 0.5) < EPSILON
+                        && c.pieceIndex() != 126));
+    assertEquals(
+        3548,
+        AutoBlockPlanner.segmentLengths(plan.cuts().stream().map(Cut::distance).toList(), 3548)
+            .stream()
+            .mapToInt(Integer::intValue)
+            .sum());
   }
 
   @Test
-  void ordinaryTrackBetweenTccNodesIsNeverAShortfall() {
-    List<Piece> pieces = new ArrayList<>();
-    pieces.add(blocked(0, 20, AutoBlockShortfall.Reason.SIGNED));
-    for (int entry = 20; entry < 280; entry += 10) {
-      pieces.add(blocked(entry, entry + 10, AutoBlockShortfall.Reason.NOT_TCC));
-    }
-    pieces.add(blocked(280, 300, AutoBlockShortfall.Reason.SIGNED));
-
-    Plan plan = AutoBlockPlanner.plan(pieces, 300, SPACING_128, AnchorCheck.ACCEPT_ALL);
-
-    assertEquals(0, plan.wanted(), "两端是 TCC 节点、中间全是普通轨道：本来就不切");
-    assertFalse(plan.shortfall());
+  void noUsableRailReportsShortfall() {
+    var plan =
+        AutoBlockPlanner.plan(
+            uniformPieces(300, 1),
+            300,
+            SPACING_128,
+            (index, pos) -> Optional.of(AutoBlockShortfall.Reason.UNSUPPORTED));
+    assertEquals(2, plan.wanted());
+    assertTrue(plan.shortfall());
+    assertTrue(plan.reasons().contains(AutoBlockShortfall.Reason.UNSUPPORTED));
   }
 
   @Test

@@ -7,9 +7,11 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -46,6 +48,24 @@ class DriverCongestionTest {
     since = DriverCongestion.trackBlocking(behindDriver, Set.of(), since, t0.plusSeconds(50));
     since = DriverCongestion.trackBlocking(behindDriver, Set.of("D"), since, t0.plusSeconds(60));
     assertEquals(0L, DriverCongestion.blockedBehindSeconds(since, "D", t0.plusSeconds(60)));
+  }
+
+  @Test
+  @DisplayName("跟驰车被前车扣停后清除挡车告警，即使上轮拥堵时长已到接管阈值")
+  void followingHoldClearsBlockingWarning() {
+    var link = new DriverLink(UUID.randomUUID(), "D", null, () -> 0, () -> 0L);
+    assertEquals(DriverCongestion.Stage.WARN, link.updateBlocking(65, RECOVERY));
+    link.observeSection(
+        new SectionIndication(2, 3, false, Optional.of(new SectionIndication.Limit(0, 0))),
+        () -> true);
+    assertEquals(DriverCongestion.Stage.NONE, link.updateBlocking(125, RECOVERY));
+    assertEquals(0, link.warnedBlockingSeconds());
+    link.observeSection(
+        new SectionIndication(2, 3, false, Optional.of(new SectionIndication.Limit(60, 5))),
+        () -> true);
+    assertEquals(DriverCongestion.Stage.NONE, link.updateBlocking(125, RECOVERY), "许可为正也不能强制换控");
+    link.releaseSection();
+    assertEquals(DriverCongestion.Stage.WARN, link.updateBlocking(65, RECOVERY));
   }
 
   @Test

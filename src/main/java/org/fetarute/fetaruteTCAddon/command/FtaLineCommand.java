@@ -97,7 +97,7 @@ public final class FtaLineCommand {
     SuggestionProvider<CommandSender> statusValueSuggestions =
         CommandSuggestionProviders.enumValues(LineStatus.class, "<status>");
     SuggestionProvider<CommandSender> depotSuggestions =
-        CommandSuggestionProviders.placeholder("<depotNodeId>");
+        CommandSuggestionProviders.placeholder("\"<depotNodeId>\"");
     SuggestionProvider<CommandSender> depotWeightSuggestions =
         CommandSuggestionProviders.placeholder("<weight>");
 
@@ -167,6 +167,35 @@ public final class FtaLineCommand {
                         "call-max-trains", IntegerParser.integerParser(0, 1000))
                     .suggestionProvider(CommandSuggestionProviders.placeholder("<count>")))
             .build();
+
+    var recode = new ServiceRecodeCommand(plugin);
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("line")
+            .literal("recode")
+            .senderType(Player.class)
+            .required("company", StringParser.quotedStringParser(), companySuggestions)
+            .required("operator", StringParser.quotedStringParser(), operatorSuggestions)
+            .required("line", StringParser.quotedStringParser(), lineSuggestions)
+            .required("newCode", StringParser.stringParser(), placeholderSuggestion("<newCode>"))
+            .flag(confirmFlag)
+            .handler(
+                ctx -> {
+                  Player player = (Player) ctx.sender();
+                  readyProvider(player)
+                      .ifPresent(
+                          db ->
+                              recode.run(
+                                  player,
+                                  db,
+                                  ctx.get("company"),
+                                  ctx.get("operator"),
+                                  ctx.get("line"),
+                                  Optional.empty(),
+                                  ctx.get("newCode"),
+                                  ctx.flags().isPresent(confirmFlag)));
+                }));
 
     manager.command(
         manager
@@ -499,6 +528,7 @@ public final class FtaLineCommand {
                                   ? String.valueOf(
                                       LineCallMetadata.maxTrains(line.metadata()).getAsInt())
                                   : locale.text("command.line.info.player-call-default"))));
+                  recode.offer(sender, provider, company, operator, line, Optional.empty());
                   sender.sendMessage(
                       locale.component(
                           "command.line.info.spawn-depots", Map.of("depots", depotText)));
@@ -756,7 +786,7 @@ public final class FtaLineCommand {
             .required("company", StringParser.quotedStringParser(), companySuggestions)
             .required("operator", StringParser.quotedStringParser(), operatorSuggestions)
             .required("line", StringParser.quotedStringParser(), lineSuggestions)
-            .required("nodeId", StringParser.stringParser(), depotSuggestions)
+            .required("nodeId", StringParser.quotedStringParser(), depotSuggestions)
             .optional("weight", IntegerParser.integerParser(1, 10000), depotWeightSuggestions)
             .handler(
                 ctx -> {
@@ -862,7 +892,7 @@ public final class FtaLineCommand {
             .required("company", StringParser.quotedStringParser(), companySuggestions)
             .required("operator", StringParser.quotedStringParser(), operatorSuggestions)
             .required("line", StringParser.quotedStringParser(), lineSuggestions)
-            .required("nodeId", StringParser.stringParser(), depotSuggestions)
+            .required("nodeId", StringParser.quotedStringParser(), depotSuggestions)
             .handler(
                 ctx -> {
                   Player sender = (Player) ctx.sender();

@@ -4,6 +4,7 @@ import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import java.util.Objects;
 import java.util.Optional;
 import org.bukkit.Bukkit;
+import org.bukkit.event.HandlerList;
 import org.bukkit.scheduler.BukkitTask;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
@@ -34,6 +35,7 @@ public final class SimpleDisplayService implements DisplayService {
   private final ActionBarTrainHudManager actionBarHud;
   private final ScoreboardTrainHudManager scoreboardHud;
   private final TripDialogService tripDialog;
+  private final PassengerHudListener passengerHud;
   private final TrainHudContextResolver resolver;
 
   private BukkitTask bossBarTask;
@@ -72,7 +74,6 @@ public final class SimpleDisplayService implements DisplayService {
                 .orElse(false));
     this.bossBarHud =
         new BossBarTrainHudManager(
-            plugin,
             plugin.getLocaleManager(),
             configManager,
             resolver,
@@ -96,6 +97,15 @@ public final class SimpleDisplayService implements DisplayService {
             templateService,
             defaultTemplateService,
             plugin::debug);
+    this.passengerHud =
+        new PassengerHudListener(
+            plugin,
+            player -> resolver.resolveGroup(player).isPresent(),
+            player -> {
+              bossBarHud.clear(player);
+              actionBarHud.clear(player);
+              scoreboardHud.clear(player);
+            });
     this.tripDialog = new TripDialogService(plugin, plugin.getLocaleManager(), resolver);
   }
 
@@ -119,11 +129,8 @@ public final class SimpleDisplayService implements DisplayService {
                 "runtime.hud.language-rotate-ticks",
                 HudLanguageRotation.DEFAULT_LANGUAGE_PERIOD_TICKS));
 
-    if (!view.runtimeSettings().hudBossBarEnabled()) {
-      // skip
-    } else {
+    if (view.runtimeSettings().hudBossBarEnabled()) {
       int interval = view.runtimeSettings().hudBossBarTickIntervalTicks();
-      bossBarHud.register();
       bossBarTask =
           plugin
               .getServer()
@@ -133,7 +140,6 @@ public final class SimpleDisplayService implements DisplayService {
 
     if (view.runtimeSettings().hudActionBarEnabled()) {
       int interval = view.runtimeSettings().hudActionBarTickIntervalTicks();
-      actionBarHud.register();
       actionBarTask =
           plugin
               .getServer()
@@ -143,12 +149,14 @@ public final class SimpleDisplayService implements DisplayService {
 
     if (view.runtimeSettings().hudPlayerDisplayEnabled()) {
       int interval = view.runtimeSettings().hudPlayerDisplayTickIntervalTicks();
-      scoreboardHud.register();
       scoreboardTask =
           plugin
               .getServer()
               .getScheduler()
               .runTaskTimer(plugin, scoreboardHud::tick, (long) interval, (long) interval);
+    }
+    if (bossBarTask != null || actionBarTask != null || scoreboardTask != null) {
+      Bukkit.getPluginManager().registerEvents(passengerHud, plugin);
     }
   }
 
@@ -167,12 +175,10 @@ public final class SimpleDisplayService implements DisplayService {
       scoreboardTask.cancel();
       scoreboardTask = null;
     }
+    HandlerList.unregisterAll(passengerHud);
     bossBarHud.shutdown();
-    bossBarHud.unregister();
     actionBarHud.shutdown();
-    actionBarHud.unregister();
     scoreboardHud.shutdown();
-    scoreboardHud.unregister();
     tripDialog.unregister();
   }
 

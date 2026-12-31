@@ -47,6 +47,9 @@ public record SignalboxView(
    * @param headerStatus 表头：状态
    * @param headerDelay 表头：晚点
    * @param statuses 列车表各状态；等许可与扣车含 {@code <seconds>}
+   * @param leading 共享区首车
+   * @param following 跟驰界限，含 {@code <distance>}
+   * @param locked 共享区尚未取得有效监督
    * @param autoRouted 由系统代排的车的状态写法，含 {@code <status>}（上面那个状态）
    * @param onTime 正点
    * @param noTrains 列车表空着时的说明
@@ -79,6 +82,9 @@ public record SignalboxView(
       String headerStatus,
       String headerDelay,
       Map<SignalboxState.RowStatus, String> statuses,
+      String leading,
+      String following,
+      String locked,
       String autoRouted,
       String onTime,
       String noTrains,

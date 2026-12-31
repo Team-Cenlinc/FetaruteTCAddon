@@ -18,6 +18,7 @@ import java.util.function.Predicate;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.PlatformResolution;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopEvent;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationStopObserver;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.TrainNameNormalizer;
 import org.fetarute.fetaruteTCAddon.display.pids.announce.PidsPlatformChanges;
 
 /** 将两次采样之间的现场变化叠加到只读站牌上。调度回调只投递通知，主线程下一拍合并， 屏幕和广播首次读取时才投影一次。同一车站共用结果，不改写 ETA 的列车里程或全网站牌缓存。 */
@@ -82,6 +83,7 @@ final class PidsLiveUpdates implements StationStopObserver {
   private final Function<String, Optional<Instant>> sampledAt;
   private final BiFunction<PidsStationKey, StationStopEvent, Optional<PidsRow>> missing;
   private Instant nextCleanup = Instant.MIN;
+  private Set<String> followers = Set.of();
 
   PidsLiveUpdates(
       InstantSource clock,
@@ -237,8 +239,34 @@ final class PidsLiveUpdates implements StationStopObserver {
         .computeIfAbsent(stop, ignored -> new Change());
   }
 
+  /** 显示和广播共用此判断，避免已经撤下的进站提示又被广播提前量触发。 */
+  synchronized boolean approachBlocked(PidsRow row) {
+    return (!followers.isEmpty()
+            && row.trainName()
+                .map(TrainNameNormalizer::normalizeKey)
+                .filter(followers::contains)
+                .isPresent())
+        || blocked.test(row);
+  }
+
+  /** 同一份共享名单沿用到下次交接。只作废跟驰身份变化的车所涉及的进站投影，不更改 ETA 或停车时间线。 */
+  private void refreshFollowers(Set<String> next) {
+    if (followers.equals(next)) {
+      return;
+    }
+    // 站牌按实际车名订阅，保护名单按逻辑名归并。只在名单变化时匹配一次，不能漏掉已缓存的拆编别名。
+    for (String name : watching.keySet()) {
+      String logical = TrainNameNormalizer.normalizeKey(name);
+      if (followers.contains(logical) != next.contains(logical)) {
+        approachChanged(name, Optional.empty());
+      }
+    }
+    followers = Set.copyOf(next);
+  }
+
   /** 每 tick 只消费变化，同站多次到发只递增一次版本；不在此处访问站牌、列车和存储。 */
-  synchronized void flush() {
+  synchronized void flush(Set<String> followingTrains) {
+    refreshFollowers(followingTrains);
     for (Runnable event; (event = pending.poll()) != null; ) {
       event.run();
     }
@@ -361,7 +389,7 @@ final class PidsLiveUpdates implements StationStopObserver {
         default -> {}
       }
     }
-    if (phase == PidsRow.Status.ARRIVING && blocked.test(row)) {
+    if (phase == PidsRow.Status.ARRIVING && approachBlocked(row)) {
       phase = PidsRow.Status.EN_ROUTE;
     }
     Optional<String> track = change == null ? Optional.empty() : change.platform;

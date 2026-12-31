@@ -1135,6 +1135,50 @@ class TimetableSpawnManagerTest {
             .outcome());
   }
 
+  /** 表定出库与未托管的间隔班次共用预测，重复看同一窗口不会占用车次、消耗序号或挤掉真实车票。 */
+  @Test
+  void plannedDeparturesCombineOnlyUnmanagedHeadwaysWithScheduledStarts() {
+    Fixture fixture = fixture();
+    Instant now = CREATE_DEPARTURE.minusSeconds(10);
+    StorageSpawnManager delegate = mock(StorageSpawnManager.class);
+    when(delegate.snapshotPlan()).thenReturn(plan());
+    var interval = service(UUID.randomUUID(), "WS", "OP:D:LWN:2");
+    var headways =
+        List.of(interval, plan().services().getFirst()).stream()
+            .map(
+                s ->
+                    new SpawnTicket(
+                        UUID.randomUUID(),
+                        s,
+                        CREATE_DEPARTURE,
+                        CREATE_DEPARTURE,
+                        0,
+                        0L,
+                        Optional.empty(),
+                        Optional.empty()))
+            .toList();
+    when(delegate.snapshotForecast(any(), any(), org.mockito.ArgumentMatchers.anyInt()))
+        .thenReturn(headways);
+    var manager = new TimetableSpawnManager(delegate, fixture.service, fixture.logs::add);
+    manager.pollDueTickets(fixture.provider, now);
+    for (int i = 0; i < 2; i++) {
+      var forecast = manager.plannedDepartures(now, CREATE_DEPARTURE, Optional.empty());
+      assertEquals(
+          List.of(CREATE_ROUTE, interval.routeId()),
+          forecast.stream().map(t -> t.service().routeId()).toList());
+      assertTrue(manager.snapshotQueue().isEmpty());
+    }
+    var due = manager.pollDueTickets(fixture.provider, CREATE_DEPARTURE);
+    assertEquals(1, due.size());
+    assertEquals(CREATE_ROUTE, due.getFirst().service().routeId());
+    assertEquals(1, due.getFirst().sequenceNumber());
+    assertEquals(
+        List.of(interval.routeId()),
+        manager.plannedDepartures(now, CREATE_DEPARTURE, Optional.empty()).stream()
+            .map(t -> t.service().routeId())
+            .toList());
+  }
+
   /** 列检值守：不分线路，只认所辖股道；出库点用计划的股道，带回票号。 */
   @Test
   void anEarlySpawnFromTracksTakesTheNextDepartureOfThoseTracks() {

@@ -159,9 +159,10 @@ class PidsScreenPagesTest {
     String set = "/fta pids set " + screen.id() + " ";
     var rows = menu().platformRows(service, screen, set);
     assertEquals(List.of(set + "platform all"), clicks(rows.getFirst()));
-    assertEquals(List.of(set + "platform SURC:HHU:3"), clicks(rows.get(1)));
+    assertEquals(List.of(set + "platform \"SURC:HHU:3\""), clicks(rows.get(1)));
     assertEquals(
-        List.of(set + "platform SURN:DPB:1", set + "platform SURN:DPB:3"), clicks(rows.get(2)));
+        List.of(set + "platform \"SURN:DPB:1\"", set + "platform \"SURN:DPB:3\""),
+        clicks(rows.get(2)));
     assertEquals(
         "[中] SURC [3]", PlainTextComponentSerializer.plainText().serialize(rows.get(1)).trim());
     assertEquals(

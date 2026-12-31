@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
+import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import com.bergerkiller.bukkit.tc.properties.TrainPropertiesStore;
 import java.time.Duration;
@@ -29,6 +30,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.model.TripSource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnServiceKey;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnTicket;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.action.Pantographs;
 import org.fetarute.fetaruteTCAddon.drive.setup.PowerSupply;
 import org.fetarute.fetaruteTCAddon.drive.setup.TrainPower;
 import org.junit.jupiter.api.Test;
@@ -305,6 +307,92 @@ class PowerModeSwitcherTest {
 
     assertEquals(PowerSupply.PTG5, TrainPower.of(properties, PowerSupply.PTG5));
     assertEquals(List.of(20L), later, "刚生成的车附件多半没挂载：稍后再按当前模式补一次升降弓");
+  }
+
+  /** 不启动服务器，替代 TrainCarts 初始化编组时创建的区块容器。 */
+  private static MinecartGroup group() {
+    try (var ignored =
+        org.mockito.Mockito.mockConstruction(
+            com.bergerkiller.bukkit.common.wrappers.LongHashSet.class)) {
+      return mock(MinecartGroup.class);
+    }
+  }
+
+  /** KL 单模车：不依赖换模指令或交路缓存。车库生成时尚未挂载，补试和后来停车时均可补升。 */
+  @Test
+  void singlePtg5RaisesWithoutRouteAndRetriesForLateAttachments() {
+    var power = new PowerModeSwitcher(Optional::empty, () -> PowerSupply.DIESEL, logs::add);
+    var train = train("kl", "FTA_TRAIN_POWER=ptg5");
+    var group = group();
+    var later = new ArrayList<Runnable>();
+    power.setLaterRunner(
+        (ticks, task) -> {
+          assertEquals(20L, ticks);
+          later.add(task);
+        });
+    try (var store = mockStatic(TrainPropertiesStore.class);
+        var animation = mockStatic(Pantographs.class)) {
+      store.when(() -> TrainPropertiesStore.exists("kl")).thenReturn(true);
+      store.when(() -> TrainPropertiesStore.get("kl")).thenReturn(train);
+      power.onDispatched(ticket(), "kl");
+      assertEquals(1, later.size());
+      animation.verifyNoInteractions();
+      when(train.getHolder()).thenReturn(group);
+      later.getFirst().run();
+      power.onRouteNode("kl", train, routeId, 2, false);
+      animation.verify(() -> Pantographs.set(group, "ptg5", true));
+      assertEquals(0, power.onRouteNode("kl", train, routeId, 5, true));
+      animation.verify(() -> Pantographs.set(group, "ptg5", true), org.mockito.Mockito.times(2));
+      animation.verifyNoMoreInteractions();
+      assertTrue(TrainPower.recordedActive(train).isEmpty());
+    }
+  }
+
+  /** 手动出库的缺省 PTG5 立即升弓。延迟补试不得覆盖司机操作，也不能作用于同名替换车。 */
+  @Test
+  void defaultPtg5RespectsDriverAndTrainIdentity() {
+    var train = train("kl", "FTA_TRAIN_TYPE=EMU");
+    var group = group();
+    when(train.getHolder()).thenReturn(group);
+    var driver = mock(PowerModeSwitcher.DriverControl.class);
+    switcher.setDriverControl(driver);
+    var later = new ArrayList<Runnable>();
+    switcher.setLaterRunner((ticks, task) -> later.add(task));
+    try (var store = mockStatic(TrainPropertiesStore.class);
+        var animation = mockStatic(Pantographs.class)) {
+      store.when(() -> TrainPropertiesStore.exists("kl")).thenReturn(true);
+      store.when(() -> TrainPropertiesStore.get("kl")).thenReturn(train);
+      switcher.raiseOnSpawn(train);
+      animation.verify(() -> Pantographs.set(group, "ptg5", true));
+      when(driver.driven("kl")).thenReturn(true);
+      later.getFirst().run();
+      pass(train, 1, true);
+      switcher.raiseOnSpawn(train);
+      assertEquals(1, later.size());
+      when(driver.driven("kl")).thenReturn(false);
+      var replacement = train("kl");
+      when(replacement.getHolder()).thenReturn(group);
+      store.when(() -> TrainPropertiesStore.get("kl")).thenReturn(replacement);
+      later.getFirst().run();
+      animation.verifyNoMoreInteractions();
+    }
+  }
+
+  /** 其他单模供电不补弓，手动出库也不能替多模车抢先决定供电。 */
+  @Test
+  void singlePtg5DoesNotOverrideOtherPowerModes() {
+    var later = new ArrayList<Runnable>();
+    switcher.setLaterRunner((ticks, task) -> later.add(task));
+    var group = group();
+    try (var animation = mockStatic(Pantographs.class)) {
+      for (String mode : List.of("supercap", "shoe", "diesel", "ptg6", "ptg5,supercap")) {
+        var other = train("other", "FTA_TRAIN_POWER=" + mode);
+        when(other.getHolder()).thenReturn(group);
+        switcher.raiseOnSpawn(other);
+      }
+      animation.verifyNoInteractions();
+      assertTrue(later.isEmpty());
+    }
   }
 
   private SpawnTicket ticket() {

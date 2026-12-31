@@ -58,6 +58,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.VehicleDuty;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.repository.TimetableRepository;
+import org.fetarute.fetaruteTCAddon.drive.driver.score.TaskScore;
+import org.fetarute.fetaruteTCAddon.drive.driver.task.DriverTaskManager;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 import org.junit.jupiter.api.Test;
 
@@ -526,6 +528,48 @@ class TimetableApiImplTest {
     tick.incrementAndGet();
     api.getAssignment("train-A").orElseThrow();
     verify(eta, times(2)).getForTrain(eq("train-A"), any());
+  }
+
+  /** 其他插件先查询、同一 tick 随后到站，司机结算仍须拿到同一事件的版本和偏差。 */
+  @Test
+  void driverReliefSurvivesAnAssignmentCachedBeforeArrival() {
+    var service = service(true);
+    // 运营账本另扣停稳耗时，司机的原始读数沿用公开查询的口径。
+    service.applySettings(
+        new TimetableService.Settings(
+            true,
+            true,
+            Duration.ofSeconds(120),
+            Duration.ofSeconds(300),
+            Duration.ofSeconds(300),
+            Duration.ofSeconds(3)));
+    var tracker = new StationPresenceTracker();
+    var api =
+        new TimetableApiImpl(
+            () -> Optional.of(service), () -> Optional.of(tracker), Optional::empty, () -> 1L);
+    bindTripOne(service, 5);
+    tracker.onStationDeparture(
+        new StationStopEvent("train-A", Optional.of(ROUTE), "R1", 0, 5, "OP:S:AAA:1", BOUND_AT));
+    var score = new TaskScore();
+    var initial = DriverTaskManager.delayOfTrip(service, tracker, "train-A", null).orElseThrow();
+    score.observeDelay(initial.delaySeconds(), Optional.of(initial.stamp()), BOUND_AT);
+    assertEquals(5, api.getAssignment("train-A").orElseThrow().currentDelaySeconds().orElseThrow());
+    score.addFollowingLoss(12.826);
+    var at = Instant.parse("2026-03-02T08:02:30Z");
+    var arrival = new StationStopEvent("train-A", Optional.of(ROUTE), "R1", 2, 5, "OP:S:BBB:1", at);
+    tracker.onStationArrival(arrival);
+    service.observeStop(arrival, false);
+    var operational = service.currentDelaySeconds("train-A");
+    assertEquals(47, operational.orElseThrow());
+    var current = DriverTaskManager.delayOfTrip(service, tracker, "train-A", null).orElseThrow();
+    assertEquals(5, api.getAssignment("train-A").orElseThrow().currentDelaySeconds().orElseThrow());
+    assertEquals(50, current.delaySeconds().orElseThrow());
+    score.observeDelay(current.delaySeconds(), Optional.of(current.stamp()), at);
+    score.setDelayAtEnd(current.delaySeconds());
+    assertEquals(12, score.delayReliefSeconds());
+    assertEquals(45, score.delayGainedSeconds().orElseThrow());
+    assertEquals(33, score.chargeableDelaySeconds().orElseThrow());
+    assertEquals(operational, service.currentDelaySeconds("train-A"));
   }
 
   @Test

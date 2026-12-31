@@ -5,8 +5,10 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.MovementAuthorityService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.TrainNameNormalizer;
 
 /**
  * 一次成功 acquire 后生成、并在相同物理授权下复用的运动授权令牌。
@@ -29,13 +31,15 @@ public record MovementAuthorizationToken(
     List<OccupancyResource> resources,
     SignalAspect aspect,
     boolean active,
-    Optional<String> committedDestination) {
+    Optional<String> committedDestination,
+    SignalAspect acquiredAspect) {
 
   public MovementAuthorizationToken {
     trainName = Objects.requireNonNull(trainName, "trainName").trim();
     issuedAt = issuedAt == null ? Instant.now() : issuedAt;
     resources = resources == null ? List.of() : List.copyOf(resources);
     aspect = aspect == null ? SignalAspect.STOP : aspect;
+    acquiredAspect = Objects.requireNonNull(acquiredAspect, "acquiredAspect");
     authorityEndNode = authorityEndNode == null ? Optional.empty() : authorityEndNode;
     authorizedEdgeCount = Math.max(0, authorizedEdgeCount);
     if (authorityEndNode.isEmpty() || authorizedEdgeCount == 0) {
@@ -47,6 +51,34 @@ public record MovementAuthorizationToken(
     if (trainName.isBlank()) {
       throw new IllegalArgumentException("trainName 不能为空");
     }
+  }
+
+  /** 初次签发时，尚未经过前瞻收紧，申请等级和生效等级相同。 */
+  public MovementAuthorizationToken(
+      String trainName,
+      long claimVersion,
+      Instant issuedAt,
+      NodeId fromNode,
+      NodeId destinationNode,
+      Optional<NodeId> authorityEndNode,
+      int authorizedEdgeCount,
+      List<OccupancyResource> resources,
+      SignalAspect aspect,
+      boolean active,
+      Optional<String> committedDestination) {
+    this(
+        trainName,
+        claimVersion,
+        issuedAt,
+        fromNode,
+        destinationNode,
+        authorityEndNode,
+        authorizedEdgeCount,
+        resources,
+        aspect,
+        active,
+        committedDestination,
+        aspect == null ? SignalAspect.STOP : aspect);
   }
 
   public MovementAuthorizationToken(
@@ -96,8 +128,41 @@ public record MovementAuthorizationToken(
         Optional.empty());
   }
 
+  /**
+   * 核对本轮申请是否仍为同一段硬授权。对比原始申请等级，前瞻收紧的生效信号不参与申请身份。
+   *
+   * <p>签发时间和版本都是结果。不能把它们当成申请条件，否则在同一轨段上每次巡检都会重签。
+   */
+  boolean matchesAcquisition(
+      String train,
+      NodeId from,
+      NodeId destination,
+      Optional<NodeId> end,
+      int edgeCount,
+      List<OccupancyResource> hardResources,
+      SignalAspect requested) {
+    return TrainNameNormalizer.sameLogicalTrain(trainName, train)
+        && Objects.equals(fromNode, from)
+        && Objects.equals(destinationNode, destination)
+        && acquiredAspect == requested
+        && authorityEndNode.equals(end)
+        && authorizedEdgeCount == edgeCount
+        && resources.equals(hardResources);
+  }
+
   /** 返回 destination 已提交后的 active token。 */
   public MovementAuthorizationToken activate(String destinationName) {
+    return activate(destinationName, aspect);
+  }
+
+  /** 在原硬授权内提交本拍信号。前瞻可以收紧申请等级，但不能扩大许可或改变物理边界。 保留申请等级供下一拍判断是否仍是同一笔占用，避免稳定黄灯反复签发。 */
+  MovementAuthorizationToken activate(String destinationName, SignalAspect candidate) {
+    SignalAspect effective = MovementAuthorityService.strictest(acquiredAspect, candidate);
+    if (active
+        && aspect == effective
+        && committedDestination.filter(dest -> dest.equals(destinationName)).isPresent()) {
+      return this;
+    }
     return new MovementAuthorizationToken(
         trainName,
         claimVersion,
@@ -107,11 +172,12 @@ public record MovementAuthorizationToken(
         authorityEndNode,
         authorizedEdgeCount,
         resources,
-        aspect,
+        effective,
         true,
         destinationName == null || destinationName.isBlank()
             ? Optional.empty()
-            : Optional.of(destinationName.trim()));
+            : Optional.of(destinationName.trim()),
+        acquiredAspect);
   }
 
   /**
@@ -136,7 +202,8 @@ public record MovementAuthorizationToken(
         resources,
         aspect,
         false,
-        retained);
+        retained,
+        acquiredAspect);
   }
 
   /**

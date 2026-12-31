@@ -36,6 +36,32 @@ public final class DriveDynamics {
     return effort;
   }
 
+  /** 从当前实际制动力升到目标的等效延迟。爬升时缺少的制动力随时间线性减少， 用三角形面积除以目标制动力折算秒数。已经达到目标就不再重复扣除爬升距离。 */
+  private double brakeRampLag(double target, double rate) {
+    double missing = Math.max(0.0, target + Math.min(0.0, effort));
+    return target > 0.0 ? missing * missing / (2.0 * target * rate) : 0.0;
+  }
+
+  /** 施加 B4 时手柄对应的剩余响应时间，机车制动管的延迟由驾驶室另计。 */
+  public double serviceResponseSeconds() {
+    return Math.max(0.0, effort) / config.effortRatePerSecond()
+        + brakeRampLag(config.brakeFraction(Notch.B4), config.effortRatePerSecond());
+  }
+
+  /**
+   * 从本拍开始施加 EB 的保守停车距离（格）。与 {@link #step} 一样，EB 用独立的力变化率和全额制动力，
+   * 不受常用制动管减压速度影响。先按满牵引能力估计撤力期间的最高速度，再计入剩余制动力爬升与全制动距离。 忽略惰行阻力及限速带来的额外减速，已在制动时不重复计入已建立的制动力。
+   */
+  public double emergencyStoppingDistanceBlocks() {
+    double rate = config.emergencyRatePerSecond();
+    double traction = Math.max(0.0, effort);
+    double release = traction / rate;
+    double peak = speedBps + 0.5 * traction * params.accelBps2() * release;
+    double target = config.brakeFraction(Notch.EB);
+    return peak * (release + brakeRampLag(target, rate))
+        + peak * peak / (2.0 * target * params.decelBps2());
+  }
+
   /** 最近一步的加速度（格/秒²），含惰行阻力。 */
   public double accelerationBps2() {
     return accelerationBps2;

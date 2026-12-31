@@ -16,6 +16,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
  * <p>{@code ~X} 是管理员加开（表外加开一班）的票：不是玩家叫车，派出的车按加开对待（见叫车服务）。
  */
 public final class OnDemandTrip {
+  /** 选点和生成前对实际车长都须预留的车尾净空（格）。 */
+  public static final int BODY_MARGIN_BLOCKS = 4;
 
   public static final String PREFIX = "CALL-";
   private static final char ENTRY_SEPARATOR = '#';

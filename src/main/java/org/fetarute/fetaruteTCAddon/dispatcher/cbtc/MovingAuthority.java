@@ -56,6 +56,8 @@ final class MovingAuthority {
   private final List<OccupancyResource> edges;
   private final double brakeFraction;
   private Optional<Batch> current = Optional.empty();
+  // 仅用于恢复时比对位置和保留历史保护范围，不可通过 current 或 apply 领取。
+  private Optional<Batch> braking = Optional.empty();
   private long consumed = -1;
   private long writes;
   private long shared;
@@ -70,9 +72,14 @@ final class MovingAuthority {
       throw new IllegalArgumentException("section");
     }
     this.plan = plan;
-    this.edges = plan.edges().stream().map(OccupancyResource::forEdge).toList();
+    this.edges = plan.path().edgeKeys;
     this.ends = List.copyOf(ends);
     this.brakeFraction = brakeFraction;
+  }
+
+  /** 接管名单沿用本次监督按进路排序并校验过的实测里程。 */
+  List<Double> measuredEnds() {
+    return ends;
   }
 
   /** 与逐 tick 监督共用按车头降序的结果，不再排序、投影或重算路径。丢帧只取消本批执行资格，不写固定资源。 */
@@ -94,6 +101,17 @@ final class MovingAuthority {
                     && result.sampledAt() > b.sampledAt()
                     && result.sampledAt() - b.sampledAt() < BrakeTrial.MAX_GAP_NANOS
                     && b.grants().size() == predictions.size() + handedOver);
+    if (braking.isPresent()) {
+      var base = braking.get();
+      if (base.sequence() + 2 != result.sequence()
+          || handedOver != 0
+          || result.sampledAt() <= base.sampledAt()
+          || result.sampledAt() - base.sampledAt() >= BrakeTrial.MAX_GAP_NANOS
+          || base.grants().size() != predictions.size()) {
+        throw new IllegalArgumentException("section-continuity");
+      }
+      prior = braking;
+    }
     var grants = new ArrayList<Grant>(predictions.size());
     var names = new HashSet<String>();
     Map<OccupancyResource, Map<String, Boolean>> shared = Map.of();
@@ -131,9 +149,14 @@ final class MovingAuthority {
       double through = end;
       if (prior.isPresent()) {
         var old = prior.get().grants().get(i + handedOver);
-        // TickSupervision 在发布前统一核验同序身份、编组和位移。
+        // 常规相邻帧由 TickSupervision 比对。降级恢复只能和中断前的完整批次比较。
+        if (braking.isPresent()
+            && !TrainObservations.continuous(
+                old.train(), train, result.sampledAt() - braking.get().sampledAt())) {
+          throw new IllegalArgumentException("section-continuity " + train.name());
+        }
         // 两次完整观测均严格越线才出清。尾端抖动时退回更保守的位置。
-        tail = Math.min(tail, old.train().tail());
+        tail = Math.min(tail, braking.isPresent() ? old.tail() : old.train().tail());
         through = Math.max(through, old.through());
         releases += Math.max(0, edgeAt(tail) - edgeAt(old.tail()));
       }
@@ -166,8 +189,8 @@ final class MovingAuthority {
       if (room > 0
           && train.speed() > 0
           && (i > 0 || prediction.fixedEnd().orElseThrow() < ends.getLast())) {
-        double decel = train.decel() * brakeFraction;
-        double value = Math.min(prediction.speedCap().orElse(0), Math.sqrt(2 * decel * room));
+        double value =
+            Math.min(prediction.speedCap().orElse(0), train.brakingLimit(room, brakeFraction));
         if (Double.isFinite(value) && value > 0) {
           cap = OptionalDouble.of(value);
         }
@@ -200,16 +223,18 @@ final class MovingAuthority {
     Map<OccupancyResource, Set<String>> result = new HashMap<>();
     for (var group : groups.entrySet()) {
       var expected = group.getValue();
-      var owners = new HashSet<String>();
+      // 本轮临时表逐项销账。只保留核验成功后要发布的不可变名单，避免再为每条共享边建一份集合。
+      var owners = Set.copyOf(expected.keySet());
       for (var claim : manager.claimsOn(group.getKey())) {
         budget.check();
-        var required = expected.get(claim.trainName());
+        var required = expected.remove(claim.trainName());
         // 正式窗口可比制动终点更远，另一已登记成员可能只持有前瞻窗口。其身份和整批顺序由共享门控核对。
-        if (required == null && manager.sectionMember(group.getKey(), claim.trainName())) {
+        if (required == null
+            && !owners.contains(claim.trainName())
+            && manager.sectionMember(group.getKey(), claim.trainName())) {
           continue;
         }
         if (required == null
-            || !owners.add(claim.trainName())
             || (claim.role() != ClaimRole.MOVEMENT_REQUIRED
                 && (required
                     || (claim.role() != ClaimRole.PHYSICAL_FOOTPRINT
@@ -219,10 +244,11 @@ final class MovingAuthority {
           throw new IllegalArgumentException("shared-conflict " + group.getKey().key());
         }
       }
-      if (owners.size() != expected.size()) {
-        throw new IllegalArgumentException("shared-missing " + group.getKey().key());
+      if (!expected.isEmpty()) {
+        throw new IllegalArgumentException(
+            "shared-missing " + group.getKey().key() + " " + expected.keySet());
       }
-      result.put(group.getKey(), Set.copyOf(owners));
+      result.put(group.getKey(), owners);
     }
     return result;
   }
@@ -232,13 +258,21 @@ final class MovingAuthority {
   }
 
   void publish(Batch batch) {
+    braking = Optional.empty();
     current = Optional.of(batch);
     shared += batch.shared();
     cleared += batch.cleared();
     frames++;
   }
 
+  /** 单拍制动后只留保护范围，不保留可下发批次。 */
+  void retainBaseline(Batch batch) {
+    current = Optional.empty();
+    braking = Optional.of(batch);
+  }
+
   void invalidate() {
+    braking = Optional.empty();
     current = Optional.empty();
   }
 

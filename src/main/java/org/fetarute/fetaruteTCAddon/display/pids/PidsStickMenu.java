@@ -16,6 +16,7 @@ import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
+import org.fetarute.fetaruteTCAddon.command.CommandUx;
 import org.fetarute.fetaruteTCAddon.company.api.ControlZoneDirectory;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayoutRegistry;
@@ -109,7 +110,12 @@ public final class PidsStickMenu {
                             && title.equals(shortTitle(stationName(service, other))));
         name = name + " · " + (sameOperator ? station : station.operatorCode());
       }
-      String command = set + "station " + station.operatorCode() + " " + station.stationCode();
+      String command =
+          set
+              + "station "
+              + CommandUx.suggestion(station.operatorCode(), false)
+              + " "
+              + CommandUx.suggestion(station.stationCode(), false);
       stations =
           stations.append(
               button(
@@ -170,7 +176,7 @@ public final class PidsStickMenu {
                     screen.station().isEmpty()
                         && screen.operatorCode().equals(Optional.of(operator)),
                     null,
-                    set + "operator " + operator));
+                    set + "operator " + CommandUx.suggestion(operator, false)));
       }
       operators =
           operators.append(suggest(locale.text("pids.menu.station-manual"), set + "operator "));
@@ -349,7 +355,7 @@ public final class PidsStickMenu {
                   platform,
                   screen.platforms().contains(platform),
                   null,
-                  set + "platform " + platform));
+                  set + "platform " + CommandUx.suggestion(platform, false)));
     }
     return List.of(row);
   }
@@ -370,7 +376,7 @@ public final class PidsStickMenu {
             .append(
                 button(locale.text("pids.menu.all"), selected.isEmpty(), null, command + "all"));
     for (String key : remaining) {
-      heading = heading.append(button(key, true, null, command + key));
+      heading = heading.append(button(key, true, null, command + CommandUx.suggestion(key, false)));
     }
     if (nodes.isEmpty()) {
       heading = heading.append(locale.component("pids.menu.no-platforms"));
@@ -387,7 +393,7 @@ public final class PidsStickMenu {
               Component.text("  " + mark + owner.area(), NamedTextColor.DARK_AQUA)
                   .hoverEvent(HoverEvent.showText(Component.text(details)));
           for (var node : tracks) {
-            String action = command + node.filterKey();
+            String action = command + CommandUx.suggestion(node.filterKey(), false);
             line =
                 line.append(
                     button(
@@ -451,7 +457,7 @@ public final class PidsStickMenu {
                   zone.zone().name(),
                   screen.zone().equals(Optional.of(zone.code())),
                   null,
-                  set + "zone " + zone.code()));
+                  set + "zone " + CommandUx.suggestion(zone.code(), false)));
     }
     return row.append(suggest(locale.text("pids.menu.station-manual"), set + "zone "));
   }
@@ -492,7 +498,7 @@ public final class PidsStickMenu {
         requested.isPresent()
             ? Math.clamp(page, 1, last)
             : active.map(choices::indexOf).orElse(0) / CHOICES + 1;
-    String jump = browse + current.id() + " ";
+    String jump = browse + CommandUx.suggestion(current.id(), false) + " ";
     Component layouts = label("pids.menu.layout");
     if (number > 1) {
       layouts = layouts.append(button("‹", false, null, jump + (number - 1)));
@@ -509,7 +515,7 @@ public final class PidsStickMenu {
                   name,
                   layout.name(),
                   active.filter(layout::equals).isPresent(),
-                  set + "layout " + layout.id()));
+                  set + "layout " + CommandUx.suggestion(layout.id(), false)));
       if (candidates.contains(layout)) {
         int index = screen.pageLayoutIds().indexOf(layout.id());
         pages =
@@ -518,7 +524,7 @@ public final class PidsStickMenu {
                     index < 0 ? name : (index + 1) + "·" + name,
                     layout.name(),
                     index >= 0,
-                    set + "page " + layout.id()));
+                    set + "page " + CommandUx.suggestion(layout.id(), false)));
         hasPages = true;
       }
     }
@@ -538,13 +544,27 @@ public final class PidsStickMenu {
     int end = Math.min(start + CHOICES, styles.size());
     Component tabs = label("pids.menu.style");
     if (start > 0) {
-      tabs = tabs.append(button("‹", false, null, browse + styles.get(start - CHOICES).id()));
+      tabs =
+          tabs.append(
+              button(
+                  "‹",
+                  false,
+                  null,
+                  browse + CommandUx.suggestion(styles.get(start - CHOICES).id(), false)));
     }
     for (var tab : styles.subList(start, end)) {
-      tabs = tabs.append(choice(tab.name(), tab.name(), tab.equals(current), browse + tab.id()));
+      tabs =
+          tabs.append(
+              choice(
+                  tab.name(),
+                  tab.name(),
+                  tab.equals(current),
+                  browse + CommandUx.suggestion(tab.id(), false)));
     }
     if (end < styles.size()) {
-      tabs = tabs.append(button("›", false, null, browse + styles.get(end).id()));
+      tabs =
+          tabs.append(
+              button("›", false, null, browse + CommandUx.suggestion(styles.get(end).id(), false)));
     }
     return tabs;
   }
@@ -616,7 +636,7 @@ public final class PidsStickMenu {
                       .orElse(operator),
                   selected.contains(operator),
                   null,
-                  set + "rotate " + operator));
+                  set + "rotate " + CommandUx.suggestion(operator, false)));
     }
     return Optional.of(
         row.append(Component.space()).append(locale.component("pids.menu.rotation-hint")));
@@ -642,7 +662,7 @@ public final class PidsStickMenu {
                   line.code(),
                   screen.lines().contains(line.code().toUpperCase(Locale.ROOT)),
                   TextColor.color(line.color()),
-                  set + "line " + line.code()));
+                  set + "line " + CommandUx.suggestion(line.code(), false)));
     }
     for (String code : remaining) {
       row = row.append(button(code, true, null, set + "line " + code));

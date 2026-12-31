@@ -32,7 +32,7 @@ public final class DriverCongestion {
    * 更新每列后车从什么时候起被哪列驾驶员列车直接挡住：这一轮仍挡着的沿用上一轮的起始时刻，新挡上的从现在起算，不再挡着的去掉。
    *
    * @param holds 每列被扣住的车
-   * @param drivers 要计时的驾驶员列车（表定停站、被调度扣住、终点站等开出下一趟的不在内）
+   * @param drivers 要计时的驾驶员列车（表定停站、调度扣车、跟驰等待和折返待发的列车除外）
    * @param previous 上一轮的结果
    */
   public static Map<Blocking, Instant> trackBlocking(

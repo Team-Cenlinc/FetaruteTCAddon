@@ -1401,7 +1401,15 @@ public final class TimetableBuilder {
     return new Prepared(
         timetableId,
         // 足迹另登记闭塞格（跟车规则未启用时不登记）：周期层、预订表与终判都从这个索引取足迹，口径因此只有一个。
-        graphIndex.withBlocking(options.following(), trajectories),
+        graphIndex.withBlocking(
+            options.following(),
+            trajectories,
+            StationSharing.select(
+                input.graph(),
+                profiles.values(),
+                input.neighbors(),
+                options.following(),
+                trajectories)),
         List.copyOf(plans),
         List.copyOf(operations),
         operationPlans,
@@ -3077,6 +3085,18 @@ public final class TimetableBuilder {
                 connections.add(new PhasePlanner.Connection(List.copyOf(feeders), List.of(fed))));
     List<String> notes = new ArrayList<>();
     notes.add(solution.describe());
+    prepared
+        .graphIndex()
+        .blocking()
+        .sharedSpans()
+        .forEach(
+            span ->
+                notes.add(
+                    "CBTC 同向双车共享估算 "
+                        + span.nodes().getFirst().value()
+                        + " ~ "
+                        + span.nodes().getLast().value()
+                        + "，实际放行以现场核验为准"));
     BuildInput held = input;
     if (!solution.holds().isEmpty()) {
       Map<UUID, String> codes = routeCodes(prepared);

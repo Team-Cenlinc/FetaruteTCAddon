@@ -145,6 +145,8 @@ class TrainObservationsTest {
     var id = UUID.randomUUID();
     var member = member(group, world, id);
     var consist = new ObservedConsist(group, world, budget);
+    assertSame(group, consist.handle().physicalRuntimeIdentity());
+    assertSame(consist.handle(), consist.handle());
     var state = new RailState();
     var piece = mock(RailPiece.class);
     var block = mock(Block.class);
@@ -415,6 +417,11 @@ class TrainObservationsTest {
         IllegalArgumentException.class,
         () -> ids.add(binding("d", "d", "fourth", dutyToken(1, 2))));
     ids.add(binding("e", "e", "fifth", dutyToken(2, 1)));
+
+    ids.clear();
+    ids.add(binding("a", "a", "first", dutyToken(1, 1)));
+    assertThrows(
+        IllegalArgumentException.class, () -> ids.add(binding("b", "b", "first", dutyToken(2, 1))));
   }
 
   @Test
@@ -440,6 +447,7 @@ class TrainObservationsTest {
     assertTrue(found.contains(group));
     verify(lookup).findMembersOnRail(section.at(0).origin());
     verify(lookup).findMembersOnRail(section.at(1).origin());
+    verify(lookup).getBlockIndex();
     verifyNoMoreInteractions(lookup);
     verifyNoInteractions(group);
     assertTrue(TrainObservations.sameGroups(lookup, section, found, budget));
@@ -458,6 +466,49 @@ class TrainObservationsTest {
         IllegalArgumentException.class,
         () -> TrainObservations.candidates(lookup, section, budget));
     verify(detached, never()).getGroup();
+  }
+
+  /** 缓存远小于长边时仍能发现末端新来的车，不遍历数千个空位置。 */
+  @Test
+  void longSectionChecksAllCachedOriginsIncludingNewArrivals() {
+    var lookup = mock(WorldRailLookup.class);
+    var section = index(640);
+    var first = section.at(0).origin();
+    var end = section.at(639).origin();
+    var outside = new com.bergerkiller.bukkit.common.bases.IntVector3(-10000, 63, 5000);
+    when(lookup.getBlockIndex()).thenReturn(List.of(first, outside), List.of(first, outside, end));
+    assertTrue(TrainObservations.candidates(lookup, section, budget).isEmpty());
+    MinecartMember<?> member = mock(MinecartMember.class);
+    when(member.hasInitializedGroup()).thenReturn(true);
+    var group = existingGroup();
+    when(member.getGroup()).thenReturn(group);
+    when(lookup.findMembersOnRail(end)).thenReturn(List.of(member));
+    assertTrue(TrainObservations.candidates(lookup, section, budget).contains(group));
+    verify(lookup, never()).findMembersOnRail(outside);
+    verify(lookup, never()).findMembersOnRail(section.at(200).origin());
+  }
+
+  /** 等量替换轨块和在原轨块换车都不得复用上一拍的成员。 */
+  @Test
+  void sparseIndexRechecksBothKeysAndOccupants() {
+    var lookup = mock(WorldRailLookup.class);
+    var section = index(640);
+    var first = section.at(0).origin();
+    var end = section.at(639).origin();
+    var keys = new java.util.HashSet<>(Set.of(first));
+    when(lookup.getBlockIndex()).thenReturn(keys);
+    assertTrue(TrainObservations.candidates(lookup, section, budget).isEmpty());
+    var group = existingGroup();
+    MinecartMember<?> member = mock(MinecartMember.class);
+    when(member.hasInitializedGroup()).thenReturn(true);
+    when(member.getGroup()).thenReturn(group);
+    when(lookup.findMembersOnRail(first)).thenReturn(List.of(member));
+    assertTrue(TrainObservations.candidates(lookup, section, budget).contains(group));
+    keys.remove(first);
+    keys.add(end);
+    assertTrue(TrainObservations.candidates(lookup, section, budget).isEmpty());
+    verify(lookup, times(2)).findMembersOnRail(first);
+    verify(lookup).findMembersOnRail(end);
   }
 
   @Test
@@ -521,18 +572,89 @@ class TrainObservationsTest {
     var entry =
         new RouteProgressEntry(
             "T", route, code, 1, Optional.of(c), Optional.of(a), SignalAspect.STOP, Instant.EPOCH);
+    var section = index(2);
+    var world = mock(World.class);
+    var group = existingGroup();
+    member(group, world, UUID.randomUUID());
+    var consist = new ObservedConsist(group, world, budget);
     var reader =
         new TrainObservations(
-            mock(World.class),
-            index(2),
+            world, section, plan, name -> Optional.of(entry), (name, min, now) -> Optional.empty());
+    assertTrue(
+        reader.matches(movement(List.of(a, b, c)), entry, section.at(0), 1.0, consist, budget));
+    assertFalse(
+        reader.matches(movement(List.of(a, b)), entry, section.at(0), 1.0, consist, budget));
+    assertFalse(
+        reader.matches(
+            movement(List.of(a, b, NodeId.of("D"))), entry, section.at(0), 1.0, consist, budget));
+    assertFalse(
+        reader.matches(movement(List.of(b, a, c)), entry, section.at(0), 1.0, consist, budget));
+    assertFalse(
+        reader.matches(movement(List.of(a, b, c)), entry, section.at(1), 2.0, consist, budget));
+  }
+
+  /** 009 的触发早于首车中心换边，首车包络、进度和完整的剩余计划缺一不可。 */
+  @Test
+  void signMayAdvanceAtTheFrontOfTheFirstCarOnly() {
+    var plan =
+        new SectionPlan(List.of(node(a), node(b), node(c)), List.of(ab, bc), Map.of(), Set.of(), 2);
+    var atB =
+        new RouteProgressEntry(
+            "T",
+            route,
+            code,
+            1,
+            Optional.of(c),
+            Optional.of(b),
+            SignalAspect.PROCEED,
+            Instant.EPOCH);
+    var atA =
+        new RouteProgressEntry(
+            "T",
+            route,
+            code,
+            1,
+            Optional.of(c),
+            Optional.of(a),
+            SignalAspect.PROCEED,
+            Instant.EPOCH);
+    var section = index(2);
+    var world = mock(World.class);
+    var group = existingGroup();
+    member(group, world, UUID.randomUUID());
+    var consist = new ObservedConsist(group, world, budget);
+    var reader =
+        new TrainObservations(
+            world,
+            section,
             plan,
-            name -> Optional.of(entry),
-            (name, min, now) -> Optional.empty());
-    assertTrue(reader.matches(movement(List.of(a, b, c)), entry, origin, budget));
-    assertFalse(reader.matches(movement(List.of(a, b)), entry, origin, budget));
-    assertFalse(reader.matches(movement(List.of(a, b, NodeId.of("D"))), entry, origin, budget));
-    assertFalse(reader.matches(movement(List.of(b, a, c)), entry, origin, budget));
-    assertFalse(reader.matches(movement(List.of(a, b, c)), entry, origin.offset(1, 0, 0), budget));
+            name -> Optional.of(atB),
+            (name, min, now) -> Optional.empty(),
+            Optional.empty(),
+            Map.of(ab, 1.0, bc, 2.0));
+    var next = movement(List.of(b, c));
+    assertTrue(reader.matches(next, atB, section.at(0), 1.0, consist, budget));
+    consist.sampled(atB, next, Instant.EPOCH, 5000);
+    assertTrue(consist.verifiedPath(next));
+    assertFalse(consist.verifiedPath(movement(List.of(b, c))));
+    assertTrue(reader.matches(next, atB, section.at(0), 1.0, consist, budget));
+    var expired = new TrainObservations.Budget(0, () -> TrainObservations.Budget.LIMIT_NANOS);
+    assertThrows(
+        TrainObservations.BudgetExceeded.class,
+        () -> reader.matches(next, atB, section.at(0), 1.0, consist, expired));
+    assertFalse(reader.matches(next, atB, section.at(0), 0.99, consist, budget));
+    assertFalse(reader.matches(next, atA, section.at(0), 1.1, consist, budget));
+    assertFalse(reader.matches(next, atB, section.at(0), Double.NaN, consist, budget));
+    assertTrue(
+        section
+            .piece(
+                new com.bergerkiller.bukkit.common.bases.IntVector3(
+                    origin.x() - 1, origin.y(), origin.z()))
+            .isEmpty());
+    assertFalse(reader.matches(movement(List.of(c, b)), atB, section.at(0), 1.1, consist, budget));
+    assertFalse(
+        reader.matches(
+            movement(List.of(b, NodeId.of("D"))), atB, section.at(0), 1.1, consist, budget));
   }
 
   private ShadowFrame.Train train(int id, double head, int middle, String ticket, String duty) {

@@ -260,6 +260,12 @@ command:
       hover-conflict: ["<gray>点击填充:</gray> <white>/fta graph conflict list </white>\n<dark_aqua>子命令:</dark_aqua> <white>list/edge/path/interlocking list/interlocking get</white>\n<gray>可选:</gray> <white>--node \"&lt;nodeId&gt;\"</white>"]
       hover-portal: ["<gray>点击填充:</gray> <white>/fta graph portal </white>\n<dark_aqua>子命令:</dark_aqua> <white>list/scan/link/unlink</white>\n<dark_aqua>scan 按 MyWorlds 自动连接；link/unlink 手动连接或删除（节点 ID 可按 Tab 补全）</dark_aqua>"]
     build:
+      auto-block-shortfall:
+        header: ["<prefix> <yellow>有 <white><count></white> 个 TCC 区间未按间隔设足自动闭塞点</yellow> <gray>(world=<white><world></white>；这些区间按较长的闭塞分区运行，与前车相距较远时也可能显示黄灯。请到所列位置核对轨道与牌子后重建)</gray>"]
+        reason:
+          no_interior_track: ["两端节点之间没有其他 TCC 节点"]
+          junction: ["附近的 TCC 节点为道岔"]
+          signed: ["附近的 TCC 节点设有牌子"]
       started: ["<prefix> <dark_aqua>调度图构建已开始</dark_aqua> <gray>(分段执行，可用 /fta graph status 查看进度)</gray>"]
       reroute-hint: ["<prefix> <gray>建议执行 TrainCarts reroute 以同步寻路缓存:</gray> <click:run_command:'/train reroute'><hover:show_text:'<gray>点击执行:</gray> <white>/train reroute</white>'><dark_aqua>[/train reroute]</dark_aqua></hover></click>"]
       missing-switcher:
@@ -570,9 +576,13 @@ drive:
       page-5: ["<dark_blue><bold>四、发车铃与紧急停车</bold></dark_blue>\n<black>回座后，出站信号开放时右键 6 确认，再在 7 上按住右键约一秒（一长声）发出发车信号；一短为收到，一秒内右键两下为呼叫驾驶员。出站信号未开放时不计时。遇危险右键 9 紧急停车，停稳后再发一长声解除。</black>"]
   sidebar:
     label:
-      train: ["车次"]
       next-pass: ["下一通过"]
     value:
+      signal:
+        proceed: ["<green>允许</green> <white><limit_kmh></white> <gray>km/h</gray>"]
+        proceed-with-caution: ["<yellow>注意</yellow> <white><limit_kmh></white> <gray>km/h</gray>"]
+        caution: ["<gold>减速</gold> <white><limit_kmh></white> <gray>km/h</gray>"]
+        stop: ["<red>停车</red>"]
       stop:
         approach: ["<aqua><station></aqua> <white><distance></white> <gray>格</gray>"]
         move-up: ["<yellow>请前移 <white><distance></white> 格</yellow>"]

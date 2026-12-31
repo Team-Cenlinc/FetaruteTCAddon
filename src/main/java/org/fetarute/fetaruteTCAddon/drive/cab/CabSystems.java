@@ -300,17 +300,21 @@ public final class CabSystems {
     return electricBrake;
   }
 
-  /**
-   * 常用制动从施加到制动缸达到全压额外要等的秒数：机车要等制动管减压，按常用全制动减压量与减压速率的一半计；动车组为 0。
-   *
-   * <p>车载防护把它加进反应时间，免得按动车组的响应估算机车的制动距离。
-   */
+  /** 机车制动管到全制动还差的等效响应时间。按制动管减压量和制动缸压力中较小的进度计算， 只计剩余减压过程的平均制动力缺口。已建压的机车和没有制动管的动车组不再扣这段距离。 */
   public double serviceApplyLagSeconds() {
     if (!enabled || brakePipe == null) {
       return 0.0;
     }
     BrakePipeConfig pipe = config.brakePipe();
-    return pipe.fullServiceReductionKpa() / pipe.serviceRateKpaPerSecond() / 2.0;
+    double progress =
+        Math.min(
+            brakePipe.reductionKpa() / pipe.fullServiceReductionKpa(),
+            air.brakeCylinderKpa() / config.brakeCylinderMaxKpa());
+    double missing = Math.max(0.0, 1.0 - progress);
+    return missing
+        * missing
+        * pipe.fullServiceReductionKpa()
+        / (2.0 * pipe.serviceRateKpaPerSecond());
   }
 
   /**

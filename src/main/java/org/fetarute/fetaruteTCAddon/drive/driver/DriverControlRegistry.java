@@ -8,11 +8,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.DriverControlTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlAuthority;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ShuntingRegistry;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
 import org.fetarute.fetaruteTCAddon.drive.guard.GuardLink;
 
 /**
@@ -22,6 +27,11 @@ import org.fetarute.fetaruteTCAddon.drive.guard.GuardLink;
  * 标签存在但这里没有绑定的车一律按自动运行处理。车掌只在内存里登记（不写标签），属性对象被换掉时按车名找回。只在服务器主线程调用。
  */
 public final class DriverControlRegistry implements ControlAuthority {
+
+  // 登记控制权时一次绑定两个实际判定，避免首次解析岗位类和 Paper 重映射落在双区续权帧。
+  // 只绑定方法，不保存任何车的控制状态。
+  private static final Predicate<DriverLink> MANUAL = DriverLink::controlsPhysically;
+  private static final Predicate<GuardLink> GUARD_HOLD = GuardLink::holdsTrain;
 
   /** 调度层的停车、销毁要求与交还请求由驾驶会话处理。 */
   public interface Handler {
@@ -45,8 +55,8 @@ public final class DriverControlRegistry implements ControlAuthority {
   private final Map<String, GuardLink> guardsByName = new HashMap<>();
   private Handler handler = NO_HANDLER;
   private long atoConfirmTicks = 300L;
-  private java.util.function.Predicate<String> awaitingDriver = trainName -> false;
-  private volatile java.util.function.Predicate<String> platformHold = trainName -> false;
+  private Predicate<String> awaitingDriver = trainName -> false;
+  private volatile Predicate<String> platformHold = trainName -> false;
 
   public void setHandler(Handler handler) {
     this.handler = handler == null ? NO_HANDLER : handler;
@@ -78,6 +88,25 @@ public final class DriverControlRegistry implements ControlAuthority {
   /** 这列车的控制链路；没有绑定时为空。 */
   public Optional<DriverLink> linkOf(TrainProperties properties) {
     return Optional.ofNullable(resolve(properties));
+  }
+
+  @Override
+  public boolean holdsForSection(TrainProperties properties) {
+    var link = byProperties.get(properties);
+    return link != null
+        && MANUAL.test(link)
+        && link.section().filter(SectionIndication::prohibitsMovement).isPresent();
+  }
+
+  /** 车掌或站台扣车的车辆不得通过驾驶员身份加入共享。 */
+  public Optional<DriverLink> sectionDriver(TrainProperties properties) {
+    if (ShuntingRegistry.isShunting(properties.getTrainName())
+        || platformHeld(properties.getTrainName())
+        || guardOf(properties).filter(GUARD_HOLD).isPresent()) {
+      return Optional.empty();
+    }
+    // 普通驾驶允许凭车名与标签重绑。共享期必须持有当前实体的直接登记。
+    return Optional.ofNullable(byProperties.get(properties));
   }
 
   /** 全部控制链路。 */
@@ -214,7 +243,7 @@ public final class DriverControlRegistry implements ControlAuthority {
     DriverLink link = resolve(properties);
     // 车掌扣着：拉下了紧急停车（车停住后不替它起步，直到车掌解除或到时限），或终点站折返等车掌换到车尾端。
     GuardLink guard = resolveGuard(properties);
-    if (guard != null && guard.holdsTrain()) {
+    if (guard != null && GUARD_HOLD.test(guard)) {
       return true;
     }
     // 站长按下站台紧急停车扣着的车：停住后同样不替它起步，直到站长解除或到时限。
@@ -240,7 +269,7 @@ public final class DriverControlRegistry implements ControlAuthority {
   public boolean isDriverControlledName(String trainName) {
     DriverLink link = byCurrentName(trainName);
     return (link != null && (link.controlsPhysically() || link.cabHold()))
-        || guardOfName(trainName).map(GuardLink::holdsTrain).orElse(false)
+        || guardOfName(trainName).filter(GUARD_HOLD).isPresent()
         || platformHeld(trainName);
   }
 
@@ -283,7 +312,7 @@ public final class DriverControlRegistry implements ControlAuthority {
   }
 
   /** 哪些列车被站台紧急停车扣着（按车名）；{@code null} 恢复为没有。判定出错时不扣。 */
-  public void setPlatformHold(java.util.function.Predicate<String> held) {
+  public void setPlatformHold(Predicate<String> held) {
     this.platformHold = held == null ? trainName -> false : held;
   }
 
@@ -296,7 +325,7 @@ public final class DriverControlRegistry implements ControlAuthority {
   }
 
   /** 哪些列车正停着等驾驶员接班（按车名）。 */
-  public void setAwaitingDriver(java.util.function.Predicate<String> awaiting) {
+  public void setAwaitingDriver(Predicate<String> awaiting) {
     this.awaitingDriver = awaiting == null ? trainName -> false : awaiting;
   }
 
@@ -319,6 +348,30 @@ public final class DriverControlRegistry implements ControlAuthority {
   /** ATO 下等驾驶员确认发车的上限（tick）。 */
   public void setAtoConfirmTicks(long ticks) {
     this.atoConfirmTicks = Math.max(0L, ticks);
+  }
+
+  @Override
+  public Optional<DriverSignalPreview> driverPreview(TrainProperties properties) {
+    return linkOf(properties).filter(MANUAL).map(DriverLink::signalPreview);
+  }
+
+  @Override
+  public boolean needsAtoCurve(TrainProperties properties) {
+    DriverLink link = byProperties.get(properties);
+    return link != null && !link.controlsPhysically() && link.trackingFollowing();
+  }
+
+  @Override
+  public void observeAtoCurve(
+      TrainProperties properties,
+      double limitBps,
+      double accelBps2,
+      SpeedEnvelope envelope,
+      int ttlTicks) {
+    DriverLink link = byProperties.get(properties);
+    if (link != null && !link.controlsPhysically() && link.trackingFollowing()) {
+      link.observeAtoCurve(limitBps, accelBps2, envelope, ttlTicks);
+    }
   }
 
   @Override

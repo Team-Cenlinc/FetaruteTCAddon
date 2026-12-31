@@ -148,8 +148,9 @@ public final class FtaDepotCommand {
     var atFlag =
         CommandFlag.<CommandSender>builder("at")
             .withComponent(
-                CommandComponent.<CommandSender, String>builder("at", StringParser.stringParser())
-                    .suggestionProvider(CommandSuggestionProviders.placeholder("<HH:MM>"))
+                CommandComponent.<CommandSender, String>builder(
+                        "at", StringParser.quotedStringParser())
+                    .suggestionProvider(CommandSuggestionProviders.placeholder("\"<HH:MM>\""))
                     .build())
             .build();
 
@@ -437,6 +438,9 @@ public final class FtaDepotCommand {
                         depotId,
                         sender,
                         locale);
+                    plugin
+                        .getPowerModeSwitcher()
+                        .ifPresent(power -> power.raiseOnSpawn(properties));
                   }
 
                   sender.sendMessage(
@@ -1019,10 +1023,11 @@ public final class FtaDepotCommand {
   private SuggestionProvider<CommandSender> depotSuggestions() {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix = normalizePrefix(input);
+          String prefix =
+              CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
           List<String> suggestions = new ArrayList<>();
           if (prefix.isBlank()) {
-            suggestions.add("<nodeId>");
+            suggestions.add("\"<nodeId>\"");
           }
           SignNodeRegistry registry = plugin.getSignNodeRegistry();
           if (registry == null) {
@@ -1039,7 +1044,7 @@ public final class FtaDepotCommand {
               .distinct()
               .sorted()
               .limit(SUGGESTION_LIMIT)
-              .map(value -> '"' + value + '"')
+              .map(CommandUx::quoteCommandArgument)
               .forEach(suggestions::add);
           return suggestions;
         });

@@ -1,4 +1,15 @@
 # 内置文案改写前的旧值（见 zh_CN.yml 的说明）。服务器上的 lang/en_US.yml 里某个键仍是这里列出的旧值之一时，加载时换成新的内置文案。
+command:
+  graph:
+    build:
+      auto-block-shortfall:
+        header: ["<prefix> <yellow><white><count></white> TCC section(s) did not get enough auto block points for the spacing</yellow> <gray>(world=<white><world></white>; these sections run as longer blocks and may show yellow even when the train ahead is far away. Check the track and signs at the listed positions, then rebuild)</gray>"]
+        reason:
+          no_interior_track: ["no other TCC node between the two end nodes"]
+          junction: ["the nearby TCC node is a junction"]
+          signed: ["the nearby TCC node has a sign"]
+    local:
+      confirm: ["<gray>Click to fill in this command and send within two minutes</gray> <aqua><command></aqua>"]
 drive:
   license:
     abandon:
@@ -205,6 +216,11 @@ drive:
         subtitle: ["<yellow>Press Shift to leave the seat</yellow>"]
   sidebar:
     value:
+      signal:
+        proceed: ["<green>Proceed</green> <white><limit_kmh></white> <gray>km/h</gray>"]
+        proceed-with-caution: ["<yellow>Caution</yellow> <white><limit_kmh></white> <gray>km/h</gray>"]
+        caution: ["<gold>Slow</gold> <white><limit_kmh></white> <gray>km/h</gray>"]
+        stop: ["<red>Stop</red>"]
       stop:
         approach: ["<aqua><station></aqua> <white><distance></white> <gray>blocks</gray>"]
         move-up: ["<yellow>Move up <white><distance></white> blocks</yellow>"]

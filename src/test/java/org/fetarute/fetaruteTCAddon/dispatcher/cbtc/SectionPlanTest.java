@@ -22,6 +22,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.SingleLineSectionInfo;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.TrainCartsAutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailInterlockingCoverage;
@@ -72,6 +73,176 @@ class SectionPlanTest {
       EdgeId id = EdgeId.undirected(ids.get(i), ids.get(i + 1));
       edges.put(id, new RailEdge(id, id.a(), id.b(), lengths[i], 20, true, Optional.empty()));
     }
+  }
+
+  /** KL 实际四边长度。短窗口、同一首边和入口等待都能发起踏勘，仍需唯一的出口及同向完整交路。 */
+  @Test
+  void stationSpanUsesOriginalEdgesAndRequiresVerifiedDirection() {
+    String names = "DHR CEC CTP TSY SHM";
+    line(names, 929, 3548, 1206, 702);
+    var path = Arrays.stream(names.split(" ")).map(NodeId::of).toList();
+    var graph = new SimpleRailGraph(nodes, edges, Set.of());
+    var id = UUID.randomUUID();
+    var inspected = plan("DHR", "SHM", Map.of(id, route("KL", names)));
+    assertTrue(inspected.stationSpan());
+    assertTrue(inspected.canObserve());
+    assertEquals(4, inspected.edges().size());
+    assertEquals(3548, graph.findEdge(inspected.edges().get(1)).orElseThrow().lengthBlocks());
+    assertFalse(plan("DHR", "SHM", Map.of(id, route("KL", "DHR CEC CTP"))).canObserve());
+    assertFalse(
+        plan(
+                "DHR",
+                "SHM",
+                Map.of(id, route("KL", names), UUID.randomUUID(), route("back", "CTP CEC")))
+            .canObserve());
+    var world = mock(World.class);
+    when(world.isChunkLoaded(0, 0)).thenReturn(true);
+    var expected = new SectionAutoPilot.Candidate(id, path.getFirst(), path.getLast());
+    for (var rear : List.of(path.subList(0, 2), path.subList(0, 3), path.subList(1, 3))) {
+      var auto = new SectionAutoPilot();
+      auto.observe(id, "lead", path.subList(1, 3));
+      auto.observe(id, "rear", rear);
+      assertEquals(expected, auto.candidate("rear", graph, world).orElseThrow());
+      auto.observe(id, "reverse", path.subList(1, 3).reversed());
+      assertTrue(auto.candidate("rear", graph, world).isEmpty());
+    }
+    line("CTP SIDE", 30);
+    assertThrows(
+        IllegalArgumentException.class, () -> plan("DHR", "SHM", Map.of(id, route("KL", names))));
+  }
+
+  /** 明写或省略中间点都要核对有向展开。短前瞻能找到已驶过区间点的前车，绝不省略两端保护边。 */
+  @Test
+  void stationSpanFollowsExistingWaypointsAndAutoBlocks() {
+    String names = "AA BB WP1 AUTO1 WP2 CC DD EE";
+    line(names, 100, 400, 600, 600, 400, 100, 100);
+    var path = Arrays.stream(names.split(" ")).map(NodeId::of).toList();
+    var graph = new SimpleRailGraph(nodes, edges, Set.of());
+    var id = UUID.randomUUID();
+    for (String declaration : List.of(names, "AA BB CC DD EE", "AA BB WP2 CC DD EE")) {
+      var preview = plan("AA", "EE", Map.of(id, route("out", declaration)));
+      assertTrue(preview.stationSpan());
+      assertTrue(preview.canObserve());
+    }
+    for (String invalid :
+        List.of("AA CC DD EE", "AA BB DD EE", "AA BB CC EE", "AA BB WP2 WP1 CC DD EE")) {
+      assertFalse(plan("AA", "EE", Map.of(id, route("invalid", invalid))).canObserve());
+    }
+    var stopping = entry(id, route("stopping", names), Optional.empty());
+    var stops = new java.util.ArrayList<>(stopping.stops());
+    stops.set(
+        2,
+        new RouteStop(
+            id,
+            2,
+            Optional.empty(),
+            Optional.of("WP1"),
+            Optional.of(30),
+            RouteStopPassType.STOP,
+            Optional.empty()));
+    assertFalse(
+        SectionPlan.inspect(
+                graph,
+                path.getFirst(),
+                path.getLast(),
+                List.of(new RouteEntry(id, stopping.definition(), stopping.record(), stops)))
+            .canObserve());
+    var world = mock(World.class);
+    when(world.isChunkLoaded(0, 0)).thenReturn(true);
+    var expected = new SectionAutoPilot.Candidate(id, path.getFirst(), path.getLast());
+    for (int start : List.of(0, 1)) {
+      var auto = new SectionAutoPilot();
+      auto.observe(id, "lead", path.subList(3, 5));
+      auto.observe(id, "rear", path.subList(start, start + 2));
+      assertEquals(expected, auto.candidate("rear", graph, world).orElseThrow());
+      auto.observe(id, "opposed", path.subList(4, 6).reversed());
+      assertTrue(auto.candidate("rear", graph, world).isEmpty());
+    }
+    line("WP2 SIDE", 10);
+    assertThrows(
+        IllegalArgumentException.class, () -> plan("AA", "EE", Map.of(id, route("out", names))));
+  }
+
+  /** 前后两个站间也可能全是路径点，完整声明必须实际经过未明写的固定保护边。 */
+  @Test
+  void stationSpanRequiresAllExpandedGuardEdges() {
+    line("AA WP0 BB WP1 WP2 CC WP3 WP4 DD", 60, 100, 300, 700, 500, 120, 150, 100);
+    var routeId = UUID.randomUUID();
+    assertTrue(plan("WP0", "WP4", Map.of(routeId, route("out", "AA BB CC DD"))).canObserve());
+    for (String partial : List.of("BB CC DD", "AA BB CC", "AA BB CC WP3", "AA BB DD")) {
+      assertFalse(plan("WP0", "WP4", Map.of(routeId, route("short", partial))).canObserve());
+    }
+    assertFalse(
+        plan(
+                "WP0",
+                "WP4",
+                Map.of(
+                    routeId,
+                    route("out", "AA BB CC DD"),
+                    UUID.randomUUID(),
+                    route("back", "DD CC")))
+            .canObserve());
+  }
+
+  /** 3,548 格被拆为 28 条边，两侧保护边也是自动点。自动点不能把站间切断或掩盖中间的封锁。 */
+  @Test
+  void virtualGuardsAndLongStationSpanStillRequireEverySubEdge() {
+    String middle =
+        java.util.stream.IntStream.range(1, 28)
+            .mapToObj(i -> "AUTO:w:" + i + ":64:0")
+            .collect(java.util.stream.Collectors.joining(" "));
+    String names = "AA AUTO:w:0:64:0 BB " + middle + " CC AUTO:w:28:64:0 AUTO:w:29:64:0 DD";
+    var path = Arrays.stream(names.split(" ")).map(NodeId::of).toList();
+    int[] lengths = new int[path.size() - 1];
+    Arrays.fill(lengths, 127);
+    lengths[2] = 119;
+    line(names, lengths);
+    var id = UUID.randomUUID();
+    var graph = new SimpleRailGraph(nodes, edges, Set.of());
+    var world = mock(World.class);
+    when(world.isChunkLoaded(0, 0)).thenReturn(true);
+    var pilot = new SectionAutoPilot();
+    pilot.observe(id, "lead", path.subList(21, 23));
+    pilot.observe(id, "rear", path.subList(1, 4));
+    var candidate = pilot.candidate("rear", graph, world).orElseThrow();
+    assertEquals(path.get(1), candidate.from());
+    assertEquals(path.get(path.size() - 2), candidate.to());
+    var inspected =
+        plan(
+            candidate.from().value(),
+            candidate.to().value(),
+            Map.of(id, route("out", "AA BB CC DD")));
+    assertTrue(inspected.stationSpan());
+    assertTrue(inspected.canObserve());
+    var blocked =
+        new SimpleRailGraph(nodes, edges, Set.of(EdgeId.undirected(path.get(18), path.get(19))));
+    assertTrue(pilot.candidate("rear", blocked, world).isEmpty());
+    assertFalse(StationSpan.withinWindow(java.util.Collections.nCopies(14, "WP"), i -> false));
+    assertFalse(StationSpan.withinWindow(java.util.Collections.nCopies(513, "AUTO"), i -> true));
+  }
+
+  /** 遇到封锁边时在前方有名点交接，不能跳过中间的封锁继续找出口。 */
+  @Test
+  void automaticSurveyKeepsOnlyIndependentPrefix() {
+    String names = "AA WP1 WP2 WP3 WP4 BB";
+    line(names, 100, 100, 100, 100, 100);
+    var path = Arrays.stream(names.split(" ")).map(NodeId::of).toList();
+    var world = mock(World.class);
+    when(world.isChunkLoaded(0, 0)).thenReturn(true);
+    var id = UUID.randomUUID();
+    var auto = new SectionAutoPilot();
+    auto.observe(id, "lead", path.subList(1, 3));
+    auto.observe(id, "rear", path);
+    var graph =
+        new SimpleRailGraph(nodes, edges, Set.of(EdgeId.undirected(path.get(4), path.get(5))));
+    assertEquals(path.get(4), auto.candidate("rear", graph, world).orElseThrow().to());
+    var junction = Mockito.spy(new SimpleRailGraph(nodes, edges, Set.of()));
+    Mockito.doReturn(Set.of("cross"))
+        .when(junction)
+        .zoneKeysForEdge(EdgeId.undirected(path.get(4), path.get(5)));
+    assertEquals(path.get(4), auto.candidate("rear", junction, world).orElseThrow().to());
+    graph = new SimpleRailGraph(nodes, edges, Set.of(EdgeId.undirected(path.get(2), path.get(3))));
+    assertTrue(auto.candidate("rear", graph, world).isEmpty());
   }
 
   /** 同向不同首边才启动踏勘。反向、跨世界、出口不足、道岔与重复边都不能靠距离拼接。 */
@@ -431,14 +602,19 @@ class SectionPlanTest {
   @Test
   void sidingMayJoinEvenWhenTheSwitchLooksStraight() {
     assertTrue(
-        SectionSurvey.feeds(Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.EAST_WEST, 0));
+        TrainCartsAutoBlockTrackProbe.feeds(
+            Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.EAST_WEST, 0));
     assertTrue(
-        SectionSurvey.feeds(Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.ASCENDING_WEST, -1));
+        TrainCartsAutoBlockTrackProbe.feeds(
+            Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.ASCENDING_WEST, -1));
     assertFalse(
-        SectionSurvey.feeds(Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.NORTH_SOUTH, 0));
+        TrainCartsAutoBlockTrackProbe.feeds(
+            Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.NORTH_SOUTH, 0));
     assertFalse(
-        SectionSurvey.feeds(Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.EAST_WEST, 1));
+        TrainCartsAutoBlockTrackProbe.feeds(
+            Rail.Shape.NORTH_SOUTH, BlockFace.EAST, Rail.Shape.EAST_WEST, 1));
     assertFalse(
-        SectionSurvey.feeds(Rail.Shape.SOUTH_EAST, BlockFace.EAST, Rail.Shape.EAST_WEST, 0));
+        TrainCartsAutoBlockTrackProbe.feeds(
+            Rail.Shape.SOUTH_EAST, BlockFace.EAST, Rail.Shape.EAST_WEST, 0));
   }
 }

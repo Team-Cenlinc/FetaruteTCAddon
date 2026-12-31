@@ -1305,26 +1305,14 @@ public final class FtaSpawnCommand {
   }
 
   private Component routeActions(String company, String operator, String line, String route) {
-    String prefix =
-        CommandUx.commandArgument(company)
-            + " "
-            + CommandUx.commandArgument(operator)
-            + " "
-            + CommandUx.commandArgument(line)
-            + " "
-            + CommandUx.commandArgument(route);
+    String prefix = CommandUx.quotedArguments(company, operator, line, route);
     return CommandUx.actions(
         CommandUx.runAction("[Route]", "/fta route info " + prefix, "查看 Route 信息"),
         CommandUx.suggestAction("[调试]", "/fta route debug " + prefix + " ", "填充 Route 调试命令"));
   }
 
   private Component lineActions(String company, String operator, String line) {
-    String prefix =
-        CommandUx.commandArgument(company)
-            + " "
-            + CommandUx.commandArgument(operator)
-            + " "
-            + CommandUx.commandArgument(line);
+    String prefix = CommandUx.quotedArguments(company, operator, line);
     return CommandUx.actions(
         CommandUx.runAction("[线路]", "/fta line info " + prefix, "查看线路信息"),
         CommandUx.suggestAction("[设置]", "/fta line set " + prefix + " ", "填充线路配置命令；继续输入 flag"));

@@ -40,7 +40,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.DynamicStopMatcher;
  *
  * <table>
  * <tr><th>资源</th><th>来源</th><th>规则</th></tr>
- * <tr><td>TRACK 边</td><td>{@code SegmentTiming.edges}</td><td>互斥（物理占用唯一），不分方向；相邻占用之间要留 separation</td></tr>
+ * <tr><td>TRACK 边</td><td>{@code SegmentTiming.edges}</td><td>固定区间整边互斥，核准的同向站间按两段重叠的保护窗口互斥；相邻占用之间要留 separation</td></tr>
  * <tr><td>PLATFORM 站台</td><td>停靠、待命、不停靠经过</td><td>按容量：具体股道容量 1；站台组（{@code OP:S:NAME}）容量 = 图里该站的股道数</td></tr>
  * <tr><td>SINGLE_LINE 单线区段</td><td>{@link SingleLineSectionIndex}</td><td>对向互斥；同向追踪由边互斥保证</td></tr>
  * <tr><td>JUNCTION 道岔</td><td>路径穿越的 SWITCHER 节点</td><td>两次通过之间要留 separation</td></tr>
@@ -503,6 +503,9 @@ public final class TimetableConflictChecker {
     Objects.requireNonNull(profile, "profile");
     GraphIndex graphIndex = index == null ? GraphIndex.of(null) : index;
     Set<String> keys = new LinkedHashSet<>();
+    for (var sharing : graphIndex.blocking().sharing(profile.routeId())) {
+      keys.add(edgeKey(sharing.span().edges().getFirst()) + StationSharing.CAPACITY);
+    }
     for (TimetableTimingCalculator.SegmentTiming segment : profile.segments()) {
       for (RailEdge edge : segment.edges()) {
         keys.add(edgeKey(edge));
@@ -723,8 +726,14 @@ public final class TimetableConflictChecker {
     SingleLineSectionIndex sections = index.sections();
     Map<NodeId, NodeType> nodeTypes = index.nodeTypes();
     TailClock tail = TailClock.of(profile);
+    var shared = index.blocking().sharing(profile.routeId());
+    int nextSpan = 0;
     double segmentStart = 0.0;
     for (TimetableTimingCalculator.SegmentTiming segment : profile.segments()) {
+      while (nextSpan < shared.size()
+          && shared.get(nextSpan).span().toStop() <= segment.fromStop()) {
+        nextSpan++;
+      }
       List<RailEdge> edges = segment.edges();
       double[] nodePosition = new double[segment.nodes().size()];
       nodePosition[0] = segmentStart;
@@ -748,14 +757,26 @@ public final class TimetableConflictChecker {
         if (k < head || k >= tailFrom) {
           continue;
         }
-        slots.add(
-            new Slot(
-                edgeKey(edges.get(k)),
-                Kind.TRACK,
-                1,
-                segment.enterOffset(k),
-                tail.leaves(nodePosition[k + 1], segment.exitOffset(k)),
-                0));
+        var edge = edges.get(k);
+        String key = edgeKey(edge);
+        int from = segment.enterOffset(k);
+        int until = tail.leaves(nodePosition[k + 1], segment.exitOffset(k));
+        if (nextSpan < shared.size()
+            && segment.fromStop() >= shared.get(nextSpan).span().fromStop()) {
+          var sharing = shared.get(nextSpan);
+          // 同向同路径才可能进入这里。整段共用一次追踪间隔和两列容量，不再将匿名子边当成独占资源。
+          if (!sharing.edge().equals(edge.id())) {
+            continue;
+          }
+          from = profile.stops().get(sharing.span().fromStop()).departureOffsetSeconds();
+          int clear =
+              profile.stops().get(sharing.span().toStop()).departureOffsetSeconds()
+                  + sharing.exitClear();
+          slots.add(new Slot(key, Kind.TRACK, 1, from, from + sharing.headway(from, clear), 0));
+          slots.add(new Slot(key + StationSharing.CAPACITY, Kind.TRACK, 2, from, clear, 0));
+        } else {
+          slots.add(new Slot(key, Kind.TRACK, 1, from, until, 0));
+        }
       }
       // 路径中间穿越的节点：道岔两次通过之间要留间隔；不停靠而经过的车站股道也是一次占用——
       // 一辆在单股道车站待命的车必须能挡住从它身上碾过去的对向车。
@@ -882,7 +903,14 @@ public final class TimetableConflictChecker {
           && release.isPresent()
           && need.getAsInt() <= slot.from()
           && release.getAsInt() >= slot.to()) {
-        shadows.add(blockingSlot(slot.key(), slot.kind(), need.getAsInt(), release.getAsInt()));
+        shadows.add(
+            new Slot(
+                slot.key() + BLOCKING_SUFFIX,
+                slot.kind(),
+                slot.capacity(),
+                need.getAsInt(),
+                release.getAsInt(),
+                0));
       }
     }
     List<TimetableStop> stops = profile.stops();
@@ -1191,14 +1219,25 @@ public final class TimetableConflictChecker {
      */
     GraphIndex withBlocking(
         TimetableBuildOptions.Following following, BlockingTimes.Trajectories trajectories) {
+      return withBlocking(following, trajectories, Map.of());
+    }
+
+    /** 原始占用和闭塞格共用同一份站间投影，快车和容量报告也保留追踪与容量约束。 */
+    GraphIndex withBlocking(
+        TimetableBuildOptions.Following following,
+        BlockingTimes.Trajectories trajectories,
+        Map<UUID, List<StationSharing>> sharing) {
       return new GraphIndex(
-          sections, platformCapacity, nodeTypes, new Blocking(following, trajectories));
+          sections, platformCapacity, nodeTypes, new Blocking(following, trajectories, sharing));
     }
 
     /** 同一张图，不登记闭塞格：自己另算闭塞时间的地方（快车被卡、瓶颈报告）用。 */
     GraphIndex withoutBlocking() {
       return blocking.enabled()
-          ? new GraphIndex(sections, platformCapacity, nodeTypes, Blocking.NONE)
+          ? withBlocking(
+              TimetableBuildOptions.Following.NONE,
+              BlockingTimes.Trajectories.NONE,
+              blocking.sharing)
           : this;
     }
 
@@ -1219,14 +1258,32 @@ public final class TimetableConflictChecker {
 
     /** 不登记闭塞格。 */
     public static final Blocking NONE =
-        new Blocking(TimetableBuildOptions.Following.NONE, BlockingTimes.Trajectories.NONE);
+        new Blocking(
+            TimetableBuildOptions.Following.NONE, BlockingTimes.Trajectories.NONE, Map.of());
 
     private final TimetableBuildOptions.Following following;
     private final BlockingTimes.Trajectories trajectories;
     private final Map<RouteProfile, BlockingTimes> known =
         Collections.synchronizedMap(new IdentityHashMap<>());
 
-    Blocking(TimetableBuildOptions.Following following, BlockingTimes.Trajectories trajectories) {
+    private final Map<UUID, List<StationSharing>> sharing;
+
+    /** 报告按规范首边排序，同一站间的不同车型只列一次。 */
+    List<TimetableTimingCalculator.SegmentTiming> sharedSpans() {
+      var selected = new java.util.TreeMap<EdgeId, TimetableTimingCalculator.SegmentTiming>();
+      sharing.values().forEach(list -> list.forEach(s -> selected.putIfAbsent(s.edge(), s.span())));
+      return List.copyOf(selected.values());
+    }
+
+    List<StationSharing> sharing(UUID route) {
+      return sharing.getOrDefault(route, List.of());
+    }
+
+    Blocking(
+        TimetableBuildOptions.Following following,
+        BlockingTimes.Trajectories trajectories,
+        Map<UUID, List<StationSharing>> sharing) {
+      this.sharing = Map.copyOf(sharing);
       this.following = following == null ? TimetableBuildOptions.Following.NONE : following;
       this.trajectories = trajectories == null ? BlockingTimes.Trajectories.NONE : trajectories;
     }
@@ -1781,7 +1838,9 @@ public final class TimetableConflictChecker {
       int start =
           lo == Integer.MIN_VALUE ? 0 : firstEnteringAtOrAfter((long) lo - maxSpan - separation);
       return switch (kind) {
-        case TRACK, JUNCTION -> scanExclusive(occupations, separation, active, start, lo, hi);
+        case TRACK, JUNCTION -> capacity == 1
+            ? scanExclusive(occupations, separation, active, start, lo, hi)
+            : scanCapacity(occupations, separation, active, start, lo, hi);
         case PLATFORM -> scanCapacity(occupations, separation, active, start, lo, hi);
         case SINGLE_LINE -> scanDirectional(occupations, separation, active, start, lo, hi);
       };

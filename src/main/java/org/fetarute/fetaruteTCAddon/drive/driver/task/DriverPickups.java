@@ -241,7 +241,8 @@ public final class DriverPickups {
 
   /** 这列车是否正停着等驾驶员上车。 */
   public boolean awaiting(String trainName) {
-    return ofTrain(trainName).filter(pickup -> pickup.stage == Stage.WAITING).isPresent();
+    var pickup = ofTrain(trainName);
+    return pickup.isPresent() && pickup.get().stage == Stage.WAITING;
   }
 
   /** 驾驶员上了这列车。 */

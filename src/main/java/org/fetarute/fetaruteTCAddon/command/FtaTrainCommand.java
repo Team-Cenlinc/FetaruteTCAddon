@@ -1838,7 +1838,7 @@ public final class FtaTrainCommand {
               .map(String::trim)
               .filter(v -> !v.isBlank())
               .filter(v -> prefix.isBlank() || v.toLowerCase(Locale.ROOT).startsWith(lowerPrefix))
-              .map(FtaTrainCommand::quoteNodeIdSuggestion)
+              .map(CommandUx::quoteCommandArgument)
               .distinct()
               .limit(SUGGESTION_LIMIT - suggestions.size())
               .forEach(suggestions::add);
@@ -1925,20 +1925,6 @@ public final class FtaTrainCommand {
       return List.of(text + "kmh", text + "bps", text + "bpt");
     }
     return List.of("<speed>", "80kmh", "22bps", "1.1bpt");
-  }
-
-  /**
-   * nodeId 补全返回值：始终加双引号包裹。
-   *
-   * <p>原因：在游戏内输入 {@code :} 形式的字符串时，部分聊天/命令解析路径可能出现歧义；强制引号能确保 nodeId 作为单个参数被 Cloud 正确接收。
-   */
-  private static String quoteNodeIdSuggestion(String raw) {
-    if (raw == null) {
-      return "\"\"";
-    }
-    String trimmed = raw.trim();
-    String escaped = trimmed.replace("\\", "\\\\").replace("\"", "\\\"");
-    return "\"" + escaped + "\"";
   }
 
   private void sendNoSelection(CommandSender sender, LocaleManager locale) {

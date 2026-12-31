@@ -51,13 +51,6 @@ public final class TimetableApiImpl implements TimetableApi {
   private static final Duration MAX_WINDOW = Duration.ofHours(24);
   private static final int DEFAULT_LIMIT = 50;
 
-  /**
-   * 促成绑定的那次到站最早可以早于绑定多久。
-   *
-   * <p>车次在发车门控时才绑定，而这一站的到站发生在停站与按表等点（上限 150 秒）之前。 更早的记录属于上一趟车，不能拿来算本车次的偏差。
-   */
-  static final Duration BIND_ARRIVAL_LOOKBACK = Duration.ofMinutes(10);
-
   private final Supplier<Optional<TimetableService>> service;
   private final Supplier<Optional<StationPresenceTracker>> stops;
   private final Supplier<Optional<EtaService>> eta;
@@ -301,25 +294,10 @@ public final class TimetableApiImpl implements TimetableApi {
         svc.publishedTimetables().stream().filter(t -> t.id().equals(a.timetableId())).findFirst();
     Optional<VehicleDuty> duty = a.dutyId().flatMap(id -> timetable.flatMap(t -> t.duty(id)));
     Optional<String> dutyCode = duty.map(VehicleDuty::dutyCode);
-    Optional<StationPresenceTracker.StopRecord> last =
-        stops
-            .get()
-            .flatMap(tracker -> tracker.lastStop(a.trainName()))
-            .filter(record -> belongsToTrip(record, a));
-    OptionalLong delay = OptionalLong.empty();
-    if (last.isPresent() && timetable.isPresent()) {
-      StationPresenceTracker.StopRecord record = last.get();
-      Optional<TimetableTrip> trip = timetable.get().tripByCode(a.tripCode());
-      Optional<Instant> planned =
-          trip.flatMap(
-              t ->
-                  record.arrival()
-                      ? timetable.get().scheduledArrival(t, record.stopIndex(), a.serviceDate())
-                      : timetable.get().scheduledDeparture(t, record.stopIndex(), a.serviceDate()));
-      if (planned.isPresent()) {
-        delay = OptionalLong.of(Duration.between(planned.get(), record.at()).getSeconds());
-      }
-    }
+    var actual = stops.get().flatMap(tracker -> svc.lastActualStop(a, tracker));
+    var last = actual.map(TimetableService.ActualStop::stop);
+    OptionalLong delay =
+        actual.map(TimetableService.ActualStop::delaySeconds).orElse(OptionalLong.empty());
     Optional<NextStop> next = timetable.flatMap(t -> nextStop(t, a));
     return new TrainAssignment(
         a.trainName(),
@@ -339,19 +317,6 @@ public final class TimetableApiImpl implements TimetableApi {
         next.flatMap(NextStop::stationCode),
         next.map(NextStop::projectedDelaySeconds).orElse(OptionalLong.empty()),
         duty.flatMap(VehicleDuty::consist));
-  }
-
-  /** 到发记录是否属于这个车次：同一交路，且发生在绑定之后，或正是促成绑定的那次到站。 */
-  static boolean belongsToTrip(StationPresenceTracker.StopRecord record, TimetableAssignment a) {
-    if (record.routeUuid().filter(a.routeId()::equals).isEmpty()) {
-      return false;
-    }
-    if (!record.at().isBefore(a.assignedAt())) {
-      return true;
-    }
-    return record.arrival()
-        && record.stopIndex() == a.assignedAtStopIndex()
-        && !record.at().isBefore(a.assignedAt().minus(BIND_ARRIVAL_LOOKBACK));
   }
 
   /**

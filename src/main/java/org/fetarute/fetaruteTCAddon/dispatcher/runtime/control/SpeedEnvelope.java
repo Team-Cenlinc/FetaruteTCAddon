@@ -99,6 +99,7 @@ public final class SpeedEnvelope {
   private final String originKey;
   private final double originBlocks;
   private final Manual manual;
+  private final boolean progressOnly;
 
   private SpeedEnvelope(
       List<Constraint> constraints,
@@ -111,6 +112,26 @@ public final class SpeedEnvelope {
     this.originKey = originKey;
     this.originBlocks = originBlocks;
     this.manual = manual;
+    this.progressOnly = false;
+  }
+
+  private SpeedEnvelope(SpeedEnvelope source) {
+    constraints = source.constraints;
+    holdConstraints = source.holdConstraints;
+    originKey = source.originKey;
+    originBlocks = source.originBlocks;
+    manual = source.manual;
+    progressOnly = true;
+  }
+
+  /** 最后标记过节点的简化判定。它能证明当下线路和黄灯上限，但没有重新核对前方约束。 */
+  public SpeedEnvelope asProgress() {
+    return new SpeedEnvelope(this);
+  }
+
+  /** 简化判定不解除同一拍完整巡检已给出的限制。 */
+  public boolean progressOnly() {
+    return progressOnly;
   }
 
   /** 不含任何随距离变化约束的包络。 */
@@ -147,6 +168,55 @@ public final class SpeedEnvelope {
   /** 保留本轮信号与移动授权中较严的上限，直到下一轮完整判定。上限即使高于当前慢速边，也可能约束下一条快边。 没有上限的巡航不创建约束或新包络。 */
   public SpeedEnvelope withSignalCap(double capBps) {
     return Double.isFinite(capBps) && capBps >= 0.0 ? withHold(traveled -> capBps) : this;
+  }
+
+  /** 黄灯的保持约束。正常控车始终取黄灯值，另存同一拍线路和移动授权允许的最高速度。 */
+  private record CautionCap(double speedBps, double independentBps) implements Constraint {
+    @Override
+    public double limitBps(double traveledBlocks) {
+      return speedBps;
+    }
+  }
+
+  /** 同一组慢速边的两条曲线。正常许可继续用原曲线，只有黄灯过渡的紧急制动线才取独立巡航曲线。 */
+  private record CautionEdges(
+      double cautionBps, List<Constraint> normal, List<Constraint> independent)
+      implements Constraint {
+    @Override
+    public double limitBps(double traveledBlocks) {
+      return minimum(normal, traveledBlocks);
+    }
+  }
+
+  /** 仅当黄灯比线路与移动授权都严格时，标明这一档降速来自黄灯。 */
+  public SpeedEnvelope withCautionCap(double speedBps, double independentBps) {
+    return speedBps > 0 && speedBps < independentBps && Double.isFinite(independentBps)
+        ? withHold(new CautionCap(speedBps, independentBps))
+        : withSignalCap(speedBps);
+  }
+
+  /** 仅供人工驾驶计算黄灯降速期间的紧急制动线。只有当前许可恰由黄灯封顶时才可沿常用制动曲线过渡， 其他约束照常按已行距离收紧。来源不明时维持原许可。 */
+  public double cautionTransitionLimitBps(double permittedBps, double traveledBlocks) {
+    double limit = Double.POSITIVE_INFINITY;
+    boolean matched = false;
+    for (Constraint constraint : constraints) {
+      // 只认同一份原始限速值。哪怕停车曲线只低了一点，也不能按黄灯过渡。
+      if (constraint instanceof CautionCap cap
+          && Double.compare(cap.speedBps(), permittedBps) == 0) {
+        matched = true;
+        limit = Math.min(limit, cap.independentBps());
+      } else {
+        double other =
+            constraint instanceof CautionEdges edges
+                    && Double.compare(edges.cautionBps(), permittedBps) == 0
+                ? minimum(edges.independent(), traveledBlocks)
+                : constraint.limitBps(traveledBlocks);
+        if (Double.isFinite(other)) {
+          limit = Math.min(limit, other);
+        }
+      }
+    }
+    return matched ? limit : permittedBps;
   }
 
   /**
@@ -189,52 +259,43 @@ public final class SpeedEnvelope {
   }
 
   /**
-   * 人工驾驶看的目标速度与包络：去掉进站限速，前方限速边按去掉进站限速后的目标速度重建制动曲线；其余约束（信号、移动授权）照旧。 没有进站限速时原样返回。
+   * 人工驾驶去掉进站限速，保留信号和移动授权。黄灯下的慢速边仍须独立限制过渡，但不能用黄灯封顶的巡航值反过来取消过渡。
    *
    * <p>停车点前的减速由驾驶员自己掌握：停车信号的授权末端与站台越站阈值另有防护曲线，不靠这里。
    *
    * @param targetBps 调度层给出的目标速度（已含进站限速）
    */
   public ManualView manual(double targetBps) {
-    if (manual.approach().isEmpty()) {
-      return new ManualView(targetBps, this);
-    }
     double cruise =
         Double.isFinite(manual.approachBaseBps())
             ? Math.max(targetBps, manual.approachBaseBps())
             : targetBps;
+    double independent = independentEdgeCruise(cruise);
+    if (manual.approach().isEmpty() && independent <= cruise) {
+      return new ManualView(targetBps, this);
+    }
     Set<Constraint> dropped = Collections.newSetFromMap(new IdentityHashMap<>());
     dropped.addAll(manual.approach());
     dropped.addAll(manual.edgeConstraints());
+    List<Constraint> edges =
+        manual.approach().isEmpty()
+            ? manual.edgeConstraints()
+            : brakingConstraints(manual.edges(), manual.edgeCurve(), cruise);
+    if (independent > cruise) {
+      edges =
+          List.of(
+              new CautionEdges(
+                  cruise,
+                  edges,
+                  brakingConstraints(manual.edges(), manual.edgeCurve(), independent)));
+    }
     SpeedEnvelope rebuilt =
         new SpeedEnvelope(
-            without(constraints, dropped),
+            concat(without(constraints, dropped), edges),
             without(holdConstraints, dropped),
             originKey,
             originBlocks,
-            Manual.NONE);
-    List<Constraint> rebuiltEdges = new ArrayList<>(manual.edges().size());
-    for (SignalLookahead.EdgeSpeedConstraint edge : manual.edges()) {
-      Constraint braking =
-          curveBraking(edge.distanceBlocks(), edge.speedLimitBps(), cruise, manual.edgeCurve());
-      if (braking != null) {
-        rebuilt = rebuilt.with(braking);
-        rebuiltEdges.add(braking);
-      }
-    }
-    // 前方限速边的原始输入留着（驾驶员显示前方限速用）；进站限速已去掉，再调 manual 原样返回。
-    rebuilt =
-        new SpeedEnvelope(
-            rebuilt.constraints,
-            rebuilt.holdConstraints,
-            originKey,
-            originBlocks,
-            new Manual(
-                List.of(),
-                Double.NaN,
-                manual.edges(),
-                manual.edgeCurve(),
-                List.copyOf(rebuiltEdges)));
+            new Manual(List.of(), Double.NaN, manual.edges(), manual.edgeCurve(), edges));
     double target = Math.min(cruise, rebuilt.limitBps(0.0));
     return new ManualView(Math.max(0.0, target), rebuilt);
   }
@@ -256,6 +317,24 @@ public final class SpeedEnvelope {
       }
     }
     return List.copyOf(kept);
+  }
+
+  /** 慢边无论高于还是低于黄灯，都按同拍独立上限反推。已建过的人工包络不重复采样。 */
+  private double independentEdgeCruise(double cruise) {
+    if (manual.edges().isEmpty()
+        || manual.edgeConstraints().stream().anyMatch(CautionEdges.class::isInstance)) {
+      return cruise;
+    }
+    for (Constraint constraint : holdConstraints) {
+      if (constraint instanceof CautionCap cap && Double.compare(cap.speedBps(), cruise) == 0) {
+        for (var edge : manual.edges()) {
+          if (edge.speedLimitBps() < cap.independentBps()) {
+            return cap.independentBps();
+          }
+        }
+      }
+    }
+    return cruise;
   }
 
   /**
@@ -423,6 +502,19 @@ public final class SpeedEnvelope {
     if (constraints == null || constraints.isEmpty()) {
       return EMPTY;
     }
+    List<Constraint> built = brakingConstraints(constraints, curve, cruiseBps);
+    // 记下原始输入：人工驾驶不受进站限速时目标速度更高，要按它重建制动曲线（见 manual）。
+    return new SpeedEnvelope(
+        built,
+        List.of(),
+        null,
+        0.0,
+        new Manual(List.of(), Double.NaN, List.copyOf(constraints), curve, built));
+  }
+
+  /** 完整取样时按指定巡航值创建边曲线，后续防护只按里程查表。 */
+  private static List<Constraint> brakingConstraints(
+      List<SignalLookahead.EdgeSpeedConstraint> constraints, SpeedCurve curve, double cruiseBps) {
     List<Constraint> built = new ArrayList<>(constraints.size());
     for (SignalLookahead.EdgeSpeedConstraint constraint : constraints) {
       Objects.requireNonNull(constraint, "constraint");
@@ -432,12 +524,6 @@ public final class SpeedEnvelope {
         built.add(braking);
       }
     }
-    // 记下原始输入：人工驾驶不受进站限速时目标速度更高，要按它重建制动曲线（见 manual）。
-    return new SpeedEnvelope(
-        List.copyOf(built),
-        List.of(),
-        null,
-        0.0,
-        new Manual(List.of(), Double.NaN, List.copyOf(constraints), curve, List.copyOf(built)));
+    return List.copyOf(built);
   }
 }

@@ -720,16 +720,29 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
     }
   }
 
-  /** 执行闭塞硬 STOP：归零速度并清空整列 TrainCarts 动作队列。 */
   @Override
   public void stopHard() {
-    if (driverControlled()) {
-      // 驾驶员控制的列车：同样立即停住，但不清动作队列（驾驶控车动作在里面）；驾驶侧同步把车速归零并锁住紧急制动。
-      authority.interrupt(group.getProperties(), DriverInterrupt.EMERGENCY_INSTANT);
-      group.stop(true);
+    stopHard(DriverInterrupt.EMERGENCY_INSTANT);
+  }
+
+  @Override
+  public void stopForSection() {
+    stopHard(DriverInterrupt.SECTION_STOP);
+  }
+
+  /**
+   * 两种硬停车都立即将每节车的速度归零。TC 的 cancelLocationChange 还会把实体移回上一拍，
+   * 共享区必须保留本次实测位置，否则会人为制造逆行和车体投影失配。人驾保留驾驶动作，自动车清除动作队列。
+   */
+  private void stopHard(DriverInterrupt reason) {
+    boolean manual = driverControlled();
+    if (manual) {
+      authority.interrupt(group.getProperties(), reason);
+    }
+    group.stop(reason != DriverInterrupt.SECTION_STOP);
+    if (manual) {
       return;
     }
-    group.stop(true);
     group.getActions().clear();
     for (MinecartMember<?> member : group) {
       if (member != null) {

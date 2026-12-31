@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.fetarute.fetaruteTCAddon.api.eta.EtaApi;
@@ -264,7 +265,7 @@ class PidsSnapshotProviderTest {
     var before = provider.snapshot(CCC);
     now.set(T0.plusMillis(100));
     updates.onStationApproach("t1", "SURN:L1:R1", 1, "SURN:S:CCC:1", true);
-    updates.flush();
+    updates.flush(Set.of());
     assertEquals(PidsRow.Status.ARRIVING, updates.project(before).rows().getFirst().status());
     now.set(T0.plus(TTL));
     var failed = provider.snapshot(CCC);

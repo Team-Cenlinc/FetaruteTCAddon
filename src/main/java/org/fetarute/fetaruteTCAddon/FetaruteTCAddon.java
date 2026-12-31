@@ -357,6 +357,11 @@ public final class FetaruteTCAddon extends JavaPlugin {
     }
     initTimetable();
     initSpawnScheduler();
+    if (spawnTicketAssigner != null && configManager.current().spawnSettings().enabled()) {
+      getServer().getWorlds().stream()
+          .findFirst()
+          .ifPresent(TrainCartsDepotSpawner::prepareMinecart);
+    }
     initReclaimManager();
     initCallService();
     initHudTemplateService();
@@ -981,6 +986,14 @@ public final class FetaruteTCAddon extends JavaPlugin {
     inspectorModule = null;
   }
 
+  /** 向当前的调度队列申请下一 tick 重评。重载后取新队列，多个来源对同一列车的请求由队列合并。 */
+  public void requestSignalReevaluation(String trainName) {
+    RuntimeSignalReevaluationScheduler scheduler = signalReevaluationScheduler;
+    if (scheduler != null && isEnabled()) {
+      scheduler.request(trainName);
+    }
+  }
+
   /** 把列检员接到在岗登记、结算与信号员。车库出车问防护走 {@link #getInspectorService()}，重载不用重接。 */
   private void wireInspector() {
     InspectorModule module = inspectorModule;
@@ -988,14 +1001,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
       return;
     }
     InspectorService service = module.service();
-    service.setReturnReleased(
-        name -> {
-          // 调度重建会替换唤醒队列，不能在接线时捕获旧实例。
-          RuntimeSignalReevaluationScheduler scheduler = signalReevaluationScheduler;
-          if (scheduler != null && isEnabled()) {
-            scheduler.request(name);
-          }
-        });
+    service.setReturnReleased(this::requestSignalReevaluation);
     DriveSessionManager drive = driveSessionManager;
     if (drive != null) {
       CrewDuty crew = drive.crewDuty();
@@ -1521,6 +1527,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
                 task -> getServer().getScheduler().runTask(this, task),
                 loggerManager::debug);
         railGraphService.addRuntimeGraphListener(prewarmer::requestPrewarm);
+        railGraphService.addRuntimeGraphListener(
+            () ->
+                getCallService()
+                    .ifPresent(org.fetarute.fetaruteTCAddon.call.CallService::invalidatePaths));
         routeDefinitionCache.addChangeListener(prewarmer::requestPrewarm);
         this.routePathPrewarmer = prewarmer;
       }
@@ -1838,6 +1848,21 @@ public final class FetaruteTCAddon extends JavaPlugin {
       tccTrackEditTask.cancel();
       tccTrackEditTask = null;
     }
+    var editGuard =
+        new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditGuard(
+            railGraphService, occupancyManager::snapshotClaims, sectionDiagnostics::protectedNodes);
+    if (railNodeSync != null) {
+      getServer()
+          .getPluginManager()
+          .registerEvents(
+              new org.fetarute.fetaruteTCAddon.dispatcher.graph.sync.RailEditListener(
+                  railGraphService,
+                  railNodeSync,
+                  editGuard,
+                  sectionDiagnostics::trackEdited,
+                  localeManager),
+              this);
+    }
     org.bukkit.plugin.Plugin coasters = getServer().getPluginManager().getPlugin("TCCoasters");
     if (coasters != null && coasters.isEnabled() && railNodeSync != null) {
       // 已经放好的 TCC 节点牌子不会再走建牌，TC 的寻路表里可能还没有它们
@@ -1858,9 +1883,9 @@ public final class FetaruteTCAddon extends JavaPlugin {
       var trackEdits =
           new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditListener(
               railGraphService,
-              railNodeSync::markTrackEdited,
-              new org.fetarute.fetaruteTCAddon.integration.tcc.TccTrackEditGuard(
-                  railGraphService, occupancyManager::snapshotClaims),
+              (world, cells) ->
+                  railNodeSync.markTrackEdited(world, cells, sectionDiagnostics::trackEdited),
+              editGuard,
               localeManager,
               loggerManager::debug);
       getServer().getPluginManager().registerEvents(trackEdits, this);
@@ -2884,7 +2909,9 @@ public final class FetaruteTCAddon extends JavaPlugin {
             java.time.Duration.ZERO,
             spawnSettings.maxBacklogPerService(),
             spawnSettings.maxGeneratePerTick(),
-            Math.max(1, spawnSettings.maxSpawnPerTick()),
+            // 本轮生成的一批票能在同一轮受理，避免两张等折返的票让已预热的车多等两轮。
+            // 实际生成列车的上限仍由 SimpleTicketAssigner 在出库前逐列扣减。
+            Math.max(spawnSettings.maxGeneratePerTick(), spawnSettings.maxSpawnPerTick()),
             java.time.Duration.ofSeconds(spawnSettings.queuedTicketMaxAgeSeconds()));
     SpawnManager baseSpawnManager = new StorageSpawnManager(managerSettings, loggerManager::debug);
     // 按表运行打开时才套上装饰器：关闭状态下发车链路里完全看不到时刻表这一层。

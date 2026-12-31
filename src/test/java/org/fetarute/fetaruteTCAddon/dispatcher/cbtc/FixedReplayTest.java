@@ -359,6 +359,37 @@ class FixedReplayTest {
   }
 
   @Test
+  void reusesOnlyIdenticalPlanAndLiveGrantAndAlwaysChecksCurrentHead() {
+    var current = new AtomicReference<>(grant(b, resources));
+    var replay = new FixedReplay(ends, (name, now) -> Optional.ofNullable(current.get()));
+    var train = train(1, 100, SignalAspect.PROCEED);
+    var plan = plan(train);
+    replay.capture(train, plan, Instant.EPOCH);
+    var first = replay.snapshot();
+    assertEquals(310.25, first.end(train, 640));
+    replay.reset();
+    replay.capture(train, plan, Instant.EPOCH);
+    var next = replay.snapshot();
+    assertSame(first, next);
+    assertThrows(
+        IllegalArgumentException.class, () -> next.end(train(1, 311, SignalAspect.PROCEED), 640));
+    replay.reset();
+    current.set(grant(b, resources));
+    replay.capture(train, plan, Instant.EPOCH);
+    assertNotSame(next, replay.snapshot());
+    var replaced = replay.snapshot().evidence().get(train.headId());
+    assertNotSame(next.evidence().get(train.headId()), replaced);
+    replay.reset();
+    replay.capture(train, plan(train), Instant.EPOCH);
+    assertNotSame(replaced, replay.snapshot().evidence().get(train.headId()));
+    replay.reset();
+    assertTrue(replay.snapshot().evidence().isEmpty());
+    assertTrue(next.evidence().containsKey(train.headId()));
+    current.set(null);
+    assertThrows(IllegalArgumentException.class, () -> replay.capture(train, plan, Instant.EPOCH));
+  }
+
+  @Test
   void replayUsesHeldEndInsteadOfDestinationAndRechecksOwnership() {
     var current = new AtomicReference<>(grant(b, resources));
     var replay = new FixedReplay(ends, (name, now) -> Optional.ofNullable(current.get()));

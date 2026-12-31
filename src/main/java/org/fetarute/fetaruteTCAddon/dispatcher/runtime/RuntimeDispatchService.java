@@ -73,6 +73,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.AutoStopAligner;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.BrakingSignalDisplay;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlDiagnostics;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ControlDiagnosticsCache;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverSignalPreview;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.MovementAuthorityService;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.ShortestPathDistanceCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignalLookahead;
@@ -6342,11 +6343,20 @@ public final class RuntimeDispatchService {
     if (isStartupStationHeld(trainName)) {
       return;
     }
-    if (progressRegistry.updateLastPassedGraphNode(trainName, nodeId, now)) {
+    boolean refreshSection =
+        isSectionProtected(trainName)
+            && progressRegistry.lastPassedGraphNode(trainName).filter(nodeId::equals).isEmpty();
+    boolean recorded = progressRegistry.updateLastPassedGraphNode(trainName, nodeId, now);
+    if (recorded) {
       PassageCheckpoint.record(train, progressRegistry.get(trainName), definition);
     }
     observePhysicalNodeForSpawnOrigin(properties, nodeId, -1);
     observeTurnbackFootprintProgress(trainName, nodeId, null, -1);
+    // 共享区逐 tick 校验。中间牌一旦改变进度，旧计划立即失效，不能等下次周期巡检。
+    // 复用完整信号链同步更新计划和实际授权，不强制起车，重复的车组事件也不重复计算。
+    if (recorded && refreshSection) {
+      handleSignalTick(train, false);
+    }
   }
 
   /**
@@ -10844,12 +10854,15 @@ public final class RuntimeDispatchService {
   }
 
   private java.util.function.Predicate<String> sectionMember;
+  private java.util.function.Function<String, Optional<NodeId>> sectionStop;
 
   /** 仅在本服存在封闭试验或尚未出清的恢复记录时安装。 */
   public void setSectionProtection(
       java.util.function.Predicate<String> member,
-      java.util.function.ToDoubleFunction<String> limit) {
+      java.util.function.ToDoubleFunction<String> limit,
+      java.util.function.Function<String, Optional<NodeId>> followingStop) {
     sectionMember = member;
+    sectionStop = followingStop;
     runtimeTrainController.setSectionLimit(limit);
   }
 
@@ -10866,7 +10879,7 @@ public final class RuntimeDispatchService {
     var properties = train.properties();
     String name = properties.getTrainName();
     if (train instanceof TrainCartsRuntimeHandle tc && tc.hasDriver()) {
-      train.stopHard();
+      train.stopForSection();
     }
     applySafetyStateUnavailableStop(
         train, properties, name, null, -1, clockNow(), "cbtc-section", "fresh-section-authority");
@@ -10901,12 +10914,15 @@ public final class RuntimeDispatchService {
   /** 仅供主线程只读回放查看已经提交的授权。每次均核对当前硬资源归属，不申请资源、不发布信号。 超长窗口留给离线排查，避免一次诊断在主线程核验无界的资源集合。 */
   public Optional<MovementAuthorizationToken> peekActiveMovementAuthority(
       String trainName, Instant now) {
+    // 三张表共用同一个归一化键。令牌与占用仍按完整车名核对，分裂出的同名别车不能借用授权。
+    String key = normalizeTrainKey(trainName);
     if (!(occupancyManager instanceof SimpleOccupancyManager manager)
-        || isMovementInhibited(trainName)
-        || getActiveStopState(trainName).isPresent()) {
+        || key.isEmpty()
+        || movementInhibitors.containsKey(key)
+        || activeStopStates.containsKey(key)) {
       return Optional.empty();
     }
-    return movementToken(trainName)
+    return Optional.ofNullable(movementAuthorizationTokens.get(key))
         .filter(
             token ->
                 token.active()
@@ -16071,7 +16087,7 @@ public final class RuntimeDispatchService {
             decision.signal(),
             now);
     SignalAspect baseAspect = decision.signal();
-    // 前方列车信号调整：扫描更远范围（4 edges）检测其他列车并降级信号
+    // 前方列车信号调整：沿展开路径扫描前车，信号与司机预告共用占用证据
     MovementPlanSnapshot forwardScanPlan =
         advisoryContext
             .request()
@@ -16279,9 +16295,24 @@ public final class RuntimeDispatchService {
         lookaheadDecision,
         blockerDistanceOpt,
         train.currentSpeedBlocksPerTick() * SPEED_TICKS_PER_SECOND);
+    // 仅调整建议黄灯的生效点。阻塞距离、硬许可、移动授权和后续制动曲线继续使用完整前瞻。
+    OptionalLong cautionEntry =
+        nextAspect == SignalAspect.PROCEED && lookaheadDecision == advisoryDecision
+            ? DriverPreviewSampler.distantCautionEntry(
+                lookahead,
+                runtimeSettings,
+                headProgressBlocks,
+                train.currentSpeedBlocksPerTick() * SPEED_TICKS_PER_SECOND,
+                motionConfig.decelBps2())
+            : OptionalLong.empty();
     nextAspect =
         stageSignalAspectForAuthorityAndAdvisory(
-            trainName, nextAspect, decision, advisoryDecision, advisoryPreview.risks());
+            trainName,
+            nextAspect,
+            decision,
+            advisoryDecision,
+            advisoryPreview.risks(),
+            cautionEntry.isPresent());
     // 恢复预判才需要额外解析一次边限速，正常巡航跳过整段查图。
     if (nextAspect == SignalAspect.PROCEED
         && !brakingRecoveries.isEmpty()
@@ -16837,7 +16868,7 @@ public final class RuntimeDispatchService {
               properties, trainName, route, currentIndex + 1, nextNode.get());
       if (committedDestination.isEmpty()
           || !activateMovementAuthorizationTokenRetainingInhibitor(
-              trainName, token, committedDestination.get())) {
+              trainName, token, committedDestination.get(), nextAspect)) {
         rollbackMovementAuthorization(
             trainName,
             token,
@@ -17377,6 +17408,19 @@ public final class RuntimeDispatchService {
             ? resolveStopControlDistance(
                 train, graph, currentNodeOpt.get(), nextNode.get(), distanceOpt)
             : distanceOpt;
+    Optional<DriverSignalPreview> preview = runtimeTrainController.driverPreview(properties);
+    boolean previewStop =
+        preview.isPresent()
+            && preview.get().scanBlocks() > 0
+            && (nextAspect == SignalAspect.CAUTION
+                || nextAspect == SignalAspect.PROCEED_WITH_CAUTION);
+    OptionalLong followingFromHead =
+        forwardDistance.isPresent() && (nextAspect == SignalAspect.PROCEED || previewStop)
+            ? forwardDistance
+                .get()
+                .distanceFromHead(
+                    currentNodeOpt.get(), headProgressBlocks, approachControl.distanceBlocks())
+            : OptionalLong.empty();
     applyControl(
         train,
         properties,
@@ -17391,14 +17435,11 @@ public final class RuntimeDispatchService {
         new ControlSpeedOverrides(
             approachOverrideBps,
             movementAuthorityLimitBps,
-            forwardDistance.isPresent()
-                    && nextAspect == SignalAspect.PROCEED
+            nextAspect == SignalAspect.PROCEED
+                    && followingFromHead.isPresent()
                     && speedCurve != null
                     && !runtimeTrainController.isDriverControlled(properties)
-                ? forwardDistance
-                    .get()
-                    .distanceFromHead(
-                        currentNodeOpt.get(), headProgressBlocks, approachControl.distanceBlocks())
+                ? followingFromHead
                 : OptionalLong.empty(),
             approachControl,
             authorityEnd,
@@ -17417,6 +17458,71 @@ public final class RuntimeDispatchService {
                     currentIndex,
                     Set.copyOf(authorizationRequest.resourceList()),
                     12))));
+    // 实际许可已下发。只读预告不参与信号分级、控车或硬授权窗口构建。
+    if (preview.isPresent()) {
+      DriverSignalPreview receiver = preview.get();
+      if (previewStop) {
+        // 黄灯下只用本次已定位的阻塞和前车近端。人工截窗、下一块牌及计划停站本身都不能推断前方要停车。
+        OptionalLong blocker =
+            DriverPreviewSampler.previewDistanceFromHead(
+                blockerDistanceOpt, headProgressBlocks, approachControl.distanceBlocks());
+        OptionalLong obstacle = minOptionalLong(followingFromHead, blocker);
+        receiver.observeStopRisk(
+            DriverPreviewSampler.stopRiskDistance(
+                obstacle, token, preparedAuthorizationContext, headProgressBlocks),
+            obstacle,
+            (long) Math.ceil(movementAuthorityStopMargin));
+      } else if (nextAspect != SignalAspect.PROCEED || receiver.scanBlocks() == 0) {
+        receiver.observe(OptionalLong.empty(), 0);
+      } else {
+        OptionalLong planned = approachControl.distanceBlocks();
+        OptionalLong constraint = minOptionalLong(constraintDistanceOpt, movementAuthorityDistance);
+        OptionalLong distance =
+            minOptionalLong(
+                followingFromHead,
+                DriverPreviewSampler.previewDistanceFromHead(
+                    constraint, headProgressBlocks, planned));
+        DriverPreviewSampler.sample(
+            this,
+            receiver,
+            graph,
+            runtimeSettings,
+            route,
+            effectiveNodes,
+            directionContextNodes,
+            currentIndex,
+            headProgressBlocks,
+            planned,
+            distance,
+            advisoryContext,
+            authorizationRequest,
+            decision);
+        if (receiver.hasRisk()) {
+          if (cautionEntry.isPresent()
+              && distance.isPresent()
+              && blockerDistanceOpt.isPresent()
+              && distance.getAsLong() == blockerDistanceOpt.getAsLong() - headProgressBlocks) {
+            receiver.approachingWindow(cautionEntry.getAsLong());
+          }
+          // 只有前车和已定位的阻塞构成停车风险。普通窗口末端、慢速边都不能据此推断将停车。
+          receiver.includeObstacle(
+              minOptionalLong(
+                  followingFromHead,
+                  DriverPreviewSampler.previewDistanceFromHead(
+                      blockerDistanceOpt, headProgressBlocks, planned)),
+              (long) Math.ceil(movementAuthorityStopMargin));
+          receiver.caution(resolveCautionSpeedDecision(train.worldId(), nextNode.get()).speedBps());
+        } else {
+          DriverPreviewSampler.confirmNextEdge(
+              receiver,
+              lookahead,
+              advisoryContext,
+              authorizationRequest,
+              headProgressBlocks,
+              planned);
+        }
+      }
+    }
   }
 
   /**
@@ -18275,6 +18381,292 @@ public final class RuntimeDispatchService {
         proceedDecision.hardBlockerBypass());
   }
 
+  /** 仅复用调度的动态边界与只读风险查询，不持有列车或司乘会话。 */
+  static final class DriverPreviewSampler {
+    private DriverPreviewSampler() {}
+
+    /** 过中间牌后，固定申请与只读前瞻必须使用同一份已提交的进度。构建器无法读取进度表， 不能把窗口起点当作已经过牌的证明。这里只补共享车的真实锚点，不发布计划、不取占用。 */
+    private static OccupancyRequest advisoryPreview(
+        RuntimeDispatchService dispatch, OccupancyRequest request) {
+      var preview = request.asLookaheadPreview();
+      return dispatch.isSectionProtected(request.trainName())
+          ? preview.withDirectedLastPassedGraphNode(
+              dispatch.currentLastPassedGraphNode(request.trainName()))
+          : preview;
+    }
+
+    /** 与智能调度的前方风险规划共用距离视野，避免把几公里长的三条边等同于短边。 */
+    static long planningHorizon(ConfigManager.RuntimeSettings settings) {
+      return Math.max(1L, settings.lookaheadEdges()) * 64L;
+    }
+
+    /**
+     * 仅当整批前方占用均可定位且有完整曲线、移动授权时，按车头到风险入口的距离延后建议黄灯。 生效范围至少覆盖原规划视野、按本边限速或实际超速计算的硬制动距离及下一次调度前的行程。
+     * 不用前车中心代替其占用入口，也不把道岔和单线冲突当成普通跟驰。
+     */
+    static OptionalLong distantCautionEntry(
+        SignalLookahead.LookaheadResult lookahead,
+        ConfigManager.RuntimeSettings settings,
+        long headProgress,
+        double speed,
+        double decel) {
+      if (lookahead == null
+          || !lookahead.locatedTrafficOnly()
+          || !settings.supportsCbtc()
+          || lookahead.distanceToCaution().isEmpty()
+          || lookahead.edgeSpeedConstraints().isEmpty()
+          || !Double.isFinite(speed)
+          || !(decel > 0)
+          || !Double.isFinite(decel)) {
+        return OptionalLong.empty();
+      }
+      var edge = lookahead.edgeSpeedConstraints().getFirst();
+      long remaining = lookahead.distanceToCaution().getAsLong() - headProgress;
+      long horizon = planningHorizon(settings);
+      if (edge.distanceBlocks() != 0 || remaining <= horizon) {
+        return OptionalLong.empty();
+      }
+      double cruise = Math.max(speed, edge.speedLimitBps());
+      long braking = hardAuthorityMinDistanceBlocks(settings, cruise, decel, true);
+      double nextTick = cruise * settings.dispatchTickIntervalTicks() / SPEED_TICKS_PER_SECOND;
+      long required = Math.max(horizon, (long) Math.ceil(braking + nextTick));
+      return remaining > required ? OptionalLong.of(remaining - required) : OptionalLong.empty();
+    }
+
+    /** 将图节点起算的距离换到车头。到站后才会碰到的风险交给出站时的下一份预告。 */
+    static OptionalLong previewDistanceFromHead(
+        OptionalLong distance, long headProgress, OptionalLong plannedStop) {
+      if (distance.isEmpty()) {
+        return OptionalLong.empty();
+      }
+      long remaining = Math.max(0L, distance.getAsLong() - Math.max(0L, headProgress));
+      return plannedStop.isPresent() && remaining >= plannedStop.getAsLong()
+          ? OptionalLong.empty()
+          : OptionalLong.of(remaining);
+    }
+
+    /**
+     * 只收紧已确认的停车风险。若下一次延伸被拒，列车最多能沿当前令牌开到下一路由节点或授权末端。
+     * 复用这一轮硬授权路径的边长和车头进度，不重新申请资源、查图或预测后续进路。停车余量由预告接收端扣一次。
+     */
+    static OptionalLong stopRiskDistance(
+        OptionalLong risk,
+        MovementAuthorizationToken token,
+        OccupancyRequestContext context,
+        long headProgress) {
+      if (risk.isEmpty() || token == null || !token.hasPhysicalAuthorityBoundary()) {
+        return risk;
+      }
+      var plan = context.request().movementPlanSnapshot();
+      if (plan.isEmpty()) {
+        return risk;
+      }
+      var nodes = plan.get().expandedPathNodes();
+      int count = token.authorizedEdgeCount();
+      if (count >= nodes.size()
+          || !nodes.getFirst().equals(token.fromNode())
+          || !nodes.get(count).equals(token.authorityEndNode().orElseThrow())) {
+        return risk;
+      }
+      int end =
+          HeldAuthorityBraking.brakingEndIndex(nodes, nodes.get(count), token.destinationNode());
+      var edges = context.edges();
+      var path = plan.get().directedEdges();
+      if (end <= 0 || end > edges.size() || end > path.size()) {
+        return risk;
+      }
+      long distance = 0;
+      for (int i = 0; i < end; i++) {
+        RailEdge edge = edges.get(i);
+        if (!edge.id().equals(path.get(i).edgeId()) || edge.lengthBlocks() <= 0) {
+          return risk;
+        }
+        distance += edge.lengthBlocks();
+      }
+      return OptionalLong.of(Math.min(risk.getAsLong(), Math.max(0, distance - headProgress)));
+    }
+
+    /** 前瞻无风险不能单独证明绿灯。要求下一条实际图边也在本次硬授权内，且已有同一边起点的限速样本。 仅查现有请求与速度前瞻，未决进路、人工截断和计划停车点之后均不推测放行。 */
+    static void confirmNextEdge(
+        DriverSignalPreview receiver,
+        SignalLookahead.LookaheadResult lookahead,
+        OccupancyRequestContext existing,
+        OccupancyRequest authorized,
+        long headProgress,
+        OptionalLong plannedStop) {
+      if (lookahead == null
+          || existing.edges().size() < 2
+          || lookahead.edgeSpeedConstraints().size() < 2) {
+        return;
+      }
+      long start = existing.edges().getFirst().lengthBlocks();
+      var speed = lookahead.edgeSpeedConstraints().get(1);
+      long remaining = start - headProgress;
+      if (speed.distanceBlocks() != start
+          || remaining <= 0
+          || (plannedStop.isPresent() && remaining >= plannedStop.getAsLong())) {
+        return;
+      }
+      var edge = OccupancyResource.forEdge(existing.edges().get(1).id());
+      if (authorized.resourceList().contains(edge) && authorized.intentFor(edge).hardAuthority()) {
+        receiver.proceed(speed.speedLimitBps(), remaining);
+      }
+    }
+
+    /** 按已展开路径计算反应距离内能推进几次，在最远变灯点后留一个普通窗口。仅在短边密集或计划停车截断时查后续边长。 */
+    private static int previewEdges(
+        RuntimeDispatchService dispatch,
+        RailGraph graph,
+        OccupancyRequestContext existing,
+        int width,
+        int maxEdges,
+        long horizon,
+        long stop) {
+      List<RailEdge> edges = existing.edges();
+      var path =
+          existing.directedContext().map(DirectedTraversalContext::directedEdges).orElse(List.of());
+      int limit = Math.min(maxEdges, Math.max(edges.size() + 1, path.size()));
+      int needed = edges.size() + 1;
+      long distance = 0;
+      for (int i = 0; i < limit; i++) {
+        if (distance > horizon && (stop == Long.MAX_VALUE || i >= needed)) {
+          break;
+        }
+        if (i >= edges.size() && i >= path.size()) {
+          break;
+        }
+        distance +=
+            i < edges.size()
+                ? edges.get(i).lengthBlocks()
+                : dispatch.forwardScanEdgeLength(graph, path.get(i));
+        if (distance >= stop) {
+          return Math.min(needed, i + 1);
+        }
+        if (distance <= horizon) {
+          needed = Math.max(needed, i + 1 + width);
+          if (needed >= limit && stop == Long.MAX_VALUE) {
+            break;
+          }
+        }
+      }
+      return Math.min(needed, limit);
+    }
+
+    /** 按常规窗口的边数与最短距离找首次覆盖风险的位置。只要距离下限越过一条边的起点，占用请求就会纳入整条边。 */
+    private static OptionalLong windowEntry(
+        List<RailEdge> edges, int required, int width, long margin, long headProgress) {
+      if (required <= width || required > edges.size()) {
+        return OptionalLong.empty();
+      }
+      long lastStart = 0;
+      for (int i = 0; i < required - 1; i++) {
+        lastStart += edges.get(i).lengthBlocks();
+      }
+      long start = 0;
+      for (int i = 1; i <= required - width; i++) {
+        start += edges.get(i - 1).lengthBlocks();
+        if (required - i <= width || lastStart - start < margin) {
+          return OptionalLong.of(Math.max(0L, start - headProgress));
+        }
+      }
+      return OptionalLong.empty();
+    }
+
+    /**
+     * 既有前瞻太短时，沿同一动态边界把只读窗口延伸到司机反应距离。按实际边长截断，仍受前瞻边数上限约束。 只查询
+     * LOOKAHEAD_PREVIEW，结果不回流到占用申请、排队、调度限速或信号确认。
+     */
+    static void sample(
+        RuntimeDispatchService dispatch,
+        DriverSignalPreview receiver,
+        RailGraph graph,
+        ConfigManager.RuntimeSettings settings,
+        RouteDefinition route,
+        List<NodeId> nodes,
+        List<NodeId> directions,
+        int index,
+        long headProgress,
+        OptionalLong plannedStop,
+        OptionalLong knownDistance,
+        OccupancyRequestContext existing,
+        OccupancyRequest authorized,
+        OccupancyDecision decision) {
+      long margin = runtimeLookaheadMinDistanceBlocks(settings);
+      receiver.observe(knownDistance, margin);
+      int count = existing.edges().size();
+      int maxEdges = runtimeLookaheadMaxEdges(settings);
+      if (!(dispatch.occupancyManager instanceof OccupancyAdvisoryPreviewSupport)
+          || count == 0
+          || count >= maxEdges
+          || receiver.scanBlocks() == 0) {
+        return;
+      }
+      long covered = existing.edges().stream().mapToLong(RailEdge::lengthBlocks).sum();
+      long stop = plannedStop.isPresent() ? headProgress + plannedStop.getAsLong() : Long.MAX_VALUE;
+      if (stop <= covered) {
+        return;
+      }
+      int width = Math.max(1, Math.max(settings.lookaheadEdges(), settings.minClearEdges()));
+      long horizon = headProgress + receiver.scanBlocks() + margin;
+      int needed = previewEdges(dispatch, graph, existing, width, maxEdges, horizon, stop);
+      OccupancyRequestBuilder builder =
+          new OccupancyRequestBuilder(
+              graph,
+              needed,
+              0,
+              0,
+              settings.switcherZoneEdges(),
+              Math.min(horizon, stop),
+              maxEdges,
+              dispatch.debugLogger);
+      Optional<OccupancyRequestContext> extended =
+          dispatch.buildContextWithinDynamicBoundary(
+              builder,
+              authorized.trainName(),
+              route,
+              nodes,
+              directions,
+              index,
+              authorized.now(),
+              authorized.priority(),
+              AuthorizationPurpose.RUNTIME_MOVE);
+      if (extended.isEmpty()
+          || extended.get().edges().size() <= count
+          || !extended.get().edges().subList(0, count).equals(existing.edges())) {
+        return;
+      }
+      OccupancyRequestContext context = extended.get();
+      AdvisoryPreviewResult preview =
+          dispatch.previewAdvisoryLookaheadReadOnly(
+              advisoryPreview(dispatch, context.request()), decision, authorized, decision);
+      if (preview.risks().isEmpty()) {
+        return;
+      }
+      var nearest = SignalLookahead.nearestBlocker(preview.decision(), context);
+      if (nearest.isEmpty()) {
+        return;
+      }
+      var risk = nearest.get();
+      OptionalLong fromHead =
+          previewDistanceFromHead(
+              OptionalLong.of(risk.distanceBlocks()), headProgress, plannedStop);
+      if (fromHead.isEmpty()) {
+        return;
+      }
+      boolean nearestRisk = fromHead.getAsLong() <= knownDistance.orElse(Long.MAX_VALUE);
+      if (nearestRisk) {
+        receiver.observe(fromHead, margin);
+      }
+      // 更近的限速约束仍决定预告内容，后方实际阻塞可同时作为第二条制动曲线的目标。
+      receiver.includeObstacle(
+          fromHead, (long) Math.ceil(settings.movementAuthorityStopMarginBlocks()));
+      if (nearestRisk && risk.requiredEdges() > count) {
+        windowEntry(context.edges(), risk.requiredEdges(), width, margin, headProgress)
+            .ifPresent(receiver::approachingWindow);
+      }
+    }
+  }
+
   /**
    * 前方列车信号调整：扫描更远的前方路径，检测其他列车占用并调整信号。
    *
@@ -18352,10 +18744,8 @@ public final class RuntimeDispatchService {
           || !OccupancyClaimEvidence.obstructs(claim.role(), claim.resource())) {
         return OptionalLong.empty();
       }
-      long remaining = Math.max(0L, boundaryDistance - Math.max(0L, headProgress));
-      return plannedStop.isPresent() && remaining >= plannedStop.getAsLong()
-          ? OptionalLong.empty()
-          : OptionalLong.of(remaining);
+      return DriverPreviewSampler.previewDistanceFromHead(
+          OptionalLong.of(boundaryDistance), headProgress, plannedStop);
     }
   }
 
@@ -19492,35 +19882,52 @@ public final class RuntimeDispatchService {
       runtimeTrainController.stopHard(train, properties);
     }
     updateSignalOrWarn(trainName, SignalAspect.STOP, stoppedAt);
+    var progress = progressRegistry.get(trainName);
+    int rawIndex = progress.map(RouteProgressRegistry.RouteProgressEntry::currentIndex).orElse(-1);
+    String reasonText =
+        reason == null ? HardStopReason.UNKNOWN.name() : reason.name().toLowerCase(Locale.ROOT);
+    if (SignalComputationTrace.enabled()) {
+      var lastNode =
+          progress.flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode);
+      SignalComputationTrace.emit(
+          signalTrace(
+                  trainName,
+                  properties,
+                  sourceForHardStop(reason),
+                  progress.map(RouteProgressRegistry.RouteProgressEntry::lastSignal).orElse(null),
+                  SignalAspect.STOP,
+                  "hard-stop:" + reasonText)
+              .nodes(currentNode, nextNode)
+              .progress(progressRegistry.version(), rawIndex, rawIndex, lastNode, lastNode)
+              .request(request)
+              .decision(decision, request)
+              .distances(
+                  OptionalLong.empty(),
+                  OptionalLong.empty(),
+                  OptionalLong.empty(),
+                  authorityEnd.distanceBlocks(),
+                  authorityEnd.resource(),
+                  authorityEnd.authorizedEdgeCount()));
+    }
+    // 无交路的安全停车已直接执行。控制器不会消费资源摘要，避免为此遍历全服实占。
+    if (route == null) {
+      return;
+    }
+    int index = Math.max(0, rawIndex);
+    Set<OccupancyResource> authority =
+        request == null ? Set.of() : Set.copyOf(request.resourceList());
     ControlDebugResources debugResources =
         new ControlDebugResources(
             summarizeClaims(
-                decision != null ? decision.blockers() : List.of(),
+                decision == null ? List.of() : decision.blockers(),
                 trainName,
                 route,
-                Math.max(
-                    0,
-                    progressRegistry
-                        .get(trainName)
-                        .map(RouteProgressRegistry.RouteProgressEntry::currentIndex)
-                        .orElse(0)),
-                request != null ? Set.copyOf(request.resourceList()) : Set.of()),
-            request != null ? summarizeResources(request.resourceList(), 12) : List.of(),
-            summarizeTrainClaims(
-                trainName,
-                route,
-                Math.max(
-                    0,
-                    progressRegistry
-                        .get(trainName)
-                        .map(RouteProgressRegistry.RouteProgressEntry::currentIndex)
-                        .orElse(0)),
-                request != null ? Set.copyOf(request.resourceList()) : Set.of(),
-                12));
+                index,
+                authority),
+            request == null ? List.of() : summarizeResources(request.resourceList(), 12),
+            summarizeTrainClaims(trainName, route, index, authority, 12));
     BlockedDestinationDiagnostic blockedDestination =
         resolveBlockedDestinationDiagnostic(properties, SignalAspect.STOP, false, decision);
-    String reasonText =
-        reason == null ? HardStopReason.UNKNOWN.name() : reason.name().toLowerCase(Locale.ROOT);
     if ("authorization-blocked".equals(blockedDestination.blockedReason())
         || "signal-stop".equals(blockedDestination.blockedReason())
         || "none".equals(blockedDestination.blockedReason())) {
@@ -19530,43 +19937,6 @@ public final class RuntimeDispatchService {
               blockedDestination.retainedDestination(),
               reasonText);
     }
-    SignalComputationTrace.emit(
-        signalTrace(
-                trainName,
-                properties,
-                sourceForHardStop(reason),
-                progressRegistry
-                    .get(trainName)
-                    .map(RouteProgressRegistry.RouteProgressEntry::lastSignal)
-                    .orElse(null),
-                SignalAspect.STOP,
-                "hard-stop:" + reasonText)
-            .nodes(currentNode, nextNode)
-            .progress(
-                progressRegistry.version(),
-                progressRegistry
-                    .get(trainName)
-                    .map(RouteProgressRegistry.RouteProgressEntry::currentIndex)
-                    .orElse(-1),
-                progressRegistry
-                    .get(trainName)
-                    .map(RouteProgressRegistry.RouteProgressEntry::currentIndex)
-                    .orElse(-1),
-                progressRegistry
-                    .get(trainName)
-                    .flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode),
-                progressRegistry
-                    .get(trainName)
-                    .flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode))
-            .request(request)
-            .decision(decision, request)
-            .distances(
-                OptionalLong.empty(),
-                OptionalLong.empty(),
-                OptionalLong.empty(),
-                authorityEnd.distanceBlocks(),
-                authorityEnd.resource(),
-                authorityEnd.authorizedEdgeCount()));
     applyControl(
         train,
         properties,
@@ -19701,18 +20071,20 @@ public final class RuntimeDispatchService {
             ? "safety-state-restored"
             : recoveryCondition;
     Instant stoppedAt = now == null ? clockNow() : now;
-    debugLogger.accept(
-        "SMART_SAFETY_STATE_UNAVAILABLE train="
-            + trainName
-            + " reason="
-            + reason
-            + " recoveryCondition="
-            + recovery
-            + " previousSignal="
-            + progressRegistry
-                .get(trainName)
-                .map(RouteProgressRegistry.RouteProgressEntry::lastSignal)
-                .orElse(SignalAspect.STOP));
+    if (DiagnosticSink.enabled(debugLogger)) {
+      debugLogger.accept(
+          "SMART_SAFETY_STATE_UNAVAILABLE train="
+              + trainName
+              + " reason="
+              + reason
+              + " recoveryCondition="
+              + recovery
+              + " previousSignal="
+              + progressRegistry
+                  .get(trainName)
+                  .map(RouteProgressRegistry.RouteProgressEntry::lastSignal)
+                  .orElse(SignalAspect.STOP));
+    }
     OccupancyDecision blocked =
         new OccupancyDecision(
             false,
@@ -20055,8 +20427,15 @@ public final class RuntimeDispatchService {
     List<OccupancyResource> hardResources =
         hardAuthorityRequest == null ? List.of() : hardAuthorityRequest.resourceList();
     MovementAuthorizationToken existing = movementAuthorizationTokens.get(key);
-    if (samePhysicalMovementAuthority(
-        existing, trainName, fromNode, destinationNode, authorityScope, hardResources, aspect)) {
+    if (existing != null
+        && existing.matchesAcquisition(
+            trainName,
+            fromNode,
+            destinationNode,
+            authorityScope.endNode(),
+            authorityScope.authorizedEdgeCount(),
+            hardResources,
+            aspect)) {
       return existing;
     }
     MovementAuthorizationToken token =
@@ -20072,36 +20451,6 @@ public final class RuntimeDispatchService {
             aspect);
     movementAuthorizationTokens.put(key, token);
     return token;
-  }
-
-  /**
-   * 判断已有 token 是否仍描述同一段可执行的物理 Movement Authority。
-   *
-   * <p>token 的签发时间和 claim version 是观测结果，绝不能反过来参与身份比较；否则周期性重评估会在轨道、进度、硬资源均未变化时不断制造“新授权”，并使诊断、事件和执行层
-   * 永远看不到稳态。只有授权起终点、连续硬边界、硬资源或信号语义发生变化时，才允许签发新 token。
-   */
-  private static boolean samePhysicalMovementAuthority(
-      MovementAuthorizationToken existing,
-      String trainName,
-      NodeId fromNode,
-      NodeId destinationNode,
-      MovementAuthorityScope authorityScope,
-      List<OccupancyResource> hardResources,
-      SignalAspect aspect) {
-    if (existing == null
-        || !TrainNameNormalizer.sameLogicalTrain(existing.trainName(), trainName)
-        || !Objects.equals(existing.fromNode(), fromNode)
-        || !Objects.equals(existing.destinationNode(), destinationNode)
-        || !Objects.equals(existing.aspect(), aspect)) {
-      return false;
-    }
-    MovementAuthorityScope effectiveScope =
-        authorityScope == null ? MovementAuthorityScope.none() : authorityScope;
-    List<OccupancyResource> effectiveResources =
-        hardResources == null ? List.of() : List.copyOf(hardResources);
-    return Objects.equals(existing.authorityEndNode(), effectiveScope.endNode())
-        && existing.authorizedEdgeCount() == effectiveScope.authorizedEdgeCount()
-        && existing.resources().equals(effectiveResources);
   }
 
   /**
@@ -20165,6 +20514,16 @@ public final class RuntimeDispatchService {
 
   private boolean activateMovementAuthorizationTokenRetainingInhibitor(
       String trainName, MovementAuthorizationToken token, String destinationName) {
+    return token != null
+        && activateMovementAuthorizationTokenRetainingInhibitor(
+            trainName, token, destinationName, token.acquiredAspect());
+  }
+
+  private boolean activateMovementAuthorizationTokenRetainingInhibitor(
+      String trainName,
+      MovementAuthorizationToken token,
+      String destinationName,
+      SignalAspect candidate) {
     String key = normalizeTrainKey(trainName);
     if (key.isEmpty() || token == null || destinationName == null || destinationName.isBlank()) {
       return false;
@@ -20176,11 +20535,10 @@ public final class RuntimeDispatchService {
     if (!current.hasPhysicalAuthorityBoundary()) {
       return false;
     }
-    if (current.active()
-        && current.committedDestination().filter(destinationName::equals).isPresent()) {
-      return true;
+    MovementAuthorizationToken activated = current.activate(destinationName, candidate);
+    if (activated != current) {
+      movementAuthorizationTokens.put(key, activated);
     }
-    movementAuthorizationTokens.put(key, current.activate(destinationName));
     return true;
   }
 
@@ -20846,6 +21204,10 @@ public final class RuntimeDispatchService {
         controlEnvelope =
             controlEnvelope.withOrigin(currentNode.value(), approach.ceilingOffsetBlocks());
       }
+    } else if (aspect != SignalAspect.STOP
+        && runtimeTrainController.isDriverControlled(properties)) {
+      // 推进放行没有完整前瞻，仍能证明是不是纯黄灯降速。自动运行继续走无包络的斜坡保持路径。
+      controlEnvelope = speedDecision.envelope().asProgress();
     }
     // 发车方向由 TrainCarts 依据 destination 自动推导（见 TrainCartsRuntimeHandle#launch），此处不写入额外 tag。
     java.util.Optional<org.bukkit.block.BlockFace> launchFallbackDirection =
@@ -22177,7 +22539,7 @@ public final class RuntimeDispatchService {
         request,
         context.pathNodes(),
         context.edges(),
-        context.directedContext(),
+        request.directedContext(),
         context.minimumSafeAuthorityDistanceBlocks());
   }
 
@@ -22185,7 +22547,7 @@ public final class RuntimeDispatchService {
     if (request == null) {
       return null;
     }
-    OccupancyRequest advisory = request.asLookaheadPreview();
+    OccupancyRequest advisory = DriverPreviewSampler.advisoryPreview(this, request);
     debugLogger.accept(
         "LOOKAHEAD_PREVIEW_REQUEST train="
             + request.trainName()
@@ -23096,6 +23458,11 @@ public final class RuntimeDispatchService {
       if (protectedSet.contains(claim.resource())) {
         continue;
       }
+      if (sectionMember != null
+          && occupancyManager instanceof SimpleOccupancyManager manager
+          && manager.retainSectionFootprint(trainName, claim.resource())) {
+        continue;
+      }
       if (occupancyManager.releaseResource(claim.resource(), Optional.of(trainName))) {
         released.add(claim.resource());
       }
@@ -23314,6 +23681,11 @@ public final class RuntimeDispatchService {
       return Optional.empty();
     }
     DynamicAuthorityWindow window = windowOpt.get();
+    // 站间申请保留原到站截点。未写入交路的区间出口则交给已有图展开结果定位，不另行寻路。
+    Optional<NodeId> stop = sectionStop == null ? Optional.empty() : sectionStop.apply(trainName);
+    if (stop.isPresent() && isStationNode(stop.get())) {
+      window = window.untilStation(currentIndex, stop.get());
+    }
     OccupancyRequestBuilder windowBuilder =
         window.endsAtStop() ? builder : builder.withoutPathEndThroatExit();
     return windowBuilder.buildContextFromNodesWithDirectionContext(
@@ -23324,7 +23696,8 @@ public final class RuntimeDispatchService {
         currentIndex,
         now,
         priority,
-        purpose);
+        purpose,
+        stop);
   }
 
   private Optional<OccupancyRequestContext> buildContextWithinDynamicBoundary(
@@ -23539,6 +23912,17 @@ public final class RuntimeDispatchService {
     private DynamicAuthorityWindow {
       movementNodes = List.copyOf(movementNodes);
       directionContextNodes = List.copyOf(directionContextNodes);
+    }
+
+    /** 仅允许从保护入口或发车站申请到下一站，不跨过既有动态边界。 */
+    private DynamicAuthorityWindow untilStation(int current, NodeId stop) {
+      for (int i = current + 1; i <= current + 2 && i < movementNodes.size() - 1; i++) {
+        if (stop.equals(movementNodes.get(i))) {
+          return new DynamicAuthorityWindow(
+              movementNodes.subList(0, i + 1), directionContextNodes, false);
+        }
+      }
+      return this;
     }
   }
 
@@ -28367,7 +28751,8 @@ public final class RuntimeDispatchService {
       SignalAspect currentAspect,
       OccupancyDecision hardDecision,
       OccupancyDecision advisoryDecision,
-      List<AdvisoryRisk> advisoryRisks) {
+      List<AdvisoryRisk> advisoryRisks,
+      boolean distantTraffic) {
     SignalAspect safeAspect = currentAspect == null ? SignalAspect.STOP : currentAspect;
     boolean hardBlocked = hardDecision != null && !hardDecision.allowed();
     boolean advisoryRisk =
@@ -28406,7 +28791,7 @@ public final class RuntimeDispatchService {
       }
       return SignalAspect.STOP;
     }
-    if (advisoryRisk) {
+    if (advisoryRisk && !distantTraffic) {
       String resource =
           advisoryRisks == null || advisoryRisks.isEmpty()
               ? nearestBlockerResource(advisoryDecision)
@@ -28426,7 +28811,12 @@ public final class RuntimeDispatchService {
           ? SignalAspect.PROCEED_WITH_CAUTION
           : safeAspect;
     }
-    String detail = " result=" + safeAspect + " reason=ADVISORY_CAUTION_SKIPPED";
+    String detail =
+        " result="
+            + safeAspect
+            + (distantTraffic
+                ? " reason=ADVISORY_TRAFFIC_DISTANT"
+                : " reason=ADVISORY_CAUTION_SKIPPED");
     if (OccupancyClaimEvidence.shouldEmitOnChange(aspectStagingSignatures, trainName, detail)) {
       debugLogger.accept("SIGNAL_ASPECT_STAGING train=" + trainName + detail);
     }
@@ -28515,7 +28905,7 @@ public final class RuntimeDispatchService {
             edgeLimit,
             cautionSpeed,
             trainConfig.decelBps2(),
-            Math.max(1L, configManager.current().runtimeSettings().lookaheadEdges()) * 64L,
+            DriverPreviewSampler.planningHorizon(configManager.current().runtimeSettings()),
             configManager.current().runtimeSettings().movementAuthorityStopMarginBlocks(),
             configManager.current().runtimeSettings().movementAuthorityCautionMarginBlocks(),
             false,
@@ -29428,12 +29818,14 @@ public final class RuntimeDispatchService {
     }
     // 信号降级（CAUTION）与移动授权给出的上限：不随距离变化，登记为保持约束（见下）。
     // 慢速边比黄灯更严时也保留黄灯本身，过边后可解除旧边限速，但不能直接恢复巡航。
+    double independentCap = proceedBase;
     double signalCap =
         aspect == SignalAspect.PROCEED ? Double.POSITIVE_INFINITY : caution.speedBps();
     if (overrides.movementAuthorityLimitBps().isPresent()) {
       double authorityLimit = overrides.movementAuthorityLimitBps().getAsDouble();
       if (Double.isFinite(authorityLimit) && authorityLimit >= 0.0) {
         signalCap = Math.min(signalCap, authorityLimit);
+        independentCap = Math.min(independentCap, authorityLimit);
         if (authorityLimit < target) {
           target = authorityLimit;
           limiterSource = "movement_authority";
@@ -29441,7 +29833,11 @@ public final class RuntimeDispatchService {
       }
     }
     if (aspect != SignalAspect.STOP) {
-      envelope = envelope.withSignalCap(signalCap);
+      // 单独标记由黄灯收紧的部分，人工驾驶的紧急制动线仍须受线路和移动授权约束。
+      envelope =
+          aspect != SignalAspect.PROCEED
+              ? envelope.withCautionCap(signalCap, independentCap)
+              : envelope.withSignalCap(signalCap);
     }
     // 沿已扫描到的前车距离预先降到注意速度。只叠加限速，绝不据此停车、放宽信号或延伸授权。
     if (aspect == SignalAspect.PROCEED

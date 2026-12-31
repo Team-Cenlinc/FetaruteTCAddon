@@ -697,9 +697,8 @@ public final class FtaEtaCommand {
   private SuggestionProvider<CommandSender> graphNodeIdSuggestions(String placeholder) {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix = input != null ? input.lastRemainingToken() : "";
-          prefix = normalizeNodeIdArg(prefix).toLowerCase(Locale.ROOT);
-
+          String prefix =
+              CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
           List<String> suggestions = new ArrayList<>();
           if (prefix.isBlank() && placeholder != null && !placeholder.isBlank()) {
             suggestions.add(placeholder);
@@ -718,21 +717,9 @@ public final class FtaEtaCommand {
             return suggestions;
           }
 
-          List<String> nodeIds = new ArrayList<>();
-          for (RailNode node : snapshotOpt.get().graph().nodes()) {
-            if (node == null || node.id() == null) {
-              continue;
-            }
-            String raw = node.id().value();
-            if (raw == null) {
-              continue;
-            }
-            String lower = raw.toLowerCase(Locale.ROOT);
-            if (prefix.isBlank() || lower.startsWith(prefix)) {
-              nodeIds.add('"' + raw + '"');
-            }
-          }
-          nodeIds.stream().distinct().sorted().limit(SUGGESTION_LIMIT).forEach(suggestions::add);
+          suggestions.addAll(
+              CommandSuggestionProviders.nodeIds(
+                  snapshotOpt.get().graph(), prefix, SUGGESTION_LIMIT));
           return suggestions;
         });
   }

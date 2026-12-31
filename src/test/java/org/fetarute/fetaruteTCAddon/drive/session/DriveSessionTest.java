@@ -9,11 +9,23 @@ import static org.mockito.Mockito.mock;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.UUID;
 import org.bukkit.inventory.ItemStack;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SpeedEnvelope;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
 import org.fetarute.fetaruteTCAddon.drive.cab.CabConfig;
 import org.fetarute.fetaruteTCAddon.drive.cab.CabSystems;
+import org.fetarute.fetaruteTCAddon.drive.cab.CabTick;
+import org.fetarute.fetaruteTCAddon.drive.cab.CabVehicle;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverLink;
+import org.fetarute.fetaruteTCAddon.drive.driver.DriverProtection;
 import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveMode;
 import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveParams;
 import org.fetarute.fetaruteTCAddon.drive.dynamics.Notch;
@@ -27,6 +39,24 @@ import org.junit.jupiter.api.Test;
 class DriveSessionTest {
 
   private final DriveConfig config = DriveConfig.defaults();
+
+  /** 共享区调度可重复收紧到零速。控车动作立即停住，成绩只记录之后独立发生的普通强停。 */
+  @Test
+  void repeatedSectionStopsKeepEmergencyBrakeWithoutChargingDriver() {
+    var session = newSession();
+    var link = new DriverLink(session.playerId(), "T1", null, session::odometerBlocks, () -> 1L);
+    session.attachDriverLink(link);
+    session.resetSpeed(10);
+    session.stopImmediately(DriverInterrupt.SECTION_STOP);
+    assertTrue(session.isStopped());
+    assertEquals(Notch.EB, session.notch());
+    session.stopImmediately(DriverInterrupt.SECTION_STOP);
+    assertEquals(100, link.liveResult(OptionalLong.empty()).points());
+    session.resetSpeed(10);
+    session.stopImmediately(DriverInterrupt.EMERGENCY_INSTANT);
+    assertTrue(session.isStopped());
+    assertEquals(1, link.forcedStops());
+  }
 
   @Test
   void onlyStoppedTrainingTrainLatchesTerminalBrake() {
@@ -43,6 +73,146 @@ class DriveSessionTest {
     assertEquals(Notch.Kind.BRAKE, session.notch().kind());
   }
 
+  @Test
+  void staleDirectiveStillStopsSharedTrainWithoutChangingControl() {
+    DriveSession session = newSession();
+    long[] tick = {1};
+    var link =
+        new DriverLink(session.playerId(), "T1", null, session::odometerBlocks, () -> tick[0]);
+    session.attachDriverLink(link);
+    link.observeSection(new SectionIndication(1, 2, false, Optional.empty()), () -> true);
+    session.resetSpeed(2.0);
+    link.acceptDirective(
+        new DriverDirective(SignalAspect.PROCEED, null, 12, 12, true, OptionalLong.empty(), null));
+    tick[0] += config.driver().staleHandbackTicks() + 1;
+    session.superviseDriver(Notch.N, tick[0]);
+    assertTrue(link.serviceStopRequested());
+    assertFalse(link.handbackRequested());
+    assertEquals(Notch.B4, session.superviseDriver(Notch.N, ++tick[0]));
+    link.releaseSection();
+    session.superviseDriver(Notch.N, ++tick[0]);
+    assertTrue(link.handbackRequested());
+  }
+
+  @Test
+  void suddenCautionAppliesServiceBeforeEmergency() {
+    DriveSession session = newSession();
+    long[] tick = {1};
+    DriverLink link =
+        new DriverLink(session.playerId(), "T1", null, session::odometerBlocks, () -> tick[0]);
+    session.attachDriverLink(link);
+    session.resetSpeed(18.0);
+    link.acceptDirective(
+        new DriverDirective(SignalAspect.PROCEED, null, 22, 22, true, OptionalLong.empty(), null));
+    session.superviseDriver(Notch.N, tick[0]);
+    assertEquals(DriverProtection.Intervention.NONE, link.lastDecision().intervention());
+    tick[0]++;
+    link.acceptDirective(
+        new DriverDirective(
+            SignalAspect.CAUTION,
+            null,
+            10,
+            10,
+            true,
+            OptionalLong.empty(),
+            SpeedEnvelope.empty().withCautionCap(10, 22)));
+    assertEquals(Notch.B4, session.superviseDriver(Notch.P3, tick[0]));
+    assertEquals(DriverProtection.Intervention.SERVICE, link.lastDecision().intervention());
+    assertTrue(link.lastDecision().tractionInhibited());
+    assertEquals(10, link.lastDecision().permittedBps());
+  }
+
+  private DriverLink brakingSignal(
+      DriveSession session, long distance, double speed, SignalAspect display) {
+    DriverLink link =
+        new DriverLink(session.playerId(), "T1", null, session::odometerBlocks, () -> 1L);
+    session.attachDriverLink(link);
+    session.resetSpeed(speed);
+    link.acceptDirective(
+        new DriverDirective(
+            SignalAspect.STOP,
+            StopControlMode.BRAKING_WITHIN_AUTHORITY,
+            0,
+            speed,
+            false,
+            OptionalLong.of(distance),
+            null,
+            display));
+    return link;
+  }
+
+  @Test
+  void brakingYellowStartsServiceAtTheBrakingCurveBeforeOverspeed() {
+    DriveSession session = newSession();
+    DriverLink link = brakingSignal(session, 168, 18, SignalAspect.CAUTION);
+    assertEquals(Notch.B4, session.superviseDriver(Notch.N, 1));
+    assertEquals(DriverProtection.Intervention.SERVICE, link.lastDecision().intervention());
+  }
+
+  private static List<ItemStack> hotbarItems() {
+    List<ItemStack> hotbar = new ArrayList<>();
+    for (int i = 0; i < Notch.SLOT_COUNT; i++) {
+      hotbar.add(mock(ItemStack.class));
+    }
+    return hotbar;
+  }
+
+  private DriveSession locomotive(CabSystems cab, double decel) {
+    List<ItemStack> hotbar = hotbarItems();
+    return new DriveSession(
+        UUID.randomUUID(),
+        "Steve",
+        new SeatBinding("T1", 0, 0),
+        new DriveParams(DriveMode.LOCO, 1, decel, 22, 1),
+        config,
+        hotbar,
+        TrainSetup.alwaysReady(PowerSupply.PTG5, SetupTimings.defaults()),
+        cab);
+  }
+
+  @Test
+  void chargedCylinderDoesNotPayForPipeReductionAgainAtYellow() {
+    CabSystems cab =
+        CabSystems.hotHandover(
+            CabConfig.defaults(), new CabVehicle(DriveMode.LOCO, false, 6, 7), 0);
+    for (int tick = 1; tick <= 100; tick++) {
+      cab.tick(tick, 0.05, new CabTick(true, true, 1, false, false, 10, false, true, true));
+    }
+    DriveSession session = locomotive(cab, 1.8);
+    DriverLink link = brakingSignal(session, 38, 10, SignalAspect.CAUTION);
+    assertEquals(Notch.B4, session.superviseDriver(Notch.B4, 101));
+    assertEquals(
+        DriverProtection.Intervention.NONE,
+        link.lastDecision().intervention(),
+        "司机已经在 B4，尚有停车余量，不应计入防护介入");
+    double permitted = link.lastDecision().permittedBps();
+    assertEquals(Notch.B4, session.superviseDriver(Notch.N, 102));
+    assertEquals(
+        DriverProtection.Intervention.SERVICE,
+        link.lastDecision().intervention(),
+        "同一位置缓解时，整格测距的预留量应接续 B4");
+    assertEquals(permitted, link.lastDecision().permittedBps(), "档位不改变真实授权");
+    brakingSignal(session, 1, 10, SignalAspect.STOP);
+    assertEquals(Notch.EB, session.superviseDriver(Notch.B4, 103), "已有 B4 不能跳过真实越界保护");
+  }
+
+  @Test
+  void possibleEmergencyStopDoesNotInstantlyZeroLocomotiveSpeed() {
+    DriveSession session =
+        locomotive(
+            CabSystems.hotHandover(
+                CabConfig.defaults(), new CabVehicle(DriveMode.LOCO, false, 6, 7), 0),
+            1.0);
+    DriverLink link = brakingSignal(session, 40, 10, SignalAspect.STOP);
+    assertEquals(Notch.EB, session.superviseDriver(Notch.N, 1));
+    assertEquals(DriverProtection.Intervention.EMERGENCY, link.lastDecision().intervention());
+    assertEquals(10, session.speedBps());
+    link = brakingSignal(session, 30, 10, SignalAspect.STOP);
+    assertEquals(Notch.EB, session.superviseDriver(Notch.EB, 2));
+    assertEquals(DriverProtection.Intervention.CLAMP, link.lastDecision().intervention());
+    assertEquals(0, session.speedBps());
+  }
+
   private DriveSession newSession() {
     return newSession(new SeatBinding("T1", 0, 0));
   }
@@ -52,10 +222,7 @@ class DriveSessionTest {
   }
 
   private DriveSession newSession(SeatBinding binding, DriveConfig sessionConfig) {
-    List<ItemStack> hotbar = new ArrayList<>();
-    for (int i = 0; i < Notch.SLOT_COUNT; i++) {
-      hotbar.add(mock(ItemStack.class));
-    }
+    List<ItemStack> hotbar = hotbarItems();
     return new DriveSession(
         UUID.randomUUID(),
         "Steve",
@@ -441,10 +608,7 @@ class DriveSessionTest {
 
   @Test
   void tractionIsBlockedUntilTheTrainHasBeenStarted() {
-    List<ItemStack> hotbar = new ArrayList<>();
-    for (int i = 0; i < Notch.SLOT_COUNT; i++) {
-      hotbar.add(mock(ItemStack.class));
-    }
+    List<ItemStack> hotbar = hotbarItems();
     TrainSetup setup = new TrainSetup(PowerSupply.PTG5, new SetupTimings(0, 0, 0, 0, 0, 0));
     DriveSession session =
         new DriveSession(
@@ -464,10 +628,7 @@ class DriveSessionTest {
 
   @Test
   void simulationSystemsBlockTractionUntilTheParkingBrakeIsReleasedAndTheBrakeTestDone() {
-    List<ItemStack> hotbar = new ArrayList<>();
-    for (int i = 0; i < Notch.SLOT_COUNT; i++) {
-      hotbar.add(mock(ItemStack.class));
-    }
+    List<ItemStack> hotbar = hotbarItems();
     CabSystems cab = CabSystems.simulation(CabConfig.defaults(), false, 900, false, 0);
     DriveSession session =
         new DriveSession(

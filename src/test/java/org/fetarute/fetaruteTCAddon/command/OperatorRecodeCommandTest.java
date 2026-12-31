@@ -98,6 +98,45 @@ class OperatorRecodeCommandTest {
   }
 
   @Test
+  void serviceCodesRequireMatchingPreviewAndCurrentStorage(@TempDir Path dir) throws Exception {
+    try (var db = TransitTestStorage.open(dir)) {
+      var op = db.operator(db.company("A"), "OP", null);
+      var line = db.line(op, "L", "line", null);
+      var p = db.provider();
+      when(storage.provider()).thenReturn(Optional.of(p));
+      var command = new ServiceRecodeCommand(plugin);
+      when(player.hasPermission("fetarute.admin")).thenReturn(false);
+      command.run(player, p, "A", "OP", "L", Optional.empty(), "N", false);
+      when(player.hasPermission("fetarute.admin")).thenReturn(true);
+      command.run(player, p, "A", "OP", "L", Optional.empty(), "N", true);
+      assertEquals("L", p.lines().findById(line.id()).orElseThrow().code());
+      command.run(player, p, "A", "OP", "L", Optional.empty(), "N", false);
+      verify(player)
+          .sendMessage(
+              Component.empty()
+                  .clickEvent(
+                      ClickEvent.suggestCommand(
+                          CommandUx.quotedCommand(
+                                  "/fta line recode",
+                                  op.companyId().toString(),
+                                  op.id().toString(),
+                                  line.id().toString())
+                              + " N --confirm")));
+      command.run(player, p, "A", "OP", "L", Optional.empty(), "X", true);
+      assertEquals("L", p.lines().findById(line.id()).orElseThrow().code());
+      command.run(player, p, "A", "OP", "L", Optional.empty(), "N", false);
+      when(storage.provider()).thenReturn(Optional.empty());
+      command.run(player, p, "A", "OP", "L", Optional.empty(), "N", true);
+      when(storage.provider()).thenReturn(Optional.of(p));
+      assertEquals("L", p.lines().findById(line.id()).orElseThrow().code());
+      command.run(player, p, "A", "OP", "L", Optional.empty(), "N", false);
+      command.run(player, p, "A", "OP", "L", Optional.empty(), "N", true);
+      assertEquals("N", p.lines().findById(line.id()).orElseThrow().code());
+      verify(plugin).reloadRouteDefinitions(p);
+    }
+  }
+
+  @Test
   void confirmIsBoundToThePreview(@TempDir Path dir) throws Exception {
     try (var db = TransitTestStorage.open(dir)) {
       var op = db.operator(db.company("A"), "OLD", null);

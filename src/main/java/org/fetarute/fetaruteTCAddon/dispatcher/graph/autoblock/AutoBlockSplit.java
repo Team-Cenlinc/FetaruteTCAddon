@@ -58,14 +58,4 @@ public record AutoBlockSplit(
     }
     cells = List.copyOf(frozen);
   }
-
-  /** 从 {@code from} 一端起依次经过的全部节点：两端节点加中间的闭塞点。 */
-  public List<NodeId> nodeSequence(NodeId to) {
-    Objects.requireNonNull(to, "to");
-    List<NodeId> sequence = new ArrayList<>(anchors.size() + 2);
-    sequence.add(from);
-    anchors.forEach(anchor -> sequence.add(anchor.nodeId()));
-    sequence.add(to);
-    return List.copyOf(sequence);
-  }
 }

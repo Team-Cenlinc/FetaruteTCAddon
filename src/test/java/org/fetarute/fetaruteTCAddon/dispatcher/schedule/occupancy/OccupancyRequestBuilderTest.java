@@ -36,6 +36,67 @@ import org.junit.jupiter.api.Test;
 
 class OccupancyRequestBuilderTest {
 
+  /** WSD 到 JBS 的 002 是展开路径中的独占出口。保留整条方向证据，截点不能增加授权长度。 */
+  @Test
+  void sectionExitBoundsTheExpandedWindowWithoutChangingRouteEvidence() {
+    var start = NodeId.of("SURC:JBS:WSD:1:004");
+    var next = NodeId.of("SURC:JBS:WSD:1:003");
+    var exit = NodeId.of("SURC:JBS:WSD:1:002");
+    var fixed = NodeId.of("SURC:JBS:WSD:1:001");
+    var physical = List.of(start, next, exit, fixed);
+    var route = List.of(start, fixed);
+    var graph = linearGraph(physical, 27, 24, 33);
+    var builder = new OccupancyRequestBuilder(graph, 1, 0, 0, 0, 52L, 3, msg -> {});
+    var bounded =
+        builder
+            .buildContextFromNodesWithDirectionContext(
+                "rear",
+                Optional.empty(),
+                route,
+                route,
+                0,
+                Instant.EPOCH,
+                0,
+                AuthorizationPurpose.RUNTIME_MOVE,
+                Optional.of(exit))
+            .orElseThrow();
+    assertEquals(physical.subList(0, 3), bounded.pathNodes());
+    assertEquals(physical, bounded.directedContext().orElseThrow().expandedPathNodes());
+    assertEquals(52, bounded.minimumSafeAuthorityDistanceBlocks());
+    var outside = OccupancyResource.forEdge(EdgeId.undirected(exit, fixed));
+    assertFalse(bounded.request().resourceList().contains(outside));
+    assertTrue(
+        builder
+            .buildContextFromNodesWithDirectionContext(
+                "rear",
+                Optional.empty(),
+                route,
+                route,
+                0,
+                Instant.EPOCH,
+                0,
+                AuthorizationPurpose.RUNTIME_MOVE)
+            .orElseThrow()
+            .request()
+            .resourceList()
+            .contains(outside));
+    assertEquals(
+        List.of(start, next),
+        new OccupancyRequestBuilder(graph, 1, 0, 0, 0)
+            .buildContextFromNodesWithDirectionContext(
+                "rear",
+                Optional.empty(),
+                route,
+                route,
+                0,
+                Instant.EPOCH,
+                0,
+                AuthorizationPurpose.RUNTIME_MOVE,
+                Optional.of(exit))
+            .orElseThrow()
+            .pathNodes());
+  }
+
   @Test
   void buildCreatesLookaheadResources() {
     NodeId nodeA = NodeId.of("A");

@@ -205,13 +205,20 @@ final class SignalboxStates {
                   status.progress(),
                   autoPass,
                   permit != null && permit.source == SignalBox.Source.TIMEOUT,
-                  skipping(name)),
+                  skipping(name),
+                  world.section(name).map(SignalboxState.Section::from)),
               order(status.status()),
               status.since()));
     }
     rows.sort(
         Comparator.comparingInt(Row::order)
             .thenComparing(Row::since)
+            .thenComparingInt(
+                row ->
+                    row.row()
+                        .section()
+                        .map(SignalboxState.Section::position)
+                        .orElse(Integer.MAX_VALUE))
             .thenComparing(row -> row.row().label()));
     return rows;
   }

@@ -23,6 +23,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.RunCurveModel;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPath;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -36,6 +38,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteLifecycleMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.LayoverRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TerminalKeyResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.DepotSpawnPattern;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.OnDemandTrip;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.spawn.SpawnPatternLength;
@@ -171,7 +174,6 @@ final class CallPlanner {
           .TrainCartsDepotSpawner
           .ENTRY_PLAYER_RADIUS_BLOCKS;
   private static final long DEFAULT_TRAIN_LENGTH_BLOCKS = 48L;
-  static final int BODY_MARGIN_BLOCKS = 4;
   private static final int STANDBY_OVERHEAD_SECONDS = 15;
   private static final int ENTRY_OVERHEAD_SECONDS = 20;
   private static final int DEPOT_OVERHEAD_SECONDS = 40;
@@ -497,7 +499,7 @@ final class CallPlanner {
     World world = Bukkit.getWorld(worldGraph.worldId());
     OccupancyManager occupancy = plugin.getOccupancyManager();
     for (PathPoint point : geometry.candidatesFor(stopIndex)) {
-      if (occupancy != null && occupancy.isNodeOccupied(point.node())) {
+      if (occupancy != null && !entryAvailable(worldGraph.graph(), point.node(), occupancy)) {
         continue;
       }
       Optional<Vector> position =
@@ -508,6 +510,21 @@ final class CallPlanner {
       return Optional.of(geometry.entryAt(point));
     }
     return Optional.empty();
+  }
+
+  /** 虚拟点的两条相邻边分别承载车身和发车方向。已有占用时继续找点，落车前仍须完整授权。 */
+  static boolean entryAvailable(RailGraph graph, NodeId point, OccupancyManager occupancy) {
+    if (occupancy.isNodeOccupied(point)) {
+      return false;
+    }
+    if (AutoBlockIds.isAutoBlock(point)) {
+      for (RailEdge edge : graph.edgesFrom(point)) {
+        if (occupancy.getClaim(OccupancyResource.forEdge(edge.id())).isPresent()) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   /**
@@ -587,10 +604,10 @@ final class CallPlanner {
      * <p>生成点要求：
      *
      * <ul>
-     *   <li>是区间点（{@code INTERVAL}）；
+     *   <li>是区间点（{@code INTERVAL}）或普通轨自动点，自动点车身须完整落在身后一条边；
      *   <li>所在区段的起点不是交路首个节点（从首站起跑的车走首站的车源），区段两端都不是 DYNAMIC 停靠——运行时按交路节点之间的最短路认车的位置， DYNAMIC
      *       选台后路径可能不经过它；
-     *   <li>身后车长加 {@link #BODY_MARGIN_BLOCKS} 格那一段只有区间点（没有道岔、咽喉、车站、车库），也没有越过交路首个节点。
+     *   <li>身后车长加 {@link OnDemandTrip#BODY_MARGIN_BLOCKS} 格那一段只有区间点（没有道岔、咽喉、车站、车库），也没有越过交路首个节点。
      * </ul>
      */
     static RouteGeometry build(
@@ -645,9 +662,9 @@ final class CallPlanner {
       boolean[] plain = new boolean[pathNodes.size()];
       for (int k = 0; k < pathNodes.size(); k++) {
         plain[k] =
-            graph.findNode(pathNodes.get(k)).map(RouteGeometry::isIntervalWaypoint).orElse(false);
+            graph.findNode(pathNodes.get(k)).map(RouteGeometry::isIntervalPoint).orElse(false);
       }
-      long body = trainLength + BODY_MARGIN_BLOCKS;
+      long body = trainLength + OnDemandTrip.BODY_MARGIN_BLOCKS;
       List<PathPoint> points = new ArrayList<>(pathNodes.size());
       for (int k = 0; k < pathNodes.size(); k++) {
         int segment = segments.get(k);
@@ -658,7 +675,11 @@ final class CallPlanner {
                 && segment < size - 1
                 && (routeNode || !dynamicAt(stops, segment) && !dynamicAt(stops, segment + 1))
                 && distances.get(k) >= body
-                && bodyPlain(plain, distances, k, body);
+                && bodyPlain(plain, distances, k, body)
+                && (!AutoBlockIds.isAutoBlock(pathNodes.get(k))
+                    || AutoBlockSpans.entryApproach(graph, pathNodes.get(k), pathNodes.get(k - 1))
+                        .filter(edge -> edge.lengthBlocks() > body)
+                        .isPresent());
         points.add(new PathPoint(pathNodes.get(k), segment, routeNode, distances.get(k), ok));
       }
       return new RouteGeometry(now, trainLength, List.copyOf(points), positions, legs);
@@ -682,11 +703,12 @@ final class CallPlanner {
           && DynamicStopMatcher.isDynamicStop(stops.get(index));
     }
 
-    private static boolean isIntervalWaypoint(RailNode node) {
-      return node.type() == NodeType.WAYPOINT
-          && node.waypointMetadata()
-              .map(meta -> meta.kind() == WaypointKind.INTERVAL)
-              .orElse(false);
+    private static boolean isIntervalPoint(RailNode node) {
+      return node.type() == NodeType.AUTO_BLOCK
+          || node.type() == NodeType.WAYPOINT
+              && node.waypointMetadata()
+                  .map(meta -> meta.kind() == WaypointKind.INTERVAL)
+                  .orElse(false);
     }
 
     /** 本站上游能当生成点的点，离本站由近到远（至少 {@link #ENTRY_MIN_DISTANCE_BLOCKS} 格）。 */

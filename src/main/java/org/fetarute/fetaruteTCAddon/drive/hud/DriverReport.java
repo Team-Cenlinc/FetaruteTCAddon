@@ -133,6 +133,14 @@ public final class DriverReport {
               Map.of(
                   "start", delay(score.delayAtStartSeconds()),
                   "end", delay(score.delayAtEndSeconds()))));
+      if (score.delayReliefSeconds() > 0 && score.chargeableDelaySeconds().isPresent()) {
+        lines.add(
+            Line.of(
+                "drive.task.sheet.delay-relief",
+                Map.of(
+                    "relief", String.valueOf(score.delayReliefSeconds()),
+                    "charged", String.valueOf(score.chargeableDelaySeconds().getAsLong()))));
+      }
     }
     return lines;
   }

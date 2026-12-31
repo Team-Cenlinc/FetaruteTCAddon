@@ -369,7 +369,7 @@ final class CorridorCatchUp {
     for (TimetableConflictChecker.Slot slot : footprint.slots()) {
       boolean exclusive =
           switch (slot.kind()) {
-            case TRACK, JUNCTION -> true;
+            case TRACK, JUNCTION -> slot.capacity() == 1;
             case PLATFORM -> slot.capacity() <= 1 && slot.key().startsWith("platform:");
             case SINGLE_LINE -> false;
           };

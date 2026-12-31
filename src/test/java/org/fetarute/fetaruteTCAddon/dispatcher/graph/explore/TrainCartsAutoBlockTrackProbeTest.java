@@ -21,9 +21,12 @@ import com.bergerkiller.bukkit.common.bases.IntVector3;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import com.bergerkiller.bukkit.tc.rails.type.RailType;
+import com.bergerkiller.bukkit.tc.rails.type.RailTypeRegular;
 import java.util.List;
 import java.util.Optional;
+import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.data.Rail;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfall;
 import org.junit.jupiter.api.Test;
@@ -255,8 +258,52 @@ final class TrainCartsAutoBlockTrackProbeTest {
     assertFalse(probe.eligible(rail));
   }
 
+  /** 普通平轨的 TC 可选扳向不是实际连接，核对本格、侧线与牌子，不触发区块加载。 */
   @Test
-  void retainsTheExistingExclusionForSignsAndOrdinaryRails() {
+  void levelOrdinaryTrackChecksActualSidesAndSigns() {
+    RailPiece piece = mock(RailPiece.class);
+    var type = mock(RailTypeRegular.class);
+    World world = mock(World.class);
+    Block block = mock(Block.class);
+    Rail rail = mock(Rail.class);
+    when(piece.type()).thenReturn(type);
+    when(piece.block()).thenReturn(block);
+    when(piece.signs()).thenReturn(new TrackedSign[0]);
+    when(block.getBlockData()).thenReturn(rail);
+    when(rail.getShape()).thenReturn(Rail.Shape.EAST_WEST);
+    when(block.getWorld()).thenReturn(world);
+    when(block.getY()).thenReturn(64);
+    Block side = mock(Block.class);
+    when(world.getBlockAt(
+            org.mockito.ArgumentMatchers.anyInt(),
+            org.mockito.ArgumentMatchers.anyInt(),
+            org.mockito.ArgumentMatchers.anyInt()))
+        .thenReturn(side);
+    var probe = probe();
+    assertEquals(Optional.of(AutoBlockShortfall.Reason.ANCHOR_AMBIGUOUS), probe.blocker(piece));
+    when(world.isChunkLoaded(
+            org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt()))
+        .thenReturn(true);
+    assertTrue(probe.eligible(piece));
+    Rail neighbour = mock(Rail.class);
+    when(side.getBlockData()).thenReturn(neighbour);
+    when(neighbour.getShape()).thenReturn(Rail.Shape.EAST_WEST);
+    assertTrue(probe.eligible(piece));
+    when(neighbour.getShape()).thenReturn(Rail.Shape.ASCENDING_NORTH);
+    assertEquals(Optional.of(AutoBlockShortfall.Reason.JUNCTION), probe.blocker(piece));
+    when(neighbour.getShape()).thenReturn(Rail.Shape.NORTH_SOUTH);
+    assertFalse(probe.eligible(piece));
+    when(neighbour.getShape()).thenReturn(Rail.Shape.EAST_WEST);
+    when(rail.getShape()).thenReturn(Rail.Shape.NORTH_WEST);
+    assertFalse(probe.eligible(piece));
+    when(rail.getShape()).thenReturn(Rail.Shape.EAST_WEST);
+    var sign = mock(TrackedSign.class);
+    when(piece.signs()).thenReturn(new TrackedSign[] {sign});
+    assertEquals(Optional.of(AutoBlockShortfall.Reason.SIGNED), probe.blocker(piece));
+  }
+
+  @Test
+  void retainsTheExistingExclusionForSignsAndUnknownRails() {
     TrainCartsAutoBlockTrackProbe probe = probe();
     RailPiece rail = railWithNodes(nodeAt(8.5));
     when(rail.signs()).thenReturn(new TrackedSign[] {mock(TrackedSign.class)});
@@ -264,7 +311,7 @@ final class TrainCartsAutoBlockTrackProbeTest {
     assertEquals(Optional.of(AutoBlockShortfall.Reason.SIGNED), probe.blocker(rail));
     when(rail.type()).thenReturn(mock(RailType.class));
     assertFalse(probe.eligible(rail));
-    assertEquals(Optional.of(AutoBlockShortfall.Reason.NOT_TCC), probe.blocker(rail));
+    assertEquals(Optional.of(AutoBlockShortfall.Reason.UNSUPPORTED), probe.blocker(rail));
     assertFalse(probe.eligible(null));
     assertFalse(probe.eligible(RailPiece.NONE));
   }

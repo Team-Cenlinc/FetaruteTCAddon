@@ -27,8 +27,11 @@ import org.fetarute.fetaruteTCAddon.company.model.Route;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockIds;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSpans;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.EdgeDeparture;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPathFinder;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
@@ -545,6 +548,11 @@ public final class SimpleTicketAssigner implements TicketAssigner {
    */
   private int materializationsThisTick;
 
+  /** 默认两轮发车检查。即使缩短发车间隔，也不逐 tick 重新遍历预测。 */
+  private static final Duration DEPOT_LOOKAHEAD = Duration.ofSeconds(10);
+
+  private Instant nextDepotForecast = Instant.MIN;
+
   /** 出车成功次数（含 Layover 复用）。 */
   private final java.util.concurrent.atomic.LongAdder spawnSuccess =
       new java.util.concurrent.atomic.LongAdder();
@@ -861,8 +869,8 @@ public final class SimpleTicketAssigner implements TicketAssigner {
    *
    * <p>生成点在两个交路节点之间时，要落在入路下标处的节点到下一个节点的最短路上（运行时按这条路认车的位置），否则不生成。
    */
-  private Optional<DepotSpawner.EntrySpawn> entrySpawnGeometry(
-      RailGraph graph, RouteDefinition route, OnDemandTrip.Entry entry) {
+  static Optional<DepotSpawner.EntrySpawn> entrySpawnGeometry(
+      UUID worldId, RailGraph graph, RouteDefinition route, OnDemandTrip.Entry entry) {
     List<NodeId> nodes = route.waypoints();
     int index = entry.index();
     NodeId here = entryNode(entry, route);
@@ -899,9 +907,17 @@ public final class SimpleTicketAssigner implements TicketAssigner {
             .filter(path -> path.nodes().size() >= 2)
             .map(path -> path.nodes().get(path.nodes().size() - 2));
     Optional<double[]> alongTrack = entryHeadingAlongTrack(graph, here, aheadNode, behindNode);
+    Optional<RailEdge> approach = Optional.empty();
+    if (AutoBlockIds.isAutoBlock(here)) {
+      approach = behindNode.flatMap(behind -> AutoBlockSpans.entryApproach(graph, here, behind));
+      if (approach.isEmpty() || alongTrack.isEmpty() || aheadNode.equals(behindNode)) {
+        return Optional.empty();
+      }
+    }
     if (alongTrack.isPresent()) {
       return Optional.of(
-          new DepotSpawner.EntrySpawn(index, here, alongTrack.get()[0], alongTrack.get()[1]));
+          new DepotSpawner.EntrySpawn(
+              index, here, worldId, approach, alongTrack.get()[0], alongTrack.get()[1]));
     }
     Optional<org.bukkit.util.Vector> ahead =
         aheadNode
@@ -931,7 +947,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
     if (Math.abs(x) < 1.0E-6 && Math.abs(z) < 1.0E-6) {
       return Optional.empty();
     }
-    return Optional.of(new DepotSpawner.EntrySpawn(index, here, x, z));
+    return Optional.of(new DepotSpawner.EntrySpawn(index, here, worldId, approach, x, z));
   }
 
   /**
@@ -968,19 +984,6 @@ public final class SimpleTicketAssigner implements TicketAssigner {
   private static double[] horizontalUnit(double dx, double dz) {
     double length = Math.sqrt(dx * dx + dz * dz);
     return length < 1.0E-6 ? new double[] {0.0, 0.0} : new double[] {dx / length, dz / length};
-  }
-
-  /** 节点所在世界（按牌子登记表找，不限节点类型）。 */
-  private Optional<java.util.UUID> resolveNodeWorldId(NodeId nodeId) {
-    Map<String, SignNodeRegistry.SignNodeInfo> infos = signNodeRegistry.snapshotInfos();
-    if (infos == null || infos.isEmpty() || nodeId == null) {
-      return Optional.empty();
-    }
-    return infos.values().stream()
-        .filter(info -> info != null && info.definition() != null)
-        .filter(info -> nodeId.equals(info.definition().nodeId()))
-        .map(SignNodeRegistry.SignNodeInfo::worldId)
-        .findFirst();
   }
 
   /** 去掉区间生成的入路下标，其余照旧。 */
@@ -1227,14 +1230,71 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       if (spawnManager instanceof TimetableSpawnManager) {
         tryDispatchPendingLayover(now, Optional.of(provider), Optional.empty());
       }
+    } else {
+      // 取出来的票已经不在队列里：处理途中抛异常而不给它去向，它就丢了，所属服务的 backlog 也永远降不回来。
+      settledDueTickets.clear();
+      try {
+        processDueTickets(provider, now, dueTickets, selectedDepotsThisTick);
+      } finally {
+        settledDueTickets.clear();
+      }
+    }
+    preloadUpcomingDepots(now);
+  }
+
+  /** 在本轮派发结束后只读预测下一批出库点。复用车库作业的 CRET、线路车库池和动态股道展开， 每班仅预热一个候选，不占进路、不绑定选股结果。正式发车依然重新选股和验权。 */
+  private void preloadUpcomingDepots(Instant now) {
+    if (!(spawnManager instanceof SpawnForecastSupport forecast)
+        || now.isBefore(nextDepotForecast)) {
       return;
     }
-    // 取出来的票已经不在队列里：处理途中抛异常而不给它去向，它就丢了，所属服务的 backlog 也永远降不回来。
-    settledDueTickets.clear();
-    try {
-      processDueTickets(provider, now, dueTickets, selectedDepotsThisTick);
-    } finally {
-      settledDueTickets.clear();
+    // 默认轮询略早于五秒也应再看一次，避免两个窗口之间留下空隙。
+    nextDepotForecast = now.plusSeconds(4);
+    List<SpawnTicket> departures =
+        spawnManager instanceof TimetableSpawnManager scheduled
+            ? scheduled.plannedDepartures(now, now.plus(DEPOT_LOOKAHEAD), Optional.empty())
+            : forecast.snapshotForecast(now, DEPOT_LOOKAHEAD, 1);
+    if (departures.isEmpty()) {
+      return;
+    }
+    Map<UUID, List<SpawnDepot>> pools = new HashMap<>();
+    Set<NodeId> requested = new HashSet<>();
+    for (SpawnTicket ticket :
+        departures.stream().sorted(Comparator.comparing(SpawnTicket::dueAt)).toList()) {
+      UUID routeId = ticket.service().routeId();
+      if (routeDefinitions
+          .findRecord(routeId)
+          .filter(record -> record.route().operationType() != RouteOperationType.RETURN)
+          .isEmpty()) {
+        continue;
+      }
+      Set<String> tracks = departureTracksOf(this::cachedLineDepots, ticket, pools);
+      if (tracks.isEmpty()) {
+        continue;
+      }
+      NodeId depot =
+          tracks.stream()
+              .map(NodeId::of)
+              .filter(node -> !occupancyManager.isNodeOccupied(node))
+              .findFirst()
+              .orElseGet(() -> NodeId.of(tracks.iterator().next()));
+      if (requested.add(depot)) {
+        DepotSpawner.ChunkStatus status = depotSpawner.preloadDepotChunks(depot, true);
+        if (status != DepotSpawner.ChunkStatus.READY) {
+          debugLogger.accept(
+              "车库预取: route="
+                  + ticket.service().routeCode()
+                  + " depot="
+                  + depot.value()
+                  + " due="
+                  + ticket.dueAt()
+                  + " status="
+                  + status);
+        }
+        if (requested.size() >= 2 * maxSpawnPerTick) {
+          break;
+        }
+      }
     }
   }
 
@@ -4309,7 +4369,8 @@ public final class SimpleTicketAssigner implements TicketAssigner {
 
     Optional<java.util.UUID> worldIdOpt =
         entry.isPresent()
-            ? resolveNodeWorldId(entryNode(entry.get(), route))
+            ? railGraphService.findWorldIdForConnectedPair(
+                entryNode(entry.get(), route), route.waypoints().get(entry.get().index() + 1))
             : resolveDepotWorldId(service, effectiveTicket.selectedDepotNodeId());
     if (worldIdOpt.isEmpty()) {
       releaseSpawnLease(spawnLease);
@@ -4333,7 +4394,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
             : resolveDepotSpawnWaypoints(route, service, effectiveTicket);
     Optional<DepotSpawner.EntrySpawn> entrySpawn = Optional.empty();
     if (entry.isPresent()) {
-      entrySpawn = entrySpawnGeometry(graphOpt.get(), route, entry.get());
+      entrySpawn = entrySpawnGeometry(worldIdOpt.get(), graphOpt.get(), route, entry.get());
       if (entrySpawn.isEmpty()) {
         releaseSpawnLease(spawnLease);
         // 生成点不在运行时的最短路上（覆盖、封锁改了路）：不耗重试预算，等区间生成试够了改走交路本来的车源
@@ -4504,8 +4565,25 @@ public final class SimpleTicketAssigner implements TicketAssigner {
       deferWithoutAttempt(prepared.ticket(), now, "spawn-per-tick-limit");
       return Optional.empty();
     }
-    materializationsThisTick++;
     try {
+      DepotSpawner.ChunkStatus chunks =
+          prepared
+              .gateRequest()
+              .selectedDepotNode()
+              .filter(ignored -> prepared.entry().isEmpty())
+              .map(node -> depotSpawner.preloadDepotChunks(node, false))
+              .orElse(DepotSpawner.ChunkStatus.READY);
+      if (chunks != DepotSpawner.ChunkStatus.READY) {
+        runtimeDispatchService.cancelPreparedDepotSpawnDynamicAuthority(prepared.trainName());
+        releaseSpawnLease(prepared.spawnLease());
+        if (chunks == DepotSpawner.ChunkStatus.FAILED) {
+          requeue(prepared.ticket(), now, "depot-chunks-failed");
+        } else {
+          deferWithoutAttempt(prepared.ticket(), now, "depot-chunks-loading");
+        }
+        return Optional.empty();
+      }
+      materializationsThisTick++;
       Optional<DepotSpawner.MaterializedSpawn> materializedSpawn =
           prepared.entry().isPresent()
               ? depotSpawner.spawnAtEntry(
@@ -5016,6 +5094,7 @@ public final class SimpleTicketAssigner implements TicketAssigner {
 
       if (key.startsWith("spawn-failed")
           || key.startsWith("graph-missing")
+          || key.startsWith("depot-chunks-failed")
           || key.startsWith("depot-world-missing")) {
         warnThrottled(
             "spawn:" + key + ":" + routeCode,

@@ -92,6 +92,15 @@ class TccTrackEditGuardTest {
     assertFalse(guard.test(world, Set.of(cell(1))));
   }
 
+  /** 重启时固定占用尚未恢复，持久化共享名单也能拒绝施工。 */
+  @Test
+  void protectedRosterWithoutClaimsStillBlocksEditing() {
+    var world = world();
+    var guard = new TccTrackEditGuard(graphs(world, true), List::of, () -> List.of(B.value()));
+    assertFalse(guard.test(world, Set.of(cell(1))));
+    assertTrue(guard.test(world, Set.of(cell(10000))));
+  }
+
   @Test
   void emptyClaimsAllowEditing() {
     World world = world();

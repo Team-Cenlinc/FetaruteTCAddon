@@ -12,12 +12,14 @@ import static org.mockito.Mockito.when;
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.DriverControlTags;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StopControlMode;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverDirective;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -65,6 +67,25 @@ class DriverControlRegistryTest {
   }
 
   @Test
+  void sectionRequiresExactBindingAndManualHold() {
+    var train = properties("T-1");
+    var driver = link("T-1", train);
+    registry.bind(train, driver);
+    assertSame(driver, registry.sectionDriver(train).orElseThrow());
+    assertTrue(registry.sectionDriver(properties("T-1")).isEmpty());
+    registry.setPlatformHold(name -> true);
+    assertTrue(registry.sectionDriver(train).isEmpty());
+    registry.setPlatformHold(name -> false);
+    assertFalse(registry.holdsForSection(train));
+    driver.observeSection(new SectionIndication(2, 2, true, Optional.empty()), () -> false);
+    assertTrue(registry.holdsForSection(train));
+    driver.enterAto();
+    assertFalse(registry.holdsForSection(train));
+    registry.unbind(driver);
+    assertTrue(registry.sectionDriver(train).isEmpty());
+  }
+
+  @Test
   @DisplayName("登记写入驾驶员标签，解除时清掉")
   void bindAndUnbindManageTheTag() {
     TrainProperties properties = properties("T-1");
@@ -74,6 +95,10 @@ class DriverControlRegistryTest {
     assertTrue(registry.isDriverControlled(properties));
     assertTrue(registry.isDriverControlledName("T-1"));
     assertEquals(player, DriverControlTags.driver(properties).orElseThrow());
+    assertSame(link.signalPreview(), registry.driverPreview(properties).orElseThrow());
+    link.enterAto();
+    assertTrue(registry.driverPreview(properties).isEmpty());
+    link.enterManual();
 
     registry.unbind(link);
     assertFalse(registry.isDriverControlled(properties));

@@ -113,7 +113,8 @@ public final class MovementAuthorityService {
     };
   }
 
-  private static SignalAspect strictest(SignalAspect first, SignalAspect second) {
+  /** 合并同一拍的许可时独立保留更严格的信号等级，边限速更低不代表信号更严。 */
+  public static SignalAspect strictest(SignalAspect first, SignalAspect second) {
     if (severity(second) > severity(first)) {
       return second;
     }

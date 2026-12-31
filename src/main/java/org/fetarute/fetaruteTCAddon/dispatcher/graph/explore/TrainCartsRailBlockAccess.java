@@ -120,7 +120,7 @@ public final class TrainCartsRailBlockAccess implements RailBlockAccess {
    * 能放自动闭塞点的 TCC 轨道段：路径途经的、轨道方块所在区块以外的区块，每个区块取一个路径经过的方块。
    *
    * <p>长连接中段的锚点要按位置反查所属轨道段，反查要求区块已加载（见 {@link #uniqueRailAtPosition}）。 放不了闭塞点的段不用反查，返回空，规则与 {@link
-   * TrainCartsAutoBlockTrackProbe#blocker} 相同（普通轨道、道岔、带牌子、几何随动画变化）。 读不出路径（TrainCarts
+   * TrainCartsAutoBlockTrackProbe#blocker} 相同（道岔、带牌子、几何随动画变化）。 读不出路径（TrainCarts
    * 版本不同或轨道正在变化）也返回空。不加载区块。
    */
   @Override
@@ -142,7 +142,8 @@ public final class TrainCartsRailBlockAccess implements RailBlockAccess {
           || railBlock.getZ() != pos.z()) {
         return Set.of();
       }
-      if (!new TrainCartsAutoBlockTrackProbe(this).eligible(piece)) {
+      if (!TrainCartsAutoBlockTrackProbe.isTcc(piece)
+          || !new TrainCartsAutoBlockTrackProbe(this).eligible(piece)) {
         return Set.of();
       }
       RailState state = RailState.getSpawnState(piece);

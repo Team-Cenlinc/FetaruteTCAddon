@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.function.Supplier;
 import java.util.logging.Logger;
 import org.fetarute.fetaruteTCAddon.utils.LoggerManager;
 import org.junit.jupiter.api.Test;
@@ -38,6 +39,22 @@ class DriveConfigFileTest {
     assertTrue(new File(dir.toFile(), DriveConfigFile.FILE_NAME).isFile());
     assertEquals(SimulationLevel.STANDARD, config.level());
     assertEquals(0.03, config.coastDragBps2());
+  }
+
+  /** 用实际模板验证旧服补键，管理员已写入的关闭选项在重载时必须保留。 */
+  @Test
+  void cbtcSharingDefaultsOnUnlessExplicitlyDisabled(@TempDir Path dir) throws IOException {
+    Path file = dir.resolve(DriveConfigFile.FILE_NAME);
+    Supplier<InputStream> template =
+        () -> getClass().getClassLoader().getResourceAsStream(DriveConfigFile.FILE_NAME);
+    String existing = "config-version: 2\ndriver:\n  enabled: true\n";
+    Files.writeString(file, existing);
+    assertTrue(DriveConfigFile.load(dir.toFile(), template, logger).driver().cbtcSharing());
+    assertTrue(Files.readString(file).contains("cbtc-sharing: true"));
+
+    Files.writeString(file, existing + "  cbtc-sharing: false\n");
+    assertFalse(DriveConfigFile.load(dir.toFile(), template, logger).driver().cbtcSharing());
+    assertTrue(Files.readString(file).contains("cbtc-sharing: false"));
   }
 
   @Test

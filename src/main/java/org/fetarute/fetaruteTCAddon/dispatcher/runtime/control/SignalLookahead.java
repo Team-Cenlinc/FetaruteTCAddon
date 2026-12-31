@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.model.SpeedCeiling;
@@ -14,6 +15,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyDecision;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequestContext;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ResourceKind;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 
 /**
@@ -49,6 +51,7 @@ public final class SignalLookahead {
   /**
    * 前瞻结果：包含到各类限制点的距离。
    *
+   * @param locatedTrafficOnly 全部阻塞都来自已定位的节点或边。存在未定位资源或冲突组时不能据远处一项延后黄灯
    * @param distanceToBlocker 到首个阻塞资源的距离（STOP 信号来源）
    * @param distanceToCaution 到首个 CAUTION 限速区域的距离
    * @param distanceToApproach 到需要 approaching 限速的节点（Station/Depot）的距离
@@ -60,7 +63,24 @@ public final class SignalLookahead {
       OptionalLong distanceToCaution,
       OptionalLong distanceToApproach,
       SignalAspect effectiveSignal,
-      List<EdgeSpeedConstraint> edgeSpeedConstraints) {
+      List<EdgeSpeedConstraint> edgeSpeedConstraints,
+      boolean locatedTrafficOnly) {
+
+    /** 手工构造的约束没有整批阻塞的定位证据，不能用于延后黄灯。 */
+    public LookaheadResult(
+        OptionalLong distanceToBlocker,
+        OptionalLong distanceToCaution,
+        OptionalLong distanceToApproach,
+        SignalAspect effectiveSignal,
+        List<EdgeSpeedConstraint> edgeSpeedConstraints) {
+      this(
+          distanceToBlocker,
+          distanceToCaution,
+          distanceToApproach,
+          effectiveSignal,
+          edgeSpeedConstraints,
+          false);
+    }
 
     public LookaheadResult {
       Objects.requireNonNull(distanceToBlocker, "distanceToBlocker");
@@ -107,7 +127,12 @@ public final class SignalLookahead {
                 constraint.speedLimitBps()));
       }
       return new LookaheadResult(
-          distanceToBlocker, distanceToCaution, distanceToApproach, effectiveSignal, shifted);
+          distanceToBlocker,
+          distanceToCaution,
+          distanceToApproach,
+          effectiveSignal,
+          shifted,
+          locatedTrafficOnly);
     }
 
     /** 获取到最近限制点的距离（用于速度曲线计算）。 */
@@ -163,46 +188,7 @@ public final class SignalLookahead {
       OccupancyRequestContext context,
       SignalAspect currentSignal,
       java.util.function.Predicate<NodeId> approachNodePredicate) {
-    if (decision == null || context == null || currentSignal == null) {
-      return LookaheadResult.empty(currentSignal != null ? currentSignal : SignalAspect.STOP);
-    }
-
-    List<NodeId> nodes = context.pathNodes();
-    List<RailEdge> edges = context.edges();
-    if (nodes.isEmpty() || edges.isEmpty()) {
-      return LookaheadResult.empty(currentSignal);
-    }
-
-    // 构建节点距离表（一次遍历）
-    List<Long> nodeDistances = computeNodeDistances(nodes, edges);
-
-    // 1. 到阻塞资源的距离
-    OptionalLong distanceToBlocker = resolveBlockerDistance(decision, context, nodeDistances);
-
-    // 2. 到 CAUTION 区域的距离（如果当前信号不是 CAUTION，查找前方首个 CAUTION）
-    OptionalLong distanceToCaution = OptionalLong.empty();
-    if (currentSignal == SignalAspect.PROCEED
-        && decision.signal() == SignalAspect.PROCEED_WITH_CAUTION) {
-      // 当前 PROCEED 但判定为 PROCEED_WITH_CAUTION，说明前方有限速区
-      distanceToCaution = distanceToBlocker; // 复用阻塞距离作为近似
-    }
-
-    // 3. 到 approaching 节点的距离
-    OptionalLong distanceToApproach = OptionalLong.empty();
-    if (approachNodePredicate != null) {
-      distanceToApproach = findApproachNodeDistance(nodes, nodeDistances, approachNodePredicate);
-    }
-
-    // 综合信号：取最严格
-    SignalAspect effectiveSignal = currentSignal;
-    if (distanceToBlocker.isPresent() && distanceToBlocker.getAsLong() <= 0) {
-      effectiveSignal = SignalAspect.STOP;
-    } else if (!decision.allowed()) {
-      effectiveSignal = SignalAspect.STOP;
-    }
-
-    return new LookaheadResult(
-        distanceToBlocker, distanceToCaution, distanceToApproach, effectiveSignal);
+    return computeWithEdgeSpeed(decision, context, currentSignal, approachNodePredicate, null);
   }
 
   /**
@@ -235,7 +221,14 @@ public final class SignalLookahead {
     List<Long> nodeDistances = computeNodeDistances(nodes, edges);
 
     // 1. 到阻塞资源的距离
-    OptionalLong distanceToBlocker = resolveBlockerDistance(decision, context, nodeDistances);
+    var nearest =
+        decision.blockers().isEmpty()
+            ? Optional.<BlockerPosition>empty()
+            : nearestBlocker(decision, context, nodeDistances);
+    OptionalLong distanceToBlocker =
+        nearest.isPresent()
+            ? OptionalLong.of(nearest.get().distanceBlocks())
+            : OptionalLong.empty();
 
     // 2. 到 CAUTION 区域的距离
     OptionalLong distanceToCaution = OptionalLong.empty();
@@ -269,7 +262,8 @@ public final class SignalLookahead {
         distanceToCaution,
         distanceToApproach,
         effectiveSignal,
-        edgeSpeedConstraints);
+        edgeSpeedConstraints,
+        nearest.isPresent() && nearest.get().locatedTrafficOnly());
   }
 
   /**
@@ -356,54 +350,71 @@ public final class SignalLookahead {
     return distances;
   }
 
-  /** 计算到首个阻塞资源的距离。 */
-  private static OptionalLong resolveBlockerDistance(
+  /** 距离量到资源入口。到达节点即能看见节点占用，同处起步的边和冲突还需多纳入一条边。 */
+  public record BlockerPosition(
+      long distanceBlocks, int requiredEdges, boolean locatedTrafficOnly) {}
+
+  /** 只读预告与正式信号使用同一份路径定位，等距资源优先取先进入窗口的那个。 */
+  public static Optional<BlockerPosition> nearestBlocker(
+      OccupancyDecision decision, OccupancyRequestContext context) {
+    if (decision.blockers().isEmpty() || context.pathNodes().isEmpty()) {
+      return Optional.empty();
+    }
+    return nearestBlocker(
+        decision, context, computeNodeDistances(context.pathNodes(), context.edges()));
+  }
+
+  private static Optional<BlockerPosition> nearestBlocker(
       OccupancyDecision decision, OccupancyRequestContext context, List<Long> nodeDistances) {
-    if (decision.blockers().isEmpty()) {
-      return OptionalLong.empty();
-    }
-
-    List<NodeId> nodes = context.pathNodes();
-    List<RailEdge> edges = context.edges();
-
-    // 构建资源到距离的映射
-    java.util.Map<String, Long> resourceDistances = new java.util.HashMap<>();
-    long distance = 0;
-    for (int i = 0; i < nodes.size(); i++) {
-      NodeId node = nodes.get(i);
+    boolean locatedTrafficOnly =
+        context.pathNodes().size() == nodeDistances.size()
+            && context.edges().size() + 1 == nodeDistances.size();
+    java.util.Map<String, Integer> entries = new java.util.HashMap<>();
+    for (int i = 0; i < nodeDistances.size(); i++) {
+      NodeId node = context.pathNodes().get(i);
       if (node != null) {
-        resourceDistances.put(node.value(), distance);
+        entries.putIfAbsent(node.value(), i);
+      } else {
+        locatedTrafficOnly = false;
       }
-      if (i < edges.size() && edges.get(i) != null) {
-        RailEdge edge = edges.get(i);
-        String edgeKey = OccupancyResource.forEdge(edge.id()).key();
-        resourceDistances.put(edgeKey, distance);
-        distance += Math.max(0, edge.lengthBlocks());
+      if (i < context.edges().size()) {
+        var edge = context.edges().get(i);
+        if (edge == null) {
+          locatedTrafficOnly = false;
+        } else {
+          entries.putIfAbsent(OccupancyResource.forEdge(edge.id()).key(), i);
+        }
       }
     }
-    java.util.Map<String, Integer> conflictEntryOrders = context.request().conflictEntryOrders();
-    for (java.util.Map.Entry<String, Integer> entry : conflictEntryOrders.entrySet()) {
-      int edgeOrder = entry.getValue() == null ? -1 : entry.getValue();
-      if (edgeOrder < 0 || edgeOrder >= nodeDistances.size()) {
-        continue;
-      }
-      resourceDistances.putIfAbsent(entry.getKey(), nodeDistances.get(edgeOrder));
-    }
-
     long best = Long.MAX_VALUE;
+    int required = Integer.MAX_VALUE;
     for (OccupancyClaim claim : decision.blockers()) {
       if (claim == null || claim.resource() == null) {
+        locatedTrafficOnly = false;
         continue;
       }
       OccupancyResource resource = claim.resource();
-      String key = resource.key();
-      Long resourceDistance = resourceDistances.get(key);
-      if (resourceDistance != null && resourceDistance < best) {
-        best = resourceDistance;
+      boolean traffic =
+          resource.kind() == ResourceKind.NODE || resource.kind() == ResourceKind.EDGE;
+      locatedTrafficOnly &= traffic;
+      Integer index =
+          traffic
+              ? entries.get(resource.key())
+              : context.request().conflictEntryOrders().get(resource.key());
+      if (index == null || index < 0 || index >= nodeDistances.size()) {
+        locatedTrafficOnly = false;
+        continue;
+      }
+      long distance = nodeDistances.get(index);
+      int edges = resource.kind() == ResourceKind.NODE ? index : index + 1;
+      if (distance < best || (distance == best && edges < required)) {
+        best = distance;
+        required = edges;
       }
     }
-
-    return best == Long.MAX_VALUE ? OptionalLong.empty() : OptionalLong.of(best);
+    return best == Long.MAX_VALUE
+        ? Optional.empty()
+        : Optional.of(new BlockerPosition(best, required, locatedTrafficOnly));
   }
 
   /** 查找路径上首个需要 approaching 限速的节点。 */

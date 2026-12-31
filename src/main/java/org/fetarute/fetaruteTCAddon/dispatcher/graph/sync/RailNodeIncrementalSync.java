@@ -257,9 +257,18 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
    * @param cells 改动涉及的足迹方块
    */
   public TrackEditOutcome markTrackEdited(World world, Collection<RailFootprintCell> cells) {
+    return markTrackEdited(world, cells, ignored -> {});
+  }
+
+  /** 从轨道编辑入口登记来源变化。只在封锁成功、保留快照且通知结束之后传递凭据，未知变更不签发。 */
+  public TrackEditOutcome markTrackEdited(
+      World world,
+      Collection<RailFootprintCell> cells,
+      Consumer<RailGraphService.TrackEdit> completed) {
     Objects.requireNonNull(world, "world");
     Objects.requireNonNull(cells, "cells");
     UUID worldId = world.getUID();
+    long epoch = railGraphService.recordTrackSourceChange(worldId);
     Optional<RailGraphSnapshot> snapshot = railGraphService.getSnapshot(world);
     Optional<RailGraphStaleState> existing = railGraphService.getStaleState(world);
     if (snapshot.isEmpty()) {
@@ -281,17 +290,22 @@ public final class RailNodeIncrementalSync implements SignNodeStorageSynchronize
       return TrackEditOutcome.IGNORED;
     }
     GraphStaleListener.Level before = level(world);
+    var stale = unsyncedStaleState(existing, snapshot, locatable);
+    Optional<RailGraphService.TrackEdit> edit = Optional.empty();
     if (locatable) {
-      if (railGraphService.markPendingRebuild(worldId, indexed)) {
+      var change = railGraphService.blockEditedTrack(worldId, epoch, indexed, stale, cells);
+      if (change.before() != change.after()) {
         persistPendingRebuild(world);
       }
+      edit = Optional.of(change);
     } else {
       persistUnsyncedOnce(world, existing);
+      railGraphService.markStale(world, stale);
     }
-    railGraphService.markStale(world, unsyncedStaleState(existing, snapshot, locatable));
     int blocked = railGraphService.pendingRebuildBlockedOperatorEdges(worldId).size();
     GraphStaleListener.Level after = level(world);
     notifyListener(() -> staleListener.onTrackEdited(world, blocked, before, after));
+    edit.ifPresent(completed);
     return locatable ? TrackEditOutcome.BLOCKED : TrackEditOutcome.EVICTED;
   }
 

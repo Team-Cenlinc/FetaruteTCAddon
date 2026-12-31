@@ -130,6 +130,32 @@ class TrainHealthMonitorDriverExemptionTest {
   }
 
   @Test
+  @DisplayName("从区外后车反查到共享驾驶员，不能要求交还或清除后车")
+  void protectedDriverIsNotTakenOverFromAnotherTrainsWatchdog() {
+    when(dwellRegistry.remainingSeconds("train1")).thenReturn(Optional.empty());
+    when(dispatchService.getTrainState("train1"))
+        .thenReturn(
+            Optional.of(
+                new RuntimeDispatchService.TrainRuntimeState("train1", 3, SignalAspect.STOP, 0.0)));
+    when(dispatchService.recentBlockerTrains(eq("train1"), any())).thenReturn(Set.of("drv"));
+    when(dispatchService.isSectionProtected("drv")).thenReturn(true);
+    monitor.setAutoFixEnabled(true);
+    monitor.setDeadlockMinStopDuration(Duration.ofSeconds(20));
+    monitor.setDeadlockDestroyThreshold(Duration.ofSeconds(60));
+    Instant t0 = Instant.parse("2026-01-01T00:00:00Z");
+    for (int i = 0; i <= 15; i++) {
+      monitor.check(Set.of("train1"), t0.plusSeconds(10L * i));
+    }
+    assertTrue(authority.handbacks().isEmpty());
+    verify(dispatchService, never()).destroyTrainByName(anyString(), anyString());
+    when(dispatchService.isSectionProtected("drv")).thenReturn(false);
+    for (int i = 16; i <= 22; i++) {
+      monitor.check(Set.of("train1"), t0.plusSeconds(10L * i));
+    }
+    assertTrue(authority.handbacks().contains("drv:deadlock"));
+  }
+
+  @Test
   @DisplayName("被驾驶员车挡住的长时间停滞车不清，先请驾驶员车交还")
   void blockedByDriverTrainRequestsHandbackInsteadOfCleanup() {
     when(dwellRegistry.remainingSeconds("train1")).thenReturn(Optional.empty());

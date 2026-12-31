@@ -523,12 +523,55 @@ public final class OccupancyRequestBuilder {
       Instant now,
       int priority,
       AuthorizationPurpose purpose) {
+    return buildContextFromNodesWithDirectionContext(
+        trainName,
+        routeId,
+        nodes,
+        directionContextNodes,
+        currentIndex,
+        now,
+        priority,
+        purpose,
+        Optional.empty());
+  }
+
+  /**
+   * 共享区出口可以是交路没有显式列出的图节点。只在已展开的申请窗口内收短， 方向证据沿用完整计划，后续联锁及泊位校验仍按原规则扩窗或拒绝。
+   *
+   * @param sectionEnd 移动授权已限制在此节点以内时的固定申请上界
+   */
+  public Optional<OccupancyRequestContext> buildContextFromNodesWithDirectionContext(
+      String trainName,
+      Optional<RouteId> routeId,
+      List<NodeId> nodes,
+      List<NodeId> directionContextNodes,
+      int currentIndex,
+      Instant now,
+      int priority,
+      AuthorizationPurpose purpose,
+      Optional<NodeId> sectionEnd) {
     if (planCacheEnabled && ExpandedRoutePlans.verifying()) {
       return buildContextVerified(
-          trainName, routeId, nodes, directionContextNodes, currentIndex, now, priority, purpose);
+          trainName,
+          routeId,
+          nodes,
+          directionContextNodes,
+          currentIndex,
+          now,
+          priority,
+          purpose,
+          sectionEnd);
     }
     return buildContextWithPlans(
-        trainName, routeId, nodes, directionContextNodes, currentIndex, now, priority, purpose);
+        trainName,
+        routeId,
+        nodes,
+        directionContextNodes,
+        currentIndex,
+        now,
+        priority,
+        purpose,
+        sectionEnd);
   }
 
   /**
@@ -544,7 +587,8 @@ public final class OccupancyRequestBuilder {
       int currentIndex,
       Instant now,
       int priority,
-      AuthorizationPurpose purpose) {
+      AuthorizationPurpose purpose,
+      Optional<NodeId> sectionEnd) {
     List<String> sharedLog = new ArrayList<>();
     List<String> freshLog = new ArrayList<>();
     Optional<OccupancyRequestContext> shared =
@@ -557,7 +601,8 @@ public final class OccupancyRequestBuilder {
                 currentIndex,
                 now,
                 priority,
-                purpose);
+                purpose,
+                sectionEnd);
     Optional<OccupancyRequestContext> fresh =
         withDebugLogger(freshLog::add)
             .withoutPlanCache()
@@ -569,7 +614,8 @@ public final class OccupancyRequestBuilder {
                 currentIndex,
                 now,
                 priority,
-                purpose);
+                purpose,
+                sectionEnd);
     ExpandedRoutePlans.assertSameBuild(shared, fresh, sharedLog, freshLog);
     sharedLog.forEach(debugLogger);
     return shared;
@@ -583,7 +629,8 @@ public final class OccupancyRequestBuilder {
       int currentIndex,
       Instant now,
       int priority,
-      AuthorizationPurpose purpose) {
+      AuthorizationPurpose purpose,
+      Optional<NodeId> sectionEnd) {
     Objects.requireNonNull(trainName, "trainName");
     Objects.requireNonNull(routeId, "routeId");
     Objects.requireNonNull(nodes, "nodes");
@@ -637,6 +684,12 @@ public final class OccupancyRequestBuilder {
     }
     // 按实际图边截断：至少覆盖 edge 下限和距离下限，同时受 maxLookaheadEdges 硬上限约束。
     List<NodeId> expandedNodes = truncateLookahead(fullExpanded, fullEdges);
+    if (sectionEnd.isPresent()) {
+      int end = expandedNodes.indexOf(sectionEnd.get());
+      if (end > 0 && end < expandedNodes.size() - 1) {
+        expandedNodes = expandedNodes.subList(0, end + 1);
+      }
+    }
     ConflictExitAuthorityWindow conflictExitWindow =
         resolveConflictExitAuthorityWindow(
             fullEdges,
@@ -714,6 +767,29 @@ public final class OccupancyRequestBuilder {
           intents,
           OccupancyResourceResolver.resourcesForEdge(graph, edge),
           ResourceIntent.MOVEMENT_REQUIRED);
+    }
+    // 虚拟点落车时车身占用反向的紧邻边。预检和实体化后申请都要包含这条边，尾保只能保留已有占用。
+    if (purpose == AuthorizationPurpose.DEPOT_SPAWN
+        && graph
+            .findNode(expandedNodes.getFirst())
+            .filter(n -> n.type() == NodeType.AUTO_BLOCK)
+            .isPresent()) {
+      var adjacent = graph.edgesFrom(expandedNodes.getFirst());
+      if (adjacent.size() != 2) {
+        return Optional.empty();
+      }
+      for (RailEdge edge : adjacent) {
+        if (!edge.id().equals(edges.getFirst().id())) {
+          if (graph.isBlocked(edge.id())) {
+            return Optional.empty();
+          }
+          addResources(
+              resources,
+              intents,
+              OccupancyResourceResolver.resourcesForEdge(graph, edge),
+              ResourceIntent.MOVEMENT_REQUIRED);
+        }
+      }
     }
     applySwitcherZoneConflicts(resources, intents, expandedNodes, atomicWindow.resolved());
     appendRearGuardResources(resources, intents, rearExpanded, rearEdges);

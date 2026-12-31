@@ -4,6 +4,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
 
 /**
  * 命令输出交互组件工具。
@@ -63,10 +64,41 @@ public final class CommandUx {
   }
 
   /**
-   * 生成可直接放入命令建议的参数。
-   *
-   * <p>普通 code、train name 等安全 token 不加引号，避免传给 {@code StringParser} 时把引号当成内容；包含空格或特殊字符时再使用双引号。
+   * 为使用 quotedStringParser 的命令逐个引用原始字符串参数。命令字、选项和数字参数不能一起加引号。 客户端执行聊天按钮前会用 Brigadier 解析，裸写的节点 ID
+   * 会在第一个冒号处截断。
    */
+  static String quotedCommand(String command, String... arguments) {
+    return arguments.length == 0 ? command : command + " " + quotedArguments(arguments);
+  }
+
+  /** 多个命令共用的字符串参数段。只接收原始值，避免引号二次转义。 */
+  static String quotedArguments(String... arguments) {
+    java.util.StringJoiner result = new java.util.StringJoiner(" ");
+    for (String argument : arguments) {
+      result.add(quoteCommandArgument(argument));
+    }
+    return result.toString();
+  }
+
+  /** 上下页复用同一条已引用字符串参数的查询命令，只追加整数页码。首尾不可用的按钮不附带点击事件。 */
+  static Component pageNavigation(
+      LocaleManager locale, String key, String command, int page, int totalPages) {
+    Component prev =
+        page > 1
+            ? locale
+                .component(key + ".prev")
+                .clickEvent(ClickEvent.runCommand(command + " " + (page - 1)))
+            : locale.component(key + ".prev-disabled");
+    Component next =
+        page < totalPages
+            ? locale
+                .component(key + ".next")
+                .clickEvent(ClickEvent.runCommand(command + " " + (page + 1)))
+            : locale.component(key + ".next-disabled");
+    return actions(prev, next, locale.component(key + ".hint"));
+  }
+
+  /** 点击命令中的字符串参数始终加双引号。按输入决定是否加引号的 Tab 补全使用 {@link #suggestion}。 */
   public static String commandArgument(String raw) {
     return quoteCommandArgument(raw);
   }

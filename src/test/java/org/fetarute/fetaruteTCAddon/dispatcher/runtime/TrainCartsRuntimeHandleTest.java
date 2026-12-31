@@ -23,12 +23,35 @@ import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverInterrupt;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.RecordingControlAuthority;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /** {@link TrainCartsRuntimeHandle} 的实时轨道足迹回归测试。 */
 @DisplayName("TrainCartsRuntimeHandle 实时轨道足迹")
 class TrainCartsRuntimeHandleTest {
+
+  /** 共享停车保留当前位置，其他强停仍撤销位移。两者都必须立即停车并保留驾驶动作。 */
+  @Test
+  void hardStopsPreserveReasonForDriver() {
+    MinecartGroup group;
+    try (var ignored = mockConstruction(LongHashSet.class)) {
+      group = mock(MinecartGroup.class);
+    }
+    var properties = mock(TrainProperties.class);
+    when(group.getProperties()).thenReturn(properties);
+    var authority = new RecordingControlAuthority().control(properties);
+    var handle = new TrainCartsRuntimeHandle(group, authority);
+    handle.stopForSection();
+    handle.stopHard();
+    verify(group).stop(false);
+    verify(group).stop(true);
+    verify(group, never()).getActions();
+    assertEquals(
+        List.of(DriverInterrupt.SECTION_STOP, DriverInterrupt.EMERGENCY_INSTANT),
+        authority.interrupts());
+  }
 
   /** 属性属于整列，实体可能分区块落盘。车头更新而车尾缺失或仍是旧版时不能采信。 */
   @Test

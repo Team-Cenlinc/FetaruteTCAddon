@@ -104,15 +104,27 @@ public final class DriveBossBar {
             dwellTotal(player.getUniqueId(), dwelling, remaining),
             remaining,
             session.isAto(),
-            link.directive() != null,
+            session.hasFreshDirective(),
             session.isStopped(),
             link.targetLabel(),
-            guidance.rangeBlocks()));
+            guidance.rangeBlocks()),
+        advice.additionalStopRisk()
+            && !session.isAto()
+            && session.hasFreshDirective()
+            && hint.filter(DriverStationHint.Hint::atStation).isEmpty());
   }
 
   /** 显示或刷新。 */
   public void update(Player player, LocaleManager locale, DriverBossBarView view) {
+    update(player, locale, view, false);
+  }
+
+  private void update(
+      Player player, LocaleManager locale, DriverBossBarView view, boolean additionalStopRisk) {
     Component title = title(locale, view);
+    if (additionalStopRisk) {
+      title = title.append(SPACE).append(locale.component("drive.bossbar.also-stop-risk"));
+    }
     BossBar.Color color = color(view);
     float progress = (float) view.progress();
     Shown entry = shown.get(player.getUniqueId());

@@ -981,18 +981,8 @@ public final class FtaOccupancyCommand {
   private SuggestionProvider<CommandSender> graphNodeIdSuggestions(String placeholder) {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix = input != null ? input.lastRemainingToken() : "";
-          prefix = prefix.trim();
-          if (!prefix.isEmpty() && (prefix.charAt(0) == '"' || prefix.charAt(0) == '\'')) {
-            prefix = prefix.substring(1);
-          }
-          if (!prefix.isEmpty()
-              && (prefix.charAt(prefix.length() - 1) == '"'
-                  || prefix.charAt(prefix.length() - 1) == '\'')) {
-            prefix = prefix.substring(0, prefix.length() - 1);
-          }
-          prefix = prefix.trim().toLowerCase(Locale.ROOT);
-
+          String prefix =
+              CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
           List<String> suggestions = new java.util.ArrayList<>();
           if (prefix.isBlank() && placeholder != null && !placeholder.isBlank()) {
             suggestions.add(placeholder);
@@ -1011,21 +1001,8 @@ public final class FtaOccupancyCommand {
             return suggestions;
           }
 
-          List<String> nodeIds = new java.util.ArrayList<>();
-          for (var node : snapshotOpt.get().graph().nodes()) {
-            if (node == null || node.id() == null) {
-              continue;
-            }
-            String raw = node.id().value();
-            if (raw == null) {
-              continue;
-            }
-            String lower = raw.toLowerCase(Locale.ROOT);
-            if (prefix.isBlank() || lower.startsWith(prefix)) {
-              nodeIds.add('"' + raw + '"');
-            }
-          }
-          nodeIds.stream().distinct().sorted().limit(20).forEach(suggestions::add);
+          suggestions.addAll(
+              CommandSuggestionProviders.nodeIds(snapshotOpt.get().graph(), prefix, 20));
           return suggestions;
         });
   }

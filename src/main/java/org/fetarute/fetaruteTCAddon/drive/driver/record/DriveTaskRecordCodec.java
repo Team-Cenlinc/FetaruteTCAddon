@@ -43,6 +43,13 @@ public final class DriveTaskRecordCodec {
     root.addProperty("vigilanceTrips", score.vigilanceTrips());
     root.addProperty("lateDepartureConfirmations", score.lateDepartureConfirmations());
     score.delayGainedSeconds().ifPresent(value -> root.addProperty("delayGainedSeconds", value));
+    score
+        .chargeableDelaySeconds()
+        .ifPresent(
+            seconds -> {
+              root.addProperty("chargeableDelaySeconds", seconds);
+              root.addProperty("delayReliefSeconds", score.delayReliefSeconds());
+            });
     return root.toString();
   }
 }

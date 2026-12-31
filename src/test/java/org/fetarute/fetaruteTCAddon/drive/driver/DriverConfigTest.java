@@ -16,6 +16,7 @@ class DriverConfigTest {
   @Test
   @DisplayName("没有 driver 段时用默认值")
   void missingSectionUsesDefaults() {
+    assertTrue(DriverConfig.defaults().cbtcSharing());
     assertEquals(DriverConfig.defaults(), DriverConfig.from(null, message -> {}));
   }
 
@@ -27,11 +28,13 @@ class DriverConfigTest {
         String.join(
             "\n",
             "enabled: false",
+            "cbtc-sharing: false",
             "hot-handover: false",
             "overspeed-tolerance-bps: 2.0",
             "restricted-speed-bps: 4.0",
             "directive-stale-seconds: 3",
             "stale-handback-seconds: 12",
+            "caution-lead-seconds: 6.5",
             "stop-margin-blocks: 0.5",
             "stop-accurate-blocks: 3",
             "stop-accept-blocks: 8",
@@ -42,11 +45,13 @@ class DriverConfigTest {
     DriverConfig config = DriverConfig.from(yaml, warnings::add);
 
     assertFalse(config.enabled());
+    assertFalse(config.cbtcSharing());
     assertFalse(config.hotHandover());
     assertEquals(2.0, config.overspeedToleranceBps(), 1.0e-9);
     assertEquals(4.0, config.restrictedSpeedBps(), 1.0e-9);
     assertEquals(60, config.directiveStaleTicks());
     assertEquals(240, config.staleHandbackTicks());
+    assertEquals(6.5, config.cautionLeadSeconds(), 1e-9);
     assertEquals(0.5, config.stopMarginBlocks(), 1.0e-9);
     assertEquals(3.0, config.stopAccurateBlocks(), 1.0e-9);
     assertEquals(8.0, config.stopAcceptBlocks(), 1.0e-9);

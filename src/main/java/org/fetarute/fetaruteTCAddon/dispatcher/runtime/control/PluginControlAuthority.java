@@ -1,7 +1,8 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.runtime.control;
 
 import com.bergerkiller.bukkit.tc.properties.TrainProperties;
-import java.util.function.Supplier;
+import java.util.Optional;
+import java.util.function.Predicate;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 
@@ -15,10 +16,13 @@ import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
  */
 final class PluginControlAuthority implements ControlAuthority {
 
+  /** 与控制权入口一起绑定调车查询，避免首次共享准入才加载登记表。每次调用都查当前车名。 */
+  private static final Predicate<String> SHUNTING = ShuntingRegistry::isShunting;
+
   static final PluginControlAuthority INSTANCE = new PluginControlAuthority();
 
   private volatile boolean resolved;
-  private volatile Supplier<ControlAuthority> source;
+  private volatile FetaruteTCAddon source;
 
   private PluginControlAuthority() {}
 
@@ -26,11 +30,11 @@ final class PluginControlAuthority implements ControlAuthority {
     if (!resolved) {
       resolve();
     }
-    Supplier<ControlAuthority> current = source;
+    FetaruteTCAddon current = source;
     if (current == null) {
       return NONE;
     }
-    ControlAuthority authority = current.get();
+    ControlAuthority authority = current.getControlAuthority();
     return authority == null ? NONE : authority;
   }
 
@@ -41,7 +45,7 @@ final class PluginControlAuthority implements ControlAuthority {
     try {
       JavaPlugin plugin = JavaPlugin.getProvidingPlugin(ControlAuthority.class);
       if (plugin instanceof FetaruteTCAddon addon) {
-        source = addon::getControlAuthority;
+        source = addon;
       }
     } catch (RuntimeException | LinkageError ex) {
       source = null;
@@ -57,7 +61,16 @@ final class PluginControlAuthority implements ControlAuthority {
         resolve();
       }
       var current = source;
-      return current != null && current.get().permitsBrakeTrial(properties);
+      return current != null && current.getControlAuthority().permitsBrakeTrial(properties);
+    } catch (RuntimeException | LinkageError unavailable) {
+      return false;
+    }
+  }
+
+  @Override
+  public boolean holdsForSection(TrainProperties properties) {
+    try {
+      return delegate().holdsForSection(properties);
     } catch (RuntimeException | LinkageError unavailable) {
       return false;
     }
@@ -67,7 +80,7 @@ final class PluginControlAuthority implements ControlAuthority {
   public boolean isDriverControlled(TrainProperties properties) {
     try {
       return properties != null
-          && (ShuntingRegistry.isShunting(properties.getTrainName())
+          && (SHUNTING.test(properties.getTrainName())
               || delegate().isDriverControlled(properties));
     } catch (RuntimeException ex) {
       return false;
@@ -78,10 +91,41 @@ final class PluginControlAuthority implements ControlAuthority {
   public boolean isDriverControlledName(String trainName) {
     try {
       return trainName != null
-          && (ShuntingRegistry.isShunting(trainName)
-              || delegate().isDriverControlledName(trainName));
+          && (SHUNTING.test(trainName) || delegate().isDriverControlledName(trainName));
     } catch (RuntimeException ex) {
       return false;
+    }
+  }
+
+  @Override
+  public Optional<DriverSignalPreview> driverPreview(TrainProperties properties) {
+    try {
+      return delegate().driverPreview(properties);
+    } catch (RuntimeException ignored) {
+      return Optional.empty();
+    }
+  }
+
+  @Override
+  public boolean needsAtoCurve(TrainProperties properties) {
+    try {
+      return delegate().needsAtoCurve(properties);
+    } catch (RuntimeException ignored) {
+      return false;
+    }
+  }
+
+  @Override
+  public void observeAtoCurve(
+      TrainProperties properties,
+      double limitBps,
+      double accelBps2,
+      SpeedEnvelope envelope,
+      int ttlTicks) {
+    try {
+      delegate().observeAtoCurve(properties, limitBps, accelBps2, envelope, ttlTicks);
+    } catch (RuntimeException ignored) {
+      // 评分采样失败不得打断控车，旧样本随斜坡一起过期。
     }
   }
 

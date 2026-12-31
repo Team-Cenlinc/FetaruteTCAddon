@@ -310,6 +310,36 @@ public final class FtaRouteCommand {
     var groupMaxTripsClearFlag = CommandFlag.builder("max-trips-clear").build();
 
     // editor give：允许“空模板”与“绑定到指定 route”两种模式；要么四参齐全要么不填。
+    var recode = new ServiceRecodeCommand(plugin);
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("route")
+            .literal("recode")
+            .senderType(Player.class)
+            .required("company", StringParser.quotedStringParser(), companySuggestions)
+            .required("operator", StringParser.quotedStringParser(), operatorSuggestions)
+            .required("line", StringParser.quotedStringParser(), lineSuggestions)
+            .required("route", StringParser.quotedStringParser(), routeSuggestions)
+            .required("newCode", StringParser.stringParser(), placeholderSuggestion("<newCode>"))
+            .flag(confirmFlag)
+            .handler(
+                ctx -> {
+                  Player player = (Player) ctx.sender();
+                  readyProvider(player)
+                      .ifPresent(
+                          db ->
+                              recode.run(
+                                  player,
+                                  db,
+                                  ctx.get("company"),
+                                  ctx.get("operator"),
+                                  ctx.get("line"),
+                                  Optional.of(ctx.<String>get("route")),
+                                  ctx.get("newCode"),
+                                  ctx.flags().isPresent(confirmFlag)));
+                }));
+
     manager.command(
         manager
             .commandBuilder("fta")
@@ -642,14 +672,12 @@ public final class FtaRouteCommand {
                     String operation =
                         locale.enumText("enum.route-operation-type", route.operationType());
                     String infoCommand =
-                        "/fta route info "
-                            + resolved.company().code()
-                            + " "
-                            + resolved.operator().code()
-                            + " "
-                            + resolved.line().code()
-                            + " "
-                            + route.code();
+                        CommandUx.quotedCommand(
+                            "/fta route info",
+                            resolved.company().code(),
+                            resolved.operator().code(),
+                            resolved.line().code(),
+                            route.code());
                     sender.sendMessage(
                         locale
                             .component(
@@ -768,15 +796,20 @@ public final class FtaRouteCommand {
                       resolveSpawnGroupBaselineSeconds(resolved.line(), route)
                           .map(String::valueOf)
                           .orElse("-");
+                  recode.offer(
+                      sender,
+                      provider,
+                      resolved.company(),
+                      resolved.operator(),
+                      resolved.line(),
+                      Optional.of(route));
                   String setPrefix =
-                      "/fta route set "
-                          + resolved.company().code()
-                          + " "
-                          + resolved.operator().code()
-                          + " "
-                          + resolved.line().code()
-                          + " "
-                          + route.code()
+                      CommandUx.quotedCommand(
+                              "/fta route set",
+                              resolved.company().code(),
+                              resolved.operator().code(),
+                              resolved.line().code(),
+                              route.code())
                           + " ";
                   sender.sendMessage(
                       locale
@@ -875,14 +908,12 @@ public final class FtaRouteCommand {
                     String baseline = group.baselineSeconds().map(String::valueOf).orElse("-");
                     String maxTrips = group.maxOperationTrips().map(String::valueOf).orElse("-");
                     String infoCommand =
-                        "/fta route group info "
-                            + resolved.company().code()
-                            + " "
-                            + resolved.operator().code()
-                            + " "
-                            + resolved.line().code()
-                            + " "
-                            + quoteCommandArgument(group.name());
+                        CommandUx.quotedCommand(
+                            "/fta route group info",
+                            resolved.company().code(),
+                            resolved.operator().code(),
+                            resolved.line().code(),
+                            group.name());
                     sender.sendMessage(
                         locale
                             .component(
@@ -963,15 +994,12 @@ public final class FtaRouteCommand {
                           .filter(name -> name.equalsIgnoreCase(group.name()))
                           .count();
                   String setPrefix =
-                      "/fta route group set "
-                          + resolved.company().code()
-                          + " "
-                          + resolved.operator().code()
-                          + " "
-                          + resolved.line().code()
-                          + " "
-                          + quoteCommandArgument(group.name())
-                          + " --baseline ";
+                      CommandUx.quotedCommand(
+                          "/fta route group set",
+                          resolved.company().code(),
+                          resolved.operator().code(),
+                          resolved.line().code(),
+                          group.name());
                   sender.sendMessage(
                       locale.component(
                           "command.route.group.info.header",
@@ -990,22 +1018,12 @@ public final class FtaRouteCommand {
                       locale
                           .component(
                               "command.route.group.info.baseline", Map.of("baseline", baseline))
-                          .clickEvent(ClickEvent.suggestCommand(setPrefix)));
-                  String maxTripsPrefix =
-                      "/fta route group set "
-                          + resolved.company().code()
-                          + " "
-                          + resolved.operator().code()
-                          + " "
-                          + resolved.line().code()
-                          + " "
-                          + quoteCommandArgument(group.name())
-                          + " --max-trips ";
+                          .clickEvent(ClickEvent.suggestCommand(setPrefix + " --baseline ")));
                   sender.sendMessage(
                       locale
                           .component(
                               "command.route.group.info.max-trips", Map.of("max_trips", maxTrips))
-                          .clickEvent(ClickEvent.suggestCommand(maxTripsPrefix)));
+                          .clickEvent(ClickEvent.suggestCommand(setPrefix + " --max-trips ")));
                 }));
 
     manager.command(
@@ -1230,14 +1248,12 @@ public final class FtaRouteCommand {
                     String operation =
                         locale.enumText("enum.route-operation-type", route.operationType());
                     String infoCommand =
-                        "/fta route info "
-                            + resolved.company().code()
-                            + " "
-                            + resolved.operator().code()
-                            + " "
-                            + resolved.line().code()
-                            + " "
-                            + route.code();
+                        CommandUx.quotedCommand(
+                            "/fta route info",
+                            resolved.company().code(),
+                            resolved.operator().code(),
+                            resolved.line().code(),
+                            route.code());
                     sender.sendMessage(
                         locale
                             .component(
@@ -2287,18 +2303,13 @@ public final class FtaRouteCommand {
                   // 若玩家手持的是该 route 的编辑书/成书，则在 define 后将其归档为“成书”，便于存档与回溯。
                   archiveBookIfHolding(locale, sender, provider, resolved, stops);
                   // define 后回显解析结果，便于玩家检查 PASS/TERM/dwell/nodeId 等是否符合预期。
-                  String navCommand =
-                      "/fta route debug "
-                          + resolved.company().code()
-                          + " "
-                          + resolved.operator().code()
-                          + " "
-                          + resolved.line().code()
-                          + " "
-                          + route.code()
-                          + " ";
                   sendStopDebug(
-                      locale, sender, provider, resolved.operator().id(), stops, navCommand);
+                      locale,
+                      sender,
+                      provider,
+                      resolved.operator().id(),
+                      stops,
+                      stopDebugCommand(resolved));
                 }));
 
     manager.command(
@@ -2337,16 +2348,6 @@ public final class FtaRouteCommand {
                   int page = ctx.optional("page").map(Integer.class::cast).orElse(1);
                   StopDebugSession session = new StopDebugSession(resolved.operator().id(), stops);
                   List<DebugStopEntry> entries = buildDebugEntries(locale, provider, session);
-                  String navCommand =
-                      "/fta route debug "
-                          + resolved.company().code()
-                          + " "
-                          + resolved.operator().code()
-                          + " "
-                          + resolved.line().code()
-                          + " "
-                          + resolved.route().code()
-                          + " ";
                   sendStopDebugPage(
                       locale,
                       sender,
@@ -2354,7 +2355,7 @@ public final class FtaRouteCommand {
                       resolved.operator().id(),
                       entries,
                       page,
-                      navCommand);
+                      stopDebugCommand(resolved));
                 }));
 
     // /fta route path <company> <operator> <line> <route> - 显示扩展后的实际路径（包含图最短路填充的中间节点）
@@ -2502,7 +2503,9 @@ public final class FtaRouteCommand {
           if (prefix.isBlank()) {
             suggestions.add("<company>");
           }
-          suggestions.addAll(listCompanyCodes(ctx.sender(), prefix));
+          listCompanyCodes(ctx.sender(), prefix).stream()
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
+              .forEach(suggestions::add);
           return suggestions;
         });
   }
@@ -2546,6 +2549,7 @@ public final class FtaRouteCommand {
               .filter(code -> code.toLowerCase(Locale.ROOT).startsWith(prefix))
               .distinct()
               .limit(SUGGESTION_LIMIT)
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
               .forEach(suggestions::add);
           return suggestions;
         });
@@ -2600,6 +2604,7 @@ public final class FtaRouteCommand {
               .filter(code -> code.toLowerCase(Locale.ROOT).startsWith(prefix))
               .distinct()
               .limit(SUGGESTION_LIMIT)
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
               .forEach(suggestions::add);
           return suggestions;
         });
@@ -2621,6 +2626,7 @@ public final class FtaRouteCommand {
           lineRouteCodes(ctx).stream()
               .filter(code -> code.toLowerCase(Locale.ROOT).startsWith(prefix))
               .limit(SUGGESTION_LIMIT)
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
               .forEach(suggestions::add);
           return suggestions;
         });
@@ -2749,11 +2755,7 @@ public final class FtaRouteCommand {
   private SuggestionProvider<CommandSender> spawnGroupSuggestions() {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix = normalizePrefix(input);
-          if (prefix.startsWith("\"") || prefix.startsWith("'")) {
-            prefix = prefix.substring(1);
-          }
-          final String matchPrefix = prefix;
+          String matchPrefix = normalizePrefix(input);
           List<String> suggestions = new ArrayList<>();
           if (matchPrefix.isBlank()) {
             suggestions.add("<group>");
@@ -2798,7 +2800,7 @@ public final class FtaRouteCommand {
               .map(String::trim)
               .filter(name -> !name.isBlank())
               .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(matchPrefix))
-              .map(FtaRouteCommand::suggestCommandArgument)
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
               .distinct()
               .limit(SUGGESTION_LIMIT)
               .forEach(suggestions::add);
@@ -2810,11 +2812,7 @@ public final class FtaRouteCommand {
   private SuggestionProvider<CommandSender> consistPlanSuggestions() {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix = normalizePrefix(input);
-          if (prefix.startsWith("\"") || prefix.startsWith("'")) {
-            prefix = prefix.substring(1);
-          }
-          final String matchPrefix = prefix;
+          String matchPrefix = normalizePrefix(input);
           List<String> suggestions = new ArrayList<>();
           if (matchPrefix.isBlank()) {
             suggestions.add("<plan>");
@@ -2837,7 +2835,7 @@ public final class FtaRouteCommand {
                       provider.consistPlans().listByOperator(operator.id()).stream()
                           .map(ConsistPlan::name)
                           .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(matchPrefix))
-                          .map(FtaRouteCommand::suggestCommandArgument)
+                          .map(CommandSuggestionProviders.quoteSuggestions(input))
                           .limit(SUGGESTION_LIMIT)
                           .forEach(suggestions::add));
           return suggestions;
@@ -2934,7 +2932,7 @@ public final class FtaRouteCommand {
     if (input == null) {
       return "";
     }
-    return input.lastRemainingToken().trim().toLowerCase(Locale.ROOT);
+    return CommandUx.suggestionPrefix(input.lastRemainingToken());
   }
 
   /** 列出 sender 可见的公司 code 列表，供补全使用。 */
@@ -4711,7 +4709,11 @@ public final class FtaRouteCommand {
 
       String tpCommand =
           resolveTeleportCommand(provider, operatorId, stationCode)
-              .orElseGet(() -> node.equals("-") ? "" : "/train debug destination " + node);
+              .orElseGet(
+                  () ->
+                      node.equals("-")
+                          ? ""
+                          : CommandUx.quotedCommand("/train debug destination", node));
 
       // 只有 STOP/TERM 才显示 dwell
       String dwellSuffix = entry.isPass() ? "" : " <gray>dwell=" + dwellBaseline + "</gray>";
@@ -4863,35 +4865,26 @@ public final class FtaRouteCommand {
     return Optional.empty();
   }
 
+  /** 定义后回显和直接查询都翻到同一条只读调试命令，编码中的空格、冒号和引号按原值传递。 */
+  private static String stopDebugCommand(ResolvedRoute resolved) {
+    return CommandUx.quotedCommand(
+        "/fta route debug",
+        resolved.company().code(),
+        resolved.operator().code(),
+        resolved.line().code(),
+        resolved.route().code());
+  }
+
   private Component buildStopDebugNav(
       LocaleManager locale, int page, int pageCount, String navCommand) {
     Component pageText =
         locale.component(
             "command.route.define.debug.page",
             Map.of("page", String.valueOf(page), "pages", String.valueOf(pageCount)));
-
-    Component prev =
-        page > 1
-            ? locale
-                .component("command.route.define.debug.nav.prev")
-                .clickEvent(ClickEvent.runCommand(navCommand + (page - 1)))
-            : locale.component("command.route.define.debug.nav.prev-disabled");
-    Component next =
-        page < pageCount
-            ? locale
-                .component("command.route.define.debug.nav.next")
-                .clickEvent(ClickEvent.runCommand(navCommand + (page + 1)))
-            : locale.component("command.route.define.debug.nav.next-disabled");
-    Component hint = locale.component("command.route.define.debug.nav.hint");
-
-    return Component.empty()
-        .append(pageText)
-        .append(Component.space())
-        .append(prev)
-        .append(Component.space())
-        .append(next)
-        .append(Component.space())
-        .append(hint);
+    return CommandUx.actions(
+        pageText,
+        CommandUx.pageNavigation(
+            locale, "command.route.define.debug.nav", navCommand, page, pageCount));
   }
 
   private List<DebugStopEntry> buildDebugEntries(
@@ -5128,33 +5121,6 @@ public final class FtaRouteCommand {
       }
     }
     return trimmed.isBlank() ? null : trimmed;
-  }
-
-  /**
-   * 将参数格式化为可直接拼接到命令中的形式。
-   *
-   * <p>当参数包含空白或引号时，使用双引号包裹并做最小转义，避免命令分词错误。
-   */
-  private static String quoteCommandArgument(String raw) {
-    if (raw == null) {
-      return "\"\"";
-    }
-    String trimmed = raw.trim();
-    if (trimmed.isEmpty()) {
-      return "\"\"";
-    }
-    boolean needsQuote =
-        trimmed.indexOf(' ') >= 0 || trimmed.indexOf('\t') >= 0 || trimmed.indexOf('"') >= 0;
-    if (!needsQuote) {
-      return trimmed;
-    }
-    String escaped = trimmed.replace("\\", "\\\\").replace("\"", "\\\"");
-    return "\"" + escaped + "\"";
-  }
-
-  /** 补全结果用参数：含空白时自动加引号，确保插入后仍是单个参数。 */
-  private static String suggestCommandArgument(String raw) {
-    return quoteCommandArgument(raw);
   }
 
   /**

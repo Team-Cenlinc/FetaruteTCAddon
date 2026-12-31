@@ -880,6 +880,19 @@ public final class TimetableSpawnManager
       }
       out.add(queued);
     }
+    out.addAll(plannedDepartures(now, until, excluded));
+    return out;
+  }
+
+  /** 与提前出车共用未出票的短期预测，不复制待发队列，不分配正式票号或登记 ETA 意图。 */
+  List<SpawnTicket> plannedDepartures(Instant now, Instant until, Optional<TicketIntent> excluded) {
+    Set<UUID> managed = timetableService == null ? Set.of() : managedRoutes();
+    if (managed.isEmpty()) {
+      return delegate instanceof SpawnForecastSupport forecast
+          ? forecast.snapshotForecast(now, Duration.between(now, until), MAX_FORECAST_PER_SERVICE)
+          : List.of();
+    }
+    List<SpawnTicket> out = new ArrayList<>();
     for (TimetableService.DueLeg leg : timetableService.legsBetween(now, until)) {
       TicketIntent intent = legIntent(leg);
       if (leg.kind() == RouteOperationType.CREATE

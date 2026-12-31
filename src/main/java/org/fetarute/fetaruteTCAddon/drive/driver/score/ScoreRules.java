@@ -7,7 +7,7 @@ package org.fetarute.fetaruteTCAddon.drive.driver.score;
  *   <li>停站：停准不扣；可开门窗口内 2 分；越过窗口 5 分；停短未对标（超时才停妥）5 分；开错门 5 分；迟迟不开门由站台代开 5 分；
  *   <li>防护：ATP 制动 2 分、紧急制动 5 分、强制停车 15 分；
  *   <li>信号：漏确认 5 分；警惕装置紧急制动 10 分；ATO 迟确认发车 2 分；
- *   <li>晚点：驾驶期间晚点增加超过 30 秒的部分每 10 秒 1 分，最多 30 分。
+ *   <li>晚点：扣除本段被迫等待与跟驰慢行损失后，司机责任晚点超过 30 秒的部分每 10 秒 1 分，最多 30 分。
  * </ul>
  *
  * <p>卡住被收回、超过任务时限的最高 D；驾驶员自己中途结束、因调度等非本人原因被收回的按已开的部分评级（状态记为未完成）。
@@ -69,7 +69,7 @@ public final class ScoreRules {
     penalty += 5 * score.signalMisses();
     penalty += 10 * score.vigilanceTrips();
     penalty += 2 * score.lateDepartureConfirmations();
-    long gained = score.delayGainedSeconds().orElse(0L) - DELAY_ALLOWANCE_SECONDS;
+    long gained = score.chargeableDelaySeconds().orElse(0L) - DELAY_ALLOWANCE_SECONDS;
     if (gained > 0L) {
       penalty += (int) Math.min(30L, gained / 10L);
     }

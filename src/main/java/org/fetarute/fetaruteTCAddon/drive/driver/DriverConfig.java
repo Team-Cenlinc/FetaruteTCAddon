@@ -11,6 +11,7 @@ import org.fetarute.fetaruteTCAddon.drive.seat.CabSeats;
  * 驾驶调度列车（DRIVER 模式）的参数（{@code drive.yml} 的 {@code driver} 段）。速度单位为格/秒。
  *
  * @param enabled 是否允许驾驶调度列车；关闭并重载时立即把所有驾驶员控制的车交还自动运行
+ * @param cbtcSharing 是否允许已停稳的在岗司机加入共享监督（默认开启）
  * @param hotHandover 接管时按热车交接：受电、主断、辅助电源、风压就绪，制动试验视为已做
  * @param overspeedToleranceBps 超过容许速度多少开始常用制动
  * @param serviceReleaseHysteresisBps 常用制动介入后，降到容许速度以下多少才松开
@@ -18,6 +19,7 @@ import org.fetarute.fetaruteTCAddon.drive.seat.CabSeats;
  * @param restrictedSpeedBps 指令过期或尚未收到指令时的限制速度
  * @param directiveStaleTicks 运行中多久没收到新指令算过期（tick）
  * @param staleHandbackTicks 运行中多久没收到新指令就停车交还自动运行（tick）
+ * @param cautionLeadSeconds 人工驾驶在常用制动距离之外预告几秒，0 关闭额外预告
  * @param stopMarginBlocks 停车点、授权末端前留出的余量（格）
  * @param stopAccurateBlocks 站停时列车中心离停车点多近算停准（格）
  * @param stopAcceptBlocks 站停时列车离停车点多近可以开门（格）；停短更多时须前移
@@ -36,6 +38,7 @@ import org.fetarute.fetaruteTCAddon.drive.seat.CabSeats;
  */
 public record DriverConfig(
     boolean enabled,
+    boolean cbtcSharing,
     boolean hotHandover,
     double overspeedToleranceBps,
     double serviceReleaseHysteresisBps,
@@ -43,6 +46,7 @@ public record DriverConfig(
     double restrictedSpeedBps,
     int directiveStaleTicks,
     int staleHandbackTicks,
+    double cautionLeadSeconds,
     double stopMarginBlocks,
     double stopAccurateBlocks,
     double stopAcceptBlocks,
@@ -90,12 +94,14 @@ public record DriverConfig(
     return new DriverConfig(
         true,
         true,
+        true,
         1.0,
         0.5,
         0.15,
         5.0,
         40,
         200,
+        5.0,
         1.0,
         StopWindow.DEFAULTS.accurateBlocks(),
         StopWindow.DEFAULTS.acceptBlocks(),
@@ -160,6 +166,7 @@ public record DriverConfig(
     }
     return new DriverConfig(
         section.getBoolean("enabled", d.enabled),
+        section.getBoolean("cbtc-sharing", d.cbtcSharing),
         section.getBoolean("hot-handover", d.hotHandover),
         nonNegative(section, "overspeed-tolerance-bps", d.overspeedToleranceBps, sink),
         nonNegative(section, "service-release-hysteresis-bps", d.serviceReleaseHysteresisBps, sink),
@@ -167,6 +174,7 @@ public record DriverConfig(
         positive(section, "restricted-speed-bps", d.restrictedSpeedBps, sink),
         staleTicks,
         handbackTicks,
+        nonNegative(section, "caution-lead-seconds", d.cautionLeadSeconds, sink),
         nonNegative(section, "stop-margin-blocks", d.stopMarginBlocks, sink),
         stopAccurate,
         stopAccept,

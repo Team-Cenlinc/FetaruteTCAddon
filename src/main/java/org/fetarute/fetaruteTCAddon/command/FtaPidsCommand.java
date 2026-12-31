@@ -125,7 +125,7 @@ public final class FtaPidsCommand {
         root(manager)
             .literal("give")
             .senderType(Player.class)
-            .required("layout", StringParser.stringParser(), layouts)
+            .required("layout", StringParser.quotedStringParser(), layouts)
             .handler(ctx -> give((Player) ctx.sender(), ctx.get("layout"))));
     if (scope == Scope.PIDS) {
       manager.command(
@@ -157,7 +157,7 @@ public final class FtaPidsCommand {
         root(manager)
             .literal("menu")
             .required("screen", StringParser.stringParser(), screens)
-            .optional("style", StringParser.stringParser(), screenLayoutSuggestions(true))
+            .optional("style", StringParser.quotedStringParser(), screenLayoutSuggestions(true))
             .optional(
                 "page",
                 IntegerParser.integerParser(1),
@@ -180,8 +180,8 @@ public final class FtaPidsCommand {
               .literal("set")
               .required("screen", StringParser.stringParser(), screens)
               .literal("station")
-              .required("operator", StringParser.stringParser(), stationOperatorSuggestions())
-              .required("station", StringParser.stringParser(), stationSuggestions())
+              .required("operator", StringParser.quotedStringParser(), stationOperatorSuggestions())
+              .required("station", StringParser.quotedStringParser(), stationSuggestions())
               .handler(this::setStation));
     }
     // 线路运行状况屏可以不绑车站、只绑运营商。
@@ -190,7 +190,7 @@ public final class FtaPidsCommand {
             .literal("set")
             .required("screen", StringParser.stringParser(), screens)
             .literal("operator")
-            .required("operator", StringParser.stringParser(), operatorSuggestions())
+            .required("operator", StringParser.quotedStringParser(), operatorSuggestions())
             .handler(this::setOperator));
     if (scope == Scope.PIDS) {
       registerSet(
@@ -263,7 +263,7 @@ public final class FtaPidsCommand {
             .literal("set")
             .required("screen", StringParser.stringParser(), screens)
             .literal(field)
-            .required("value", StringParser.stringParser(), values)
+            .required("value", StringParser.quotedStringParser(), values)
             .handler(
                 ctx ->
                     withScreen(
@@ -496,7 +496,9 @@ public final class FtaPidsCommand {
             return List.of("<operator>");
           }
           List<String> codes = service.get().manageableOperatorsForSuggestions(ctx.sender());
-          return codes.isEmpty() ? List.of("<operator>") : codes;
+          return codes.isEmpty()
+              ? List.of("<operator>")
+              : CommandUx.suggestions(codes, input.lastRemainingToken());
         });
   }
 
@@ -615,7 +617,12 @@ public final class FtaPidsCommand {
         (ctx, input) -> {
           List<String> suggestions = new ArrayList<>(List.of("<operator>", ROTATE_CLEAR));
           screenOf(ctx)
-              .ifPresent(pair -> suggestions.addAll(pair.service().rotationChoices(pair.screen())));
+              .ifPresent(
+                  pair ->
+                      suggestions.addAll(
+                          CommandUx.suggestions(
+                              pair.service().rotationChoices(pair.screen()),
+                              input.lastRemainingToken())));
           return suggestions;
         });
   }
@@ -906,6 +913,7 @@ public final class FtaPidsCommand {
               .map(PidsLayout::id)
               .filter(id -> id.startsWith(prefix))
               .limit(SUGGESTION_LIMIT)
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
               .forEach(suggestions::add);
           return suggestions;
         });
@@ -935,6 +943,7 @@ public final class FtaPidsCommand {
               .distinct()
               .filter(id -> id.startsWith(prefix))
               .limit(SUGGESTION_LIMIT)
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
               .forEach(suggestions::add);
           return suggestions;
         });
@@ -961,6 +970,7 @@ public final class FtaPidsCommand {
                   })
               .filter(id -> id.startsWith(prefix))
               .limit(SUGGESTION_LIMIT)
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
               .forEach(suggestions::add);
           return suggestions;
         });
@@ -986,6 +996,7 @@ public final class FtaPidsCommand {
                         .filter(code -> code.toLowerCase(Locale.ROOT).startsWith(prefix))
                         .filter(manageable::contains)
                         .limit(SUGGESTION_LIMIT)
+                        .map(CommandSuggestionProviders.quoteSuggestions(input))
                         .forEach(suggestions::add);
                   });
           return suggestions;
@@ -1019,6 +1030,7 @@ public final class FtaPidsCommand {
                           .map(PidsStationKey::stationCode)
                           .filter(code -> code.toLowerCase(Locale.ROOT).startsWith(prefix))
                           .limit(SUGGESTION_LIMIT)
+                          .map(CommandSuggestionProviders.quoteSuggestions(input))
                           .forEach(suggestions::add));
           return suggestions;
         });
@@ -1035,7 +1047,11 @@ public final class FtaPidsCommand {
           List<String> suggestions = new ArrayList<>(List.of("<platform>", PidsScreen.ALL));
           screenOf(ctx)
               .ifPresent(
-                  pair -> suggestions.addAll(pair.service().filterablePlatforms(pair.screen())));
+                  pair ->
+                      suggestions.addAll(
+                          CommandUx.suggestions(
+                              pair.service().filterablePlatforms(pair.screen()),
+                              input.lastRemainingToken())));
           return suggestions;
         });
   }
@@ -1050,6 +1066,7 @@ public final class FtaPidsCommand {
                   pair ->
                       pair.service().zoneChoices(pair.screen()).stream()
                           .map(ControlZoneDirectory.Zone::code)
+                          .map(CommandSuggestionProviders.quoteSuggestions(input))
                           .forEach(suggestions::add));
           return suggestions;
         });
@@ -1064,6 +1081,7 @@ public final class FtaPidsCommand {
                   pair -> {
                     pair.service().filterableLines(pair.screen()).stream()
                         .map(line -> line.code())
+                        .map(CommandSuggestionProviders.quoteSuggestions(input))
                         .forEach(suggestions::add);
                     // 按运营商轮播的其他几家：写成“运营商:线路”只管那一家
                     String own = pair.screen().operatorCode().orElse("");
@@ -1074,7 +1092,10 @@ public final class FtaPidsCommand {
                                 PidsLineStatusViews.operatorLineChips(
                                         pair.service().directory(), operator)
                                     .forEach(
-                                        line -> suggestions.add(operator + ":" + line.code())));
+                                        line ->
+                                            suggestions.add(
+                                                CommandUx.quoteCommandArgument(
+                                                    operator + ":" + line.code()))));
                   });
           return suggestions;
         });
@@ -1094,6 +1115,6 @@ public final class FtaPidsCommand {
 
   /** 补全时正在输入的那一段（小写、去空白），站台屏与公告命令共用。 */
   static String prefix(CommandInput input) {
-    return input == null ? "" : input.lastRemainingToken().trim().toLowerCase(Locale.ROOT);
+    return CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
   }
 }

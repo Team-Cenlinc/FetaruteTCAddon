@@ -71,6 +71,8 @@ public final class DriverTask {
   private boolean rewards = true;
   private boolean finishAnnounced;
   private long startedTick = -1L;
+  private long sectionWaitTicks;
+  private long lastTimingTick;
   private Instant startedAt;
   private int points = -1;
   private String grade = "";
@@ -243,8 +245,22 @@ public final class DriverTask {
   public void start(String train, long nowTick) {
     this.trainName = train;
     this.startedTick = nowTick;
+    this.lastTimingTick = nowTick;
+    this.sectionWaitTicks = 0;
     this.startedAt = Instant.now();
     this.state = State.DRIVING;
+  }
+
+  /** 按原有服务器 tick 时钟检查单趟时限。只有确实因共享保护停稳的拍数可扣除，缺席、正许可下停车和普通站停仍计时。 只扣本次观察到的一拍，避免补算未观测到的时间或同拍重复抵扣。 */
+  public boolean timeLimitExceeded(long nowTick, int maxMinutes, boolean stoppedForSection) {
+    if (startedTick < 0 || state != State.DRIVING) {
+      return false;
+    }
+    if (stoppedForSection && nowTick > lastTimingTick) {
+      sectionWaitTicks++;
+    }
+    lastTimingTick = nowTick;
+    return nowTick - startedTick - sectionWaitTicks > maxMinutes * 1200L;
   }
 
   /** 开始驾驶的时刻；还没开始时为 {@code null}。 */

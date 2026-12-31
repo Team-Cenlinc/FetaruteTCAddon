@@ -20,11 +20,6 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.HandlerList;
-import org.bukkit.event.Listener;
-import org.bukkit.event.player.PlayerKickEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.scoreboard.Criteria;
 import org.bukkit.scoreboard.DisplaySlot;
 import org.bukkit.scoreboard.Objective;
@@ -51,7 +46,7 @@ import org.fetarute.fetaruteTCAddon.display.template.HudTemplateType;
  *
  * <p>仅在玩家乘坐列车时显示，离车后恢复原有 Scoreboard。
  */
-public final class ScoreboardTrainHudManager implements Listener {
+public final class ScoreboardTrainHudManager {
 
   private static final long DEPARTING_WINDOW_TICKS = 60L;
   private static final String DEFAULT_TEMPLATE =
@@ -128,16 +123,6 @@ public final class ScoreboardTrainHudManager implements Listener {
     this.contextResolver = Objects.requireNonNull(contextResolver, "contextResolver");
   }
 
-  public void register() {
-    Bukkit.getPluginManager().registerEvents(this, plugin);
-    debugLogger.accept("ScoreboardTrainHudManager registered");
-  }
-
-  public void unregister() {
-    HandlerList.unregisterAll(this);
-    debugLogger.accept("ScoreboardTrainHudManager unregistered");
-  }
-
   public void tick() {
     int intervalTicks = resolveIntervalTicks();
     tickCounter += intervalTicks;
@@ -182,16 +167,6 @@ public final class ScoreboardTrainHudManager implements Listener {
     windowStates.clear();
     trainFrames.clear();
     debugLogger.accept("ScoreboardTrainHudManager shutdown");
-  }
-
-  @EventHandler
-  public void onQuit(PlayerQuitEvent event) {
-    clear(event.getPlayer());
-  }
-
-  @EventHandler
-  public void onKick(PlayerKickEvent event) {
-    clear(event.getPlayer());
   }
 
   private Optional<String> showOrUpdate(Player player, MinecartGroup group) {
@@ -675,7 +650,8 @@ public final class ScoreboardTrainHudManager implements Listener {
     return normalized;
   }
 
-  private void clear(Player player) {
+  /** 只在乘客侧边栏仍在前台时恢复原板。即使已被岗位覆盖，也撤销旧目标，以免切回时重新显示。 */
+  public void clear(Player player) {
     if (player == null) {
       return;
     }
@@ -685,6 +661,9 @@ public final class ScoreboardTrainHudManager implements Listener {
     }
     if (player.getScoreboard() == state.scoreboard && state.previousScoreboard != null) {
       player.setScoreboard(state.previousScoreboard);
+    }
+    if (state.objective != null && state.objective.getScoreboard() != null) {
+      state.objective.unregister();
     }
   }
 

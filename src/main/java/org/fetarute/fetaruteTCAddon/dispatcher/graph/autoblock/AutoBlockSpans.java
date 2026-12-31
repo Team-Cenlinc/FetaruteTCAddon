@@ -13,6 +13,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdgeMetadata;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.geometry.RailTrackGeometrySources;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
@@ -52,6 +54,26 @@ public final class AutoBlockSpans {
   /** 是否自动闭塞点。 */
   public static boolean isAutoBlock(RailGraph graph, NodeId nodeId) {
     return graph.findNode(nodeId).map(node -> node.type() == NodeType.AUTO_BLOCK).orElse(false);
+  }
+
+  /** 叫车只在普通轨自动点落车。两条相邻边都要有该格的普通轨凭据；TCC 的虚拟点可能位于长连接中部， 直接按所属轨道段生成会错位。返回本方向的车身边，供选点与实车生成复核净空。 */
+  public static Optional<RailEdge> entryApproach(RailGraph graph, NodeId point, NodeId behind) {
+    var anchor = AutoBlockIds.tryParseAnchorBlock(point);
+    var edges = graph.edgesFrom(point);
+    if (anchor.isEmpty() || edges.size() != 2 || !isAutoBlock(graph, point)) {
+      return Optional.empty();
+    }
+    var pos = anchor.get();
+    var cell = new RailFootprintCell(pos.x(), pos.y(), pos.z());
+    for (RailEdge edge : edges) {
+      var geometry = graph.trackGeometry().get(edge.id());
+      if (graph.isBlocked(edge.id())
+          || geometry == null
+          || !RailTrackGeometrySources.NO_TCC.equals(geometry.cells().get(cell))) {
+        return Optional.empty();
+      }
+    }
+    return graph.findEdge(EdgeId.undirected(behind, point));
   }
 
   /** 图里全部有名区间，按区间 ID 索引。 */

@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -31,6 +30,7 @@ import org.fetarute.fetaruteTCAddon.company.model.StationLocation;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.TrainHold;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPresenceTracker;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableAssignment;
@@ -300,14 +300,16 @@ public final class DriverTaskManager {
    *
    * @param key 任务的车次；为空时不核对（运营人员直接接管）
    */
-  public static OptionalLong delayOfTrip(TimetableApi.TrainAssignment assignment, TaskKey key) {
-    if (assignment == null
-        || (key != null
-            && !key.matches(
-                assignment.timetableId(), assignment.tripCode(), assignment.serviceDate()))) {
-      return OptionalLong.empty();
+  public static Optional<TimetableService.ActualStop> delayOfTrip(
+      TimetableService service, StationPresenceTracker tracker, String trainName, TaskKey key) {
+    if (!service.settings().enabled()) {
+      return Optional.empty();
     }
-    return assignment.currentDelaySeconds();
+    return service
+        .assignmentOf(trainName)
+        .filter(a -> key == null || key.matches(a.timetableId(), a.tripCode(), a.serviceDate()))
+        .flatMap(a -> service.lastActualStop(a, tracker))
+        .filter(sample -> sample.delaySeconds().isPresent());
   }
 
   /** 已领取、还没开始驾驶的任务被收回（管理员命令）。 */

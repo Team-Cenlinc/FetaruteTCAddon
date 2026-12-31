@@ -16,7 +16,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfal
  *
  * <p>{@link #unterminatedDirections()} 列出按尽头线处理的超距方向，命令层需提示运维核对：若其中本应有真实区间，它已从图中缺失。
  *
- * <p>{@link #autoBlockShortfalls()} 列出没按间隔切够自动闭塞点的 TCC 区间及原因，命令层需提示运维到现场核对。
+ * <p>{@link #autoBlockShortfalls()} 列出没按间隔切够自动闭塞点的区间及原因，命令层需提示运维到现场核对。
  */
 public record RailGraphBuildOutcome(
     RailGraphBuildResult result,

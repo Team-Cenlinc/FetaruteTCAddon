@@ -199,12 +199,13 @@ class CabSystemsDepthTest {
 
     run(cab, DT, service(1.0, FAST, true, false));
     double early = cab.serviceBrakeScale(1.0, FAST, true);
+    assertTrue(cab.serviceApplyLagSeconds() > 0.0);
     run(cab, 5.0, service(1.0, FAST, true, false));
     double late = cab.serviceBrakeScale(1.0, FAST, true);
 
     assertTrue(early < 0.1, "制动管刚开始减压，制动缸几乎没有压力");
     assertEquals(0.85, late, 1e-9);
-    assertTrue(cab.serviceApplyLagSeconds() > 0.0);
+    assertEquals(0.0, cab.serviceApplyLagSeconds(), 1e-9);
     assertEquals(0.0, CabSystems.hotHandover(CONFIG, EMU, 0).serviceApplyLagSeconds());
   }
 

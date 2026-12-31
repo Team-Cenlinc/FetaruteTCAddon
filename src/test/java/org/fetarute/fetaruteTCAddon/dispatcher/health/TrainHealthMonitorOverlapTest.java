@@ -161,6 +161,17 @@ class TrainHealthMonitorOverlapTest {
   }
 
   @Test
+  @DisplayName("共享保护内发现重叠只保留告警，不交还或销毁")
+  void protectedOverlapKeepsControl() {
+    authority.controlName("A-1");
+    when(dispatchService.isSectionProtected("A-1")).thenReturn(true);
+    observe(0, PAIR);
+    observe(60, PAIR);
+    verify(dispatchService, never()).destroyTrainByName(anyString(), anyString());
+    assertTrue(authority.handbacks().isEmpty());
+  }
+
+  @Test
   @DisplayName("要删的那列有驾驶员在岗：先请交还，不删")
   void driverOfTheVictimIsAskedToHandBack() {
     authority.controlName("A-1");

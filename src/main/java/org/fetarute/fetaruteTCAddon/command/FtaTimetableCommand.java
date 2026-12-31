@@ -543,7 +543,7 @@ public final class FtaTimetableCommand {
       }
     }
     TimetableBuildOptions.Following following =
-        followingRules(
+        TimetableBuildOptions.Following.fromConfig(
                 plugin.getConfigManager() == null ? null : plugin.getConfigManager().current())
             .withTrainLengths(trainLengths);
     if (!unknownLength.isEmpty()) {
@@ -1541,9 +1541,7 @@ public final class FtaTimetableCommand {
     return current.getMessage() == null ? error.getMessage() : current.getMessage();
   }
 
-  /**
-   * 几条线的写法：逗号分隔、不加引号，用于提示文字；填进可点命令时由 {@link TimetableBuildReportSender#lineCommandArgument} 加引号。
-   */
+  /** 几条线的写法：逗号分隔、不加引号，用于提示文字；填进可点命令时由 {@link CommandUx#quotedArguments} 加引号。 */
   private static String lineArgumentOf(List<ResolvedLine> lines) {
     List<String> codes = new ArrayList<>();
     for (ResolvedLine line : lines) {
@@ -1967,11 +1965,8 @@ public final class FtaTimetableCommand {
     List<SpawnGroup> groups = LineSpawnMetadata.parseGroups(line.metadata());
     // 命令参数认的是 code 不是 name，与报告里的重建命令同一口径。
     String scope =
-        resolved.company().code()
-            + " "
-            + resolved.operator().code()
-            + " "
-            + CommandUx.quoteCommandArgument(line.code());
+        CommandUx.quotedArguments(
+            resolved.company().code(), resolved.operator().code(), line.code());
     String buildPrefix = "/fta timetable build " + scope + " " + tableCode;
     String groupPrefix = "/fta route group set " + scope + " ";
 
@@ -2977,33 +2972,6 @@ public final class FtaTimetableCommand {
   }
 
   /**
-   * 编表的跟车规则：与运行时控车读同一组配置，快车被卡按它算闭塞时间。减速度按默认车种（与 {@link #runCurveSettings} 同一来源）。 车长不在配置里，由 build
-   * 按出车编组补上（{@link #trainLengthsOf}）。软余量取 {@code timetable.soft-margin-seconds}。
-   *
-   * @param config 当前配置；为空时（插件未加载配置）不按闭塞时间算
-   */
-  static TimetableBuildOptions.Following followingRules(ConfigManager.ConfigView config) {
-    if (config == null) {
-      return TimetableBuildOptions.Following.NONE;
-    }
-    ConfigManager.RuntimeSettings runtime = config.runtimeSettings();
-    double margin =
-        Math.max(
-            runtime.followingMinClearBlocks(),
-            runtime.followingStopMarginBlocks() + runtime.movementAuthorityCautionMarginBlocks());
-    // 后车在信号与移动授权前按常用制动刹停（不乘自动运行的舒适比例），闭塞时间按它算。
-    ConfigManager.TrainConfigSettings trains = config.trainConfigSettings();
-    return new TimetableBuildOptions.Following(
-        trains.forType(trains.defaultTrainType()).decelBps2(),
-        margin,
-        runtime.rearGuardEdges(),
-        runtime.dispatchTickIntervalTicks() / 20.0D,
-        Math.max(runtime.lookaheadEdges(), runtime.minClearEdges()),
-        Map.of(),
-        config.timetableSettings().softMarginSeconds());
-  }
-
-  /**
    * 编表的走行参数：与运行时控车、ETA 读同一组配置（{@link RunCurveModel.Settings#fromConfig}）。参数面板、构建报告与 build
    * 共用这一个方法，面板上显示的就是 build 用的。
    *
@@ -3279,11 +3247,7 @@ public final class FtaTimetableCommand {
   private SuggestionProvider<CommandSender> groupHeadwaySuggestions() {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix = normalizePrefix(input);
-          if (prefix.startsWith("\"")) {
-            prefix = prefix.substring(1);
-          }
-          final String matchPrefix = prefix;
+          String matchPrefix = normalizePrefix(input);
           List<String> out = new ArrayList<>();
           if (matchPrefix.isBlank()) {
             out.add("<group>=<seconds>");
@@ -3306,6 +3270,9 @@ public final class FtaTimetableCommand {
           candidates.stream()
               .filter(candidate -> matches(candidate, matchPrefix))
               .limit(SUGGESTION_LIMIT)
+              // 数值仍待填写，保留开引号和等号，输入秒数后再闭合。
+              .map(CommandUx::quoteCommandArgument)
+              .map(value -> value.substring(0, value.length() - 1))
               .forEach(out::add);
           return out;
         });
@@ -3544,6 +3511,7 @@ public final class FtaTimetableCommand {
                           .map(Company::code)
                           .filter(code -> matches(code, prefix))
                           .limit(SUGGESTION_LIMIT)
+                          .map(CommandSuggestionProviders.quoteSuggestions(input))
                           .forEach(out::add));
           return out;
         });
@@ -3564,6 +3532,7 @@ public final class FtaTimetableCommand {
                           .map(Operator::code)
                           .filter(code -> matches(code, prefix))
                           .limit(SUGGESTION_LIMIT)
+                          .map(CommandSuggestionProviders.quoteSuggestions(input))
                           .forEach(out::add));
           return out;
         });
@@ -3630,6 +3599,7 @@ public final class FtaTimetableCommand {
             codes.stream()
                 .filter(code -> matches(code, prefix))
                 .limit(SUGGESTION_LIMIT)
+                .map(CommandSuggestionProviders.quoteSuggestions(input))
                 .forEach(out::add);
           }
           return out;
@@ -3723,7 +3693,7 @@ public final class FtaTimetableCommand {
   }
 
   private static String normalizePrefix(CommandInput input) {
-    return input == null ? "" : input.lastRemainingToken().trim().toLowerCase(Locale.ROOT);
+    return CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
   }
 
   static Component field(String key, String value) {

@@ -189,6 +189,12 @@ public record DriveConfig(
         GuardConfig.defaults());
   }
 
+  /** 准备提示覆盖完整的司机反应时间和最坏一帧 HUD 等待。关闭预告时不再追加刷新时间。 */
+  public double guidanceLeadSeconds() {
+    double lead = driver.cautionLeadSeconds();
+    return lead > 0 ? lead + hudIntervalTicks / (double) TICKS_PER_SECOND : 0;
+  }
+
   /** 给定档位的牵引力比例（占满牵引）；非牵引档为 0。 */
   public double tractionFraction(Notch notch) {
     return notch.isTraction() ? tractionFractions.get(notch.step() - 1) : 0.0;

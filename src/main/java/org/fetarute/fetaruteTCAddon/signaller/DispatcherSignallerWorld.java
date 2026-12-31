@@ -22,6 +22,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RouteProgressRegistry;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeDispatchService;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainNameFormatter;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.TrainTagHelper;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerPlatformDesk;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SignallerTrainDesk;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
@@ -110,6 +111,19 @@ final class DispatcherSignallerWorld implements SignallerWorld {
     return service == null || worldId == null
         ? Optional.empty()
         : service.getSnapshot(worldId).map(RailGraphService.RailGraphSnapshot::graph);
+  }
+
+  @Override
+  public Optional<SectionIndication> section(String train) {
+    return plugin.getSectionDiagnostics().flatMap(sections -> sections.indication(train));
+  }
+
+  @Override
+  public boolean sharedClaim(String train, OccupancyClaim other) {
+    return plugin
+        .getSectionDiagnostics()
+        .filter(sections -> sections.sharedClaim(train, other))
+        .isPresent();
   }
 
   @Override
