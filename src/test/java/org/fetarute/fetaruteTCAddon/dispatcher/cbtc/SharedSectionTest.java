@@ -691,9 +691,7 @@ class SharedSectionTest {
     assertEquals(1, delay.get());
   }
 
-  /** 确认和首次许可之间没有旧许可可查。即使名单已经写完，也必须检查这一帧的连续资格。 */
-  @Test
-  void delayedFirstPermitCannotUsePreStallConfirmation(@TempDir Path directory) throws IOException {
+  private SectionTraffic.Zone waitingZone(Path directory) throws IOException {
     var plugin = mock(FetaruteTCAddon.class);
     var server = mock(Server.class);
     var scheduler = mock(BukkitScheduler.class);
@@ -703,8 +701,6 @@ class SharedSectionTest {
     when(scheduler.runTaskTimer(eq(plugin), any(Runnable.class), eq(1L), eq(1L)))
         .thenReturn(mock(BukkitTask.class));
     var traffic = new SectionTraffic(plugin, ledger, mock(RuntimeDispatchService.class));
-    var guard = mock(TickSupervision.class);
-    var observations = mock(TrainObservations.class);
     assertTrue(ledger.acquire(forward("T1")).allowed());
     var zone =
         traffic.arm(
@@ -716,7 +712,43 @@ class SharedSectionTest {
             false);
     traffic.finish();
     assertEquals(roster, new SectionRoster.Journal(directory).read().getFirst());
+    return zone;
+  }
 
+  /** 未获得过首帧时超时，必须在锁闭状态重新攒够连续资格，不得使用先前的确认。 */
+  @Test
+  void firstMissKeepsTheFenceWhileEligibilityRebuilds(@TempDir Path directory) throws IOException {
+    var zone = waitingZone(directory);
+    var guard = mock(TickSupervision.class);
+    var observations = mock(TrainObservations.class);
+    assertTrue(zone.miss(1, observations, guard));
+    verify(guard).interrupt();
+    for (int tick = 2; tick <= 3; tick++) {
+      clock.addAndGet(50_000_000L);
+      var batch = publish(gate, tick, trains);
+      var frame = new ShadowFrame(tick, clock.get(), 1200, 8, 24, trains);
+      assertTrue(
+          zone.advance(
+              frame,
+              batch,
+              observations,
+              guard,
+              .75,
+              () -> true,
+              new TrainObservations.Budget(clock.get(), clock::get)));
+      assertFalse(zone.live());
+      assertFalse(ledger.acquire(forward("T2")).allowed());
+    }
+    assertFalse(zone.miss(4, observations, guard));
+    verifyNoInteractions(observations);
+  }
+
+  /** 确认和首次许可之间没有旧许可可查。即使名单已经写完，也必须检查这一帧的连续资格。 */
+  @Test
+  void delayedFirstPermitCannotUsePreStallConfirmation(@TempDir Path directory) throws IOException {
+    var zone = waitingZone(directory);
+    var guard = mock(TickSupervision.class);
+    var observations = mock(TrainObservations.class);
     clock.addAndGet(BrakeTrial.MAX_GAP_NANOS);
     var budget = new TrainObservations.Budget(clock.get(), clock::get);
     var frame = new ShadowFrame(4, clock.get(), 1200, 8, 24, trains);
@@ -728,7 +760,7 @@ class SharedSectionTest {
             () -> zone.advance(frame, batch, observations, guard, .75, () -> true, budget));
     assertEquals("section-continuity", failure.getMessage());
     verifyNoInteractions(observations);
-    assertEquals("LOCKED", traffic.mode());
+    assertFalse(zone.live());
     assertFalse(ledger.acquire(forward("T2")).allowed());
     assertEquals(1, ledger.claimsOn(edge).size());
   }
@@ -748,6 +780,126 @@ class SharedSectionTest {
     assertEquals(0, gate.speed("T2"));
     assertTrue(gate.indication("T2").orElseThrow().locked());
     assertFalse(gate.coversBody("T2", edge));
+  }
+
+  /** 只允许原车在最后一次完整边界内制动。丢失的一拍不能转成新许可或延长时效。 */
+  @Test
+  void oneBudgetMissOnlyTightensAndRequiresTheVeryNextFrame() {
+    start();
+    assertTrue(ledger.acquire(forward("T2")).allowed());
+    clock.addAndGet(50_000_000L);
+    var base = publish(gate, 2, trains, 30);
+    var observations = mock(TrainObservations.class);
+    when(observations.holdsToken(any(), any())).thenReturn(true);
+    var claims = ledger.claimsOn(edge);
+    clock.addAndGet(50_000_000L);
+    assertSame(
+        base,
+        gate.brake(3, ledger.version(), (i, train) -> i == 0 ? 0 : 8, observations).orElseThrow());
+    assertTrue(gate.limitsValid());
+    assertFalse(gate.fresh());
+    assertThrows(IllegalStateException.class, gate::following);
+    assertEquals(0, gate.speed("T1"));
+    assertTrue(gate.speed("T2") > 0 && gate.speed("T2") < 8);
+    var link = new DriverLink(UUID.randomUUID(), "T2", null, () -> 0, clock::get);
+    var cab = new SectionTraffic.Cab(link, true);
+    var indication = cab.publish(gate, "T2");
+    assertEquals(indication, link.section().orElseThrow());
+    var limit = indication.limit().orElseThrow();
+    assertTrue(limit.blocks() < 30);
+    assertEquals(gate.speed("T2"), limit.capBps());
+    assertTrue(limit.capBps() <= trains.get(1).brakingLimit(limit.blocks(), .75));
+    for (String train : List.of("T1", "T2", "T3", "outsider")) {
+      assertFalse(ledger.acquire(forward(train)).allowed());
+    }
+    assertEquals(claims, ledger.claimsOn(edge));
+    clock.addAndGet(50_000_000L);
+    publish(gate, 4, trains, 30);
+    assertTrue(gate.fresh());
+    assertTrue(ledger.canEnterPreview(forward("T2")).allowed());
+  }
+
+  /** 预算在下发后才耗尽时使用上一批保护，第二次丢拍、150 ms 到期都不能继续制动授权。 */
+  @Test
+  void lateMissCannotRefreshDeadlineOrSurviveASecondMiss() {
+    start();
+    clock.addAndGet(50_000_000L);
+    var old = publish(gate, 2, trains, 15);
+    clock.addAndGet(50_000_000L);
+    publish(gate, 3, trains, 45);
+    var observations = mock(TrainObservations.class);
+    when(observations.holdsToken(any(), any())).thenReturn(true);
+    assertSame(old, gate.brake(3, ledger.version(), (i, train) -> 9, observations).orElseThrow());
+    assertTrue(gate.indication("T2").orElseThrow().limit().orElseThrow().blocks() < 15);
+    assertTrue(gate.brake(4, ledger.version(), (i, train) -> 9, observations).isEmpty());
+    clock.set(old.sampledAt() + BrakeTrial.MAX_GAP_NANOS);
+    assertFalse(gate.limitsValid());
+    assertEquals(0, gate.speed("T2"));
+    assertThrows(IllegalArgumentException.class, () -> publish(gate, 4, trains));
+    assertFalse(gate.active());
+  }
+
+  /** 现场改动、换票或漏了不止一拍时均不得恢复旧许可。 */
+  @Test
+  void brakeCannotBypassRevocationIdentityOrFixedToken() {
+    var valid = new AtomicBoolean(true);
+    start(valid::get);
+    clock.addAndGet(50_000_000L);
+    publish(gate, 2, trains, 30, valid::get);
+    var observations = mock(TrainObservations.class);
+    assertTrue(gate.brake(4, ledger.version(), (i, train) -> 9, observations).isEmpty());
+    assertTrue(gate.brake(3, ledger.version() + 1, (i, train) -> 9, observations).isEmpty());
+    assertTrue(gate.brake(3, ledger.version(), (i, train) -> 9, observations).isEmpty());
+    when(observations.holdsToken(any(), any())).thenReturn(true);
+    assertTrue(gate.brake(3, ledger.version(), (i, train) -> 9, observations).isPresent());
+    valid.set(false);
+    assertFalse(gate.limitsValid());
+    assertThrows(IllegalArgumentException.class, () -> publish(gate, 4, trains));
+    assertFalse(gate.active());
+  }
+
+  /** 本拍下发到一半才触及截止时间时，回退不能放宽刚刚收紧的终点。 */
+  @Test
+  void lateMissKeepsTheMoreRestrictiveNewBoundary() {
+    start();
+    clock.addAndGet(50_000_000L);
+    publish(gate, 2, trains, 30);
+    clock.addAndGet(50_000_000L);
+    publish(gate, 3, trains, 0);
+    var observations = mock(TrainObservations.class);
+    when(observations.holdsToken(any(), any())).thenReturn(true);
+    assertTrue(gate.brake(3, ledger.version(), (i, train) -> 9, observations).isPresent());
+    assertTrue(gate.indication("T2").orElseThrow().prohibitsMovement());
+    assertEquals(0, gate.speed("T2"));
+    assertTrue(gate.coversBody("T2", edge));
+  }
+
+  /** 在最终核验期间耗尽预算时必须先撤下旧许可，降级后也只保留制动能力。 */
+  @Test
+  void interruptedRenewalCannotLeaveTheFormerPermitExecutable() {
+    start();
+    clock.addAndGet(50_000_000L);
+    var old = publish(gate, 2, trains, 30);
+    clock.addAndGet(50_000_000L);
+    assertThrows(
+        TrainObservations.BudgetExceeded.class,
+        () ->
+            publish(
+                gate,
+                3,
+                trains,
+                30,
+                () -> {
+                  clock.addAndGet(TrainObservations.Budget.LIMIT_NANOS);
+                  return true;
+                }));
+    assertEquals(0, gate.speed("T2"));
+    assertFalse(ledger.canEnterPreview(forward("T2")).allowed());
+    var observations = mock(TrainObservations.class);
+    when(observations.holdsToken(any(), any())).thenReturn(true);
+    assertSame(old, gate.brake(3, ledger.version(), (i, train) -> 9, observations).orElseThrow());
+    assertTrue(gate.speed("T2") > 0 && gate.speed("T2") < 9);
+    assertFalse(ledger.canEnterPreview(forward("T2")).allowed());
   }
 
   /** 已同边运行时，临界超时必须同时封住旧许可和新准入，时钟恢复也不能清除任何车的占用。 */

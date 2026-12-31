@@ -438,6 +438,41 @@ final class TrainObservations {
     return actual.size() == expected.size() && actual.containsAll(expected);
   }
 
+  /** 只检查原区间里已绑定的编组，不能在降级动作中重新查车或寻找路径。 */
+  boolean matches(TrainCartsRuntimeHandle handle, ShadowFrame.Train train) {
+    if (!(handle.physicalRuntimeIdentity() instanceof MinecartGroup group)) {
+      return false;
+    }
+    var consist = observed.get(group);
+    return consist != null
+        && consist.handle() == handle
+        && consist.matches(group, world, train)
+        && progress
+            .apply(train.name())
+            .filter(
+                entry ->
+                    train.name().equals(entry.trainName())
+                        && train.route().equals(entry.routeUuid())
+                        && train.routeIndex() == entry.currentIndex()
+                        && train.fixed() == entry.lastSignal())
+            .isPresent();
+  }
+
+  boolean holdsToken(ShadowFrame.Train train, FixedReplay.Frame frame) {
+    return fixed.isPresent() && fixed.get().holdsToken(train, frame);
+  }
+
+  /** 只恢复完整批次中的车序和位置用于下一拍比对，采集中间结果不可作为控制凭据。 */
+  void retainBaseline(MovingAuthority.Batch batch) {
+    invalidate();
+    var ordered = new ArrayList<ShadowFrame.Train>(batch.grants().size());
+    for (var grant : batch.grants().reversed()) {
+      ordered.add(grant.train());
+    }
+    previous = List.copyOf(ordered);
+    sampledAt = batch.sampledAt();
+  }
+
   /** 丢帧后必须重新建立连续基线，保留尚未出清的实体。 */
   void invalidate() {
     sampledGroups.clear();

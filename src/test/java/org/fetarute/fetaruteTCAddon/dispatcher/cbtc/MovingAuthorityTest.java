@@ -371,6 +371,24 @@ class MovingAuthorityTest {
     assertEquals(1, ranges.stats().writes());
   }
 
+  /** 丢拍取消新增资格，上一完整批次仅用于保护既有车尾和核对恢复时的同序位移。 */
+  @Test
+  void brakingGapRetainsProtectionWithoutReplayingTheOldGrant() {
+    occupants(1);
+    var first = commit(frame(1, 310.25, train(1, 120, 24)));
+    var second = commit(frame(2, 310.25, train(1, 120.5, 24)));
+    guard.retainBaseline(second);
+    assertTrue(ranges.current().isEmpty());
+    assertFalse(ranges.apply(second, manager, 2, at(2), (grant, cap) -> fail()));
+    var after = commit(frame(4, 230, train(1, 121.5, 24)));
+    assertEquals(first.grants().getFirst().train().tail(), after.grants().getFirst().tail());
+    assertEquals(second.grants().getFirst().through(), after.grants().getFirst().through());
+    assertFalse(guard.eligible(4));
+    guard.retainBaseline(after);
+    assertThrows(IllegalArgumentException.class, () -> commit(frame(6, 230, train(1, 175, 24))));
+    assertTrue(ranges.current().isEmpty());
+  }
+
   @Test
   void missedFrameAndBudgetCannotReusePreviousOrder() {
     occupants(1);

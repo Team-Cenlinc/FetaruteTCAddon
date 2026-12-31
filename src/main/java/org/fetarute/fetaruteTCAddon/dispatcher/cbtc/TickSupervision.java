@@ -13,6 +13,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupanc
 
 /** 封闭试验前的逐 tick 只读监督。检查车尾到受限终点间的固定占用、前一帧终点及本帧建议速度。 不持有可执行的授权，不能以失联、观察中断或版本变化作为释放凭据。 */
 final class TickSupervision {
+  static final int REQUIRED_FRAMES = 3;
   private final SimpleOccupancyManager manager;
   private final List<Double> ends;
   private final List<OccupancyResource> edges;
@@ -79,7 +80,9 @@ final class TickSupervision {
 
   /** 点名和批量监督共用三帧连续性。本轮固定令牌仍必须单独核对。 */
   boolean eligible(long tick) {
-    return eligibleFrames >= 3 && previous.isPresent() && previous.get().sequence() == tick;
+    return eligibleFrames >= REQUIRED_FRAMES
+        && previous.isPresent()
+        && previous.get().sequence() == tick;
   }
 
   /** 在采样之前取得正式占用版本。观察过程中替换占用管理器必须重建会话。 */
@@ -135,6 +138,12 @@ final class TickSupervision {
     consecutive = 0;
     eligibleFrames = 0;
     version = -1;
+  }
+
+  /** 断样仍打断试验和新准入的三帧资格。旧批次只供已有共享区核验车序和保护范围。 */
+  void retainBaseline(MovingAuthority.Batch batch) {
+    interrupt();
+    ranges.orElseThrow().retainBaseline(batch);
   }
 
   /** 诊断计数按列车帧累计；越过上一轮推演终点只表示差异，不等价于实车越过正式授权。 */

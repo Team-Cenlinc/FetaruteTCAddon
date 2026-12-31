@@ -262,6 +262,29 @@ final class ObservedConsist {
     return member.getEntity().getUniqueId();
   }
 
+  /** 降级只对原实体制动。同名换车、拆编和卸载不能通过上一帧的句柄。 */
+  boolean matches(MinecartGroup group, World world, ShadowFrame.Train train) {
+    if (binding == null
+        || geometryChanged
+        || group.isUnloaded()
+        || group.getWorld() != world
+        || group.size() != cars.size()
+        || !binding.service().equals(train.service())
+        || !binding.route().equals(train.route())
+        || !cars.equals(train.cars())
+        || !unchanged(handle.properties().getTags())) {
+      return false;
+    }
+    for (int i = 0; i < cars.size(); i++) {
+      var member = group.get(i);
+      if (!cars.get(i).equals(id(member, group, world))
+          || Double.compare(paddings[i], padding(TrainObservations.existingCart(member))) != 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   List<UUID> cars() {
     return cars;
   }

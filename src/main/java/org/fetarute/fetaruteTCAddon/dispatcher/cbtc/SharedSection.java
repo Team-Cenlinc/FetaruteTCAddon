@@ -9,6 +9,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
+import java.util.function.ToDoubleBiFunction;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.SectionIndication;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.AuthorizationPurpose;
@@ -38,10 +39,33 @@ final class SharedSection implements SectionFence {
     double speed() {
       return limit.isPresent() ? limit.get().capBps() : Double.POSITIVE_INFINITY;
     }
+
+    double room(MovingAuthority.Grant grant) {
+      double distance = grant.end() - train.head();
+      return limit.isPresent() ? Math.min(distance, limit.get().blocks()) : distance;
+    }
+
+    double cap(MovingAuthority.Grant grant) {
+      return Math.min(speed(), grant.capBps().orElse(Double.POSITIVE_INFINITY));
+    }
   }
 
   /** 许可和取得许可时的现场版本一起发布。下一拍核验期间，旧许可仍须满足原来的条件。 */
-  private record Frame(long at, long tick, Map<String, Permit> permits, BooleanSupplier current) {}
+  private record Frame(
+      MovingAuthority.Batch batch,
+      FixedReplay.Frame fixed,
+      Map<String, Permit> permits,
+      BooleanSupplier current,
+      double brakeFraction,
+      boolean braking) {
+    long at() {
+      return batch.sampledAt();
+    }
+
+    long tick() {
+      return batch.sequence();
+    }
+  }
 
   private final SectionRoster roster;
   private final Map<OccupancyResource, Integer> protectedOffsets;
@@ -56,6 +80,8 @@ final class SharedSection implements SectionFence {
   private volatile boolean revoked;
   private final LongSupplier clock;
   private volatile Optional<Frame> live = Optional.empty();
+  // 若超时发生在本拍已换帧、尚未完成整批下发时，只能退到上一次完整的制动边界。
+  private Optional<Frame> previous = Optional.empty();
   // 仅用于阻止提前释放。锁闭时最后一次完整车位不能给速度、共享、授权或重新申请提供证据。
   private volatile Map<String, Permit> lastPositions = Map.of();
 
@@ -108,10 +134,10 @@ final class SharedSection implements SectionFence {
   /** 前车交接时只换名单。剩余成员沿用同一帧的期限与速度上限，不给新首车提前提速。 */
   SharedSection following() {
     var frame = live;
-    var next = new SharedSection(roster.following(), clock, path);
-    if (!fresh(frame.orElse(null))) {
+    if (frame.isEmpty() || frame.get().braking() || !fresh(frame.get())) {
       throw new IllegalStateException("section-handoff");
     }
+    var next = new SharedSection(roster.following(), clock, path);
     next.live = frame;
     next.lastPositions = lastPositions;
     return next;
@@ -154,6 +180,89 @@ final class SharedSection implements SectionFence {
 
   void freeze() {
     live = Optional.empty();
+    previous = Optional.empty();
+  }
+
+  /** 超时只允许在原许可内制动。拒绝二次超时、撤权、跳拍以及跨越旧帧截止时间的读取。 */
+  Optional<MovingAuthority.Batch> brake(
+      long tick,
+      long version,
+      ToDoubleBiFunction<Integer, ShadowFrame.Train> speed,
+      TrainObservations observations) {
+    var published = live.orElse(null);
+    // 续权中途被预算打断时已经撤下了可执行帧。只有本轮超时处理能取回制动基线。
+    var base = published == null || published.tick() == tick ? previous.orElse(null) : published;
+    if (base == null
+        || base.braking()
+        || base.tick() + 1 != tick
+        || base.batch().version() != version
+        || base.batch().grants().size() != names.size()
+        || !valid(base)
+        || (published != null && published != base && !fresh(published))) {
+      return Optional.empty();
+    }
+    var limited = HashMap.<String, Permit>newHashMap(names.size());
+    for (int i = 0; i < names.size(); i++) {
+      var grant = base.batch().grants().get(i);
+      var train = grant.train();
+      var permit = base.permits().get(train.name());
+      double actual = speed.applyAsDouble(i, train);
+      if (!Double.isFinite(actual) || actual < 0) {
+        return Optional.empty();
+      }
+      // 旧行车界限已扣过最坏延迟。司机重新接收指示时里程表重置，另扣一段保守位移。
+      double seconds = BrakeTrial.MAX_GAP_NANOS / 1e9;
+      double room = Math.max(0, permit.room(grant) - train.travelDuring(seconds));
+      double cap = permit.cap(grant);
+      var body = permit;
+      if (published != null && published != base) {
+        // 下发后超时不能冲掉本拍更近的终点、更低的速度或已经观察到的车头。
+        body = published.permits().get(train.name());
+        var newer = published.batch().grants().get(i);
+        room = Math.min(room, Math.max(0, body.room(newer)));
+        cap = Math.min(cap, body.cap(newer));
+      }
+      cap = Math.min(cap, Math.max(0, Math.min(actual, train.speed()) - train.decel() / 20));
+      if (!train.fixed().requiresActiveMovementAuthority()) {
+        cap = 0;
+      } else if (!observations.holdsToken(train, base.fixed())) {
+        return Optional.empty();
+      }
+      var limit =
+          new SectionIndication.Limit(
+              room, Math.min(cap, train.brakingLimit(room, base.brakeFraction())));
+      limited.put(
+          train.name(),
+          new Permit(
+              body.train().head() > train.head() ? body.train() : train,
+              Math.min(permit.tail(), body.tail()),
+              permit.first(),
+              Optional.of(limit),
+              false,
+              permit.boundedByExit()));
+    }
+    var restricted =
+        new Frame(
+            base.batch(),
+            base.fixed(),
+            Map.copyOf(limited),
+            base.current(),
+            base.brakeFraction(),
+            true);
+    if ((published != null && published != base && !fresh(published))
+        || !valid(restricted)
+        || live.orElse(null) != published) {
+      return Optional.empty();
+    }
+    live = Optional.of(restricted);
+    lastPositions = restricted.permits();
+    previous = Optional.empty();
+    return Optional.of(base.batch());
+  }
+
+  /** 车载制动和保护任务仍需读取原截止时间内的限制，账本交接则必须有完整监督帧。 */
+  boolean limitsValid() {
+    return fresh(live.orElse(null));
   }
 
   boolean active() {
@@ -162,7 +271,8 @@ final class SharedSection implements SectionFence {
 
   @Override
   public boolean fresh() {
-    return fresh(live.orElse(null));
+    var frame = live.orElse(null);
+    return frame != null && !frame.braking() && fresh(frame);
   }
 
   /** 同步检查期间也可能撤权或交接，读完现场再确认返回的仍是本帧。 */
@@ -230,12 +340,14 @@ final class SharedSection implements SectionFence {
     boolean success = false;
     try {
       if (revoked
+          || (old == null && previous.isPresent())
           || batch.grants().size() != roster.members().size()
           || source.sequence() != batch.sequence()
           || source.sampledAt() != batch.sampledAt()
           || !(fraction > 0 && fraction <= 1)
           || (old != null
-              && (old.tick() + 1 != batch.sequence()
+              && (old.tick() + (old.braking() ? 2 : 1) != batch.sequence()
+                  || (old.braking() && !fresh(old))
                   || batch.sampledAt() <= old.at()
                   || batch.sampledAt() - old.at() >= BrakeTrial.MAX_GAP_NANOS))) {
         throw new IllegalArgumentException("section-continuity");
@@ -286,7 +398,7 @@ final class SharedSection implements SectionFence {
           double speed =
               p.aspect() == SignalAspect.STOP
                   ? 0
-                  : Math.min(p.speedCap().orElse(0), Math.sqrt(2 * t.decel() * fraction * room));
+                  : Math.min(p.speedCap().orElse(0), t.brakingLimit(room, fraction));
           limit = Optional.of(new SectionIndication.Limit(room, speed));
         }
         // 首车前端可能已过牌，中心仍在入边。只缓存上一帧已有的覆盖证据，不提前推进进度。
@@ -302,15 +414,33 @@ final class SharedSection implements SectionFence {
         front = t.name();
       }
       budget.check();
-      var frame = new Frame(batch.sampledAt(), batch.sequence(), Map.copyOf(permits), current);
+      var frame =
+          new Frame(
+              batch,
+              source.fixedReplay().orElseThrow(),
+              Map.copyOf(permits),
+              current,
+              fraction,
+              false);
       // 图版本和成员复核也占用本拍预算。整帧通过前，外部只能读到旧许可或封锁。
-      if (!valid(frame) || live.orElse(null) != old) {
+      if (!valid(frame)
+          || (old != null && old.braking() && !fresh(old))
+          || live.orElse(null) != old) {
         throw new IllegalArgumentException("section-stale");
       }
       budget.check();
+      previous = live;
       live = Optional.of(frame);
       lastPositions = frame.permits();
       success = true;
+    } catch (TrainObservations.BudgetExceeded timeout) {
+      // 外层只可尝试将原帧转为制动，不能把半帧当成新的放行依据。
+      if (old != null && !old.braking() && live.orElse(null) == old) {
+        previous = live;
+        live = Optional.empty();
+        success = true;
+      }
+      throw timeout;
     } finally {
       if (!success) {
         freeze();
@@ -403,6 +533,7 @@ final class SharedSection implements SectionFence {
     var frame = live.orElse(null);
     var ctx = request.directedContext().orElse(null);
     if (!fresh(frame)
+        || frame.braking()
         || (request.purpose() != AuthorizationPurpose.RUNTIME_MOVE
             && !(roster.stationSpan()
                 && request.purpose() == AuthorizationPurpose.STATION_DEPARTURE))

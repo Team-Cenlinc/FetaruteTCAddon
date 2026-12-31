@@ -66,7 +66,7 @@ final class SectionTraffic {
     /** 驾驶指示与同拍限速共用一次时效校验。动力学动作在取用时仍重新检查车控模式与监督有效性。 */
     SectionIndication publish(SharedSection gate, String name) {
       var indication = gate.indication(name).orElseThrow();
-      link.observeSection(indication, () -> sameMode() && gate.fresh());
+      link.observeSection(indication, () -> sameMode() && gate.limitsValid());
       return indication;
     }
 
@@ -279,12 +279,14 @@ final class SectionTraffic {
     private volatile Optional<SharedSection> section = Optional.empty();
     private boolean armed;
     private boolean frontClear;
+    private List<TrainCartsRuntimeHandle> supervised = List.of();
+    private long waitingFrom = -1;
     private final Map<String, Cab> cabs = new HashMap<>();
     private final Set<UUID> stopped = new HashSet<>();
 
     boolean live() {
       var gate = section;
-      return gate.isPresent() && gate.get().fresh();
+      return gate.isPresent() && gate.get().limitsValid();
     }
 
     private void install(SharedSection next, long stamp) {
@@ -296,6 +298,8 @@ final class SectionTraffic {
 
     private void attach(Optional<SharedSection> next) {
       section = next;
+      supervised = List.of();
+      waitingFrom = -1;
       stopped.clear();
       changed(this);
     }
@@ -368,6 +372,7 @@ final class SectionTraffic {
 
     void freeze() {
       armed = false;
+      supervised = List.of();
       section.ifPresent(SharedSection::freeze);
       if (plugin.isEnabled() && plugin.getServer().isPrimaryThread()) {
         stopLoaded();
@@ -379,7 +384,7 @@ final class SectionTraffic {
         return;
       }
       var gate = section.get();
-      if (gate.active() && (!gate.fresh() || storage.isCompletedExceptionally())) {
+      if (gate.active() && (!gate.limitsValid() || storage.isCompletedExceptionally())) {
         armed = false;
         gate.freeze();
         plugin.getLoggerManager().warn("CBTC 区间监督超时或存储失效，保留封锁");
@@ -433,6 +438,78 @@ final class SectionTraffic {
       }
     }
 
+    /** 本拍预算耗尽，只执行收紧动作。首帧前原地保持锁闭，已共享时只允许一次原期限内的制动。 */
+    boolean miss(long tick, TrainObservations observations, TickSupervision guard) {
+      if (!armed || section.isEmpty() || storage.isCompletedExceptionally()) {
+        return false;
+      }
+      var gate = section.orElseThrow();
+      frontClear = false;
+      if (!gate.active() && supervised.isEmpty()) {
+        if (gate.revoked() || waitingFrom >= 0) {
+          return false;
+        }
+        waitingFrom = tick;
+        guard.interrupt();
+        return true;
+      }
+      var base =
+          gate.brake(
+              tick,
+              ledger.version(),
+              (i, train) -> {
+                var h = supervised.get(i);
+                if (!h.isValid()
+                    || !observations.matches(h, train)
+                    || !h.properties().getTrainName().equals(train.name())
+                    || !sameControl(h, train.name())) {
+                  throw new IllegalStateException("section-control");
+                }
+                return h.currentSpeedBlocksPerTick() * 20;
+              },
+              observations);
+      if (base.isEmpty()) {
+        return false;
+      }
+      var batch = base.get();
+      guard.retainBaseline(batch);
+      observations.retainBaseline(batch);
+      for (int i = 0; i < batch.grants().size(); i++) {
+        applyLimit(gate, supervised.get(i), batch.grants().get(i).train(), batch.version());
+      }
+      return gate.limitsValid() && batch.version() == ledger.version();
+    }
+
+    /** 常规下发和超时制动共用实际驾驶方式、车载限速和最后一次账本核对。 */
+    private void applyLimit(
+        SharedSection gate, TrainCartsRuntimeHandle h, ShadowFrame.Train train, long version) {
+      var cab = cabs.get(train.name());
+      double limit;
+      if (cab == null) {
+        limit = gate.requiredSpeed(train.name());
+      } else {
+        var indication = cab.publish(gate, train.name());
+        if (indication.locked()) {
+          throw new IllegalArgumentException("section-invalidated");
+        }
+        limit =
+            indication.limit().isPresent()
+                ? indication.limit().get().capBps()
+                : Double.POSITIVE_INFINITY;
+      }
+      if (version != ledger.version()) {
+        throw new IllegalArgumentException("section-invalidated");
+      }
+      boolean manual = cab != null && cab.manual();
+      if (limit <= 0) {
+        if (h.isMoving() || (!manual && h.properties().getSpeedLimit() > 0)) {
+          runtime.stopSectionTrain(h);
+        }
+      } else if (!manual && h.properties().getSpeedLimit() > limit / 20) {
+        h.properties().setSpeedLimit(limit / 20);
+      }
+    }
+
     /** 同一主线程帧内完成所有车辆身份复核，再发布跟驰许可。没有斜坡时也必须直接夹紧实际速度。 */
     boolean advance(
         ShadowFrame source,
@@ -446,10 +523,13 @@ final class SectionTraffic {
       if (storage.isCompletedExceptionally()) {
         throw new IllegalStateException("section-storage");
       }
-      if (!armed || gate.revoked() || (gate.active() && !gate.fresh())) {
+      if (!armed || gate.revoked() || (gate.active() && !gate.limitsValid())) {
         throw new IllegalStateException("section-inactive");
       }
       if (!gate.active()) {
+        if (waitingFrom >= 0 && batch.sequence() - waitingFrom < TickSupervision.REQUIRED_FRAMES) {
+          return true;
+        }
         // 确认到首帧之间可能跨越多次异步写盘等待。此时尚无旧许可可供 fresh 检查。
         if (!guard.eligible(batch.sequence())) {
           armed = false;
@@ -476,36 +556,14 @@ final class SectionTraffic {
         throw new IllegalArgumentException("section-stamp");
       }
       gate.renew(source, batch, fraction, current, budget);
+      supervised = handles;
+      waitingFrom = -1;
       stopped.clear();
       for (int i = 0; i < handles.size(); i++) {
         budget.check();
         var h = handles.get(i);
         var train = batch.grants().get(i).train();
-        var cab = cabs.get(train.name());
-        double limit;
-        if (cab == null) {
-          limit = gate.requiredSpeed(train.name());
-        } else {
-          var indication = cab.publish(gate, train.name());
-          if (indication.locked()) {
-            throw new IllegalArgumentException("section-invalidated");
-          }
-          limit =
-              indication.limit().isPresent()
-                  ? indication.limit().get().capBps()
-                  : Double.POSITIVE_INFINITY;
-        }
-        if (batch.version() != ledger.version()) {
-          throw new IllegalArgumentException("section-invalidated");
-        }
-        boolean manual = cab != null && cab.manual();
-        if (limit <= 0) {
-          if (h.isMoving() || (!manual && h.properties().getSpeedLimit() > 0)) {
-            runtime.stopSectionTrain(h);
-          }
-        } else if (!manual && h.properties().getSpeedLimit() > limit / 20) {
-          h.properties().setSpeedLimit(limit / 20);
-        }
+        applyLimit(gate, h, train, batch.version());
       }
       budget.check();
       if (!gate.fresh() || batch.version() != ledger.version()) {

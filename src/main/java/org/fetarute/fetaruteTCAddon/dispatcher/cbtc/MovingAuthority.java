@@ -56,6 +56,8 @@ final class MovingAuthority {
   private final List<OccupancyResource> edges;
   private final double brakeFraction;
   private Optional<Batch> current = Optional.empty();
+  // 仅用于恢复时比对位置和保留历史保护范围，不可通过 current 或 apply 领取。
+  private Optional<Batch> braking = Optional.empty();
   private long consumed = -1;
   private long writes;
   private long shared;
@@ -99,6 +101,17 @@ final class MovingAuthority {
                     && result.sampledAt() > b.sampledAt()
                     && result.sampledAt() - b.sampledAt() < BrakeTrial.MAX_GAP_NANOS
                     && b.grants().size() == predictions.size() + handedOver);
+    if (braking.isPresent()) {
+      var base = braking.get();
+      if (base.sequence() + 2 != result.sequence()
+          || handedOver != 0
+          || result.sampledAt() <= base.sampledAt()
+          || result.sampledAt() - base.sampledAt() >= BrakeTrial.MAX_GAP_NANOS
+          || base.grants().size() != predictions.size()) {
+        throw new IllegalArgumentException("section-continuity");
+      }
+      prior = braking;
+    }
     var grants = new ArrayList<Grant>(predictions.size());
     var names = new HashSet<String>();
     Map<OccupancyResource, Map<String, Boolean>> shared = Map.of();
@@ -136,9 +149,14 @@ final class MovingAuthority {
       double through = end;
       if (prior.isPresent()) {
         var old = prior.get().grants().get(i + handedOver);
-        // TickSupervision 在发布前统一核验同序身份、编组和位移。
+        // 常规相邻帧由 TickSupervision 比对。降级恢复只能和中断前的完整批次比较。
+        if (braking.isPresent()
+            && !TrainObservations.continuous(
+                old.train(), train, result.sampledAt() - braking.get().sampledAt())) {
+          throw new IllegalArgumentException("section-continuity " + train.name());
+        }
         // 两次完整观测均严格越线才出清。尾端抖动时退回更保守的位置。
-        tail = Math.min(tail, old.train().tail());
+        tail = Math.min(tail, braking.isPresent() ? old.tail() : old.train().tail());
         through = Math.max(through, old.through());
         releases += Math.max(0, edgeAt(tail) - edgeAt(old.tail()));
       }
@@ -171,8 +189,8 @@ final class MovingAuthority {
       if (room > 0
           && train.speed() > 0
           && (i > 0 || prediction.fixedEnd().orElseThrow() < ends.getLast())) {
-        double decel = train.decel() * brakeFraction;
-        double value = Math.min(prediction.speedCap().orElse(0), Math.sqrt(2 * decel * room));
+        double value =
+            Math.min(prediction.speedCap().orElse(0), train.brakingLimit(room, brakeFraction));
         if (Double.isFinite(value) && value > 0) {
           cap = OptionalDouble.of(value);
         }
@@ -240,13 +258,21 @@ final class MovingAuthority {
   }
 
   void publish(Batch batch) {
+    braking = Optional.empty();
     current = Optional.of(batch);
     shared += batch.shared();
     cleared += batch.cleared();
     frames++;
   }
 
+  /** 单拍制动后只留保护范围，不保留可下发批次。 */
+  void retainBaseline(Batch batch) {
+    current = Optional.empty();
+    braking = Optional.of(batch);
+  }
+
   void invalidate() {
+    braking = Optional.empty();
     current = Optional.empty();
   }
 

@@ -186,10 +186,13 @@ class SectionWatchTest {
         TrainObservations.BudgetExceeded.class,
         () -> watch.validate(new TrainObservations.Budget(0, () -> 2_000_000)));
     verify(world, never()).getBlockAt(anyInt(), anyInt(), anyInt());
+    assertFalse(watch.verified());
     watch.validate(budget);
+    assertTrue(watch.verified());
     assertTrue(watch.unchanged(0));
     when(rail.getShape()).thenReturn(Rail.Shape.NORTH_SOUTH);
     watch.physics(event);
+    assertFalse(watch.verified());
     assertFalse(watch.unchanged(0));
     assertThrows(IllegalStateException.class, () -> watch.validate(budget));
   }

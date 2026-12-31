@@ -634,6 +634,16 @@ public final class SectionDiagnostics {
       }
     }
 
+    private boolean validSource(CommandSender player) {
+      return !dirty
+          && choice.server.equals(ServerIdentity.id())
+          && world
+              == (player instanceof Player online
+                  ? online.getWorld()
+                  : plugin.getServer().getWorld(choice.world))
+          && (pilot ? authorizedPilot(player) : player.hasPermission("fetarute.graph.query"));
+    }
+
     void validate(CommandSender player, TrainObservations.Budget budget) {
       if (!sameRecoveryEpoch()) {
         throw new IllegalStateException("startup-recovery");
@@ -641,13 +651,7 @@ public final class SectionDiagnostics {
       if (survey != null) {
         survey.watch().validate(budget);
       }
-      if (dirty
-          || !choice.server.equals(ServerIdentity.id())
-          || (player instanceof Player online
-              ? world != online.getWorld()
-              : world != plugin.getServer().getWorld(choice.world))
-          || (pilot && !authorizedPilot(player))
-          || !player.hasPermission("fetarute.graph.query")) {
+      if (!validSource(player)) {
         throw new IllegalStateException("stale");
       }
       validateBlocks(budget);
@@ -820,6 +824,28 @@ public final class SectionDiagnostics {
                     && sampledMembers == survey.watch().membershipVersion()
                     && guard.current(plugin.getOccupancyManager(), System.nanoTime());
               });
+    }
+
+    /** 只处理周期监督的单次预算耗尽。命令超时、试车、撤权和真实现场失效仍走原有停车路径。 */
+    private boolean brakeOnMiss(CommandSender player) {
+      if (!sharing
+          || closed
+          || !supportsCbtc()
+          || !validSource(player)
+          || !sameRecoveryEpoch()
+          || !scope.current()
+          || !survey.watch().verified()
+          || !blocks.verified(graphs.edgeOverrides(choice.world), Instant.now())) {
+        return false;
+      }
+      if (!zone.orElseThrow().miss(ticks, observations, supervision.orElseThrow())) {
+        return false;
+      }
+      replay.invalidate();
+      overBudget++;
+      rejected++;
+      reason = "budget";
+      return true;
     }
 
     /** 预算不足的任务保留会话、待查轨形和车体记录，下一轮重新建立连续性。 */
@@ -1028,6 +1054,13 @@ public final class SectionDiagnostics {
           }
         }
       } catch (TrainObservations.BudgetExceeded exceeded) {
+        try {
+          if (brakeOnMiss(player)) {
+            return;
+          }
+        } catch (RuntimeException | LinkageError invalid) {
+          plugin.getLoggerManager().debug("CBTC 制动复核失败 " + invalid);
+        }
         skipBudget(exceeded);
       } catch (RuntimeException | LinkageError error) {
         remove(this);

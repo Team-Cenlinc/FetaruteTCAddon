@@ -190,6 +190,14 @@ final class FixedReplay {
     return previous;
   }
 
+  /** 降级不能借用本拍半份采集结果或新换发的令牌。查询同时复核固定实占。 */
+  boolean holdsToken(ShadowFrame.Train train, Frame frame) {
+    var evidence = frame.evidence().get(train.headId());
+    return evidence != null
+        && evidence.token().isPresent()
+        && lookup.peek(train.name(), Instant.now()).orElse(null) == evidence.token().get();
+  }
+
   /** 领取和显示时再核一次持有者。原计划、车次与信号由原有编组采样器检查。 */
   boolean current(Instant now, TrainObservations.Budget budget) {
     for (var evidence : sampled.values()) {

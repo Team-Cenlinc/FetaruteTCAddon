@@ -86,6 +86,16 @@ record ShadowFrame(
       return cars.getFirst();
     }
 
+    /** 预测和降级制动都按同一最大加速度扣除观测延迟内可能走过的距离。 */
+    double travelDuring(double seconds) {
+      return seconds * (speed + 0.5 * seconds * accel);
+    }
+
+    /** 只求给定制动距离内的速度上界，正常监督与制动降级共用同一常用制动比例。 */
+    double brakingLimit(double room, double fraction) {
+      return Math.sqrt(2 * decel * fraction * room);
+    }
+
     Train {
       cars = List.copyOf(cars);
       if (!Double.isFinite(head)
@@ -208,7 +218,7 @@ record ShadowFrame(
       double minimumMargin,
       OptionalDouble fixedEnd) {
     double delay = MAX_AGE_NANOS / 1e9;
-    double limit = boundary - delay * (train.speed() + 0.5 * delay * train.accel());
+    double limit = boundary - train.travelDuring(delay);
     long remaining = (long) Math.floor(Math.max(0, limit - train.head()));
     var decision =
         AUTHORITY.evaluate(

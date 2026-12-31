@@ -50,6 +50,11 @@ final class SectionWatch implements Listener {
     return !changed && membershipVersion == expected;
   }
 
+  /** 超时后不能补做轨形扫描。存在尚未核销的物理变化时，禁止沿用制动边界。 */
+  boolean verified() {
+    return !changed && pending.isEmpty();
+  }
+
   long membershipVersion() {
     return membershipVersion;
   }

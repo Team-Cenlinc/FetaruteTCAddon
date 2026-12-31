@@ -28,10 +28,15 @@ final class SectionBlocks {
     return !now.isBefore(checkedAt) && now.isBefore(expires);
   }
 
+  /** 未完成本轮封锁核验时，只认可上轮已核销且尚未过期的同一张表。 */
+  boolean verified(Map<EdgeId, RailEdgeOverrideRecord> overrides, Instant now) {
+    return checked == overrides && current(now);
+  }
+
   void validate(
       Map<EdgeId, RailEdgeOverrideRecord> overrides, Instant now, TrainObservations.Budget budget) {
     budget.check();
-    if (checked == overrides && current(now)) {
+    if (verified(overrides, now)) {
       return;
     }
     var active =
