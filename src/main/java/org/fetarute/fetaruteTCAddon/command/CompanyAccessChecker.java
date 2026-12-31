@@ -45,10 +45,11 @@ public final class CompanyAccessChecker {
     }
   }
 
-  public static Scope companyScope(Player player, StorageProvider provider, UUID identityId) {
+  /** 按主线程采集的管理员权限查库，后台调用无需访问 Bukkit 玩家。 */
+  public static Scope companyScope(boolean admin, StorageProvider provider, UUID identityId) {
     Set<UUID> readable = new java.util.HashSet<>();
     Set<UUID> managed = new java.util.HashSet<>();
-    if (player.hasPermission("fetarute.admin")) {
+    if (admin) {
       provider.companies().listAll().forEach(company -> readable.add(company.id()));
       return new Scope(readable, readable);
     }

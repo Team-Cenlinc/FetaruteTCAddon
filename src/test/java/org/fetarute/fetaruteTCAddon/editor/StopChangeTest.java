@@ -13,6 +13,7 @@ import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
 import org.fetarute.fetaruteTCAddon.company.model.*;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.*;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.*;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.storage.TransitTestStorage;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageException;
 import org.junit.jupiter.api.Test;
@@ -35,6 +36,59 @@ class StopChangeTest {
     for (long bad : new long[] {-1, 1L << 32}) {
       input.addProperty("toSequence", bad);
       assertThrows(IllegalArgumentException.class, () -> StopChange.parse(input));
+    }
+  }
+
+  /** 两站交路删除任意一站都会让运行缓存移除整条定义，连旧版已生成的预览也不能写入。 */
+  @Test
+  void keepsTwoRunnableNodesOnPreviewAndCommit(@TempDir Path temp) throws Exception {
+    try (var db = TransitTestStorage.open(temp)) {
+      var company = db.company("TEST");
+      var op = db.operator(company, "OP", "#123456");
+      var line = db.line(op, "L", "Line", "#123456");
+      var route = db.route(line, "EX", RoutePatternType.LOCAL, RouteOperationType.OPERATION);
+      db.stops(route, new String[] {"STOP", "OP:S:A:1"}, new String[] {"STOP", "OP:S:B:1"});
+      var storage = db.provider();
+      var repo = storage.routeStops();
+      var scope = new Scope(Set.of(company.id()), Set.of(company.id()));
+      var target =
+          EditorRoutes.find(storage, route.id(), scope, () -> repo.listByRoute(route.id()))
+              .orElseThrow();
+      var directory = new StationDirectory(null, ignored -> {});
+      directory.reload(storage);
+      var rules =
+          new EditorRoutes.Rules(directory.snapshot(), mock(RailGraphService.class), rows -> true);
+      var cache = new RouteDefinitionCache(ignored -> {});
+      assertTrue(cache.refresh(storage, op, line, route).isPresent());
+      for (int i = 0; i < 2; i++) {
+        var remove = new StopChange.Remove(i);
+        assertTrue(target.changed(remove, scope, rules).isEmpty());
+        var draft =
+            target.draft(
+                UUID.randomUUID(),
+                remove,
+                target,
+                scope,
+                rules.directory(),
+                Instant.now().plusSeconds(60).getEpochSecond());
+        assertTrue(
+            EditorRoutes.commit(storage, company.ownerIdentityId(), () -> scope, draft, rules)
+                .isEmpty());
+        assertTrue(repo.stopReceipt(draft.id(), company.ownerIdentityId()).isEmpty());
+      }
+      assertEquals(target.stops(), repo.listByRoute(route.id()));
+      assertTrue(cache.refresh(storage, op, line, route).isPresent());
+      var three =
+          new EditorRoutes.Target(
+              company,
+              op,
+              line,
+              route,
+              new StopChange.Add(1, "OP:S:C:1", RouteStopPassType.PASS)
+                  .apply(target)
+                  .orElseThrow());
+      assertEquals(
+          2, three.changed(new StopChange.Remove(1), scope, rules).orElseThrow().stops().size());
     }
   }
 

@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import net.kyori.adventure.text.event.ClickEvent;
 import org.bukkit.entity.Player;
@@ -76,7 +77,8 @@ public final class EditorService implements Listener {
             player,
             identity,
             settings.get(),
-            CompanyAccessChecker.companyScope(player, provider, identity),
+            CompanyAccessChecker.companyScope(
+                player.hasPermission("fetarute.admin"), provider, identity),
             provider);
     active.put(player.getUniqueId(), session);
     tell(player, "opening");
@@ -210,6 +212,7 @@ public final class EditorService implements Listener {
 
   private final class Session implements Runnable {
     private final Player player;
+    private final UUID playerId;
     private final UUID identity;
     private final EditorSettings settings;
     private final Scope initial;
@@ -232,6 +235,7 @@ public final class EditorService implements Listener {
         Scope initial,
         StorageProvider storage) {
       this.player = player;
+      this.playerId = player.getUniqueId();
       this.identity = identity;
       this.settings = settings;
       this.initial = initial;
@@ -243,11 +247,26 @@ public final class EditorService implements Listener {
       return !worker.isInterrupted()
           && player.isOnline()
           && player.hasPermission(PERMISSION)
-          && active.get(player.getUniqueId()) == this;
+          && active.get(playerId) == this;
     }
 
-    /** 每个主线程回调均验证会话所有者。网络等待不持有数据库连接或主线程锁。 */
+    private void verifyIdentity() {
+      require(
+          storage
+              .playerIdentities()
+              .findByPlayerUuid(playerId)
+              .filter(id -> identity.equals(id.id()))
+              .isPresent());
+    }
+
+    /** 在会话线程查身份，释放数据库连接后才等主线程核对当前登录和存储实例。 */
     private <T> T main(Supplier<T> action) throws Exception {
+      verifyIdentity();
+      return onServer(action);
+    }
+
+    /** 只核对 Bukkit 状态。采集管理员标志时不持有数据库连接，也不读取业务数据。 */
+    private <T> T onServer(Supplier<T> action) throws Exception {
       Future<T> task =
           plugin
               .getServer()
@@ -260,15 +279,6 @@ public final class EditorService implements Listener {
                             && System.nanoTime() < deadline
                             && plugin.getStorageManager().isReady()
                             && plugin.getStorageManager().provider().orElseThrow() == storage);
-                    require(
-                        plugin
-                            .getStorageManager()
-                            .provider()
-                            .orElseThrow()
-                            .playerIdentities()
-                            .findByPlayerUuid(player.getUniqueId())
-                            .filter(id -> identity.equals(id.id()))
-                            .isPresent());
                     return action.get();
                   });
       try {
@@ -287,31 +297,46 @@ public final class EditorService implements Listener {
           rows -> validStops.test(storage, rows));
     }
 
-    private Scope current() {
-      return initial.intersect(CompanyAccessChecker.companyScope(player, storage, identity));
+    private boolean isAdmin() {
+      return player.hasPermission("fetarute.admin");
+    }
+
+    private Scope current(boolean admin) {
+      return initial.intersect(CompanyAccessChecker.companyScope(admin, storage, identity));
+    }
+
+    /** 目录、路网和配对均按最新公司范围授权。查库期间管理员身份改变则丢弃结果。 */
+    private <T> T withScope(Function<Scope, T> action) throws Exception {
+      boolean admin = onServer(this::isAdmin);
+      Scope scope = current(admin);
+      return main(
+          () -> {
+            require(admin == isAdmin());
+            return action.apply(scope);
+          });
     }
 
     private boolean fullGraph() {
-      return allowAll && player.hasPermission(ALL_GRAPH) && player.hasPermission("fetarute.admin");
+      return allowAll && player.hasPermission(ALL_GRAPH) && isAdmin();
     }
 
-    /** 在后台读取正式交路，查询结束后回到主线程复核身份与最新公司权限。 */
+    /** 目录查库后按邀请范围和最新权限的交集过滤。 */
     private List<CatalogEntry> entries() throws Exception {
       var rows = storage.routes().listCatalog();
-      return EditorCatalog.visible(rows, initial.readable(), main(this::current).readable());
+      return EditorCatalog.visible(rows, initial.readable(), withScope(Scope::readable));
     }
 
-    private EditorGraph.Stamp stamp() {
+    private EditorGraph.Stamp stamp(Scope scope) {
       return new EditorGraph.Stamp(
           plugin.getRailGraphService().snapshotVersion(),
           plugin.getStationDirectory().orElseThrow().revision(),
           plugin.getPortalLinks().revision(),
-          current().managed(),
+          scope.managed(),
           fullGraph());
     }
 
     private EditorReply page(JsonObject request) throws Exception {
-      var before = main(this::stamp);
+      var before = withScope(this::stamp);
       var settings = plugin.getConfigManager().current().graphSettings();
       var result =
           graph.page(
@@ -322,7 +347,7 @@ public final class EditorService implements Listener {
               settings.defaultSpeedBlocksPerSecond(),
               settings.crossWorld() && before.all() ? plugin.getPortalLinks().links() : List.of(),
               System.nanoTime());
-      return main(this::stamp).equals(before) ? result : EditorReply.error("STALE_CURSOR");
+      return withScope(this::stamp).equals(before) ? result : EditorReply.error("STALE_CURSOR");
     }
 
     /** 站序、动作、目标与版本都由本服解释，预览回执发出后才接受游戏确认。 */
@@ -342,10 +367,14 @@ public final class EditorService implements Listener {
       }
       UUID id = UUID.fromString(text(query, "routeId"));
       require(id.toString().equals(text(query, "routeId")));
-      var scope = main(this::current);
+      // 交路按目录逐条预取。把两次范围查询夹在原有的两次主线程复核之间，不额外占用 tick。
+      boolean admin = main(this::isAdmin);
+      var scope = current(admin);
       var target =
           EditorRoutes.find(storage, id, scope, () -> storage.routeStops().listByRoute(id));
-      if (target.isEmpty() || !main(this::current).equals(scope)) {
+      boolean unchanged = current(admin).equals(scope);
+      require(main(this::isAdmin) == admin);
+      if (target.isEmpty() || !unchanged) {
         return EditorReply.error("NOT_FOUND");
       }
       var route = target.get();
@@ -405,7 +434,7 @@ public final class EditorService implements Listener {
             });
         return EditorReply.error("PREVIEW_EXPIRED");
       }
-      return main(
+      return onServer(
           () -> {
             pending = Optional.empty();
             if (!confirm) {
@@ -461,7 +490,17 @@ public final class EditorService implements Listener {
     private EditorReply apply(EditorRoutes.Draft draft) {
       Optional<EditorRoutes.Target> result;
       try {
-        result = EditorRoutes.commit(storage, identity, this::current, draft, rules());
+        result =
+            EditorRoutes.commit(
+                storage,
+                identity,
+                () -> {
+                  // 写入仍与游戏命令串行，在事务内锁定停靠表后复核身份和公司管理权。
+                  verifyIdentity();
+                  return current(isAdmin());
+                },
+                draft,
+                rules());
       } catch (StorageException ex) {
         tell(player, "unknown");
         return EditorReply.error("WRITE_UNKNOWN");
@@ -526,11 +565,11 @@ public final class EditorService implements Listener {
         EditorCrypto.Request hello = crypto.open(channel.read(remaining()), Instant.now());
         Proof pins = proof.get(remaining(), TimeUnit.NANOSECONDS);
         JsonObject ready = crypto.confirm(pins.sid(), pins.signing(), pins.encryption(), expires);
-        main(
-            () -> {
+        withScope(
+            scope -> {
               var capabilities = ready.getAsJsonArray("capabilities");
               capabilities.add("route.get");
-              boolean manages = !current().managed().isEmpty();
+              boolean manages = !scope.managed().isEmpty();
               boolean all = fullGraph();
               if (manages || all) {
                 capabilities.add("graph.page");
@@ -563,7 +602,7 @@ public final class EditorService implements Listener {
               .runTask(
                   plugin,
                   () -> {
-                    if (active.remove(player.getUniqueId(), this) && player.isOnline()) {
+                    if (active.remove(playerId, this) && player.isOnline()) {
                       tell(player, message);
                     }
                   });

@@ -5,11 +5,16 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.google.gson.JsonObject;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.bukkit.configuration.MemoryConfiguration;
+import org.fetarute.fetaruteTCAddon.command.CompanyAccessChecker;
 import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
+import org.fetarute.fetaruteTCAddon.company.model.CompanyMember;
+import org.fetarute.fetaruteTCAddon.company.model.MemberRole;
 import org.fetarute.fetaruteTCAddon.company.model.RouteOperationType;
 import org.fetarute.fetaruteTCAddon.company.model.RoutePatternType;
 import org.fetarute.fetaruteTCAddon.company.repository.RouteRepository.CatalogEntry;
@@ -48,6 +53,30 @@ class EditorCatalogTest {
       assertEquals("Line", row.get("lineName").getAsString());
       assertEquals("#123456", row.get("color").getAsString());
       assertEquals(operator.name(), row.get("operatorName").getAsString());
+    }
+  }
+
+  /** 会话线程只接收管理员标志，重新查询可见范围时必须观察到撤权。 */
+  @Test
+  void reloadsCompanyScopeWithoutBukkitPlayer(@TempDir Path directory) throws Exception {
+    try (var db = TransitTestStorage.open(directory)) {
+      var first = db.company("TEST");
+      var second = db.company("OTHER");
+      var id = first.ownerIdentityId();
+      var storage = db.provider();
+      var members = storage.companyMembers();
+      members.save(
+          new CompanyMember(
+              first.id(), id, Set.of(MemberRole.MANAGER), Instant.now(), Optional.empty()));
+      var initial = CompanyAccessChecker.companyScope(false, storage, id);
+      assertEquals(Set.of(first.id()), initial.managed());
+      var admin = CompanyAccessChecker.companyScope(true, storage, id);
+      assertEquals(Set.of(first.id(), second.id()), admin.managed());
+      assertEquals(initial, initial.intersect(admin));
+      members.delete(first.id(), id);
+      var revoked = initial.intersect(CompanyAccessChecker.companyScope(false, storage, id));
+      assertTrue(revoked.readable().isEmpty());
+      assertTrue(revoked.managed().isEmpty());
     }
   }
 

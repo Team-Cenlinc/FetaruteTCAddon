@@ -137,7 +137,8 @@ sealed interface StopChange {
           return Optional.empty();
         }
       } else {
-        if (rows.size() == 1 || !removable(old)) {
+        // 运行缓存至少需要两个节点。只限制删除，仍允许空交路从第一站开始分步建表。
+        if (rows.size() <= 2 || !removable(old)) {
           return Optional.empty();
         }
         rows.remove(i);
