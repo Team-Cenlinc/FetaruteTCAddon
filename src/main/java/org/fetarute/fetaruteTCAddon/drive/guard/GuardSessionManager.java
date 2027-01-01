@@ -153,7 +153,7 @@ public final class GuardSessionManager implements CrewHotbar {
     CabSeats.Departure layoverDeparture(MinecartGroup group);
 
     /**
-     * 车掌被直接送进要换到的那一端（换端超时、点了传送入座）：驾驶员也在换端、要去另一头时一起送进发车端。驾驶员坐在车掌要去的那一端时先请下来，车掌入座后再送驾驶员。
+     * 车掌直接换端时，若驾驶员也要换到相反一端，就走同一套双人换端流程。
      *
      * @param guardEnd 车掌要换到的那一端
      * @param seatGuard 送车掌入座
@@ -1003,7 +1003,10 @@ public final class GuardSessionManager implements CrewHotbar {
       return;
     }
     boolean seated = seated(player, session, group);
-    if (!seated && player.getVehicle() == null && group.isMoving() && leftBehind(player, group)) {
+    if (!seated
+        && player.getVehicle() == null
+        && group.isMoving()
+        && !SeatLocator.nearTrain(player, group, LEFT_BEHIND_BLOCKS)) {
       // 车开走了车掌还在站台上（传送回座没成）：值乘结束，车门交还驾驶员或站台。
       stop(session.playerId(), GuardSession.EndReason.LEFT_BEHIND);
       return;
@@ -1988,10 +1991,8 @@ public final class GuardSessionManager implements CrewHotbar {
       return;
     }
     player.closeInventory();
-    if (player.getVehicle() != null) {
-      player.leaveVehicle();
-    }
-    if (!SeatLocator.reseat(player, group.get(), session.binding())) {
+    if (!updateBinding(session, group.get())
+        || !SeatLocator.reseat(player, group.get(), session.binding())) {
       notice(session, "drive.guard.seat.unavailable", Map.of());
     }
   }
@@ -2474,7 +2475,7 @@ public final class GuardSessionManager implements CrewHotbar {
   private boolean moveGuardTo(
       Player player, GuardSession session, MinecartGroup group, CabSeats.End end) {
     CabSeats cabs = SeatLocator.cabSeats(group, config.get().driver().cabSeatNames());
-    Optional<SeatBinding> seat = SeatLocator.enterCab(player, group, cabs, end);
+    Optional<SeatBinding> seat = SeatLocator.changeCab(player, group, cabs, end);
     Optional<CabSeatKey> key = seat.flatMap(binding -> CabSeatKey.of(group, binding));
     if (key.isEmpty()) {
       return false;
@@ -2484,44 +2485,44 @@ public final class GuardSessionManager implements CrewHotbar {
     return true;
   }
 
-  /**
-   * 驾驶员被直接送进发车端驾驶室（准备时间不足、换端超时、点了直接换端）：车上的车掌预留的座位不在另一头时一起送过去。车掌坐在驾驶员要去的那一端时先请下来，
-   * 驾驶员入座后再送车掌，两人不会抢同一个座位。
-   *
-   * @param driverEnd 驾驶员要去的那一端
-   * @param seatDriver 送驾驶员入座
-   * @return 驾驶员是否已入座
-   */
-  public boolean moveWithDriver(
-      MinecartGroup group, CabSeats.End driverEnd, BooleanSupplier seatDriver) {
+  /** 双人换端先确认实际座位，再一起更新车掌预留和司机绑定。未参与换端的车掌仍保留原座。 */
+  public Optional<SeatBinding> moveWithDriver(
+      MinecartGroup group, CabSeats cabs, Player driver, CabSeats.End driverEnd) {
     CabSeats.End guardEnd = GuardCabChange.opposite(driverEnd);
     GuardSession session =
         group.size() < 2 || guardEnd == CabSeats.End.NONE
             ? null
             : guardOfTrain(group.getProperties().getTrainName()).orElse(null);
-    Player player = session == null ? null : Bukkit.getPlayer(session.playerId());
-    if (player == null
-        || !updateBinding(session, group)
-        || GuardCabChange.endOfCar(session.binding().memberIndex(), group.size()) == guardEnd) {
-      return seatDriver.getAsBoolean();
+    if (session == null) {
+      return SeatLocator.changeCab(driver, group, cabs, driverEnd);
+    }
+    Player player = Bukkit.getPlayer(session.playerId());
+    if (player == null || !updateBinding(session, group)) {
+      return Optional.empty();
+    }
+    boolean guardInitiated = session.moving();
+    if (!guardInitiated
+        && GuardCabChange.endOfCar(session.binding().memberIndex(), group.size()) == guardEnd) {
+      return SeatLocator.changeCab(driver, group, cabs, driverEnd);
     }
     session.setMoving(true);
     try {
-      if (seatedEnd(player, session, group, Bukkit.getCurrentTick()) == driverEnd) {
-        player.leaveVehicle();
+      var swap = SeatLocator.changeCabs(group, cabs, driver, driverEnd, player, guardEnd);
+      if (swap.isEmpty()) {
+        return Optional.empty();
       }
-      boolean driverSeated = seatDriver.getAsBoolean();
-      if (moveGuardTo(player, session, group, guardEnd)) {
+      SeatBinding guard = swap.get().guard();
+      session.moveSeat(CabSeatKey.of(group, guard).orElseThrow(), guard);
+      session.cabChange().finish();
+      if (!guardInitiated) {
         player.sendMessage(
             locale.component(
                 "drive.guard.cab-change.moved-with-driver",
                 Map.of("car", String.valueOf(GuardCabChange.targetCar(guardEnd, group.size())))));
-      } else if (player.getVehicle() == null) {
-        SeatLocator.reseat(player, group, session.binding());
       }
-      return driverSeated;
+      return Optional.of(swap.get().driver());
     } finally {
-      session.setMoving(false);
+      session.setMoving(guardInitiated);
     }
   }
 
@@ -2700,7 +2701,7 @@ public final class GuardSessionManager implements CrewHotbar {
             () -> {
               if (!player.isOnline()
                   || player.getVehicle() != null
-                  || !sessions.containsKey(player.getUniqueId())) {
+                  || sessions.get(player.getUniqueId()) != session) {
                 return;
               }
               org.bukkit.Location target =
@@ -2711,7 +2712,9 @@ public final class GuardSessionManager implements CrewHotbar {
                       at.getZ(),
                       player.getLocation().getYaw(),
                       player.getLocation().getPitch());
-              player.teleport(target);
+              if (!PickupSpot.safe(target) || !player.teleport(target)) {
+                return;
+              }
               notice(
                   session,
                   "drive.guard.seat-exit.placed",
@@ -2763,7 +2766,11 @@ public final class GuardSessionManager implements CrewHotbar {
         .runTask(
             plugin,
             () -> {
-              if (sessions.get(player.getUniqueId()) != session || player.getVehicle() != null) {
+              if (!player.isOnline()
+                  || sessions.get(player.getUniqueId()) != session
+                  || player.getVehicle() != null
+                  || findGroup(session).orElse(null) != group
+                  || !updateBinding(session, group)) {
                 return;
               }
               GuardCabChange change = session.cabChange();
@@ -2811,31 +2818,14 @@ public final class GuardSessionManager implements CrewHotbar {
   /** 车掌离列车超过这么远（方块）且列车在开，算漏乘。 */
   private static final double LEFT_BEHIND_BLOCKS = 48.0;
 
-  /** 车掌不在列车所在的世界，或离每节车厢都超过 {@link #LEFT_BEHIND_BLOCKS}。 */
-  private static boolean leftBehind(Player player, MinecartGroup group) {
-    org.bukkit.Location at = player.getLocation();
-    double limit = LEFT_BEHIND_BLOCKS * LEFT_BEHIND_BLOCKS;
-    for (int index = 0; index < group.size(); index++) {
-      MinecartMember<?> member = group.get(index);
-      if (member == null) {
-        continue;
-      }
-      org.bukkit.Location car = member.getEntity().getLocation();
-      if (car.getWorld() != null
-          && car.getWorld().equals(at.getWorld())
-          && car.distanceSquared(at) <= limit) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   /** 按车厢实体找回座位此刻在第几节车厢；车厢不在编组里了返回 false。 */
   private static boolean updateBinding(GuardSession session, MinecartGroup group) {
     String trainName = group.getProperties().getTrainName();
     for (int index = 0; index < group.size(); index++) {
       MinecartMember<?> member = group.get(index);
-      if (member != null && member.getEntity().getUniqueId().equals(session.seat().member())) {
+      if (member != null
+          && member.getEntity() != null
+          && member.getEntity().getUniqueId().equals(session.seat().member())) {
         SeatBinding binding = session.binding();
         if (binding.memberIndex() != index || !binding.trainName().equals(trainName)) {
           session.setBinding(new SeatBinding(trainName, index, session.seat().seatIndex()));
@@ -2848,6 +2838,7 @@ public final class GuardSessionManager implements CrewHotbar {
 
   private static boolean seated(Player player, GuardSession session, MinecartGroup group) {
     return SeatLocator.locate(player)
+        .filter(binding -> binding.trainName().equals(group.getProperties().getTrainName()))
         .flatMap(binding -> CabSeatKey.of(group, binding))
         .filter(session.seat()::equals)
         .isPresent();

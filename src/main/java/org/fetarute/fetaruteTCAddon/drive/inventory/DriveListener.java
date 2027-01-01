@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.drive.inventory;
 
+import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatChangeEvent;
 import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatEnterEvent;
 import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatExitEvent;
 import com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent;
@@ -101,6 +102,14 @@ public final class DriveListener implements Listener {
   /** 驾驶员自己按 Shift 离座：行驶中拦下，停稳且有任务时须再按一次（中文输入法常用 Shift 切换，容易误按）。 */
   @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
   public void onSeatExit(MemberBeforeSeatExitEvent event) {
+    // TrainCarts 换座走 BeforeSeatChange，不再触发普通入座的预留校验。
+    if (event instanceof MemberBeforeSeatChangeEvent change) {
+      if (!manager.allowSeatEnter(
+          event.getEntity(), change.getEnteredMember(), change.getEnteredSeat())) {
+        event.setCancelled(true);
+      }
+      return;
+    }
     if (event.isPlayerInitiated()
         && !event.isSeatChange()
         && event.getEntity() instanceof Player player

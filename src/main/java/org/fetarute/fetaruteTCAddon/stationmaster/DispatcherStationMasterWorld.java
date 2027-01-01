@@ -422,10 +422,14 @@ final class DispatcherStationMasterWorld implements StationMasterWorld {
     if (online == null) {
       return;
     }
-    online.leaveVehicle();
-    if (drive != null) {
-      drive.tasks().platformLocation(node).ifPresent(online::teleport);
+    if (drive == null) {
+      online.leaveVehicle();
+      return;
     }
+    drive
+        .tasks()
+        .platformLocation(node)
+        .ifPresentOrElse(spot -> drive.sendToPlatform(online, spot), online::leaveVehicle);
   }
 
   /** 列车名对应的有效列车；不在了时为空。 */

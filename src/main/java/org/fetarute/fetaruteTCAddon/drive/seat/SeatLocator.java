@@ -8,6 +8,7 @@ import com.bergerkiller.bukkit.tc.controller.MinecartGroup;
 import com.bergerkiller.bukkit.tc.controller.MinecartGroupStore;
 import com.bergerkiller.bukkit.tc.controller.MinecartMember;
 import com.bergerkiller.bukkit.tc.controller.MinecartMemberStore;
+import com.bergerkiller.bukkit.tc.controller.components.AttachmentControllerMember;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -107,11 +108,7 @@ public final class SeatLocator {
    * @return 是否已坐回；座位被其他实体占用、找不到座位或入座被拒绝时为 false
    */
   public static boolean reseat(Player player, MinecartGroup group, SeatBinding binding) {
-    Optional<CartAttachmentSeat> seat = resolveSeat(group, binding);
-    if (seat.isEmpty()) {
-      return false;
-    }
-    return seat.get().enter(player);
+    return resolveSeat(group, binding).filter(seat -> move(player, seat)).isPresent();
   }
 
   /**
@@ -141,27 +138,90 @@ public final class SeatLocator {
    */
   public static OptionalInt enterNearestFreeSeatIndex(
       Player player, MinecartMember<?> member, IntPredicate acceptSeat) {
+    return candidate(player, member, acceptSeat, Optional.empty())
+        .filter(seat -> move(player, seat.attachment()))
+        .map(seat -> OptionalInt.of(seat.index()))
+        .orElseGet(OptionalInt::empty);
+  }
+
+  private record Candidate(CartAttachmentSeat attachment, int index) {}
+
+  /** 两人换端时只允许把搭档占用的座位列入候选，原座已符合条件就不挪动。 */
+  private static Optional<Candidate> candidate(
+      Player player, MinecartMember<?> member, IntPredicate acceptSeat, Optional<Player> partner) {
     if (member == null || member.isUnloaded()) {
-      return OptionalInt.empty();
+      return Optional.empty();
     }
     Vector eye = player.getEyeLocation().toVector();
-    CartAttachmentSeat best = null;
-    int bestIndex = -1;
+    Candidate best = null;
     double bestDistance = Double.POSITIVE_INFINITY;
     List<CartAttachmentSeat> seats = seatsOf(member);
     for (int index = 0; index < seats.size(); index++) {
+      if (!acceptSeat.test(index)) {
+        continue;
+      }
       CartAttachmentSeat seat = seats.get(index);
-      if (seat.getEntity() != null || !acceptSeat.test(index)) {
+      Entity occupant = seat.getEntity();
+      if (occupant == player) {
+        return Optional.of(new Candidate(seat, index));
+      }
+      if (occupant == null
+          ? !seat.canEnter(player)
+          : partner.filter(p -> p == occupant).isEmpty()) {
         continue;
       }
       double distance = distanceSquared(seat, player, eye);
-      if (best == null || distance < bestDistance) {
-        best = seat;
-        bestIndex = index;
+      if (distance < bestDistance) {
+        best = new Candidate(seat, index);
         bestDistance = distance;
       }
     }
-    return best != null && best.enter(player) ? OptionalInt.of(bestIndex) : OptionalInt.empty();
+    return Optional.ofNullable(best);
+  }
+
+  /** 取源车厢的真实附件。跨车厢时目标控制器找不到旧座，直接 enter 会被当成下车再上车。 */
+  private static Optional<CartAttachmentSeat> currentSeat(Player player) {
+    return Optional.ofNullable(player.getVehicle())
+        .map(MinecartMemberStore::getFromEntity)
+        .map(member -> member.getAttachments().findSeatOfExistingPassenger(player));
+  }
+
+  /** 保留 TrainCarts 的换座事件和权限。被拒绝或被其他插件改座时不能按原目标更新绑定。 */
+  static boolean move(Player player, CartAttachmentSeat target) {
+    if (target.getEntity() == player) {
+      return true;
+    }
+    if (!target.canEnter(player)) {
+      return false;
+    }
+    Optional<CartAttachmentSeat> source = currentSeat(player);
+    if (source.isEmpty()) {
+      if (!target.enter(player)) {
+        return false;
+      }
+      // 乘客关系可能早于附件刷新。只有挂在目标车厢且未被分配到别座时才接受这一次延迟。
+      return target.getEntity() == player
+          || (target.getEntity() == null
+              && player.getVehicle() != null
+              && player.getVehicle() == target.getMember().getEntity().getEntity()
+              && currentSeat(player).isEmpty());
+    }
+    if (AttachmentControllerMember.handleSeatChange(player, source.get(), target, false)
+        && target.getEntity() == player) {
+      return true;
+    }
+    enterAfterExit(player, source.get());
+    return false;
+  }
+
+  /**
+   * 双人换端让座后和回退时同步入座。普通 enter 只提示目标座位，附件可能晚一拍才刷新。 同拍回到原车厢时乘客列表甚至没有变化。由 TrainCarts 同步更新附件并触发可取消的入座事件。
+   */
+  private static boolean enterAfterExit(Player player, CartAttachmentSeat seat) {
+    return player.getVehicle() == null
+        && seat.canEnter(player)
+        && AttachmentControllerMember.handleSeatChange(player, null, seat, false)
+        && seat.getEntity() == player;
   }
 
   /** 座位到玩家眼睛的距离；取不到座位位置时排在最后。 */
@@ -178,12 +238,13 @@ public final class SeatLocator {
   }
 
   /** 离座的玩家是否应当被送回座位：跨世界传送把玩家落在原世界，或玩家仍在车旁（被挤出座位）时送回； 玩家在同一世界里走远了（自己传送离开、被管理员带走）就不再强拉。 */
-  public static boolean canReseat(Player player, MinecartGroup group) {
-    MinecartMember<?> head = group.head();
-    if (head == null) {
+  public static boolean canReseat(Player player, MinecartGroup group, SeatBinding binding) {
+    MinecartMember<?> car =
+        binding.memberIndex() < group.size() ? group.get(binding.memberIndex()) : null;
+    if (car == null || car.getEntity() == null) {
       return false;
     }
-    org.bukkit.Location trainLocation = head.getEntity().getLocation();
+    org.bukkit.Location trainLocation = car.getEntity().getLocation();
     if (trainLocation.getWorld() == null || !trainLocation.getWorld().equals(player.getWorld())) {
       return true;
     }
@@ -208,7 +269,7 @@ public final class SeatLocator {
       return Optional.empty();
     }
     MinecartMember<?> member = group.get(binding.memberIndex());
-    if (member == null) {
+    if (member == null || member.isUnloaded()) {
       return Optional.empty();
     }
     List<CartAttachmentSeat> seats = seatsOf(member);
@@ -473,6 +534,113 @@ public final class SeatLocator {
         ? Optional.empty()
         : Optional.of(
             new SeatBinding(group.getProperties().getTrainName(), memberIndex, seat.getAsInt()));
+  }
+
+  /** 已在岗的人员可能站在长编组另一端。按实际车厢判断距离，跨世界不算在车旁。 */
+  public static boolean nearTrain(Player player, MinecartGroup group, double range) {
+    Location at = player.getLocation();
+    for (int index = 0; index < group.size(); index++) {
+      MinecartMember<?> member = group.get(index);
+      if (member == null || member.getEntity() == null) {
+        continue;
+      }
+      Location car = member.getEntity().getLocation();
+      if (car.getWorld() != null
+          && car.getWorld().equals(at.getWorld())
+          && car.distanceSquared(at) <= range * range) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** 已在岗换端按本车判断距离。普通接班仍只允许在目标端附近入座。 */
+  private static Optional<Candidate> cab(
+      Player player,
+      MinecartGroup group,
+      CabSeats cabs,
+      CabSeats.End end,
+      Optional<Player> partner) {
+    if (end == CabSeats.End.NONE
+        || group.isEmpty()
+        || !player.getWorld().equals(group.getWorld())) {
+      return Optional.empty();
+    }
+    int index = end == CabSeats.End.HEAD ? 0 : group.size() - 1;
+    MinecartMember<?> target = group.get(index);
+    if (target == null
+        || target.getEntity() == null
+        || (cabMember(player, group, end) == null && !nearTrain(player, group, RESEAT_RANGE))) {
+      return Optional.empty();
+    }
+    return candidate(player, target, i -> cabs.endOf(index, i) == end, partner);
+  }
+
+  /** 单人换端，仍须按驾驶室标记选座。 */
+  public static Optional<SeatBinding> changeCab(
+      Player player, MinecartGroup group, CabSeats cabs, CabSeats.End end) {
+    return cab(player, group, cabs, end, Optional.empty())
+        .filter(seat -> move(player, seat.attachment()))
+        .map(seat -> binding(group, end, seat));
+  }
+
+  private static SeatBinding binding(MinecartGroup group, CabSeats.End end, Candidate seat) {
+    return new SeatBinding(
+        group.getProperties().getTrainName(),
+        end == CabSeats.End.HEAD ? 0 : group.size() - 1,
+        seat.index());
+  }
+
+  /** 两个岗位都入座后才把结果交给各自的会话。 */
+  public record CabSwap(SeatBinding driver, SeatBinding guard) {}
+
+  /** 双人换端共用一次选座，先检查两端再移动，避免车掌已离座才发现驾驶室不可用。 */
+  public static Optional<CabSwap> changeCabs(
+      MinecartGroup group,
+      CabSeats cabs,
+      Player driver,
+      CabSeats.End driverEnd,
+      Player guard,
+      CabSeats.End guardEnd) {
+    if (group.size() < 2 || driverEnd == guardEnd || driver == guard || group.isMoving()) {
+      return Optional.empty();
+    }
+    var front = cab(driver, group, cabs, driverEnd, Optional.of(guard));
+    var rear = cab(guard, group, cabs, guardEnd, Optional.of(driver));
+    if (front.isEmpty()
+        || rear.isEmpty()
+        || !transfer(driver, front.get().attachment(), guard, rear.get().attachment())) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        new CabSwap(binding(group, driverEnd, front.get()), binding(group, guardEnd, rear.get())));
+  }
+
+  /** 只有两个目标互相占用时才须先让座。使用附件的 eject 同步释放原座，失败尽可能恢复原位。 */
+  static boolean transfer(
+      Player driver, CartAttachmentSeat front, Player guard, CartAttachmentSeat rear) {
+    boolean swap = front.getEntity() == guard;
+    if (swap && rear.getEntity() != driver) {
+      return transfer(guard, rear, driver, front);
+    }
+    if (swap && (!front.eject() || front.getEntity() != null)) {
+      return false;
+    }
+    var previous = currentSeat(driver);
+    if (move(driver, front)) {
+      if (swap ? enterAfterExit(guard, rear) : move(guard, rear)) {
+        return true;
+      }
+      if (previous.isPresent()) {
+        move(driver, previous.get());
+      } else if (front.getEntity() == driver) {
+        front.eject();
+      }
+    }
+    if (swap) {
+      enterAfterExit(guard, front);
+    }
+    return false;
   }
 
   /**

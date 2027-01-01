@@ -2,8 +2,13 @@ package org.fetarute.fetaruteTCAddon.drive.driver.task;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.*;
 
 import java.util.Optional;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.util.Vector;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -61,5 +66,44 @@ class PickupSpotTest {
             .isPresent());
     assertTrue(
         PickupSpot.find(new Vector(0.5, 64.0, 0.5), new Vector(), (x, y, z) -> false).isEmpty());
+  }
+
+  /** 牌子和轨道都允许玩家穿过，只有实心站台面上连续两格空气才能站人。 */
+  @Test
+  void findsAirAboveStationSignAndChecksAgain() {
+    World world = mock(World.class);
+    when(world.getMaxHeight()).thenReturn(320);
+    when(world.isChunkLoaded(0, 0)).thenReturn(true);
+    Block sign = mock(Block.class);
+    Block ground = mock(Block.class);
+    Block air = mock(Block.class);
+    Material stone = mock(Material.class);
+    when(stone.isSolid()).thenReturn(true);
+    when(ground.getType()).thenReturn(stone);
+    Material wallSign = mock(Material.class);
+    when(sign.getType()).thenReturn(wallSign);
+    when(sign.isPassable()).thenReturn(true);
+    Material empty = mock(Material.class);
+    when(empty.isAir()).thenReturn(true);
+    when(air.getType()).thenReturn(empty);
+    when(world.getBlockAt(1, 62, 1)).thenReturn(ground);
+    when(world.getBlockAt(1, 63, 1)).thenReturn(sign);
+    when(world.getBlockAt(1, 64, 1)).thenReturn(ground);
+    when(world.getBlockAt(1, 65, 1)).thenReturn(air);
+    when(world.getBlockAt(1, 66, 1)).thenReturn(air);
+    Location anchor = mock(Location.class);
+    when(anchor.getWorld()).thenReturn(world);
+    when(anchor.isWorldLoaded()).thenReturn(true);
+    when(anchor.getBlockX()).thenReturn(1);
+    when(anchor.getBlockZ()).thenReturn(1);
+    when(anchor.getBlockY()).thenReturn(63);
+    when(anchor.getYaw()).thenReturn(92f);
+    assertEquals(
+        new Location(world, 1.5, 65, 1.5, 92f, 0), PickupSpot.station(anchor).orElseThrow());
+    when(world.getBlockAt(1, 66, 1)).thenReturn(sign);
+    assertTrue(PickupSpot.station(anchor).isEmpty());
+    when(world.isChunkLoaded(0, 0)).thenReturn(false);
+    assertTrue(PickupSpot.station(anchor).isEmpty());
+    verify(world, never()).getChunkAt(anyInt(), anyInt());
   }
 }

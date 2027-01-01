@@ -199,7 +199,12 @@ public final class GuardSession implements DriveDoors.Cab {
     return moving || cabChange.changing();
   }
 
-  /** 正在把车掌直接送进另一端（同一拍里先请下、再分别入座）。 */
+  /** 车掌主动换端时会同步进入双人流程，内层操作须保留外层的让座状态。 */
+  boolean moving() {
+    return moving;
+  }
+
+  /** 只在同步换座调用期间让出预留，退出时恢复。 */
   public void setMoving(boolean moving) {
     this.moving = moving;
   }

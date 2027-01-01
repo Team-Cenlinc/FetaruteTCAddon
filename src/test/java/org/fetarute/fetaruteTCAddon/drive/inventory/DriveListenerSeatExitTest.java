@@ -8,6 +8,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.bergerkiller.bukkit.tc.attachments.control.CartAttachmentSeat;
+import com.bergerkiller.bukkit.tc.controller.MinecartMember;
+import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatChangeEvent;
 import com.bergerkiller.bukkit.tc.events.seat.MemberBeforeSeatExitEvent;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -67,5 +70,20 @@ class DriveListenerSeatExitTest {
     when(manager.allowDismount(player)).thenReturn(false);
     listener.onDismount(forced);
     org.junit.jupiter.api.Assertions.assertFalse(forced.isCancelled());
+  }
+
+  @Test
+  @DisplayName("从其他座位换到车掌预留座同样检查目标，不触发潜行下车")
+  void changeChecksDestinationReservation() {
+    var event = mock(MemberBeforeSeatChangeEvent.class);
+    when(event.getEntity()).thenReturn(player);
+    var target = mock(CartAttachmentSeat.class);
+    var car = mock(MinecartMember.class);
+    when(event.getEnteredMember()).thenReturn(car);
+    when(event.getEnteredSeat()).thenReturn(target);
+    listener.onSeatExit(event);
+    verify(manager).allowSeatEnter(player, car, target);
+    verify(event).setCancelled(true);
+    verify(manager, never()).allowSeatExit(player);
   }
 }

@@ -295,9 +295,11 @@ final class PluginTrainDesk implements SignallerTrainDesk {
                 .flatMap(node -> drive.tasks().platformLocation(node));
     int moved = 0;
     for (Player rider : riders(train.tcName())) {
-      rider.leaveVehicle();
-      landing.ifPresent(rider::teleport);
-      moved++;
+      if (drive != null && landing.isPresent()
+          ? drive.sendToPlatform(rider, landing.get())
+          : rider.leaveVehicle()) {
+        moved++;
+      }
     }
     // 删车前记下这一班与当前晚点：删车即发车次取消，晚点车本站的计划到达多半已过，取消行要顺延显示
     plugin
