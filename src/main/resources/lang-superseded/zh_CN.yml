@@ -559,7 +559,7 @@ drive:
       page-4: ["用第 2 格处理。松动时按到就地处理再松手，损伤时继续按到扣修。正常点不要处理。", "<bold>4  处置异常</bold>\n\n选第 2 格，对准原点\n按住右键。\n\n松动 · 约 3 秒\n看到就地处理就松手。\n\n损伤 · 约 15 秒\n持续按到扣修完成。\n以屏幕倒计时为准。"]
       page-5: ["敲完全部点，回车头按第 3 格及时撤防护。漏敲或系统代撤不计件。用 /fta inspector off 下岗，stats 查记录。", "<bold>5  撤防与休息</bold>\n\n敲完所有点，回车头\n用第 3 格右键撤防。\n漏敲或代撤不计件。\n\n休息时第 3 格右键\n可提前接下一列。\n\n/fta inspector off\n下岗，stats 查记录。"]
     driver:
-      page-4: ["<dark_blue><bold>三、领任务与接班</bold></dark_blue>\n<black>在车站输入 /fta drive tasks 打开任务板：左键人工驾驶，右键 ATO。列车到站后坐进车头驾驶室，确认座位后输入 /fta drive on 接班。</black>"]
+      page-4: ["<dark_blue><bold>三、领任务与接班</bold></dark_blue>\n<black>在车站输入 /fta drive tasks 打开任务板：左键人工驾驶，右键 ATO。列车到站后坐进车头驾驶室，确认座位后输入 /fta drive on 接班。</black>", "<dark_blue><bold>三、领任务与接班</bold></dark_blue>\n<black>在车站输入 /fta drive tasks 打开任务板：左键人工驾驶，右键 ATO。列车到站后坐进车头驾驶室，确认座位后输入 /fta drive on 接班；未坐在驾驶座时，可点聊天栏的按钮传送入座。</black>"]
       page-9: ["<dark_blue><bold>八、终点与换端</bold></dark_blue>\n<black>到终点站开门后结算本趟成绩，可以结束驾驶，也可以接着驾驶本车的下一趟。\n需要换端时，车门可以开着，走到另一端驾驶室坐下；驾驶座未标记的列车须确认座位。</black>"]
       page-3: ["<dark_blue><bold>二、驾驶证</bold></dark_blue>\n<black>第 1 级 自由驾驶证：完整做完新手教程即可取得，可驾驶非调度列车。\n第 2 级 调度驾驶证：先完成路考练习，再参加路考，及格取得，可领任务驾驶调度列车。\n驾驶证全服通用。</black>\n<dark_gray>查看与报名：/fta license</dark_gray>", "<dark_blue><bold>二、驾驶证</bold></dark_blue>\n<black>第 1 级 见习驾驶证：完整做完新手教程即可取得，可驾驶非调度列车。\n第 2 级 正式驾驶证：先完成路考练习，再参加路考，及格取得，可领任务驾驶调度列车。\n驾驶证全服通用。</black>\n<dark_gray>查看与报名：/fta license</dark_gray>", "<dark_blue><bold>二、驾驶证</bold></dark_blue>\n<black>第 1 级 见习驾驶证：完整做完新手教程即可取得，可驾驶非调度列车。\n第 2 级 正式驾驶证：先坐上调度列车练习，再在车站报名路考，及格取得，可领任务驾驶调度列车。\n附注 车掌：另行考取，见《车掌手册》。\n驾驶证全服通用。</black>\n<dark_gray>查看与报名：/fta license</dark_gray>"]
       page-7: ["<dark_blue><bold>六、进站与车门</bold></dark_blue>\n<black>侧边栏「停车点」显示剩余米数。提早减速，停在可开门范围内即合格，停准更好；停短可前移对标，停过头不能后退。\n停稳后按 F 开站台一侧的车门，停站计时结束后关门。</black>", "<dark_blue><bold>六、进站与车门</bold></dark_blue>\n<black>侧边栏「停车点」显示剩余米数。提早减速，停在可开门范围内即合格，停准更好；停短可前移对标，停过头不能后退。终点站最多越过停车点 3 米，超出会被强制停车。\n停稳后按 F 开站台一侧的车门，停站计时结束后关门。</black>"]
@@ -600,6 +600,7 @@ drive:
       entry-congestion: ["  <gray>•</gray> <white>/fta drive breaker [status|reset]</white> <gray>- 查看或解除拥堵熔断</gray>", "  <gray>•</gray> <white>/fta drive breaker [status|reset]</white> <gray>- 查看或解除拥堵保护</gray>"]
       entry-call: ["  <gray>•</gray> <white>/fta drive call</white> <gray>- 驾驶调度列车时呼叫信号员（车上无车掌时也可按两短铃）</gray>"]
     start:
+      no-permission: ["<prefix> <red>当前没有驾驶非调度列车的权限，请领取驾驶任务后驾驶调度列车</red>"]
       not-head-cab: ["<prefix> <red>请坐到列车前进方向的车头驾驶室再接管</red>"]
       reserved-by-other: ["<prefix> <red>该列车已由 <white><player></white> 领取，正等候其接班，不能接管</red>"]
       reserved-by-other-revoke: ["<prefix> <red>该列车已由 <white><player></white> 领取，正等候其接班；须先收回其任务才能接管</red> <click:suggest_command:'/fta drive revoke <player>'><hover:show_text:'<gray>点击填入：</gray> <white>/fta drive revoke <player></white>'><yellow>[收回任务]</yellow></hover></click>"]

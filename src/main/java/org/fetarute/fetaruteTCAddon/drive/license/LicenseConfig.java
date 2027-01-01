@@ -63,7 +63,7 @@ public record LicenseConfig(
             new LicenseClass(
                 "driver",
                 "正式驾驶",
-                "领取驾驶任务、驾驶调度列车（人工与 ATO）、自选仿真等级、查看驾驶记录与排行",
+                "领取驾驶任务或直接接管调度列车（人工与 ATO）、自选仿真等级、查看驾驶记录与排行",
                 true,
                 List.of("learner"),
                 LicenseClass.Exam.ROAD_TEST,

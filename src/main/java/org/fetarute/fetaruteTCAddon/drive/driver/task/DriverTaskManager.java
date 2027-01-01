@@ -194,16 +194,21 @@ public final class DriverTaskManager {
     return keys;
   }
 
+  /** 按车次查未结束的任务或接续预约，列车尚未分配时也能识别领取人。 */
+  public Optional<TaskBoardEntries.Claimant> claimantOf(TaskKey key) {
+    return Optional.ofNullable(byKey.get(key))
+        .flatMap(this::activeTaskOf)
+        .filter(task -> task.key().equals(key))
+        .map(task -> new TaskBoardEntries.Claimant(task.playerId(), task.playerName()))
+        .or(() -> Optional.ofNullable(reserved.get(key)));
+  }
+
   /** 已被领走（未结束）的车次与领取人，任务板据此标明谁领了哪一班。 */
   public Map<TaskKey, TaskBoardEntries.Claimant> claimants() {
     Map<TaskKey, TaskBoardEntries.Claimant> claimants = new HashMap<>();
     for (TaskKey key : takenKeys()) {
-      DriverTask task = byPlayer.get(byKey.get(key));
-      if (task != null) {
-        claimants.put(key, new TaskBoardEntries.Claimant(task.playerId(), task.playerName()));
-      }
+      claimantOf(key).ifPresent(holder -> claimants.put(key, holder));
     }
-    reserved.forEach(claimants::putIfAbsent);
     return claimants;
   }
 
@@ -301,7 +306,7 @@ public final class DriverTaskManager {
   /**
    * 车次的当前晚点：列车此刻绑定的必须就是这一班（终点站接车时派车之前还绑着上一班，不能拿它当接班时的晚点）。
    *
-   * @param key 任务的车次；为空时不核对（运营人员直接接管）
+   * @param key 任务的车次；为空时不核对（接管未绑定车次的列车）
    */
   public static Optional<TimetableService.ActualStop> delayOfTrip(
       TimetableService service, StationPresenceTracker tracker, String trainName, TaskKey key) {

@@ -133,7 +133,7 @@ permissions:
     description: 驾驶管理：管理列检车库、查看与强制结束驾驶会话、收回任务、交还调度列车、拥堵保护、驾驶诊断、查看他人驾驶记录、故障与救援（/fta drive list|stop|revoke|handback|congestion|probe|records <玩家>|fault|rescue）
     default: op
   fetarute.drive.driver:
-    description: 领取驾驶任务、驾驶调度列车（/fta drive tasks|task|mode）；子节点含手动驾驶的基本命令、ATO、自选仿真等级、驾驶记录与排行
+    description: 领取驾驶任务或直接接管调度列车（/fta drive on|tasks|task|mode）；子节点含手动驾驶的基本命令、ATO、自选仿真等级、驾驶记录与排行
     default: op
     children:
       fetarute.drive: true
@@ -154,7 +154,7 @@ permissions:
     description: 查看驾驶排行（/fta drive top）
     default: op
   fetarute.drive.driver.admin:
-    description: 不领任务直接接管停站中的调度列车
+    description: 允许在拥堵保护期间接管普通调度列车，仍须尊重他人预约
     default: op
   fetarute.drive.guard:
     description: 在调度列车上当车掌（/fta guard on|off|status）：坐车尾驾驶室开关门、监视、确认出发信号、按发车铃
