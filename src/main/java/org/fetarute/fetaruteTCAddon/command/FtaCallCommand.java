@@ -30,7 +30,7 @@ public final class FtaCallCommand {
   }
 
   public void register(CommandManager<CommandSender> manager) {
-    // 车站可写“运营商:站码”区分重名站，冒号不加引号不合法：参数用 quotedString，需要时候选带引号。
+    // 车站可写“运营商:站码”区分重名站，带空格的名称在补全时加引号。
     SuggestionProvider<CommandSender> stationSuggestions =
         SuggestionProvider.blockingStrings(
             (ctx, input) ->

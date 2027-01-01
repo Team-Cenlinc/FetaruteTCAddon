@@ -298,16 +298,16 @@ public final class SpeedSettingStickListener implements Listener {
             CommandUx.runAction(
                 "[详情]",
                 "/fta graph edge get path "
-                    + CommandUx.quoteCommandArgument(plan.from().value())
+                    + CommandUx.commandArgument(plan.from().value())
                     + " "
-                    + CommandUx.quoteCommandArgument(plan.to().value()),
+                    + CommandUx.commandArgument(plan.to().value()),
                 "查看这段最短路上的 edge 详情"),
             CommandUx.suggestAction(
                 "[清除]",
                 "/fta speed section clear "
-                    + CommandUx.quoteCommandArgument(plan.from().value())
+                    + CommandUx.commandArgument(plan.from().value())
                     + " "
-                    + CommandUx.quoteCommandArgument(plan.to().value()),
+                    + CommandUx.commandArgument(plan.to().value()),
                 "填充 clear 命令；回车后才会执行")));
   }
 

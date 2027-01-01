@@ -60,7 +60,6 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
 public final class FtaTimetablePlanCommand {
 
   private static final int SUGGESTION_LIMIT = 20;
-  private static final int MAX_CODE_LENGTH = 64;
   private static final String ROOT = "/fta timetable plan";
   private static final String PERMISSION_READ = "fetarute.timetable";
   private static final String PERMISSION_MANAGE = "fetarute.timetable.manage";
@@ -686,9 +685,9 @@ public final class FtaTimetablePlanCommand {
     return Optional.of(new BookContext(company, operator, code, name == null ? code : name));
   }
 
-  /** 计划 code：与线路、route 的 code 一样只用不必加引号的字符，便于命令里直接书写与补全。 */
-  private static boolean validCode(String code) {
-    return code.length() <= MAX_CODE_LENGTH && CommandUx.unquotedSafe(code);
+  /** 计划编号沿用原有字符集与长度限制，独立于命令参数是否需要引号。 */
+  static boolean validCode(String code) {
+    return code.matches("[A-Za-z0-9_.+-]{1,64}");
   }
 
   private static TimetablePlanRepository plans(Scope scope) {
@@ -712,7 +711,7 @@ public final class FtaTimetablePlanCommand {
     return codes;
   }
 
-  /** 点击命令里的参数：一律加引号，code 带特殊字符时命令也不会断开。 */
+  /** 点击命令里的参数按需加引号，避免带空格的代码被拆开。 */
   private static Map<String, String> clickArguments(Scope scope, TimetablePlan plan) {
     return Map.of(
         "company_arg",

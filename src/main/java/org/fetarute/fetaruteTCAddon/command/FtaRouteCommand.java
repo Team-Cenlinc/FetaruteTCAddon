@@ -2644,7 +2644,7 @@ public final class FtaRouteCommand {
    * 交路参数的补全项：空输入时先给 {@code <route>} 与 {@code "*"}；再给按分隔符（{@code -}、{@code _}）截出、匹配两条以上交路的前缀通配，
    * 以及输入本身加 {@code *}（匹配两条以上时）；最后是交路代码。只列以输入开头的项，不分大小写。
    *
-   * <p>通配候选一律带双引号：客户端按 Brigadier 规则解析，{@code * ?} 不加引号会让整条命令标红；交路代码只在需要时或玩家已起了引号时加。
+   * <p>通配候选与交路代码统一按输入决定是否引用。
    *
    * @param token 当前参数已输入的文字（可能以引号开头）
    */
@@ -2659,7 +2659,7 @@ public final class FtaRouteCommand {
       return List.copyOf(suggestions);
     }
     if (lower.isEmpty() && codes.size() > 1) {
-      suggestions.add(CommandUx.quoteCommandArgument("*"));
+      suggestions.add(CommandUx.suggestion("*", quoted));
     }
     Map<String, Integer> families = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     for (String code : codes) {
@@ -2676,13 +2676,13 @@ public final class FtaRouteCommand {
       // 用交路代码原本的大小写拼出前缀，客户端按输入筛补全项时才对得上；转小写会改变长度的字符（如 İ）退回用输入本身。
       String typed = matched.isEmpty() ? "" : originalPrefix(matched.get(0), lower) + "*";
       if (matched.size() > 1 && !families.containsKey(typed)) {
-        suggestions.add(CommandUx.quoteCommandArgument(typed));
+        suggestions.add(CommandUx.suggestion(typed, quoted));
       }
     }
     families.forEach(
         (family, count) -> {
           if (count > 1 && family.toLowerCase(Locale.ROOT).startsWith(lower)) {
-            suggestions.add(CommandUx.quoteCommandArgument(family));
+            suggestions.add(CommandUx.suggestion(family, quoted));
           }
         });
     codes.stream()
@@ -2845,8 +2845,7 @@ public final class FtaRouteCommand {
   /**
    * {@code --via} 的补全：本运行图停车的站码，逗号分隔、已写下的站不再提示。
    *
-   * <p>客户端不认不带引号的逗号，多个站时候选一律带双引号（{@link CommaListInput}）：给收好引号的 {@code "HHU,SPB"} 与接着写下一站的 {@code
-   * "HHU,SPB,}。
+   * <p>由 {@link CommaListInput} 保留已输入的引号，并提供继续添加下一项的候选。
    */
   private SuggestionProvider<CommandSender> viaSuggestions() {
     return SuggestionProvider.blockingStrings(

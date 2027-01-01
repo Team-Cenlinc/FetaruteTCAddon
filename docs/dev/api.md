@@ -548,7 +548,7 @@ stations.findGroupOfNode("FTA:S:PPK:1").ifPresent(group -> {
 **变更通知**：
 
 - `FetaruteApi#dataRevision()`：路线、车站、线路、车站组任一变化时递增，插件重载后不回退。外部插件可以缓存查询结果，发现版本变化后立即刷新。
-- `StationGroupChangedEvent`：车站组变化（建组、成员增删改、删组）后的下一 tick 发出，`getDataRevision()` 为变化生效后的版本。
+- `StationGroupChangedEvent`：车站组变化（建组、组名或副名更新（`UPDATED`）、成员增删改、删组）后的下一 tick 发出，`getDataRevision()` 为变化生效后的版本。
 
 ```java
 long seen = -1;
@@ -904,7 +904,7 @@ if (signaller.enabled()) {
 | `TrainHealthAlertEvent` | 健康监控告警（沿用告警总线的一分钟限流） |
 | `TimetableTripAssignedEvent` | 绑定到时刻表车次 |
 | `TimetableTripCancelledEvent` | 时刻表车次取消（1.8.0）：整趟没派出车，或执行的列车半途离开、剩下的站不再停；含范围、起始停靠序号与原因 |
-| `StationGroupChangedEvent` | 车站组变化（1.6.0）：建组、成员增删改、删组；含变化后的数据版本 |
+| `StationGroupChangedEvent` | 车站组变化（1.6.0）：建组、组名或副名更新（`UPDATED`）、成员增删改、删组；含变化后的数据版本 |
 | `TrainPlatformAssignedEvent` | 列车在某一站的站台定下来或变了（1.9.0）：动态站台进站前选台、被挡改选，固定站台的车停到别的股道也算（原因 `CHANGED_FROM_PLAN`，计划站台为声明的站台）；含停靠序号、现在与上一次的站台、计划站台、原因（`ASSIGNED` / `CHANGED_FROM_PLAN` / `CHANGED`）。同值不发 |
 
 扣停、信号、车次绑定三类没有现成的变化回调，每 tick 对比一次采样快照，同一 tick 内的来回变化会被合并。

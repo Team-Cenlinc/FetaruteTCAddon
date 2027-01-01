@@ -54,7 +54,7 @@ final class ServiceRecodeCommand {
             operator.code(),
             line.code());
     String text =
-        prefix + route.map(r -> " " + CommandUx.quoteCommandArgument(r.code())).orElse("") + " ";
+        prefix + route.map(r -> " " + CommandUx.commandArgument(r.code())).orElse("") + " ";
     player.sendMessage(
         plugin
             .getLocaleManager()
@@ -227,7 +227,7 @@ final class ServiceRecodeCommand {
                 t.operator().companyId().toString(),
                 t.operator().id().toString(),
                 t.line().id().toString())
-            + t.route().map(r -> " " + CommandUx.quoteCommandArgument(r.id().toString())).orElse("")
+            + t.route().map(r -> " " + CommandUx.commandArgument(r.id().toString())).orElse("")
             + " "
             + t.code()
             + " --confirm";

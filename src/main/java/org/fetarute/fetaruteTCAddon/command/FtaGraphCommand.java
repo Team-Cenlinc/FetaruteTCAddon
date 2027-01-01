@@ -5221,10 +5221,11 @@ public final class FtaGraphCommand {
   private SuggestionProvider<CommandSender> graphNodeIdSuggestions(String placeholder) {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix =
-              CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
+          String token = input == null ? "" : input.lastRemainingToken();
           List<String> suggestions = new ArrayList<>();
-          if (prefix.isBlank() && placeholder != null && !placeholder.isBlank()) {
+          if (CommandUx.suggestionPrefix(token).isBlank()
+              && placeholder != null
+              && !placeholder.isBlank()) {
             suggestions.add(placeholder);
           }
 
@@ -5242,7 +5243,7 @@ public final class FtaGraphCommand {
           }
 
           suggestions.addAll(
-              CommandSuggestionProviders.nodeIds(snapshotOpt.get().graph(), prefix, 20));
+              CommandSuggestionProviders.nodeIds(snapshotOpt.get().graph(), token, 20));
           return suggestions;
         });
   }

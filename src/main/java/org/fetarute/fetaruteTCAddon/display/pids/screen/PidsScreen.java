@@ -30,7 +30,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
  * @param operator 不绑车站、只绑运营商（线路运行状况屏用）时的运营商代码，规整为大写；绑了车站时为空（运营商取车站的）
  * @param platforms 只显示这些站台；为空表示全部（车站统屏）
  * @param lines 只显示这些线路的代码；为空表示全部。线路运行状况屏轮播几家运营商时，写成 {@code 运营商:线路} 的只管那一家，只写线路代码的只管屏幕所属的运营商
- * @param rotation 线路运行状况按运营商轮播：依次显示这些运营商（大写代码，按加入的先后，同一公司），每家分自己的页；为空时只显示屏幕所属的运营商
+ * @param rotation 线路运行状况按运营商轮播：依次显示这些运营商（大写代码，按加入的先后，同公司或同车站组），每家分自己的页；为空时只显示屏幕所属的运营商
  * @param zone 站场图屏绑定的控制区代码（屏幕所属运营商名下，大写）；为空时站场图只画绑定的车站。没有所属运营商时总为空
  * @param appearance 外观
  * @param mode 显示模式
@@ -714,7 +714,7 @@ public record PidsScreen(
 
   /**
    * 按运营商轮播的增删：清单为空时加入一家，屏幕自己的运营商排在它前面；已在清单里的去掉；去掉后只剩一家时清空（回到只显示屏幕自己的运营商， 与改绑车站、运营商时的 {@code
-   * PidsService#keepRotationInCompany} 一致）。
+   * PidsService#keepEligibleRotation} 一致）。
    *
    * @param current 当前清单
    * @param own 屏幕所属的运营商

@@ -981,21 +981,13 @@ public final class PidsService {
     return pagesOf(screen).stream().anyMatch(layout -> layout.lineStatus().isPresent());
   }
 
-  /**
-   * 能加进按运营商轮播的运营商：与屏幕所属运营商同一公司的运营商（大写代码，按代码排序）；屏幕没有运营商或查不到公司时为空。
-   *
-   * <p>取自名称目录（内存），与显示时认的运营商同一口径。
-   */
+  /** 只看绑定关系，与到发合屏开关独立。菜单、补全和渲染均以当前目录为准。 */
   public List<String> rotationChoices(PidsScreen screen) {
-    return screen
-        .operatorCode()
-        .flatMap(directory::companyOfOperator)
-        .map(directory::operatorsOfCompany)
-        .orElse(List.of());
+    return PidsStatusRotation.choices(screen, directory);
   }
 
-  /** 屏幕所属的公司换了（改绑车站或运营商）：轮播清单里不再是同一公司的去掉，只剩一家时回到不轮播。 */
-  public PidsScreen keepRotationInCompany(PidsScreen screen) {
+  /** 改绑车站或运营商时清理不可选的轮播项，只剩一家时回到本屏运营商。 */
+  public PidsScreen keepEligibleRotation(PidsScreen screen) {
     if (screen.rotation().isEmpty()) {
       return screen;
     }

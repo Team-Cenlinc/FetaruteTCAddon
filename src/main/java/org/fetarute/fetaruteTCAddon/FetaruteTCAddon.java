@@ -1294,6 +1294,10 @@ public final class FetaruteTCAddon extends JavaPlugin {
     }
     this.cloudHandler.enable(this);
     this.commandManager = cloudHandler.getManager();
+    if (commandManager instanceof org.incendo.cloud.brigadier.BrigadierManagerHolder<?, ?> holder
+        && holder.hasBrigadierManager()) {
+      FtaRootCommand.configureBrigadier(holder.brigadierManager());
+    }
     registerCommandExceptionHandlers();
     FtaInfoCommand infoCommand = new FtaInfoCommand(this);
     new FtaStorageCommand(this).register(commandManager);
@@ -1716,6 +1720,7 @@ public final class FetaruteTCAddon extends JavaPlugin {
     StationGroupChangedEvent.ChangeType type =
         switch (change.kind()) {
           case CREATED -> StationGroupChangedEvent.ChangeType.CREATED;
+          case UPDATED -> StationGroupChangedEvent.ChangeType.UPDATED;
           case MEMBER_ADDED -> StationGroupChangedEvent.ChangeType.MEMBER_ADDED;
           case MEMBER_UPDATED -> StationGroupChangedEvent.ChangeType.MEMBER_UPDATED;
           case MEMBER_REMOVED -> StationGroupChangedEvent.ChangeType.MEMBER_REMOVED;

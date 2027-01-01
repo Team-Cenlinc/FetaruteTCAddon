@@ -2726,6 +2726,9 @@ call:
 command:
   station:
     group:
+      set:
+        usage: "<prefix> <gray>/fta station group set [group] [--name name] [--secondary name | --secondary-clear]</gray> <red>Specify a non-empty name or clear the secondary name.</red>"
+        success: "<prefix> <dark_aqua>Updated station group <white><group></white> to <white><name></white> <gray>(<secondary>)</gray></dark_aqua>"
       badge:
         conflict: "<prefix> <red>Badge [<badge>] in <group> is already used by <owner>. Choose another or clear it first.</red>"
         set: "<prefix> <dark_aqua>Set the badge for <operator>/<station> in <group> to</dark_aqua> <white>[<badge>]</white>"
@@ -2733,9 +2736,11 @@ command:
         invalid: "<prefix> <red>Enter one letter, digit or Chinese character, or use - to clear the badge</red>"
   pids:
     help:
+      rotate: "<gray>/fta pids set <white><screen></white> rotate <operator>|clear</gray> <white>-</white> <dark_aqua>Toggle a line status operator from the same company or station group. Use clear to reset.</dark_aqua>"
       group: "<gray>/fta pids set <white><screen></white> group on|off</gray> <white>-</white> <dark_aqua>Show departures from all stations in the group on a station board</dark_aqua>"
     set:
       invalid-platform-area: "<prefix> <red>Enable group mode and use OP:track, or OP:station:track if the operator has multiple stations.</red>"
+      rotate-out-of-scope: "<prefix> <red>Operator <operator> must belong to the same company or station group.</red>"
       need-group: "<prefix> <red>Bind a station board to a station with at least one other group member.</red>"
   route:
     info:

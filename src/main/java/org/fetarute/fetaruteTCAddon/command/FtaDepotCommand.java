@@ -1044,7 +1044,7 @@ public final class FtaDepotCommand {
               .distinct()
               .sorted()
               .limit(SUGGESTION_LIMIT)
-              .map(CommandUx::quoteCommandArgument)
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
               .forEach(suggestions::add);
           return suggestions;
         });

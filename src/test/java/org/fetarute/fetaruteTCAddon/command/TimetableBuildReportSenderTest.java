@@ -9,14 +9,13 @@ import org.junit.jupiter.api.Test;
 /** 编表报告：可点命令的写法与快车被卡合计。 */
 class TimetableBuildReportSenderTest {
 
-  /** 编表的所有字符串参数逐个引用，线路列表合为一个参数。 */
+  /** 编表只为含空格的参数加引号，线路列表合为一个参数。 */
   @Test
-  void timetableArgumentsQuoteEachCodeExactlyOnce() {
+  void timetableArgumentsKeepQualifiedCodesBare() {
     assertEquals(
-        "\"甲 公司\" \"OP:1\" \"MT,WS\" \"工作日 1\"",
+        "\"甲 公司\" OP:1 MT,WS \"工作日 1\"",
         CommandUx.quotedArguments("甲 公司", "OP:1", "MT,WS", "工作日 1"));
-    assertEquals(
-        "\"FTAS\" \"SURC\" \"MT\" \"A\"", CommandUx.quotedArguments("FTAS", "SURC", "MT", "A"));
+    assertEquals("FTAS SURC MT A", CommandUx.quotedArguments("FTAS", "SURC", "MT", "A"));
   }
 
   @Test

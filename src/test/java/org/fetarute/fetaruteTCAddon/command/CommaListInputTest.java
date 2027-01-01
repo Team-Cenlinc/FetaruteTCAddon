@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
-/** 逗号分隔的列表补全：客户端不认不带引号的逗号，多个值时候选一律带双引号。 */
+/** 逗号分隔的列表补全：保留玩家的引号选择。 */
 class CommaListInputTest {
 
   @Test
@@ -22,13 +22,13 @@ class CommaListInputTest {
   }
 
   @Test
-  void aCommaSwitchesToQuotedCandidates() {
+  void aCommaKeepsUnquotedCandidates() {
     CommaListInput typed = CommaListInput.of("MT,w");
 
     assertEquals("MT,", typed.head());
     assertEquals("w", typed.prefix());
     assertEquals(Set.of("mt"), typed.chosen());
-    assertEquals(List.of("\"MT,WS\"", "\"MT,WS,"), typed.complete("WS"), "补成带引号的，不留下会判错的逗号");
+    assertEquals(List.of("MT,WS", "MT,WS,"), typed.complete("WS"));
   }
 
   @Test
@@ -44,8 +44,8 @@ class CommaListInputTest {
   void aSingleUnsafeValueAndItsContinuationAreEscapedOnlyOnce() {
     String first = "OP:A\\B\"C";
     List<String> choices = CommaListInput.of("").complete(first);
-    assertEquals("\"OP:A\\\\B\\\"C\"", choices.getFirst());
+    assertEquals("\"OP:A\\B\\\"C\"", choices.getFirst());
     assertEquals(
-        "\"OP:A\\\\B\\\"C,WS\"", CommaListInput.of(choices.getLast()).complete("WS").getFirst());
+        "\"OP:A\\B\\\"C,WS\"", CommaListInput.of(choices.getLast()).complete("WS").getFirst());
   }
 }

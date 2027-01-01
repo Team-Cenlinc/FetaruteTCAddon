@@ -560,12 +560,7 @@ public final class PidsComposer {
           shown.pagination().isPresent() ? OptionalLong.of(turn.round()) : OptionalLong.empty());
     }
     // 按运营商轮播：每家分自己的页，依次放完一家再到下一家（只有一家时就是原来的翻页）
-    List<String> operators =
-        PidsStatusRotation.operators(
-            operator,
-            screen.rotation(),
-            directory::companyOfOperator,
-            code -> directory.operatorName(code).isPresent());
+    List<String> operators = PidsStatusRotation.operators(screen, directory);
     List<PidsLineStatusViews.Request> requests =
         operators.stream()
             .map(

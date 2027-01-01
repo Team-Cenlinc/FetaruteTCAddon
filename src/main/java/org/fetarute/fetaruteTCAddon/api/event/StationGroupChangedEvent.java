@@ -81,6 +81,8 @@ public final class StationGroupChangedEvent extends Event {
   public enum ChangeType {
     /** 建组 */
     CREATED,
+    /** 组名或第二语言名称变化 */
+    UPDATED,
     /** 加入成员 */
     MEMBER_ADDED,
     /** 成员换乘方式/步行秒数变化 */

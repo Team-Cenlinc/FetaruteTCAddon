@@ -1471,6 +1471,9 @@ command:
         success: "<prefix> <dark_aqua>车站组已创建：</dark_aqua><white><company></white><gray>:</gray><white><code></white> <gray>-</gray> <dark_aqua><name></dark_aqua>"
         exists: "<prefix> <red>公司 <white><company></white> 已存在代码为 <white><code></white> 的车站组</red>"
         invalid: "<prefix> <red>组代码与名称不得为空，且组代码不得包含冒号</red>"
+      set:
+        usage: "<prefix> <gray>/fta station group set <组代码> [--name 组名] [--secondary 副名 | --secondary-clear]</gray> <red>请指定要更改的名称，名称不能为空</red>"
+        success: "<prefix> <dark_aqua>车站组 <white><group></white> 已更新为 <white><name></white> <gray>(<secondary>)</gray></dark_aqua>"
       add:
         success: "<prefix> <dark_aqua>车站</dark_aqua> <white><station></white><gray>（<name>）</gray><dark_aqua>已加入车站组</dark_aqua> <white><group></white><gray>（换乘方式：<white><type></white>；步行时间：<white><walk></white>）</gray>"
         updated: "<prefix> <dark_aqua>车站组</dark_aqua> <white><group></white> <dark_aqua>的成员</dark_aqua> <white><station></white> <dark_aqua>已更新</dark_aqua><gray>（换乘方式：<white><type></white>；步行时间：<white><walk></white>）</gray>"
@@ -1571,6 +1574,7 @@ command:
       stick: "<gray>/fta pids stick</gray> <white>-</white> <dark_aqua>领取配置棍（右键菜单、左键信息、潜行左键拆除）</dark_aqua>"
       list: "<gray>/fta pids list <white>[页]</white></gray> <white>-</white> <dark_aqua>全部站台屏（需管理权限）</dark_aqua>"
       info: "<gray>/fta pids info|menu|remove <white><屏幕></white></gray> <white>-</white> <dark_aqua>按编号查看、配置或拆除</dark_aqua>"
+      rotate: "<gray>/fta pids set <white><屏幕></white> rotate <运营商>|clear</gray> <white>-</white> <dark_aqua>切换同公司或同组运营商的线路状况轮播，clear 恢复本运营商</dark_aqua>"
       group: "<gray>/fta pids set <white><屏幕></white> group on|off</gray> <white>-</white> <dark_aqua>车站统屏合并显示同组各站的到发</dark_aqua>"
       bulletin: "<gray>/fta pids bulletin</gray> <white>-</white> <dark_aqua>站台屏公告（发布、修改、撤下）</dark_aqua>"
     unavailable: "<prefix> <red>站台屏未启用</red> <gray>请检查 pids.yml 的 enabled 与存储状态</gray>"
@@ -1606,7 +1610,7 @@ command:
       invalid-platform-area: "<prefix> <red>请先开启合屏，使用 运营商:站台 选择分场。同一运营商有多个站时请用 运营商:站码:站台。</red>"
       need-group: "<prefix> <red>请使用车站到发统屏，并绑定一个有其他成员的车站组内的车站</red>"
       rotate-need-operator: "<prefix> <red>请先绑定车站或运营商，再选择轮播的运营商</red>"
-      rotate-other-company: "<prefix> <red>只能轮播与本屏运营商同一公司的运营商</red> <gray>(operator=<white><operator></white>)</gray>"
+      rotate-out-of-scope: "<prefix> <red>只能轮播同公司或绑定车站所在车站组的运营商</red> <gray>(operator=<white><operator></white>)</gray>"
       need-platform: "<prefix> <red>站台屏须选定站台</red> <gray>站台号写在左上角，不能为空，也不能选全部；需要显示全部站台时请换用车站统屏布局</gray>"
       too-many-platforms: "<prefix> <red>这块屏幕最多显示 <white><max></white> 个站台</red> <gray>请先去掉一个，或换用车站统屏布局</gray>"
       page-is-primary: "<prefix> <red>该布局已是主布局</red> <gray>(layout=<white><layout></white>)，主布局请在“布局”一行改选</gray>"

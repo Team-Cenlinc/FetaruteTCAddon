@@ -7,8 +7,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.mojang.brigadier.StringReader;
-import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import java.util.List;
 import java.util.Objects;
 import net.kyori.adventure.text.Component;
@@ -18,9 +16,12 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.query.RailGraphPath;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.utils.LocaleManager;
+import org.incendo.cloud.context.CommandContext;
+import org.incendo.cloud.context.CommandInput;
+import org.incendo.cloud.parser.standard.StringParser;
 import org.junit.jupiter.api.Test;
 
-/** 用客户端的 Brigadier 逐个读取聊天按钮实际发出的参数，避免只验证服务端可以容忍的裸节点 ID。 */
+/** 按 Cloud 命令树的字符串参数规则逐个读回按钮参数，客户端整条命令另见 FtaCommandParsingTest。 */
 final class CommandPaginationTest {
   private final LocaleManager locale = mock(LocaleManager.class);
 
@@ -37,11 +38,11 @@ final class CommandPaginationTest {
   }
 
   @Test
-  void graphPathQuotesBothIdsAndDisablesMissingPages() throws CommandSyntaxException {
+  void graphPathKeepsBothIdsAndDisablesMissingPages() {
     var path = mock(RailGraphPath.class);
     when(path.from()).thenReturn(NodeId.of("31:S:ETS:1"));
     when(path.to()).thenReturn(NodeId.of("31:S:DHR:2"));
-    String prefix = "/fta graph path \"31:S:ETS:1\" \"31:S:DHR:2\" ";
+    String prefix = "/fta graph path 31:S:ETS:1 31:S:DHR:2 ";
     var first = buttons(FtaGraphCommand.buildPathNav(locale, path, 1, 3));
     assertEquals(List.of(ClickEvent.runCommand(prefix + "2")), first);
     assertPageCommand(first.getFirst(), "/fta graph path", 2, "31:S:ETS:1", "31:S:DHR:2");
@@ -55,7 +56,7 @@ final class CommandPaginationTest {
   }
 
   @Test
-  void routeDebugArgumentsRoundTripAndPageRemainsAnInteger() throws CommandSyntaxException {
+  void routeDebugArgumentsRoundTripAndPageRemainsAnInteger() {
     String[] codes = {"公司 A", "31", "A:B", "a\\b\"c"};
     String prefix = "/fta route debug";
     Component navigation =
@@ -66,7 +67,7 @@ final class CommandPaginationTest {
 
   /** 图、ETA、限速和占用命令共用的候选既能接续半个引号，又能被客户端还原。 */
   @Test
-  void nodeCompletionFiltersBeforeQuotingAndLimitsTheResult() throws CommandSyntaxException {
+  void nodeCompletionFiltersBeforeQuotingAndLimitsTheResult() {
     RailGraph graph = mock(RailGraph.class);
     var first = mock(RailNode.class);
     var second = mock(RailNode.class);
@@ -75,10 +76,11 @@ final class CommandPaginationTest {
     when(second.id()).thenReturn(NodeId.of("31:S:ETS:1"));
     when(other.id()).thenReturn(NodeId.of("31:D:ETS:1"));
     when(graph.nodes()).thenReturn(List.of(second, other, first, first));
-    String prefix = CommandUx.suggestionPrefix("\"31:s:");
+    String prefix = "\"31:s:";
+    assertEquals("31:S:ETS:1", CommandSuggestionProviders.nodeIds(graph, "31:s:", 20).getLast());
     var candidates = CommandSuggestionProviders.nodeIds(graph, prefix, 20);
     assertEquals(2, candidates.size());
-    assertEquals(first.id().value(), new StringReader(candidates.getFirst()).readString());
+    assertEquals(first.id().value(), CommandUx.unquoteCommandArgument(candidates.getFirst()));
     assertEquals("\"31:S:ETS:1\"", candidates.getLast());
     assertEquals(candidates.subList(0, 1), CommandSuggestionProviders.nodeIds(graph, prefix, 1));
   }
@@ -90,24 +92,24 @@ final class CommandPaginationTest {
         CommandUx.quotedCommand("/fta route group set", "甲", "OP", "A:B", "组 \"A\"")
             + " --baseline ";
     assertEquals(
-        ClickEvent.suggestCommand(
-            "/fta route group set \"甲\" \"OP\" \"A:B\" \"组 \\\"A\\\"\" --baseline "),
+        ClickEvent.suggestCommand("/fta route group set 甲 OP A:B \"组 \\\"A\\\"\" --baseline "),
         CommandUx.suggestAction("设置", set, "设置间隔").clickEvent());
   }
 
-  private static void assertPageCommand(ClickEvent event, String prefix, int page, String... values)
-      throws CommandSyntaxException {
+  private static void assertPageCommand(
+      ClickEvent event, String prefix, int page, String... values) {
     assertEquals(ClickEvent.Action.RUN_COMMAND, event.action());
     var payload = assertInstanceOf(ClickEvent.Payload.Text.class, event.payload());
-    StringReader reader = new StringReader(payload.value());
-    assertEquals(prefix, reader.getString().substring(0, prefix.length()));
-    reader.setCursor(prefix.length());
+    assertEquals(prefix, payload.value().substring(0, prefix.length()));
+    var reader = CommandInput.of(payload.value().substring(prefix.length()));
+    var parser = StringParser.quotedStringParser().parser();
+    var context = mock(CommandContext.class);
     for (String value : values) {
-      reader.expect(' ');
-      assertEquals(value, reader.readString());
+      reader.skipWhitespace();
+      assertEquals(value, parser.parse(context, reader).parsedValue().orElseThrow());
     }
-    reader.expect(' ');
-    assertEquals(page, reader.readInt());
-    assertFalse(reader.canRead());
+    reader.skipWhitespace();
+    assertEquals(page, reader.readInteger());
+    assertFalse(reader.hasNonWhitespace());
   }
 }

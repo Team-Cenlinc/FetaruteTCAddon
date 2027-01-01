@@ -8,8 +8,7 @@ import java.util.Set;
 /**
  * 补全时正在输入的一段逗号分隔列表（例如联编的几条线 {@code "MT,WS"}）。
  *
- * <p>客户端按 Brigadier 规则解析参数：不加引号的参数只认字母、数字与 {@code _ - . +}，逗号会让整条命令标红、发不出去。 所以多个值时候选一律带双引号；
- * 只写一个值、也没起引号时照常不带。
+ * <p>逗号本身不分词。带空格的列表或已起引号的输入才需要引用。
  *
  * @param head 已写完的几个值连同末尾的逗号（{@code "MT,"}）；只有一个值时为空
  * @param prefix 正在写的最后一个值（小写，去掉首尾空白）
@@ -54,16 +53,12 @@ record CommaListInput(String head, String prefix, boolean quoted) {
     return out;
   }
 
-  /**
-   * 补上这个值之后的候选：只有一个安全值、也没起引号时原样给出；否则带双引号，给收好引号的（{@code "MT,WS"}） 与接着写下一个的（{@code "MT,WS,}）两种。
-   *
-   * @param value 补上的值
-   */
+  /** 多值候选同时提供继续输入下一项的写法，保留已起的引号。 */
   List<String> complete(String value) {
-    if (head.isEmpty() && !quoted && CommandUx.unquotedSafe(value)) {
-      return List.of(value);
+    String list = CommandUx.suggestion(head + value, quoted);
+    if (CommandUx.startsQuoted(list)) {
+      return List.of(list, list.substring(0, list.length() - 1) + ",");
     }
-    String list = CommandUx.quoteCommandArgument(head + value);
-    return List.of(list, list.substring(0, list.length() - 1) + ",");
+    return head.isEmpty() ? List.of(list) : List.of(list, list + ",");
   }
 }

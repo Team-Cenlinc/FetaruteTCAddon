@@ -413,7 +413,7 @@ final class TimetableBuildReportSender {
     for (TimetableBuildResult.GroupInterval group : result.groupIntervals()) {
       command
           .append(" --group-headway ")
-          .append(CommandUx.quoteCommandArgument(group.group() + "=" + group.effectiveSeconds()));
+          .append(CommandUx.commandArgument(group.group() + "=" + group.effectiveSeconds()));
     }
     if (result.groupIntervals().isEmpty()) {
       command.append(" --headway ").append(result.effectiveHeadwaySeconds());
@@ -422,14 +422,14 @@ final class TimetableBuildReportSender {
       command
           .append(" --start ")
           .append(
-              CommandUx.quoteCommandArgument(
+              CommandUx.commandArgument(
                   TimetableCsvExporter.clock(options.serviceStartSecondOfDay())));
     }
     if (options.serviceEndSecondOfDay() != TimetableBuildOptions.DEFAULT_SERVICE_END) {
       command
           .append(" --end ")
           .append(
-              CommandUx.quoteCommandArgument(
+              CommandUx.commandArgument(
                   TimetableCsvExporter.clock(options.serviceEndSecondOfDay())));
     }
     if (options.defaultDwell().toSeconds() != TimetableBuildOptions.DEFAULT_DWELL_SECONDS) {
@@ -463,10 +463,10 @@ final class TimetableBuildReportSender {
       }
     }
     if (!options.tripCodePrefix().isBlank()) {
-      command.append(" --prefix ").append(CommandUx.quoteCommandArgument(options.tripCodePrefix()));
+      command.append(" --prefix ").append(CommandUx.commandArgument(options.tripCodePrefix()));
     }
     if (!timetable.name().equals(timetable.code())) {
-      command.append(" --name ").append(CommandUx.quoteCommandArgument(timetable.name()));
+      command.append(" --name ").append(CommandUx.commandArgument(timetable.name()));
     }
     return command.toString();
   }

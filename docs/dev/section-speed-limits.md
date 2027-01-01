@@ -32,7 +32,7 @@
   - `[清除]`：只填充 `/fta speed section clear ...`，需要运维确认后回车。
   - `[详情]`：执行只读 `/fta graph edge get ...` 或 `/fta graph edge get path ...`。
 - `list` 每行提供 `[详情]` 与 `[清除]`；`[清除]` 仍只是填充命令，不会直接执行。
-- 点击动作中的 nodeId 会统一加双引号；手动输入时也建议给 nodeId 加引号，避免冒号、空格或中文文本被命令解析拆开。
+- nodeId 中的冒号和中文可直接输入，含空格时用英文双引号包住整个参数。
 - `stick give` 会发放一根独立的“限速设置棍”，携带预设 `speed` 与可选 `ttl`：
   - 左键第一个节点牌子或其对应轨道选择起点。
   - 左键第二个节点牌子或其对应轨道后，按当前调度图最短路径直接应用，与 `/fta speed section set ...` 写入同一批 `rail_edge_overrides`。

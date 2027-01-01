@@ -51,7 +51,7 @@ public final class FtaGraphPortalCommand {
         manager.commandBuilder("fta").literal("graph").literal("portal").permission(PERMISSION);
     manager.command(base.literal("list").handler(ctx -> list(ctx.sender())));
     manager.command(base.literal("scan").handler(ctx -> scan(ctx.sender())));
-    // 节点 ID 带冒号（PORTAL:<世界>:x:y:z），客户端按 Brigadier 规则必须加引号，所以用 quotedString 并补全带引号的候选。
+    // 世界名可能含空格，保留带引号的输入。
     SuggestionProvider<CommandSender> portals =
         SuggestionProvider.blockingStrings(
             (ctx, input) -> candidates(portalNodeIds(), input.lastRemainingToken()));
@@ -280,13 +280,13 @@ public final class FtaGraphPortalCommand {
     return portalIds;
   }
 
-  /** 以输入开头（不分大小写、不计开头的引号）的节点 ID，加双引号。 */
+  /** 以输入开头（不分大小写、不计开头的引号）的节点 ID，保留玩家已输入的引号。 */
   private static List<String> candidates(List<String> ids, String token) {
     String prefix = CommandUx.suggestionPrefix(token);
     return ids.stream()
         .filter(id -> id.toLowerCase(java.util.Locale.ROOT).startsWith(prefix))
         .limit(40)
-        .map(CommandUx::quoteCommandArgument)
+        .map(id -> CommandUx.suggestion(id, CommandUx.startsQuoted(token)))
         .toList();
   }
 
