@@ -185,8 +185,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     INVENTORY_BUSY,
     UNAVAILABLE,
     FAILED,
-    /** 调度列车：没有可用的驾驶任务（或权限）。 */
-    NO_TASK,
+    /** 调度列车：没有正式驾驶权限。 */
+    DRIVER_REQUIRED,
+    /** 已领的驾驶任务不属于这列车。 */
+    TASK_MISMATCH,
     /** 训练专车只在待接期内交给申请人。 */
     TUTORIAL_UNAVAILABLE,
     /** 调度列车：只能在车站停站时接管。 */
@@ -218,7 +220,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   /** 领取驾驶任务、驾驶调度列车。 */
   public static final String PERMISSION_DRIVER = DrivePermissions.DRIVER;
 
-  /** 不领任务也能直接接管调度列车（调试、运营人员）。 */
+  /** 运营人员可在拥堵保护期间接管普通调度列车，仍须尊重他人预约。 */
   public static final String PERMISSION_DRIVER_ADMIN = DrivePermissions.DRIVER_ADMIN;
 
   /** 每隔多少 tick 推进一次已领取的任务。 */
@@ -290,7 +292,6 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   private final org.fetarute.fetaruteTCAddon.drive.inventory.ClientClock clientClock =
       new org.fetarute.fetaruteTCAddon.drive.inventory.ClientClock();
 
-  private final DrivePacketListener packetListener = new DrivePacketListener(this);
   private final DriveMenu menu;
   private final DriveSidebar sidebar;
   private final DriveBossBar bossBar = new DriveBossBar();
@@ -325,7 +326,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
 
   private final Map<UUID, Continuation> continuations = new HashMap<>();
 
-  /** 没领任务直接接管调度列车的驾驶员（运营人员）：到终点站结算后没有接续车次也不交还，照旧可以开到回库。 */
+  /** 没领任务直接接管调度列车的驾驶员：到终点站结算后没有接续车次也不交还，照旧可以开到回库。 */
   private final Set<UUID> takeovers = new HashSet<>();
 
   /** 解编站上选继续哪一段（留下的一段、解下的一段或结束）。 */
@@ -675,7 +676,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       return;
     }
     try {
-      packetListener.register(plugin);
+      new DrivePacketListener(this).register(plugin);
       packetsReady = true;
     } catch (RuntimeException | LinkageError ex) {
       packetsReady = false;
@@ -1941,7 +1942,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   }
 
   /**
-   * 正等别人接班的列车：其他驾驶员领了这列车的任务，或这列车正停着等其他驾驶员上车。
+   * 正等别人接班的列车：核对已绑定的车名、待接车的驾驶员，以及还没绑定车名的车次预约。
    *
    * @return 那名驾驶员的名字
    */
@@ -1963,7 +1964,27 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
                     .activeTaskOf(pickup.playerId())
                     .map(DriverTask::playerName)
                     .filter(name -> !name.isEmpty())
-                    .orElse(pickup.playerId().toString()));
+                    .orElse(pickup.playerId().toString()))
+        .or(
+            () ->
+                takeoverTrip(trainName)
+                    .flatMap(tasks::claimantOf)
+                    .filter(holder -> !holder.playerId().equals(playerId))
+                    .map(TaskBoardEntries.Claimant::playerName));
+  }
+
+  /** 接管时将要登记的车次。终到或尚未绑定车次的待命车只核对即将开出的那一班。 */
+  private Optional<TaskKey> takeoverTrip(String trainName) {
+    return DriverTaskManager.timetables()
+        .flatMap(api -> api.getAssignment(trainName))
+        .filter(trip -> trip.nextStopSequence().isPresent())
+        .map(trip -> new TaskKey(trip.timetableId(), trip.tripCode(), trip.serviceDate()))
+        .or(
+            () ->
+                plugin
+                    .getTimetableService()
+                    .flatMap(service -> service.nextDepartureOf(trainName))
+                    .map(DriveSessionManager::keyOf));
   }
 
   /** 玩家所坐列车正等别人接班时，那名驾驶员的名字（开始驾驶被拒时提示用）。 */
@@ -3363,13 +3384,35 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
    *
    * @param refusal 不能接管的原因；可以接管时为 {@code null}
    * @param expected 下一趟由哪一端驾驶（可以接管时才有意义）
-   * @param tutorial 仅因教程获得本次接管权，不能按运营人员直接接管处理
+   * @param tutorial 仅因教程获得本次接管权，不能按正式司机直接接管处理
    */
   private record TakeoverCheck(
       StartOutcome refusal, CabSeats.Departure expected, Optional<UUID> tutorial) {
     static TakeoverCheck refused(StartOutcome refusal) {
       return new TakeoverCheck(refusal, CabSeats.Departure.HEAD, Optional.empty());
     }
+  }
+
+  /** 入座和实际接管前共用的资格检查。正式司机可现场接车，已有任务时仍须接原车。 分行换车属于继续值乘，训练专车另由训练授权校验。 */
+  Optional<StartOutcome> takeoverRefusal(
+      Player player, String name, boolean training, boolean switching) {
+    UUID playerId = player.getUniqueId();
+    boolean ownClaim = switching || tasks.claimFor(playerId, name).isPresent();
+    if (training || (!switching && !player.hasPermission(PERMISSION_DRIVER_ADMIN))) {
+      if (tasks.congestionProtection().open(Instant.now())) {
+        return Optional.of(StartOutcome.PROTECTION_ACTIVE);
+      }
+      if (!training && !player.hasPermission(PERMISSION_DRIVER)) {
+        return Optional.of(StartOutcome.DRIVER_REQUIRED);
+      }
+      if (!training && !ownClaim && tasks.activeTaskOf(playerId).isPresent()) {
+        return Optional.of(StartOutcome.TASK_MISMATCH);
+      }
+    }
+    if (!ownClaim && reservedBy(playerId, name).isPresent()) {
+      return Optional.of(StartOutcome.RESERVED_BY_OTHER);
+    }
+    return Optional.empty();
   }
 
   /** 除所坐的座位以外的接管条件，以及下一趟由哪一端驾驶。 */
@@ -3387,19 +3430,10 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     }
     // 分行后改驾解下的一段、联挂后交还驾驶：原来就在值乘这列车，不另要任务，也不要求停站计时已经开始
     boolean switching = splitChoices.switchTo(player.getUniqueId(), name).isPresent();
-    boolean ownClaim = tasks.claimFor(player.getUniqueId(), name).isPresent() || switching;
     boolean training = TrainSpawnTagInitializer.hasTutorialTag(group.getProperties());
-    if (training || (!player.hasPermission(PERMISSION_DRIVER_ADMIN) && !switching)) {
-      if (tasks.congestionProtection().open(Instant.now())) {
-        return TakeoverCheck.refused(StartOutcome.PROTECTION_ACTIVE);
-      }
-      if (!training && (!player.hasPermission(PERMISSION_DRIVER) || !ownClaim)) {
-        return TakeoverCheck.refused(StartOutcome.NO_TASK);
-      }
-    }
-    // 别人领了这列车、正等他接班：运营人员也要先收回他的任务，免得他赶到时车已被开走。
-    if (!ownClaim && reservedBy(player.getUniqueId(), name).isPresent()) {
-      return TakeoverCheck.refused(StartOutcome.RESERVED_BY_OTHER);
+    Optional<StartOutcome> refusal = takeoverRefusal(player, name, training, switching);
+    if (refusal.isPresent()) {
+      return TakeoverCheck.refused(refusal.get());
     }
     if (measureSpeedBps(group) > current.startMaxSpeedBps()) {
       return TakeoverCheck.refused(StartOutcome.NOT_STOPPED_AT_STATION);
@@ -4000,12 +4034,13 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         return false;
       }
       boolean interval = task.get().handoverStopSequence() >= 0;
-      boolean keepDriving = takeovers.contains(session.playerId()) && !interval;
+      boolean keepDriving =
+          takeovers.contains(session.playerId()) && !interval && next.taken().isEmpty();
       if (!interval) {
         tellNoContinuation(session, task.get(), trainName, keepDriving, next.taken());
       }
       if (keepDriving) {
-        // 运营人员直接接管：没有接续车次也接着开（例如开到回库），像以前一样，直到收车或自己结束。
+        // 直接接管的司机可以开到回库，但下一趟已被别人领走时必须交还。
         continuations.put(
             session.playerId(),
             new Continuation(
@@ -4885,7 +4920,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
    *
    * <p>记不成任务、或这一趟已跑完时当场说明：下一趟是哪一班、什么时候开，或为什么没有下一趟。
    */
-  private void adoptTakeover(Player player, DriveSession session, String trainName) {
+  void adoptTakeover(Player player, DriveSession session, String trainName) {
     if (tasks.activeTaskOf(player.getUniqueId()).isPresent()) {
       return;
     }
@@ -6992,9 +7027,8 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return delay;
   }
 
-  /** 任务随驾驶结束：评分、告诉驾驶员、写记录（异步）。没有任务（运营人员直接接管）时不记。 */
-  private Optional<DriveApi.TaskScore> recordTask(
-      DriveSession session, Supplier<TaskScore> scoreSource) {
+  /** 任务随驾驶结束：评分、告诉驾驶员、写记录（异步）。没有可登记的时刻表车次时不记。 */
+  Optional<DriveApi.TaskScore> recordTask(DriveSession session, Supplier<TaskScore> scoreSource) {
     Optional<DriverTask> taskOpt =
         tasks.taskOf(session.playerId()).filter(task -> recordable(task, session.trainName()));
     if (taskOpt.isEmpty()) {

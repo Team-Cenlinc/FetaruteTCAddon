@@ -23,7 +23,7 @@ public final class DrivePermissions {
   /** 驾驶非调度列车（自由驾驶）。 */
   public static final String FREE = "fetarute.drive.free";
 
-  /** 领取驾驶任务、驾驶调度列车。 */
+  /** 领取驾驶任务或直接接管调度列车。 */
   public static final String DRIVER = "fetarute.drive.driver";
 
   /** 以 ATO 方式领取与驾驶调度列车。 */
@@ -44,7 +44,7 @@ public final class DrivePermissions {
   /** 在调度列车上当车掌（{@code /fta guard}）。 */
   public static final String GUARD = "fetarute.drive.guard";
 
-  /** 不领任务直接接管停站中的调度列车（运营人员、调试）。 */
+  /** 运营人员可在拥堵保护期间接管普通调度列车，仍须尊重其他司机的预约。 */
   public static final String DRIVER_ADMIN = "fetarute.drive.driver.admin";
 
   /** 驾驶管理命令：查看与结束会话、收回任务、交还列车、拥堵保护、诊断、查看他人记录。 */
@@ -151,7 +151,7 @@ public final class DrivePermissions {
   }
 
   /**
-   * 开始驾驶一列车要求的节点。调度列车另有任务或 {@link #DRIVER_ADMIN} 的检查，由驾驶会话管理器负责。
+   * 开始驾驶一列车要求的节点。调度列车的预约、拥堵保护与 {@link #DRIVER_ADMIN} 例外由驾驶会话管理器检查。
    *
    * @param dispatchTrain 是否为调度列车
    */

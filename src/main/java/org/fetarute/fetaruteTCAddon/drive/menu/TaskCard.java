@@ -56,7 +56,7 @@ public final class TaskCard {
   }
 
   /**
-   * 驾驶任务的摘要（没有领任务、由运营人员直接接管时为空）。
+   * 驾驶任务的摘要（接管未绑定车次的列车时为空）。
    *
    * @param routeCode 线路（交路）代码
    * @param tripCode 车次号
