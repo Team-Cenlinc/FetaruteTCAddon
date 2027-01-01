@@ -67,6 +67,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.signal.SignalEvaluator;
 import org.fetarute.fetaruteTCAddon.dispatcher.signal.event.SignalEventBus;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -850,11 +851,17 @@ class RuntimeArrivalProgressTest {
             .contains(exit));
   }
 
-  /** 使用真实进度与占用账本，从上一站进入 PASS，覆盖到达事实与下一跳授权的交接。 */
-  /** 同一前车占用，分别在过牌前巡检和过牌时首次拒绝延伸。两者都只沿原有硬授权刹车。 */
+  /** 旧授权外的前车只阻止延伸。若同一硬资源同时报告本车持有和外车阻塞，过牌和周期两阶段均必须撤权。 */
   @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void movingPassKeepsItsBrakingPathUntilTheBlockerClears(boolean tickBeforePass) {
+  @CsvSource({
+    "pass,",
+    "canEnter,",
+    "pass,MOVEMENT_REQUIRED",
+    "canEnter,MOVEMENT_REQUIRED",
+    "acquire,PHYSICAL_FOOTPRINT",
+    "canEnter,PROTECTIVE_RETAIN"
+  })
+  void movingPassChecksBlockerAgainstHeldPath(String phase, ClaimRole insideBlocker) {
     var f = passArrivalFixture(true, testConfigView(20, 130 / 3.6, 3, 2));
     var route = f.route();
     var from = route.waypoints().getFirst();
@@ -914,9 +921,47 @@ class RuntimeArrivalProgressTest {
             .peekActiveMovementAuthority("incoming", Instant.now())
             .orElseThrow(() -> new AssertionError(f.logs()));
     assertEquals(Optional.of(path.get(4)), granted.authorityEndNode());
-    if (tickBeforePass) {
+    if (insideBlocker != null) {
+      var resource = OccupancyResource.forNode(path.get(2));
+      assertTrue(granted.resources().contains(resource));
+      var blocker =
+          new OccupancyClaim(
+              resource,
+              "other",
+              Optional.empty(),
+              Instant.now(),
+              Duration.ZERO,
+              Optional.empty(),
+              insideBlocker);
+      var denial =
+          new OccupancyDecision(
+              false, Instant.now(), SignalAspect.STOP, List.of(blocker), false, "blocked");
+      if (phase.equals("acquire")) {
+        f.occupancy().releaseByTrain("front");
+        org.mockito.Mockito.doReturn(denial)
+            .when(f.occupancy())
+            .acquire(any(OccupancyRequest.class));
+      } else {
+        org.mockito.Mockito.doReturn(denial)
+            .when(f.occupancy())
+            .canEnter(any(OccupancyRequest.class));
+      }
+    }
+    if (!phase.equals("pass")) {
       position.setX(-1.5);
       f.service().handleSignalTick(moving, true);
+      if (insideBlocker != null) {
+        var blocked = f.service().getActiveStopState("incoming").orElseThrow();
+        assertFalse(blocked.detail().contains("braking=held-authority"));
+        if (insideBlocker == ClaimRole.PROTECTIVE_RETAIN) {
+          assertFalse(blocked.invalidatesAuthority());
+          assertEquals("PROTECTIVE_RETAIN_HOLD", blocked.reasonCode());
+        } else {
+          assertTrue(blocked.invalidatesAuthority());
+          assertEquals(1, moving.hardStopCalls);
+        }
+        return;
+      }
       assertTrue(
           f.service()
               .getActiveStopState("incoming")
@@ -932,8 +977,13 @@ class RuntimeArrivalProgressTest {
             f.event(),
             new SignNodeDefinition(pass, NodeType.STATION, Optional.empty(), Optional.empty()));
     assertEquals(1, f.registry().get("incoming").orElseThrow().currentIndex());
-    assertEquals(0, moving.hardStopCalls);
     var stop = f.service().getActiveStopState("incoming").orElseThrow();
+    if (insideBlocker != null) {
+      assertTrue(stop.invalidatesAuthority());
+      assertEquals(1, moving.hardStopCalls);
+      return;
+    }
+    assertEquals(0, moving.hardStopCalls);
     assertFalse(stop.invalidatesAuthority());
     assertTrue(stop.detail().contains("braking=held-authority"), stop::toString);
     assertTrue(
@@ -951,6 +1001,7 @@ class RuntimeArrivalProgressTest {
     assertEquals(SignalAspect.PROCEED, f.registry().get("incoming").orElseThrow().lastSignal());
   }
 
+  /** 使用真实进度与占用账本，从上一站进入 PASS，覆盖到达事实与下一跳授权的交接。 */
   private PassArrivalFixture passArrivalFixture() {
     return passArrivalFixture(false);
   }

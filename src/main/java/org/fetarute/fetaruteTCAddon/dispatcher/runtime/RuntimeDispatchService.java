@@ -15905,93 +15905,9 @@ public final class RuntimeDispatchService {
             currentIndex,
             runtimeSettings,
             decision);
-    ProceedDecision proceedDecision = evaluateProceedDecision(trainName, decision, now, "signal");
-    boolean proceedAllowed = proceedDecision.proceedAllowed();
-    if (!proceedAllowed) {
-      SignalComputationTrace.emit(
-          signalTrace(
-                  trainName,
-                  properties,
-                  SignalComputationTrace.Source.PERIODIC_TICK,
-                  previousTickAspect,
-                  decision.signal(),
-                  "signal-canenter-blocked:" + decision.reason())
-              .nodes(currentNodeOpt.orElse(null), nextNode.orElse(null))
-              .progress(
-                  progressRegistry.version(),
-                  currentIndex,
-                  currentIndex,
-                  lastPassedBeforeTick,
-                  progressRegistry
-                      .get(trainName)
-                      .flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode))
-              .request(authorizationRequest)
-              .decision(decision, authorizationRequest)
-              .distances(
-                  OptionalLong.empty(),
-                  OptionalLong.empty(),
-                  OptionalLong.empty(),
-                  authorityEnd.distanceBlocks(),
-                  authorityEnd.resource(),
-                  authorizationContext.edges().size()));
-      HeldAuthorityBraking.Decision braking =
-          resolveHeldAuthorityBraking(
-              trainName,
-              train,
-              graph,
-              authorizationRequest,
-              currentNodeForSignal,
-              HeldAuthorityBraking.routeBoundary(
-                  tickStartToken,
-                  authorizationRequest,
-                  graph,
-                  route,
-                  currentIndex,
-                  nextNode.orElse(null),
-                  routeDefinitions));
-      retainStopOccupancy(
-          trainName,
-          route,
-          currentIndex,
-          currentNodeForSignal,
-          Optional.of(authorizationRequest),
-          graph,
-          now,
-          train,
-          braking.retainedResources());
-      if (isProtectiveOnlyStop(decision)) {
-        applyProtectiveOnlyStop(
-            train,
-            properties,
-            trainName,
-            route,
-            currentNodeOpt.orElse(null),
-            nextNode.orElse(null),
-            decision,
-            braking);
-        return;
-      }
-      applyNonInvalidatingBlockedStop(
-          train,
-          properties,
-          trainName,
-          "BLOCKED_BY_OCCUPANCY",
-          // 占用层在这条路径上常常不填 reason（多为 no-decision-reason）。
-          // 至少要分清是**准入判定**拒绝还是**实际取资源**失败——两者是不同的故障，
-          // 且"被拒却一个 blocker 都没有"是最需要单独看见的一类。
-          blockedStopDetail("canenter", decision),
-          route,
-          currentNodeOpt.orElse(null),
-          nextNode.orElse(null),
-          graph,
-          decision,
-          authorizationRequest,
-          authorityEnd,
-          braking);
-      return;
-    }
-    boolean deadlockRelease = decision.conflictRelease();
-    if (deadlockRelease && train.isMoving()) {
+    boolean acquireAttempted =
+        evaluateProceedDecision(trainName, decision, now, "signal").proceedAllowed();
+    if (acquireAttempted && decision.conflictRelease() && train.isMoving()) {
       retainStopOccupancy(
           trainName,
           route,
@@ -16017,27 +15933,29 @@ public final class RuntimeDispatchService {
           authorityEnd);
       return;
     }
-    AuthorityRollbackBaseline rollbackBaseline =
-        AuthorityRollbackBaseline.capture(snapshotSelfClaims(trainName));
-    OccupancyDecision acquired = occupancyManager.acquire(authorizationRequest);
-    SelfOwnedRetainDecisionRecovery acquiredRecovery =
-        maybeRecoverSelfOwnedStaleRetain(authorizationRequest, acquired, "signal-acquire");
-    if (acquiredRecovery.applied() && acquiredRecovery.decision().allowed()) {
-      acquired = occupancyManager.acquire(authorizationRequest);
-    } else {
-      acquired = acquiredRecovery.decision();
+    // 两阶段拒绝共用一条停车路径。只有真正取资源前才需要保存回滚基线。
+    Optional<AuthorityRollbackBaseline> beforeAcquire = Optional.empty();
+    if (acquireAttempted) {
+      beforeAcquire = Optional.of(AuthorityRollbackBaseline.capture(snapshotSelfClaims(trainName)));
+      decision = occupancyManager.acquire(authorizationRequest);
+      SelfOwnedRetainDecisionRecovery recovery =
+          maybeRecoverSelfOwnedStaleRetain(authorizationRequest, decision, "signal-acquire");
+      decision =
+          recovery.applied() && recovery.decision().allowed()
+              ? occupancyManager.acquire(authorizationRequest)
+              : recovery.decision();
     }
-    ProceedDecision acquiredProceed =
-        evaluateProceedDecision(trainName, acquired, now, "signal-acquire");
-    if (!acquiredProceed.proceedAllowed()) {
+    if (!acquireAttempted
+        || !evaluateProceedDecision(trainName, decision, now, "signal-acquire").proceedAllowed()) {
+      String phase = acquireAttempted ? "acquire" : "canenter";
       SignalComputationTrace.emit(
           signalTrace(
                   trainName,
                   properties,
                   SignalComputationTrace.Source.PERIODIC_TICK,
                   previousTickAspect,
-                  acquired.signal(),
-                  "signal-acquire-blocked:" + acquired.reason())
+                  decision.signal(),
+                  "signal-" + phase + "-blocked:" + decision.reason())
               .nodes(currentNodeOpt.orElse(null), nextNode.orElse(null))
               .progress(
                   progressRegistry.version(),
@@ -16048,7 +15966,7 @@ public final class RuntimeDispatchService {
                       .get(trainName)
                       .flatMap(RouteProgressRegistry.RouteProgressEntry::lastPassedGraphNode))
               .request(authorizationRequest)
-              .decision(acquired, authorizationRequest)
+              .decision(decision, authorizationRequest)
               .distances(
                   OptionalLong.empty(),
                   OptionalLong.empty(),
@@ -16056,21 +15974,25 @@ public final class RuntimeDispatchService {
                   authorityEnd.distanceBlocks(),
                   authorityEnd.resource(),
                   authorizationContext.edges().size()));
+      boolean contradicted =
+          HeldAuthorityBraking.contradictsAuthority(tickStartToken, decision.blockers());
       HeldAuthorityBraking.Decision braking =
-          resolveHeldAuthorityBraking(
-              trainName,
-              train,
-              graph,
-              authorizationRequest,
-              currentNodeForSignal,
-              HeldAuthorityBraking.routeBoundary(
-                  tickStartToken,
-                  authorizationRequest,
+          contradicted
+              ? HeldAuthorityBraking.Decision.notApplicable()
+              : resolveHeldAuthorityBraking(
+                  trainName,
+                  train,
                   graph,
-                  route,
-                  currentIndex,
-                  nextNode.orElse(null),
-                  routeDefinitions));
+                  authorizationRequest,
+                  currentNodeForSignal,
+                  HeldAuthorityBraking.routeBoundary(
+                      tickStartToken,
+                      authorizationRequest,
+                      graph,
+                      route,
+                      currentIndex,
+                      nextNode.orElse(null),
+                      routeDefinitions));
       retainStopOccupancy(
           trainName,
           route,
@@ -16081,7 +16003,8 @@ public final class RuntimeDispatchService {
           now,
           train,
           braking.retainedResources());
-      if (isProtectiveOnlyStop(acquired)) {
+      // 单纯的保护保留只扣车，重叠时同样不能沿旧授权滑行，但不清除目的地和令牌。
+      if (isProtectiveOnlyStop(decision)) {
         applyProtectiveOnlyStop(
             train,
             properties,
@@ -16089,36 +16012,54 @@ public final class RuntimeDispatchService {
             route,
             currentNodeOpt.orElse(null),
             nextNode.orElse(null),
-            acquired,
+            decision,
             braking);
         return;
       }
-      debugLogger.accept(
-          "信号Tick acquire 阻塞: train="
-              + trainName
-              + " idx="
-              + currentIndex
-              + " signal="
-              + acquired.signal()
-              + " blockers="
-              + summarizeBlockers(acquired));
+      if (contradicted) {
+        applyHardStop(
+            train,
+            properties,
+            trainName,
+            HardStopReason.AUTHORIZATION_FAILURE,
+            true,
+            route,
+            currentNodeOpt.orElse(null),
+            nextNode.orElse(null),
+            graph,
+            decision,
+            authorizationRequest,
+            authorityEnd);
+        return;
+      }
+      if (acquireAttempted) {
+        debugLogger.accept(
+            "信号Tick acquire 阻塞: train="
+                + trainName
+                + " idx="
+                + currentIndex
+                + " signal="
+                + decision.signal()
+                + " blockers="
+                + summarizeBlockers(decision));
+      }
       applyNonInvalidatingBlockedStop(
           train,
           properties,
           trainName,
           "BLOCKED_BY_OCCUPANCY",
-          blockedStopDetail("acquire", acquired),
+          blockedStopDetail(phase, decision),
           route,
           currentNodeOpt.orElse(null),
           nextNode.orElse(null),
           graph,
-          acquired,
+          decision,
           authorizationRequest,
           authorityEnd,
           braking);
       return;
     }
-    decision = acquired;
+    AuthorityRollbackBaseline rollbackBaseline = beforeAcquire.orElseThrow();
     MovementAuthorizationToken token =
         issueMovementAuthorizationToken(
             trainName,
@@ -17159,22 +17100,27 @@ public final class RuntimeDispatchService {
           authorizationRequest,
           rollbackBaseline,
           HardStopReason.AUTHORIZATION_FAILURE.name());
+      var remainingBlockers =
+          OccupancyClaimEvidence.stillHeldStopBlockers(
+              trainName, latchedStop.blockers(), occupancyManager.snapshotClaims());
       HeldAuthorityBraking.Decision braking =
-          brakeAlongTickStartAuthority(
-              tickStartToken,
-              trainName,
-              train,
-              graph,
-              authorizationRequest,
-              currentNodeForSignal,
-              HeldAuthorityBraking.routeBoundary(
+          HeldAuthorityBraking.contradictsAuthority(tickStartToken, remainingBlockers)
+              ? HeldAuthorityBraking.Decision.notApplicable()
+              : brakeAlongTickStartAuthority(
                   tickStartToken,
-                  authorizationRequest,
+                  trainName,
+                  train,
                   graph,
-                  route,
-                  currentIndex,
-                  nextNode.orElse(null),
-                  routeDefinitions));
+                  authorizationRequest,
+                  currentNodeForSignal,
+                  HeldAuthorityBraking.routeBoundary(
+                      tickStartToken,
+                      authorizationRequest,
+                      graph,
+                      route,
+                      currentIndex,
+                      nextNode.orElse(null),
+                      routeDefinitions));
       if (braking.plan().isPresent()) {
         retainStopOccupancy(
             trainName,
@@ -17200,13 +17146,7 @@ public final class RuntimeDispatchService {
             nextNode.orElse(null),
             graph,
             new OccupancyDecision(
-                false,
-                now,
-                SignalAspect.STOP,
-                OccupancyClaimEvidence.stillHeldStopBlockers(
-                    trainName, latchedStop.blockers(), occupancyManager.snapshotClaims()),
-                false,
-                latchDetail),
+                false, now, SignalAspect.STOP, remainingBlockers, false, latchDetail),
             authorizationRequest,
             authorityEnd,
             braking);

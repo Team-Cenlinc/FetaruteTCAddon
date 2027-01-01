@@ -229,21 +229,34 @@ final class HeldAuthorityBraking {
   /** 只有原目标处申请延伸遇到外车硬占用才可沿旧授权制动。原令牌内出现阻塞意味着证据矛盾，仍须撤权。 */
   static boolean extensionDenied(
       MovementAuthorizationToken token, NodeId current, OccupancyDecision decision) {
-    if (token == null
-        || !token.active()
-        || !current.equals(token.destinationNode())
-        || !LaunchAuthorizationService.hasHardBlockersForTrain(
-            token.trainName(), decision.blockers())) {
-      return false;
-    }
-    for (OccupancyClaim blocker : decision.blockers()) {
+    return token != null
+        && token.active()
+        && current.equals(token.destinationNode())
+        && LaunchAuthorizationService.hasHardBlockersForTrain(
+            token.trainName(), decision.blockers())
+        && !overlapsAuthority(token, decision.blockers());
+  }
+
+  /** 本车账本仍持有资源时也不能忽略同一资源上的外车硬阻塞。只检查本次拒绝给出的证据。 */
+  static boolean contradictsAuthority(
+      MovementAuthorizationToken token, List<OccupancyClaim> blockers) {
+    return token != null
+        && token.active()
+        && LaunchAuthorizationService.hasHardBlockersForTrain(token.trainName(), blockers)
+        && overlapsAuthority(token, blockers);
+  }
+
+  /** 混合拒绝中只要有资源落在原令牌内，就无法证明阻塞完全在延伸段。 */
+  private static boolean overlapsAuthority(
+      MovementAuthorizationToken token, List<OccupancyClaim> blockers) {
+    for (OccupancyClaim blocker : blockers) {
       if (blocker == null
           || blocker.resource() == null
           || token.resources().contains(blocker.resource())) {
-        return false;
+        return true;
       }
     }
-    return true;
+    return false;
   }
 
   /**
