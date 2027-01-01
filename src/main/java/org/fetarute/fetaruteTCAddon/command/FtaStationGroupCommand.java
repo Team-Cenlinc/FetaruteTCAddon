@@ -41,6 +41,7 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
  *
  * <ul>
  *   <li>create：建组（需要所属公司的管理权限）
+ *   <li>set：修改组名、第二语言名称，保留组代码与成员
  *   <li>add：加入/更新成员；加入其他公司的车站需要同时能管理两家公司
  *   <li>badge：设置本组成员的单字场标，传入 - 清除
  *   <li>remove：移除成员（需要组所在公司的管理权限）
@@ -95,6 +96,16 @@ public final class FtaStationGroupCommand {
     SuggestionProvider<CommandSender> transferSuggestions =
         CommandSuggestionProviders.enumValues(StationTransferType.class, "<transferType>");
 
+    var nameFlag =
+        CommandFlag.<CommandSender>builder("name")
+            .withComponent(StringParser.quotedStringParser())
+            .build();
+    var secondaryFlag =
+        CommandFlag.<CommandSender>builder("secondary")
+            .withAliases("s")
+            .withComponent(StringParser.quotedStringParser())
+            .build();
+    var clearFlag = CommandFlag.builder("secondary-clear").build();
     var confirmFlag = CommandFlag.builder("confirm").build();
 
     manager.command(
@@ -104,7 +115,7 @@ public final class FtaStationGroupCommand {
             .literal("group")
             .literal("create")
             .required("company", StringParser.quotedStringParser(), manageableCompanySuggestions)
-            .required("code", StringParser.stringParser(), placeholder("<code>"))
+            .required("code", StringParser.quotedStringParser(), placeholder("<code>"))
             .required("name", StringParser.quotedStringParser(), placeholder("\"<name>\""))
             .optional(
                 "secondaryName",
@@ -117,9 +128,27 @@ public final class FtaStationGroupCommand {
             .commandBuilder("fta")
             .literal("station")
             .literal("group")
+            .literal("set")
+            .required("group", StringParser.quotedStringParser(), groupSuggestions)
+            .flag(nameFlag)
+            .flag(secondaryFlag)
+            .flag(clearFlag)
+            .handler(
+                ctx ->
+                    handleSet(
+                        ctx,
+                        ctx.flags().getValue(nameFlag),
+                        ctx.flags().getValue(secondaryFlag),
+                        ctx.flags().hasFlag(clearFlag))));
+
+    manager.command(
+        manager
+            .commandBuilder("fta")
+            .literal("station")
+            .literal("group")
             .literal("add")
-            .required("group", StringParser.stringParser(), groupSuggestions)
-            .required("operator", StringParser.stringParser(), operatorSuggestions)
+            .required("group", StringParser.quotedStringParser(), groupSuggestions)
+            .required("operator", StringParser.quotedStringParser(), operatorSuggestions)
             .required("station", StringParser.quotedStringParser(), stationSuggestions)
             .optional("transferType", StringParser.stringParser(), transferSuggestions)
             .optional("walkSecs", IntegerParser.integerParser(0), placeholder("<walkSecs>"))
@@ -131,12 +160,12 @@ public final class FtaStationGroupCommand {
             .literal("station")
             .literal("group")
             .literal("badge")
-            .required("group", StringParser.stringParser(), groupSuggestions)
-            .required("operator", StringParser.stringParser(), memberOperatorSuggestions)
+            .required("group", StringParser.quotedStringParser(), groupSuggestions)
+            .required("operator", StringParser.quotedStringParser(), memberOperatorSuggestions)
             .required("station", StringParser.quotedStringParser(), memberStationSuggestions)
             .required(
                 "badge",
-                StringParser.stringParser(),
+                StringParser.quotedStringParser(),
                 SuggestionProvider.blockingStrings(this::suggestBadges))
             .handler(ctx -> handleMemberEdit(ctx, Optional.of(ctx.<String>get("badge")))));
 
@@ -146,8 +175,8 @@ public final class FtaStationGroupCommand {
             .literal("station")
             .literal("group")
             .literal("remove")
-            .required("group", StringParser.stringParser(), groupSuggestions)
-            .required("operator", StringParser.stringParser(), memberOperatorSuggestions)
+            .required("group", StringParser.quotedStringParser(), groupSuggestions)
+            .required("operator", StringParser.quotedStringParser(), memberOperatorSuggestions)
             .required("station", StringParser.quotedStringParser(), memberStationSuggestions)
             .handler(ctx -> handleMemberEdit(ctx, Optional.empty())));
 
@@ -157,7 +186,7 @@ public final class FtaStationGroupCommand {
             .literal("station")
             .literal("group")
             .literal("info")
-            .required("group", StringParser.stringParser(), groupSuggestions)
+            .required("group", StringParser.quotedStringParser(), groupSuggestions)
             .handler(this::handleInfo));
 
     manager.command(
@@ -175,7 +204,7 @@ public final class FtaStationGroupCommand {
             .literal("station")
             .literal("group")
             .literal("delete")
-            .required("group", StringParser.stringParser(), groupSuggestions)
+            .required("group", StringParser.quotedStringParser(), groupSuggestions)
             .flag(confirmFlag)
             .handler(
                 ctx -> {
@@ -230,6 +259,55 @@ public final class FtaStationGroupCommand {
               "command.station.group.create.exists",
               Map.of("company", company.code(), "code", code)));
       case INVALID -> sender.sendMessage(locale.component("command.station.group.create.invalid"));
+      default -> sender.sendMessage(locale.component("error.no-permission"));
+    }
+  }
+
+  /** 只改显式给出的名称。清除副名与设置副名互斥，避免一次操作意外丢掉翻译。 */
+  private void handleSet(
+      CommandContext<CommandSender> ctx,
+      Optional<String> name,
+      Optional<String> secondary,
+      boolean clear) {
+    CommandSender sender = ctx.sender();
+    LocaleManager locale = plugin.getLocaleManager();
+    if ((name.isEmpty() && secondary.isEmpty() && !clear) || (clear && secondary.isPresent())) {
+      sender.sendMessage(locale.component("command.station.group.set.usage"));
+      return;
+    }
+    Optional<StorageProvider> providerOpt = readyProvider(sender);
+    if (providerOpt.isEmpty()) {
+      return;
+    }
+    StorageProvider provider = providerOpt.get();
+    StationGroupService service = new StationGroupService(provider);
+    Optional<StationGroup> found = resolveGroup(sender, provider, service, ctx.get("group"));
+    if (found.isEmpty()) {
+      return;
+    }
+    StationGroup group = found.get();
+    var result =
+        service.rename(
+            group,
+            name.orElse(group.name()),
+            clear ? Optional.empty() : secondary.or(group::secondaryName),
+            canManage(sender, provider));
+    switch (result.status()) {
+      case UPDATED -> {
+        result.change().ifPresent(plugin::notifyStationGroupChanged);
+        StationGroup updated = result.group().orElseThrow();
+        sender.sendMessage(
+            locale.component(
+                "command.station.group.set.success",
+                Map.of(
+                    "group",
+                    updated.code(),
+                    "name",
+                    updated.name(),
+                    "secondary",
+                    updated.secondaryName().orElse("-"))));
+      }
+      case INVALID -> sender.sendMessage(locale.component("command.station.group.set.usage"));
       default -> sender.sendMessage(locale.component("error.no-permission"));
     }
   }
@@ -676,7 +754,9 @@ public final class FtaStationGroupCommand {
         continue;
       }
       if (prefix.isEmpty() || company.code().toLowerCase(Locale.ROOT).startsWith(prefix)) {
-        out.add(company.code());
+        out.add(
+            CommandUx.suggestion(
+                company.code(), CommandUx.startsQuoted(input.lastRemainingToken())));
       }
       if (out.size() >= SUGGESTION_LIMIT) {
         break;
@@ -717,7 +797,8 @@ public final class FtaStationGroupCommand {
       for (String candidate : candidates) {
         String lower = candidate.toLowerCase(Locale.ROOT);
         if (prefix.isEmpty() || lower.startsWith(prefix)) {
-          out.add(candidate);
+          out.add(
+              CommandUx.suggestion(candidate, CommandUx.startsQuoted(input.lastRemainingToken())));
         }
       }
       if (out.size() >= SUGGESTION_LIMIT) {
@@ -759,7 +840,8 @@ public final class FtaStationGroupCommand {
               : qualified;
       for (String candidate : candidates) {
         if (prefix.isEmpty() || candidate.toLowerCase(Locale.ROOT).startsWith(prefix)) {
-          out.add(candidate);
+          out.add(
+              CommandUx.suggestion(candidate, CommandUx.startsQuoted(input.lastRemainingToken())));
         }
       }
       if (out.size() >= SUGGESTION_LIMIT) {
@@ -789,7 +871,9 @@ public final class FtaStationGroupCommand {
         continue;
       }
       if (prefix.isEmpty() || station.code().toLowerCase(Locale.ROOT).startsWith(prefix)) {
-        out.add(station.code());
+        out.add(
+            CommandUx.suggestion(
+                station.code(), CommandUx.startsQuoted(input.lastRemainingToken())));
       }
       if (out.size() >= SUGGESTION_LIMIT) {
         break;
@@ -822,6 +906,7 @@ public final class FtaStationGroupCommand {
           .findById(station.operatorId())
           .map(Operator::code)
           .filter(code -> prefix.isEmpty() || code.toLowerCase(Locale.ROOT).startsWith(prefix))
+          .map(CommandSuggestionProviders.quoteSuggestions(input))
           .ifPresent(out::add);
     }
     return out;
@@ -845,7 +930,9 @@ public final class FtaStationGroupCommand {
         continue;
       }
       if (prefix.isEmpty() || station.code().toLowerCase(Locale.ROOT).startsWith(prefix)) {
-        out.add(station.code());
+        out.add(
+            CommandUx.suggestion(
+                station.code(), CommandUx.startsQuoted(input.lastRemainingToken())));
       }
     }
     return out;
@@ -891,6 +978,7 @@ public final class FtaStationGroupCommand {
         .filter(value -> others.stream().noneMatch(member -> member.usesBadge(value)))
         .filter(value -> value.toLowerCase(Locale.ROOT).startsWith(prefix))
         .distinct()
+        .map(CommandSuggestionProviders.quoteSuggestions(input))
         .limit(SUGGESTION_LIMIT)
         .toList();
   }
@@ -945,6 +1033,6 @@ public final class FtaStationGroupCommand {
     if (input == null) {
       return "";
     }
-    return input.lastRemainingToken().trim().toLowerCase(Locale.ROOT);
+    return CommandUx.suggestionPrefix(input.lastRemainingToken());
   }
 }

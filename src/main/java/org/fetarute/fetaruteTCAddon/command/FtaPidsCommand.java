@@ -22,6 +22,7 @@ import org.fetarute.fetaruteTCAddon.display.pids.PidsPlatformSelection;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsScreenPages;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsService;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStationKey;
+import org.fetarute.fetaruteTCAddon.display.pids.PidsStatusRotation;
 import org.fetarute.fetaruteTCAddon.display.pids.PidsStickMenu;
 import org.fetarute.fetaruteTCAddon.display.pids.layout.PidsLayout;
 import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
@@ -42,7 +43,7 @@ import org.incendo.cloud.suggestion.SuggestionProvider;
  *   <li>{@code give <布局>} 领取安装纸，{@code stick} 领取配置棍（需管理权限或公司成员身份）
  *   <li>{@code list [页]}（需 {@value PidsAccess#MANAGE_PERMISSION}）、{@code info <屏幕>}、{@code menu
  *       <屏幕> [样式] [页]}
- *   <li>{@code set <屏幕> station|platform|line|layout|page|appearance|mode
+ *   <li>{@code set <屏幕> station|group|platform|line|rotate|layout|page|appearance|mode
  *       ...}：配置棍菜单点击执行的就是这些命令，执行后重新发送菜单；{@code layout} 换主布局，{@code page} 增删组合翻页的布局（见 {@link
  *       PidsScreenPages}）
  *   <li>{@code remove <屏幕> [confirm]}：拆除；展示框还原为空，玩家拿回同布局的安装纸
@@ -283,7 +284,8 @@ public final class FtaPidsCommand {
       }
       return;
     }
-    for (String key : List.of("header", "give", "stick", "list", "info", "group", "bulletin")) {
+    for (String key :
+        List.of("header", "give", "stick", "list", "info", "group", "rotate", "bulletin")) {
       sender.sendMessage(locale.component("command.pids.help." + key));
     }
   }
@@ -452,7 +454,7 @@ public final class FtaPidsCommand {
           save(
               sender,
               service,
-              service.keepRotationInCompany(
+              service.keepEligibleRotation(
                   screen.withBinding(
                       Optional.of(station), boundPlatforms, Set.of(), service.now())));
         });
@@ -482,8 +484,7 @@ public final class FtaPidsCommand {
           save(
               sender,
               service,
-              service.keepRotationInCompany(
-                  screen.withOperator(operator, Set.of(), service.now())));
+              service.keepEligibleRotation(screen.withOperator(operator, Set.of(), service.now())));
         });
   }
 
@@ -576,7 +577,7 @@ public final class FtaPidsCommand {
             service.now()));
   }
 
-  /** 按运营商轮播的增删（见 {@link PidsScreen#toggleRotation}）：只能选同一公司的运营商；{@code clear} 回到只显示本运营商。 */
+  /** 按运营商轮播的增删（见 {@link PidsScreen#toggleRotation}）：可选同公司或同车站组的运营商；{@code clear} 回到只显示本运营商。 */
   private Optional<PidsScreen> toggleRotate(
       CommandSender sender, PidsService service, PidsScreen screen, String value) {
     if (!service.hasLineStatus(screen)) {
@@ -592,13 +593,14 @@ public final class FtaPidsCommand {
     if (ROTATE_CLEAR.equalsIgnoreCase(operator)) {
       return Optional.of(screen.withRotation(List.of(), service.now()));
     }
-    if (!service.rotationChoices(screen).contains(operator)) {
+    List<String> choices = service.rotationChoices(screen);
+    if (!choices.contains(operator)) {
       sender.sendMessage(
           locale()
               .component(
                   service.directory().operatorName(operator).isEmpty()
                       ? "command.pids.set.unknown-operator"
-                      : "command.pids.set.rotate-other-company",
+                      : "command.pids.set.rotate-out-of-scope",
                   Map.of("operator", operator)));
       return Optional.empty();
     }
@@ -608,10 +610,12 @@ public final class FtaPidsCommand {
     }
     return Optional.of(
         screen.withRotation(
-            PidsScreen.toggleRotation(screen.rotation(), own.get(), operator), service.now()));
+            PidsScreen.toggleRotation(
+                PidsStatusRotation.effective(screen, choices), own.get(), operator),
+            service.now()));
   }
 
-  /** 轮播运营商补全：同一公司的运营商，以及清空。 */
+  /** 轮播运营商补全：同公司或同车站组的运营商，以及清空。 */
   private SuggestionProvider<CommandSender> rotateSuggestions() {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
@@ -1085,7 +1089,7 @@ public final class FtaPidsCommand {
                         .forEach(suggestions::add);
                     // 按运营商轮播的其他几家：写成“运营商:线路”只管那一家
                     String own = pair.screen().operatorCode().orElse("");
-                    pair.screen().rotation().stream()
+                    PidsStatusRotation.operators(pair.screen(), pair.service().directory()).stream()
                         .filter(operator -> !operator.equalsIgnoreCase(own))
                         .forEach(
                             operator ->
@@ -1094,8 +1098,10 @@ public final class FtaPidsCommand {
                                     .forEach(
                                         line ->
                                             suggestions.add(
-                                                CommandUx.quoteCommandArgument(
-                                                    operator + ":" + line.code()))));
+                                                CommandUx.suggestion(
+                                                    operator + ":" + line.code(),
+                                                    CommandUx.startsQuoted(
+                                                        input.lastRemainingToken())))));
                   });
           return suggestions;
         });

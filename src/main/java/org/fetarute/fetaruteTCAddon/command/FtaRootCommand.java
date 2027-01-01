@@ -1,5 +1,7 @@
 package org.fetarute.fetaruteTCAddon.command;
 
+import com.mojang.brigadier.arguments.StringArgumentType;
+import io.leangen.geantyref.TypeToken;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -9,6 +11,9 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.incendo.cloud.CommandManager;
+import org.incendo.cloud.brigadier.BrigadierSetting;
+import org.incendo.cloud.brigadier.CloudBrigadierManager;
+import org.incendo.cloud.parser.standard.StringParser;
 import org.incendo.cloud.suggestion.Suggestion;
 
 /**
@@ -29,6 +34,17 @@ public final class FtaRootCommand implements CommandExecutor, TabCompleter {
     this.plugin = plugin;
     this.commandManager = commandManager;
     this.infoCommand = infoCommand;
+  }
+
+  /**
+   * 原版客户端的 word 和 string 都会在冒号或汉字处截断裸参数。让客户端从首个字符串起接收整段， 由 Cloud
+   * 按原命令树拆分参数、处理引号、权限与补全。此时中间节点也可能是客户端解析的终点。
+   */
+  public static <C> void configureBrigadier(CloudBrigadierManager<C, ?> brigadier) {
+    brigadier.registerMapping(
+        new TypeToken<StringParser<C>>() {},
+        mapping -> mapping.toConstant(StringArgumentType.greedyString()).cloudSuggestions());
+    brigadier.settings().set(BrigadierSetting.FORCE_EXECUTABLE, true);
   }
 
   @Override

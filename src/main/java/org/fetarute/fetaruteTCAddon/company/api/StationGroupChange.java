@@ -33,6 +33,7 @@ public record StationGroupChange(
   /** 变化类型。 */
   public enum Kind {
     CREATED,
+    UPDATED,
     MEMBER_ADDED,
     MEMBER_UPDATED,
     MEMBER_REMOVED,

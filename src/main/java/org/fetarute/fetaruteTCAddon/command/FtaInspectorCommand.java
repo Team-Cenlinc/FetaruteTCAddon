@@ -156,7 +156,7 @@ public final class FtaInspectorCommand {
                                   .filter(key -> !current.roster().accepts(key)))
                           .filter(key -> key.startsWith(prefix))
                           .limit(20L - values.size())
-                          .map(CommandUx::quoteCommandArgument)
+                          .map(CommandSuggestionProviders.quoteSuggestions(input))
                           .forEach(values::add));
           return values;
         });

@@ -275,8 +275,8 @@ public final class FtaSpeedCommand {
 
   private Component buildPreviewActions(
       SectionSpeedPlan plan, String speedRaw, Optional<String> ttlRaw) {
-    String from = CommandUx.quoteCommandArgument(plan.from().value());
-    String to = CommandUx.quoteCommandArgument(plan.to().value());
+    String from = CommandUx.commandArgument(plan.from().value());
+    String to = CommandUx.commandArgument(plan.to().value());
     Component apply =
         speedRaw == null || speedRaw.isBlank()
             ? null
@@ -303,8 +303,8 @@ public final class FtaSpeedCommand {
     List<EdgeId> edgeIds = plan.edgeIds();
     for (int i = 0; i < edgeIds.size(); i++) {
       EdgeId edgeId = edgeIds.get(i);
-      String a = CommandUx.quoteCommandArgument(edgeId.a().value());
-      String b = CommandUx.quoteCommandArgument(edgeId.b().value());
+      String a = CommandUx.commandArgument(edgeId.a().value());
+      String b = CommandUx.commandArgument(edgeId.b().value());
       sender.sendMessage(
           locale
               .component(
@@ -520,8 +520,8 @@ public final class FtaSpeedCommand {
   }
 
   private Component buildListActions(RailEdgeOverrideRecord record) {
-    String a = CommandUx.quoteCommandArgument(record.edgeId().a().value());
-    String b = CommandUx.quoteCommandArgument(record.edgeId().b().value());
+    String a = CommandUx.commandArgument(record.edgeId().a().value());
+    String b = CommandUx.commandArgument(record.edgeId().b().value());
     return CommandUx.actions(
         CommandUx.runAction("[详情]", "/fta graph edge get " + a + " " + b, "查看该 edge 的当前控制状态"),
         CommandUx.suggestAction(
@@ -533,9 +533,7 @@ public final class FtaSpeedCommand {
         nodeFilter
             .map(
                 node ->
-                    "/fta speed section list node "
-                        + CommandUx.quoteCommandArgument(node.value())
-                        + " ")
+                    "/fta speed section list node " + CommandUx.commandArgument(node.value()) + " ")
             .orElse("/fta speed section list ");
     Component prev =
         page > 1
@@ -649,10 +647,9 @@ public final class FtaSpeedCommand {
   private SuggestionProvider<CommandSender> nodeIdSuggestions() {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          String prefix =
-              CommandUx.suggestionPrefix(input == null ? "" : input.lastRemainingToken());
+          String token = input == null ? "" : input.lastRemainingToken();
           List<String> suggestions = new ArrayList<>();
-          if (prefix.isBlank()) {
+          if (CommandUx.suggestionPrefix(token).isBlank()) {
             suggestions.add("\"<nodeId>\"");
           }
           Optional<World> worldOpt = resolveWorld(ctx.sender());
@@ -667,7 +664,7 @@ public final class FtaSpeedCommand {
           }
           suggestions.addAll(
               CommandSuggestionProviders.nodeIds(
-                  snapshotOpt.get().graph(), prefix, 20 - suggestions.size()));
+                  snapshotOpt.get().graph(), token, 20 - suggestions.size()));
           return suggestions;
         });
   }

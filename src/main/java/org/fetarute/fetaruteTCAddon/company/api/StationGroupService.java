@@ -179,6 +179,24 @@ public final class StationGroupService {
         Optional.of(StationGroupChange.of(group, StationGroupChange.Kind.CREATED, null)));
   }
 
+  /** 仅组所属公司可修改双语组名。保留组标识和成员关系，副名传空表示清除。 */
+  public Result rename(
+      StationGroup group, String name, Optional<String> secondaryName, Predicate<UUID> canManage) {
+    if (!canManage.test(group.companyId())) {
+      return Result.of(Status.NO_PERMISSION);
+    }
+    if (name.isBlank() || secondaryName.filter(String::isBlank).isPresent()) {
+      return Result.of(Status.INVALID);
+    }
+    StationGroup updated = saveNames(group, name.trim(), secondaryName.map(String::trim));
+    return new Result(
+        Status.UPDATED,
+        Optional.of(updated),
+        Optional.empty(),
+        Optional.empty(),
+        Optional.of(StationGroupChange.of(updated, StationGroupChange.Kind.UPDATED, null)));
+  }
+
   /**
    * 把车站加入组；车站已在本组时更新换乘方式与步行秒数（保留原排序）。
    *
@@ -370,15 +388,19 @@ public final class StationGroupService {
   }
 
   private void touch(StationGroup group) {
-    provider
+    saveNames(group, group.name(), group.secondaryName());
+  }
+
+  private StationGroup saveNames(StationGroup group, String name, Optional<String> secondaryName) {
+    return provider
         .stationGroups()
         .save(
             new StationGroup(
                 group.id(),
                 group.companyId(),
                 group.code(),
-                group.name(),
-                group.secondaryName(),
+                name,
+                secondaryName,
                 group.metadata(),
                 group.createdAt(),
                 Instant.now()));

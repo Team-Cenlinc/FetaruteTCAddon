@@ -130,6 +130,23 @@ class PidsScreenPagesTest {
         clicks(console.getFirst()));
   }
 
+  /** 组合翻页中的轮播按钮用短代码区分运营商，实际发往屏幕对应的 rotate 命令。 */
+  @Test
+  void hubRotationButtonsUseOperatorCodes() {
+    var service = mock(PidsService.class);
+    var directory = mock(ApiPidsDirectory.class);
+    when(service.directory()).thenReturn(directory);
+    var board = screen(3, 5, "station-3x5", "status-3x5").withStationGroup(true, Instant.EPOCH);
+    when(service.hasLineStatus(board)).thenReturn(true);
+    when(service.rotationChoices(board)).thenReturn(List.of("SURC", "31"));
+    when(directory.operatorName("31"))
+        .thenReturn(Optional.of(new PidsView.Names("北陆快速交通发展", "31")));
+    String set = "/fta pids set " + board.id() + " ";
+    var row = menu().rotationRow(service, board, set).orElseThrow();
+    assertEquals(List.of(set + "rotate SURC", set + "rotate 31"), clicks(row));
+    assertTrue(PlainTextComponentSerializer.plainText().serialize(row).contains("[SURC] [31]"));
+  }
+
   /** 两场同号按钮发往不同成员站。公司名放入悬停提示，菜单窄时保留场区和股道。 */
   @Test
   void menuSeparatesPlatformsByArea() {
@@ -159,10 +176,9 @@ class PidsScreenPagesTest {
     String set = "/fta pids set " + screen.id() + " ";
     var rows = menu().platformRows(service, screen, set);
     assertEquals(List.of(set + "platform all"), clicks(rows.getFirst()));
-    assertEquals(List.of(set + "platform \"SURC:HHU:3\""), clicks(rows.get(1)));
+    assertEquals(List.of(set + "platform SURC:HHU:3"), clicks(rows.get(1)));
     assertEquals(
-        List.of(set + "platform \"SURN:DPB:1\"", set + "platform \"SURN:DPB:3\""),
-        clicks(rows.get(2)));
+        List.of(set + "platform SURN:DPB:1", set + "platform SURN:DPB:3"), clicks(rows.get(2)));
     assertEquals(
         "[中] SURC [3]", PlainTextComponentSerializer.plainText().serialize(rows.get(1)).trim());
     assertEquals(

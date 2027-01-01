@@ -24,7 +24,9 @@ public final class CommandSuggestionProviders {
   }
 
   /** 图、ETA、占用和区间限速共用节点候选。对原值匹配和排序，只转义最终要发给客户端的节点。 */
-  static List<String> nodeIds(RailGraph graph, String prefix, int limit) {
+  static List<String> nodeIds(RailGraph graph, String token, int limit) {
+    String prefix = CommandUx.suggestionPrefix(token);
+    boolean quoted = CommandUx.startsQuoted(token);
     return graph.nodes().stream()
         .filter(node -> node != null && node.id() != null)
         .map(RailNode::id)
@@ -33,7 +35,7 @@ public final class CommandSuggestionProviders {
         .distinct()
         .sorted()
         .limit(limit)
-        .map(CommandUx::quoteCommandArgument)
+        .map(id -> CommandUx.suggestion(id, quoted))
         .toList();
   }
 

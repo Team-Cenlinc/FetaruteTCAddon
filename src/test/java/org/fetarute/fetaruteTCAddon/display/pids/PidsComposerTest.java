@@ -1797,6 +1797,37 @@ class PidsComposerTest {
   }
 
   @Test
+  void combinedHubRotatesAcrossCompaniesAndStopsWhenMemberLeaves() {
+    operatorsNamed = true;
+    group =
+        Optional.of(
+            new PidsDirectory.StationGroup(
+                new Names("深湾", "Deep Bay"),
+                List.of(HHU, new PidsStationKey("31", "DPB")),
+                Map.of()));
+    var screen =
+        registerPaged(PidsScreen.Mode.LIVE, "station-3x5", "status-3x5")
+            .withStationGroup(true, NOW)
+            .withBinding(Optional.of(HHU), Set.of(), Set.of("31:KL", "SURC:WS"), NOW)
+            .withRotation(List.of("SURC", "31"), NOW);
+    registry.put(screen);
+    long start = roundStart(45);
+    var codes = new ArrayList<String>();
+    for (int round = 0; round < 2; round++) {
+      now = Instant.ofEpochSecond(start + 45L * round + 30);
+      var view = statusView(screen);
+      assertEquals(List.of("SURC", "31"), view.rotation());
+      assertEquals(1, view.rows().size());
+      codes.add(view.rows().getFirst().line().code());
+    }
+    assertEquals(Set.of("KL", "WS"), Set.copyOf(codes));
+    group = Optional.empty();
+    now = Instant.ofEpochSecond(start + 120);
+    assertFalse(statusView(screen).rotating());
+    assertEquals("WS", statusView(screen).rows().getFirst().line().code());
+  }
+
+  @Test
   void rotationIgnoresOperatorsOfAnotherCompany() {
     operatorsNamed = true;
     PidsScreen screen =
@@ -2282,7 +2313,15 @@ class PidsComposerTest {
     }
 
     @Override
+    public List<String> operatorsOfCompany(UUID company) {
+      return company.equals(PidsBulletinFixtures.COMPANY) ? List.of("SURC", "SURN") : List.of("31");
+    }
+
+    @Override
     public Optional<UUID> companyOfOperator(String operatorCode) {
+      if ("31".equals(operatorCode)) {
+        return Optional.of(WORLD);
+      }
       return "SURC".equals(operatorCode) || "SURN".equals(operatorCode)
           ? Optional.of(PidsBulletinFixtures.COMPANY)
           : Optional.empty();
@@ -2296,6 +2335,7 @@ class PidsComposerTest {
       return switch (operatorCode) {
         case "SURC" -> Optional.of(new Names("南城铁路", "SURcentral"));
         case "SURN" -> Optional.of(new Names("北城铁路", "SURnorth"));
+        case "31" -> Optional.of(new Names("北陆快速交通发展", "31"));
         default -> Optional.empty();
       };
     }
@@ -2307,6 +2347,15 @@ class PidsComposerTest {
 
     @Override
     public List<OperatorLine> operatorLines(String operatorCode) {
+      if ("31".equals(operatorCode)) {
+        return List.of(
+            new OperatorLine(
+                UUID.randomUUID(),
+                "31",
+                new PidsView.LineChip("KL", 0xff0000, new Names("轻铁", "LightRail")),
+                LineApi.LineStatus.ACTIVE,
+                Optional.empty()));
+      }
       if ("SURN".equals(operatorCode)) {
         return List.of(
             new OperatorLine(

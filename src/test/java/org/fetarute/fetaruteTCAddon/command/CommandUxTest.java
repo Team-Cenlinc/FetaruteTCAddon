@@ -15,8 +15,8 @@ final class CommandUxTest {
   }
 
   @Test
-  void quoteCommandArgumentEscapesQuotesAndBackslashes() {
-    assertEquals("\"A\\\\B\\\"C\"", CommandUx.quoteCommandArgument("A\\B\"C"));
+  void quoteCommandArgumentEscapesQuotesAndPreservesBackslashes() {
+    assertEquals("\"A\\B\\\"C\"", CommandUx.quoteCommandArgument("A\\B\"C"));
   }
 
   @Test
@@ -25,8 +25,8 @@ final class CommandUxTest {
   }
 
   @Test
-  void commandArgumentQuotesSafeTokensToo() {
-    assertEquals("\"SURC:LT-1\"", CommandUx.commandArgument("SURC:LT-1"));
+  void commandArgumentLeavesQualifiedCodesBare() {
+    assertEquals("SURC:LT-1", CommandUx.commandArgument("SURC:LT-1"));
   }
 
   @Test
@@ -36,15 +36,25 @@ final class CommandUxTest {
 
   @Test
   void unquoteCommandArgumentRestoresEscapedText() {
-    assertEquals("A\\B\"C", CommandUx.unquoteCommandArgument("\"A\\\\B\\\"C\""));
+    assertEquals("A\\B\"C", CommandUx.unquoteCommandArgument("\"A\\B\\\"C\""));
   }
 
   @Test
-  void unquotedSafeFollowsBrigadierRules() {
+  void bareArgumentsDoNotRelaxTimetablePlanCodes() {
+    assertTrue(FtaTimetablePlanCommand.validCode("Plan_1-A.2+"));
+    assertTrue(FtaTimetablePlanCommand.validCode("A".repeat(64)));
+    assertFalse(FtaTimetablePlanCommand.validCode("A".repeat(65)));
+    assertFalse(FtaTimetablePlanCommand.validCode("SURC:WS"));
+    assertFalse(FtaTimetablePlanCommand.validCode("MT,WS"));
+    assertFalse(FtaTimetablePlanCommand.validCode(""));
+  }
+
+  @Test
+  void unquotedSafeUsesCloudTokenBoundaries() {
     assertTrue(CommandUx.unquotedSafe("MT-1N_Short.v2+"));
-    assertFalse(CommandUx.unquotedSafe("OFL:HHU"));
-    assertFalse(CommandUx.unquotedSafe("*"));
-    assertFalse(CommandUx.unquotedSafe("整体利用方案"));
+    assertTrue(CommandUx.unquotedSafe("OFL:HHU"));
+    assertTrue(CommandUx.unquotedSafe("*"));
+    assertTrue(CommandUx.unquotedSafe("整体利用方案"));
     assertFalse(CommandUx.unquotedSafe("a b"));
     assertFalse(CommandUx.unquotedSafe(""));
   }
@@ -53,13 +63,13 @@ final class CommandUxTest {
   void suggestionQuotesOnlyWhenNeededOrAlreadyQuoted() {
     assertEquals("HHU", CommandUx.suggestion("HHU", false));
     assertEquals("\"HHU\"", CommandUx.suggestion("HHU", true));
-    assertEquals("\"OFL:HHU\"", CommandUx.suggestion("OFL:HHU", false));
+    assertEquals("OFL:HHU", CommandUx.suggestion("OFL:HHU", false));
   }
 
   @Test
   void suggestionsFilterByPrefixIgnoringLeadingQuote() {
     List<String> values = List.of("HHU", "OFL:HHU", "SPB");
-    assertEquals(List.of("\"OFL:HHU\"", "HHU", "SPB"), sorted(CommandUx.suggestions(values, "")));
+    assertEquals(List.of("HHU", "OFL:HHU", "SPB"), sorted(CommandUx.suggestions(values, "")));
     assertEquals(List.of("\"OFL:HHU\""), CommandUx.suggestions(values, "\"ofl"));
     assertEquals(List.of("\"HHU\""), CommandUx.suggestions(values, "\"h"));
     assertEquals("ofl:h", CommandUx.suggestionPrefix(" \"OFL:H "));

@@ -10,7 +10,7 @@
 
 车库按服务器保存在 SQL 表 `inspector_depots`。首次初始化从旧 `inspector.depots` 导入，后续以 SQL 为准。即使删光也会保留版本记录，不会在重载时重新导入。新服默认不开放车库。只登记有实际作业的车库。
 
-用 `/fta inspector depot list` 查看。以下修改需要 `fetarute.drive.admin`。含冒号的代码请加双引号，可用 Tab 补全。复数 `depots` 也可用。
+用 `/fta inspector depot list` 查看。以下修改需要 `fetarute.drive.admin`。含冒号的代码可直接输入，可用 Tab 补全。复数 `depots` 也可用。
 
 ```text
 /fta inspector depot add "SURC:D:LWN:2"

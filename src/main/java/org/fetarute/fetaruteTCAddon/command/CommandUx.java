@@ -55,18 +55,15 @@ public final class CommandUx {
   /**
    * 引用一个命令参数。
    *
-   * <p>始终返回双引号包裹的参数，并转义反斜杠和双引号，便于 nodeId、组名等包含冒号或空格的值安全填入建议命令。
+   * <p>Cloud 的 quotedStringParser 只还原引号前的转义符，其余反斜杠原样保留，不能再次加倍。
    */
   public static String quoteCommandArgument(String raw) {
     String text = raw == null ? "" : raw.trim();
-    String escaped = text.replace("\\", "\\\\").replace("\"", "\\\"");
+    String escaped = text.replace("\"", "\\\"");
     return "\"" + escaped + "\"";
   }
 
-  /**
-   * 为使用 quotedStringParser 的命令逐个引用原始字符串参数。命令字、选项和数字参数不能一起加引号。 客户端执行聊天按钮前会用 Brigadier 解析，裸写的节点 ID
-   * 会在第一个冒号处截断。
-   */
+  /** 为聊天按钮逐个引用原始字符串参数，避免带空格的名称被拆开。 */
   static String quotedCommand(String command, String... arguments) {
     return arguments.length == 0 ? command : command + " " + quotedArguments(arguments);
   }
@@ -75,7 +72,7 @@ public final class CommandUx {
   static String quotedArguments(String... arguments) {
     java.util.StringJoiner result = new java.util.StringJoiner(" ");
     for (String argument : arguments) {
-      result.add(quoteCommandArgument(argument));
+      result.add(commandArgument(argument));
     }
     return result.toString();
   }
@@ -98,34 +95,17 @@ public final class CommandUx {
     return actions(prev, next, locale.component(key + ".hint"));
   }
 
-  /** 点击命令中的字符串参数始终加双引号。按输入决定是否加引号的 Tab 补全使用 {@link #suggestion}。 */
+  /** 点击命令只在需要时引用参数。已输入引号的 Tab 补全使用 {@link #suggestion}。 */
   public static String commandArgument(String raw) {
-    return quoteCommandArgument(raw);
+    return suggestion(raw, false);
   }
 
-  /**
-   * 客户端按 Brigadier 规则解析参数时，这个值不加引号也合法：只含字母、数字与 {@code _ - . +}。冒号、逗号、{@code * ?}、中文与空格不加引号时，
-   * 客户端把命令标红、其后的参数也不再补全；服务端仍能照常解析执行，所以只影响补全候选要不要加引号，不要据此拒绝不加引号的输入。
-   */
+  /** Cloud 按空白分词。中文、冒号和逗号可裸写，空值与引号、转义字符需保留引用。 */
   public static boolean unquotedSafe(String raw) {
-    if (raw == null || raw.isEmpty()) {
-      return false;
-    }
-    for (int i = 0; i < raw.length(); i++) {
-      char c = raw.charAt(i);
-      boolean ok =
-          (c >= '0' && c <= '9')
-              || (c >= 'A' && c <= 'Z')
-              || (c >= 'a' && c <= 'z')
-              || c == '_'
-              || c == '-'
-              || c == '.'
-              || c == '+';
-      if (!ok) {
-        return false;
-      }
-    }
-    return true;
+    return raw != null
+        && !raw.isEmpty()
+        && !raw.startsWith("'")
+        && raw.chars().noneMatch(c -> Character.isWhitespace(c) || c == '"' || c == '\\');
   }
 
   /**
@@ -179,23 +159,6 @@ public final class CommandUx {
     if (text.length() < 2 || text.charAt(0) != '"' || text.charAt(text.length() - 1) != '"') {
       return text;
     }
-    String body = text.substring(1, text.length() - 1);
-    StringBuilder out = new StringBuilder(body.length());
-    boolean escaping = false;
-    for (int i = 0; i < body.length(); i++) {
-      char ch = body.charAt(i);
-      if (escaping) {
-        out.append(ch);
-        escaping = false;
-      } else if (ch == '\\') {
-        escaping = true;
-      } else {
-        out.append(ch);
-      }
-    }
-    if (escaping) {
-      out.append('\\');
-    }
-    return out.toString().trim();
+    return text.substring(1, text.length() - 1).replace("\\\"", "\"").trim();
   }
 }

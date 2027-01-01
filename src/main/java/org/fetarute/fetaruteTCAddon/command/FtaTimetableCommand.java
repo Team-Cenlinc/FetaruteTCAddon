@@ -1950,7 +1950,7 @@ public final class FtaTimetableCommand {
                   provider.timetables().listByLine(resolved.line().id()).stream()
                       .max(Comparator.comparing(Timetable::updatedAt))
                       .map(Timetable::code)
-                      .map(CommandUx::quoteCommandArgument)
+                      .map(CommandUx::commandArgument)
                       .orElse("<code>");
               plugin
                   .getServer()
@@ -2001,7 +2001,7 @@ public final class FtaTimetableCommand {
                     choice.description(),
                     CommandUx.suggestAction(
                         "[改]",
-                        groupPrefix + CommandUx.quoteCommandArgument(name) + " --baseline ",
+                        groupPrefix + CommandUx.commandArgument(name) + " --baseline ",
                         "写进交路组，之后每次构建都算数"))));
 
     // 交路上限按组生效：每个组一行，[改] 写进那个组自己。
@@ -2018,7 +2018,7 @@ public final class FtaTimetableCommand {
               configured.isPresent() ? "交路组 maxOperationTrips" : "默认（组上没配）",
               CommandUx.suggestAction(
                   "[改]",
-                  groupPrefix + CommandUx.quoteCommandArgument(group.name()) + " --max-trips ",
+                  groupPrefix + CommandUx.commandArgument(group.name()) + " --max-trips ",
                   "写进交路组，之后每次构建都算数")));
     }
     if (groups.isEmpty()) {
@@ -2872,7 +2872,7 @@ public final class FtaTimetableCommand {
   private SuggestionProvider<CommandSender> buildJobSuggestions() {
     return SuggestionProvider.blockingStrings(
         (ctx, input) -> {
-          // 任务号与范围（线路/code，联编为“线路,线路/code”）都能取消；范围带 / 与逗号，候选加引号。
+          // 任务号与范围（线路/code，联编为“线路,线路/code”）都能取消；范围带 / 与逗号，按需引用。
           String prefix = CommandUx.suggestionPrefix(input.lastRemainingToken());
           List<String> out = new ArrayList<>();
           for (TimetableBuildJobs.Job job : buildJobs.list()) {
@@ -2880,7 +2880,7 @@ public final class FtaTimetableCommand {
               out.add(job.shortId());
             }
             if (matches(job.scope(), prefix)) {
-              out.add(CommandUx.quoteCommandArgument(job.scope()));
+              out.add(CommandUx.commandArgument(job.scope()));
             }
           }
           if (out.isEmpty() && prefix.isBlank()) {
@@ -3270,9 +3270,13 @@ public final class FtaTimetableCommand {
           candidates.stream()
               .filter(candidate -> matches(candidate, matchPrefix))
               .limit(SUGGESTION_LIMIT)
-              // 数值仍待填写，保留开引号和等号，输入秒数后再闭合。
-              .map(CommandUx::quoteCommandArgument)
-              .map(value -> value.substring(0, value.length() - 1))
+              // 数值仍待填写，需要引用时只保留开引号。
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
+              .map(
+                  value ->
+                      CommandUx.startsQuoted(value)
+                          ? value.substring(0, value.length() - 1)
+                          : value)
               .forEach(out::add);
           return out;
         });
@@ -3541,8 +3545,7 @@ public final class FtaTimetableCommand {
   /**
    * 线路补全：支持逗号分隔的多条线（联编，或几张表一起发布、撤下、删除）。光标在最后一段上补全，前面已选的原样保留、不再重复建议。
    *
-   * <p>客户端不认不带引号的逗号，多条线时候选一律带双引号（{@link CommaListInput}）：给收好引号的 {@code "MT,WS"} 与接着写下一条的 {@code
-   * "MT,WS,}。
+   * <p>由 {@link CommaListInput} 保留已输入的引号，并提供继续添加下一项的候选。
    */
   private SuggestionProvider<CommandSender> lineSuggestions() {
     return SuggestionProvider.blockingStrings(

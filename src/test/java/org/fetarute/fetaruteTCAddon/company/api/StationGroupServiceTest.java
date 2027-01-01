@@ -95,6 +95,30 @@ class StationGroupServiceTest {
 
   /** 场标从属于成员关系。更新换乘信息须保留场标，清除或离组后不能沿用。 */
   @Test
+  void renameRequiresOwnerAndPreservesMembersAndBadges() {
+    var group = create("PPK");
+    service.addMember(
+        group, surcPpk, StationTransferType.IN_STATION, Optional.of(15), manages(surc));
+    service.setBadge(group, surcPpk, Optional.of("中"), manages(surc));
+    var repo = storage.provider().stationGroups();
+    var members = repo.listMembers(group.id());
+    assertEquals(
+        Status.NO_PERMISSION, service.rename(group, "新名", Optional.empty(), manages(fta)).status());
+    assertEquals(
+        Status.INVALID, service.rename(group, " ", Optional.empty(), manages(surc)).status());
+    assertEquals("平坪口", repo.findById(group.id()).orElseThrow().name());
+    var result = service.rename(group, " 深湾 ", Optional.of("Deep Bay"), manages(surc));
+    assertEquals(StationGroupChange.Kind.UPDATED, result.change().orElseThrow().kind());
+    var renamed = service.findGroup("SURC:PPK").unique().orElseThrow();
+    assertEquals(group.id(), renamed.id());
+    assertEquals("深湾", renamed.name());
+    assertEquals(Optional.of("Deep Bay"), renamed.secondaryName());
+    service.rename(renamed, renamed.name(), Optional.empty(), manages(surc));
+    assertTrue(repo.findById(group.id()).orElseThrow().secondaryName().isEmpty());
+    assertEquals(members, repo.listMembers(group.id()));
+  }
+
+  @Test
   void badgesBelongToTheMembership() {
     var group = create("PPK");
     var mark = Optional.of("中");

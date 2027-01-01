@@ -1,36 +1,51 @@
 package org.fetarute.fetaruteTCAddon.display.pids;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.when;
 
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
+import org.fetarute.fetaruteTCAddon.display.pids.screen.PidsScreen;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsDirectory;
+import org.fetarute.fetaruteTCAddon.display.pids.view.PidsView;
 import org.junit.jupiter.api.Test;
 
-/** 线路运行状况屏按运营商轮播：只轮同一公司、还在的运营商；一家放完自己的页再到下一家，没有线路的跳过。 */
+/** 线路运行状况屏按运营商轮播：只轮同公司或同组仍有效的运营商；一家放完自己的页再到下一家，没有线路的跳过。 */
 class PidsStatusRotationTest {
 
-  private static final UUID SUR = UUID.randomUUID();
-  private static final UUID OTHER = UUID.randomUUID();
-  private static final Map<String, UUID> COMPANIES =
-      Map.of("SURC", SUR, "SURN", SUR, "SURW", SUR, "FOO", OTHER);
-
-  private static List<String> operators(List<String> rotation, Set<String> existing) {
-    return PidsStatusRotation.operators(
-        "SURC", rotation, code -> Optional.ofNullable(COMPANIES.get(code)), existing::contains);
-  }
-
+  /** 多个场属于同一运营商只放一次，旧配置不能继续展示无关运营商。 */
   @Test
-  void onlyOperatorsOfTheSameCompanyThatStillExistRotate() {
-    Set<String> all = COMPANIES.keySet();
-
-    assertEquals(List.of("SURC"), operators(List.of(), all), "不轮播：只有本运营商");
-    assertEquals(
-        List.of("SURC", "SURN"), operators(List.of("SURC", "FOO", "SURN"), all), "别的公司的跳过");
-    assertEquals(List.of("SURN"), operators(List.of("SURN", "SURW"), Set.of("SURN")), "不在了的跳过");
-    assertEquals(List.of("SURC"), operators(List.of("FOO"), all), "一家也不算数：只显示本运营商");
+  void choicesIncludeCompanyAndCurrentHubOnly() {
+    var directory = org.mockito.Mockito.mock(PidsDirectory.class);
+    var screen = org.mockito.Mockito.mock(PidsScreen.class);
+    var owner = UUID.randomUUID();
+    var station = new PidsStationKey("SURC", "DPB");
+    when(screen.operatorCode()).thenReturn(Optional.of("SURC"));
+    when(screen.station()).thenReturn(Optional.of(station));
+    when(directory.companyOfOperator("SURC")).thenReturn(Optional.of(owner));
+    when(directory.operatorsOfCompany(owner)).thenReturn(List.of("SURC", "SURN", "OLD"));
+    for (String code : List.of("31", "SURC", "SURN", "FOO")) {
+      when(directory.operatorName(code)).thenReturn(Optional.of(new PidsView.Names(code, "")));
+    }
+    var members =
+        List.of(station, new PidsStationKey("31", "DPB"), new PidsStationKey("31", "WEST"));
+    when(directory.stationGroup(station))
+        .thenReturn(
+            Optional.of(
+                new PidsDirectory.StationGroup(new PidsView.Names("深湾", ""), members, Map.of())));
+    assertEquals(List.of("SURC", "31", "SURN"), PidsStatusRotation.choices(screen, directory));
+    assertEquals(List.of("SURC"), PidsStatusRotation.operators(screen, directory));
+    when(screen.rotation()).thenReturn(List.of("31", "FOO", "SURC", "OLD", "SURN"));
+    assertEquals(List.of("31", "SURC", "SURN"), PidsStatusRotation.operators(screen, directory));
+    when(screen.station()).thenReturn(Optional.empty());
+    assertEquals(List.of("SURC", "SURN"), PidsStatusRotation.operators(screen, directory));
+    when(screen.rotation()).thenReturn(List.of("FOO", "OLD"));
+    assertEquals(List.of("SURC"), PidsStatusRotation.operators(screen, directory));
+    var current =
+        PidsStatusRotation.effective(screen, PidsStatusRotation.choices(screen, directory));
+    assertEquals(List.of("SURC", "SURN"), PidsScreen.toggleRotation(current, "SURC", "SURN"));
   }
 
   @Test

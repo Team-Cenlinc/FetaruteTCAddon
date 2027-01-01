@@ -1838,7 +1838,7 @@ public final class FtaTrainCommand {
               .map(String::trim)
               .filter(v -> !v.isBlank())
               .filter(v -> prefix.isBlank() || v.toLowerCase(Locale.ROOT).startsWith(lowerPrefix))
-              .map(CommandUx::quoteCommandArgument)
+              .map(CommandSuggestionProviders.quoteSuggestions(input))
               .distinct()
               .limit(SUGGESTION_LIMIT - suggestions.size())
               .forEach(suggestions::add);
