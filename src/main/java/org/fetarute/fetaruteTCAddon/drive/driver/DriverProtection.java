@@ -368,7 +368,7 @@ public final class DriverProtection {
       independentLimit = d.envelope().limitBps(travelled);
       permitted = Math.min(permitted, independentLimit);
     }
-    boolean unavoidable = false;
+    boolean pastStopCurve = false;
     double remaining = Double.NaN;
     boolean atStopCurve = false;
     if (d.isStop()) {
@@ -379,14 +379,6 @@ public final class DriverProtection {
                 remaining - config.stopMarginBlocks(), in.serviceDecelBps2(), in.reactionSeconds());
         // 到了必须开始常用制动的位置就施加 B4。继续等到超速会吃掉停车余量。
         atStopCurve = v >= stopCurve;
-        // 只看正式停车曲线和紧急制动距离。额外的一格和一拍预留不构成免责依据。
-        unavoidable =
-            attribution != StopAttribution.NORMAL
-                && remaining > 0
-                && in.serviceDecelBps2() > 0
-                && (attribution == StopAttribution.CONTINUING
-                    || v > stopCurve
-                    || in.emergencyDistanceBlocks() > remaining);
         if (!atStopCurve
             && !in.fullBrakeSelected()
             && d.stopMode() == StopControlMode.BRAKING_WITHIN_AUTHORITY) {
@@ -395,6 +387,7 @@ public final class DriverProtection {
           double usable = beforeNextSample(remaining - config.stopMarginBlocks(), v);
           atStopCurve = v >= brakingCurveBps(usable, in.serviceDecelBps2(), in.reactionSeconds());
         }
+        pastStopCurve = v > stopCurve;
         permitted = Math.min(permitted, stopCurve);
       } else {
         // 已无可验证的前方授权，低速也不能靠超速容差继续滑行。硬停仍由下方紧急制动优先处理。
@@ -489,7 +482,14 @@ public final class DriverProtection {
             || (moving && v >= permitted)
             || (in.stopped() && (d.isStop() || !d.allowLaunch() || in.serviceStopRequested()));
     // 真正的限速、终点越界和失效硬停仍独立归责。只改计分等级，保留本拍实际防护。
-    if (unavoidable
+    // 新授权首拍立即代刹，司机没有可操作的一拍。预留量只用于 B4 归责，不能单独免除 EB。
+    if (attribution != StopAttribution.NORMAL
+        && remaining > 0
+        && in.serviceDecelBps2() > 0
+        && (attribution == StopAttribution.CONTINUING
+            || pastStopCurve
+            || (atStopCurve && iv == Intervention.SERVICE)
+            || in.emergencyDistanceBlocks() > remaining)
         && v <= independentLimit
         && (!Double.isFinite(terminalLeft) || terminalLeft >= in.emergencyDistanceBlocks())) {
       return new Decision(

@@ -50,7 +50,7 @@ class HeldAuthorityBrakingTest {
   private static final NodeId D = NodeId.of("SURC:S:OFL:2");
   private static final double STOP_MARGIN = 8.0;
 
-  private final SimpleRailGraph graph = chain();
+  private final SimpleRailGraph graph = chain(Set.of());
   private final OccupancyRequest refused =
       new OccupancyRequestBuilder(graph, 3, 0, 0, 0)
           .buildContextFromNodes(TRAIN, Optional.empty(), List.of(A, D), 0, Instant.now(), 0)
@@ -71,7 +71,41 @@ class HeldAuthorityBrakingTest {
     assertEquals(":braking=held-authority", decision.detailSuffix());
   }
 
-  /** 越过 route 节点要由推进点改写 destination，刹车途中不做——停在它前面。 */
+  /** 旧授权内的临时封锁优先于旧令牌，不能按原距离继续滑行。 */
+  @Test
+  void newlyBlockedEdgeInvalidatesHeldBrakingPath() {
+    assertInstant(
+        HeldAuthorityBraking.resolve(
+            activeToken(C, heldWindow),
+            refused,
+            A,
+            D,
+            movementClaims(heldWindow),
+            chain(Set.of(EdgeId.undirected(B, C))),
+            head(30),
+            STOP_MARGIN),
+        "path-blocked");
+  }
+
+  /** 其他车占了原授权内的节点时，不能当作单纯的前方延伸被拒。 */
+  @Test
+  void blockerInsideTokenCannotBeTreatedAsExtensionDenial() {
+    var foreign =
+        new OccupancyClaim(
+            node(C),
+            "front",
+            Optional.empty(),
+            Instant.now(),
+            Duration.ZERO,
+            Optional.empty(),
+            ClaimRole.MOVEMENT_REQUIRED);
+    var decision =
+        new OccupancyDecision(
+            false, Instant.now(), SignalAspect.STOP, List.of(foreign), false, "blocked");
+    assertFalse(HeldAuthorityBraking.extensionDenied(activeToken(C, heldWindow), D, decision));
+  }
+
+  /** 未经直通判定的交路边界仍是停车上限。 */
   @Test
   void brakingStopsShortOfTheNextRouteNode() {
     HeldAuthorityBraking.Decision decision =
@@ -264,7 +298,7 @@ class HeldAuthorityBrakingTest {
     return OccupancyResource.forNode(id);
   }
 
-  private static SimpleRailGraph chain() {
+  private static SimpleRailGraph chain(Set<EdgeId> blocked) {
     Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
     nodes.put(A, railNode(A, 0.0));
     nodes.put(B, railNode(B, 100.0));
@@ -274,7 +308,7 @@ class HeldAuthorityBrakingTest {
     putEdge(edges, A, B, 100);
     putEdge(edges, B, C, 50);
     putEdge(edges, C, D, 50);
-    return new SimpleRailGraph(nodes, edges, Set.of());
+    return new SimpleRailGraph(nodes, edges, blocked);
   }
 
   private static RailNode railNode(NodeId id, double x) {

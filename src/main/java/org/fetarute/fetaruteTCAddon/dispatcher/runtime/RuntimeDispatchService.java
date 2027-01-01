@@ -6993,15 +6993,7 @@ public final class RuntimeDispatchService {
       }
       context = contextOpt.get();
       OccupancyRequest request = context.request();
-      releaseOutsideRequestRetainingLiveBody(
-          trainName,
-          Optional.ofNullable(route.id()),
-          train,
-          graph,
-          request.resourceList(),
-          protectedSwitcherZoneClaims(
-              trainName, route, currentIndex, currentNode, graph, "PROGRESS_TRIGGER"),
-          now);
+      // 硬授权可能长于普通前瞻。等下方算出仍在手的前方资源后再统一释放。
       releaseSpeculativeClaimsFromBehindOnSharedPath(
           trainName, route, currentIndex, currentNode, graph, request);
       releaseSpeculativeQueueEntriesFromBehindOnSharedPath(
@@ -7063,14 +7055,13 @@ public final class RuntimeDispatchService {
             Optional.ofNullable(currentNode),
             Optional.of(nextNode),
             graph);
+    MovementAuthorizationToken previousToken =
+        isMovementInhibited(trainName)
+            ? null
+            : movementAuthorizationTokens.get(normalizeTrainKey(trainName));
     Set<OccupancyResource> heldForwardAuthority =
         HeldForwardAuthority.resolve(
-            isMovementInhibited(trainName)
-                ? null
-                : movementAuthorizationTokens.get(normalizeTrainKey(trainName)),
-            request.movementPlanSnapshot(),
-            snapshotSelfClaims(trainName),
-            graph);
+            previousToken, request.movementPlanSnapshot(), snapshotSelfClaims(trainName), graph);
     forwardAuthorityTraces
         .line(
             trainName,
@@ -7162,17 +7153,51 @@ public final class RuntimeDispatchService {
               + summarizeBlockers(decision));
       // 阻塞等待期间与停站逻辑保持一致：保留当前位置/尾部保护，并持续刷新前向冲突队列位次，
       // 避免后车在当前车等待放行时先抢到更靠前的队头。
-      if (occupancyManager != null) {
-        retainStopOccupancy(
-            trainName,
-            route,
-            currentIndex,
-            currentNode,
-            Optional.of(request),
-            graph,
-            now,
+      HeldAuthorityBraking.Decision braking =
+          !authorization.rawAllowed()
+                  && HeldAuthorityBraking.throughPass(graph, currentNode, stopOpt)
+                  && HeldAuthorityBraking.extensionDenied(previousToken, currentNode, decision)
+              ? resolveHeldAuthorityBraking(
+                  trainName,
+                  train,
+                  graph,
+                  request,
+                  currentNode,
+                  HeldAuthorityBraking.routeBoundary(
+                      previousToken,
+                      request,
+                      graph,
+                      route,
+                      currentIndex,
+                      nextNode,
+                      routeDefinitions))
+              : HeldAuthorityBraking.Decision.notApplicable();
+      retainStopOccupancy(
+          trainName,
+          route,
+          currentIndex,
+          currentNode,
+          Optional.of(request),
+          graph,
+          now,
+          train,
+          braking.retainedResources());
+      if (braking.plan().isPresent()) {
+        applyNonInvalidatingBlockedStop(
             train,
-            Set.of());
+            properties,
+            trainName,
+            "BLOCKED_BY_OCCUPANCY",
+            blockedStopDetail(authorization.acquireAttempted() ? "acquire" : "canenter", decision),
+            route,
+            currentNode,
+            nextNode,
+            graph,
+            decision,
+            request,
+            AuthorityEnd.none(),
+            braking);
+        return;
       }
       applyHardStop(
           train,
@@ -15697,6 +15722,7 @@ public final class RuntimeDispatchService {
     OccupancyRequestContext context = contextOpt.get();
     OccupancyRequestContext advisoryContext = toAdvisoryLookaheadContext(context);
     OccupancyRequest request = advisoryContext.request();
+    Optional<DriverSignalPreview> preview = runtimeTrainController.driverPreview(properties);
     Optional<OccupancyRequestContext> hardAuthorityContext =
         buildHardAuthorityContextWithDirectionContext(
             graph,
@@ -15712,7 +15738,8 @@ public final class RuntimeDispatchService {
             train,
             trainConfigResolver.resolve(properties, configManager.current()).decelBps2(),
             resolveConflictExitBerthDistanceBlocks(train, runtimeSettings),
-            0.0);
+            0.0,
+            preview);
     OccupancyRequestContext authorizationContext = hardAuthorityContext.orElse(context);
     OccupancyRequest authorizationRequest =
         prepareRuntimeAuthorizationRequest(
@@ -15914,7 +15941,14 @@ public final class RuntimeDispatchService {
               graph,
               authorizationRequest,
               currentNodeForSignal,
-              nextNode.orElse(null));
+              HeldAuthorityBraking.routeBoundary(
+                  tickStartToken,
+                  authorizationRequest,
+                  graph,
+                  route,
+                  currentIndex,
+                  nextNode.orElse(null),
+                  routeDefinitions));
       retainStopOccupancy(
           trainName,
           route,
@@ -16029,7 +16063,14 @@ public final class RuntimeDispatchService {
               graph,
               authorizationRequest,
               currentNodeForSignal,
-              nextNode.orElse(null));
+              HeldAuthorityBraking.routeBoundary(
+                  tickStartToken,
+                  authorizationRequest,
+                  graph,
+                  route,
+                  currentIndex,
+                  nextNode.orElse(null),
+                  routeDefinitions));
       retainStopOccupancy(
           trainName,
           route,
@@ -17126,7 +17167,14 @@ public final class RuntimeDispatchService {
               graph,
               authorizationRequest,
               currentNodeForSignal,
-              nextNode.orElse(null));
+              HeldAuthorityBraking.routeBoundary(
+                  tickStartToken,
+                  authorizationRequest,
+                  graph,
+                  route,
+                  currentIndex,
+                  nextNode.orElse(null),
+                  routeDefinitions));
       if (braking.plan().isPresent()) {
         retainStopOccupancy(
             trainName,
@@ -17408,7 +17456,6 @@ public final class RuntimeDispatchService {
             ? resolveStopControlDistance(
                 train, graph, currentNodeOpt.get(), nextNode.get(), distanceOpt)
             : distanceOpt;
-    Optional<DriverSignalPreview> preview = runtimeTrainController.driverPreview(properties);
     boolean previewStop =
         preview.isPresent()
             && preview.get().scanBlocks() > 0
@@ -17469,7 +17516,18 @@ public final class RuntimeDispatchService {
         OptionalLong obstacle = minOptionalLong(followingFromHead, blocker);
         receiver.observeStopRisk(
             DriverPreviewSampler.stopRiskDistance(
-                obstacle, token, preparedAuthorizationContext, headProgressBlocks),
+                obstacle,
+                token,
+                preparedAuthorizationContext,
+                headProgressBlocks,
+                HeldAuthorityBraking.routeBoundary(
+                    token,
+                    authorizationRequest,
+                    graph,
+                    route,
+                    currentIndex,
+                    nextNode.orElse(null),
+                    routeDefinitions)),
             obstacle,
             (long) Math.ceil(movementAuthorityStopMargin));
       } else if (nextAspect != SignalAspect.PROCEED || receiver.scanBlocks() == 0) {
@@ -18427,7 +18485,8 @@ public final class RuntimeDispatchService {
         return OptionalLong.empty();
       }
       double cruise = Math.max(speed, edge.speedLimitBps());
-      long braking = hardAuthorityMinDistanceBlocks(settings, cruise, decel, true);
+      long braking =
+          hardAuthorityMinDistanceBlocks(settings, cruise, decel, true, Optional.empty());
       double nextTick = cruise * settings.dispatchTickIntervalTicks() / SPEED_TICKS_PER_SECOND;
       long required = Math.max(horizon, (long) Math.ceil(braking + nextTick));
       return remaining > required ? OptionalLong.of(remaining - required) : OptionalLong.empty();
@@ -18446,14 +18505,15 @@ public final class RuntimeDispatchService {
     }
 
     /**
-     * 只收紧已确认的停车风险。若下一次延伸被拒，列车最多能沿当前令牌开到下一路由节点或授权末端。
+     * 只收紧已确认的停车风险。若下一次延伸被拒，沿当前令牌最多到必须停车或重新选路的边界。
      * 复用这一轮硬授权路径的边长和车头进度，不重新申请资源、查图或预测后续进路。停车余量由预告接收端扣一次。
      */
     static OptionalLong stopRiskDistance(
         OptionalLong risk,
         MovementAuthorizationToken token,
         OccupancyRequestContext context,
-        long headProgress) {
+        long headProgress,
+        NodeId routeBoundary) {
       if (risk.isEmpty() || token == null || !token.hasPhysicalAuthorityBoundary()) {
         return risk;
       }
@@ -18468,8 +18528,7 @@ public final class RuntimeDispatchService {
           || !nodes.get(count).equals(token.authorityEndNode().orElseThrow())) {
         return risk;
       }
-      int end =
-          HeldAuthorityBraking.brakingEndIndex(nodes, nodes.get(count), token.destinationNode());
+      int end = HeldAuthorityBraking.brakingEndIndex(nodes, nodes.get(count), routeBoundary);
       var edges = context.edges();
       var path = plan.get().directedEdges();
       if (end <= 0 || end > edges.size() || end > path.size()) {
@@ -18486,7 +18545,7 @@ public final class RuntimeDispatchService {
       return OptionalLong.of(Math.min(risk.getAsLong(), Math.max(0, distance - headProgress)));
     }
 
-    /** 前瞻无风险不能单独证明绿灯。要求下一条实际图边也在本次硬授权内，且已有同一边起点的限速样本。 仅查现有请求与速度前瞻，未决进路、人工截断和计划停车点之后均不推测放行。 */
+    /** 只保留同一份前瞻与硬授权连续重合的边。遇到缺测、未授权边或计划停车即截断，不能跨过缺口预报绿灯。 */
     static void confirmNextEdge(
         DriverSignalPreview receiver,
         SignalLookahead.LookaheadResult lookahead,
@@ -18494,22 +18553,30 @@ public final class RuntimeDispatchService {
         OccupancyRequest authorized,
         long headProgress,
         OptionalLong plannedStop) {
-      if (lookahead == null
-          || existing.edges().size() < 2
-          || lookahead.edgeSpeedConstraints().size() < 2) {
+      if (lookahead == null || existing.edges().size() < 2) {
         return;
       }
-      long start = existing.edges().getFirst().lengthBlocks();
-      var speed = lookahead.edgeSpeedConstraints().get(1);
-      long remaining = start - headProgress;
-      if (speed.distanceBlocks() != start
-          || remaining <= 0
-          || (plannedStop.isPresent() && remaining >= plannedStop.getAsLong())) {
-        return;
+      var speeds = lookahead.edgeSpeedConstraints();
+      int count = Math.min(existing.edges().size(), speeds.size());
+      long start = 0;
+      for (int i = 0; i < count; i++) {
+        var edge = existing.edges().get(i);
+        var speed = speeds.get(i);
+        var resource = OccupancyResource.forEdge(edge.id());
+        if (speed.distanceBlocks() != start
+            || !Double.isFinite(speed.speedLimitBps())
+            || speed.speedLimitBps() <= 0
+            || edge.lengthBlocks() <= 0
+            || (plannedStop.isPresent() && start - headProgress >= plannedStop.getAsLong())
+            || !authorized.resourceList().contains(resource)
+            || !authorized.intentFor(resource).hardAuthority()) {
+          count = i;
+          break;
+        }
+        start += edge.lengthBlocks();
       }
-      var edge = OccupancyResource.forEdge(existing.edges().get(1).id());
-      if (authorized.resourceList().contains(edge) && authorized.intentFor(edge).hardAuthority()) {
-        receiver.proceed(speed.speedLimitBps(), remaining);
+      if (count > 1) {
+        receiver.proceed(lookahead, count, headProgress);
       }
     }
 
@@ -24077,7 +24144,10 @@ public final class RuntimeDispatchService {
         train,
         decelBps2,
         minConflictExitDistanceBlocks,
-        0.0);
+        0.0,
+        train == null
+            ? Optional.empty()
+            : runtimeTrainController.driverPreview(train.properties()));
   }
 
   /**
@@ -24108,7 +24178,8 @@ public final class RuntimeDispatchService {
       RuntimeTrainHandle train,
       double decelBps2,
       long minConflictExitDistanceBlocks,
-      double speedFloorBps) {
+      double speedFloorBps,
+      Optional<DriverSignalPreview> driver) {
     if (graph == null || runtimeSettings == null || route == null) {
       return Optional.empty();
     }
@@ -24125,7 +24196,8 @@ public final class RuntimeDispatchService {
             train == null ? 0.0 : train.currentSpeedBlocksPerTick() * SPEED_TICKS_PER_SECOND,
             Double.isFinite(speedFloorBps) ? speedFloorBps : 0.0);
     long minDistanceBlocks =
-        hardAuthorityMinDistanceBlocks(runtimeSettings, speedBps, decelBps2, !standingOnSwitcher);
+        hardAuthorityMinDistanceBlocks(
+            runtimeSettings, speedBps, decelBps2, !standingOnSwitcher, driver);
     if (minDistanceBlocks > 0L && currentIndex >= 0 && currentIndex + 1 < effectiveNodes.size()) {
       minDistanceBlocks +=
           resolveHeadProgressBlocks(
@@ -24261,11 +24333,12 @@ public final class RuntimeDispatchService {
    *
    * @param marginAtRest 停着时是否仍要求安全余量；为 {@code false} 时停着返回 0（单边窗口）
    */
-  private static long hardAuthorityMinDistanceBlocks(
+  static long hardAuthorityMinDistanceBlocks(
       ConfigManager.RuntimeSettings runtimeSettings,
       double currentSpeedBps,
       double decelBps2,
-      boolean marginAtRest) {
+      boolean marginAtRest,
+      Optional<DriverSignalPreview> driver) {
     double speed = Double.isFinite(currentSpeedBps) ? Math.max(0.0, currentSpeedBps) : 0.0;
     boolean atRest = speed <= 1.0e-6;
     if (atRest && !marginAtRest) {
@@ -24282,7 +24355,18 @@ public final class RuntimeDispatchService {
     int followingStop =
         runtimeSettings == null ? 0 : Math.max(0, runtimeSettings.followingStopMarginBlocks());
     double safetyMargin = Math.max(followingMin, followingStop + cautionMargin);
-    return (long) Math.ceil(brakingDistance + safetyMargin);
+    long minimum = (long) Math.ceil(brakingDistance + safetyMargin);
+    if (atRest || driver.isEmpty() || runtimeSettings == null) {
+      return minimum;
+    }
+    // 上一次批准的窗口必须覆盖下一次拒绝时的停车点。只扩大原申请，不从只读预告推断占用。
+    long stop =
+        driver
+            .get()
+            .requiredStopBlocks(
+                speed, runtimeSettings.dispatchTickIntervalTicks() / SPEED_TICKS_PER_SECOND);
+    return Math.max(
+        minimum, stop + (long) Math.ceil(runtimeSettings.movementAuthorityStopMarginBlocks()));
   }
 
   /**
@@ -28719,7 +28803,10 @@ public final class RuntimeDispatchService {
             train,
             decelBps2,
             resolveConflictExitBerthDistanceBlocks(train, runtimeSettings),
-            recoverySpeedBps);
+            recoverySpeedBps,
+            train == null
+                ? Optional.empty()
+                : runtimeTrainController.driverPreview(train.properties()));
     OccupancyDecision decision =
         preview.isEmpty()
             ? null

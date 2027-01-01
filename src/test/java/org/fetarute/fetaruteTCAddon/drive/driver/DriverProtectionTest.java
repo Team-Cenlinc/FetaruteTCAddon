@@ -764,6 +764,59 @@ class DriverProtectionTest {
     assertEquals(Intervention.SERVICE, step(7, 9.4, held).scoredIntervention());
   }
 
+  /** 同速到达同一制动位置。首拍即被代刹与早已收到停车许可却未操作，应有不同的计分。 */
+  @Test
+  void reserveBrakeOnFirstStopSampleKeepsPhysicalBrakeWithoutPenalty() {
+    double speed = 8.6;
+    var held = stop(30, StopControlMode.BRAKING_WITHIN_AUTHORITY);
+    var near =
+        new Input(
+            speed, false, held, 1, 0.43, 1.5, emergencyDistance(speed), 1.0 / 3, false, false);
+    step(1, speed, yellow());
+    var immediate = protection.evaluateTick(near, CONFIG, 2);
+    assertTrue(immediate.permittedBps() > speed);
+    assertEquals(Intervention.SERVICE, immediate.intervention());
+    assertTrue(immediate.tractionInhibited());
+    assertEquals(Intervention.NONE, immediate.scoredIntervention());
+
+    step(3, speed, yellow());
+    var earlier = stop(32, StopControlMode.BRAKING_WITHIN_AUTHORITY);
+    // 32 格的命令先到。保持逐拍监督，直到余量与首次收到 30 格命令时相同。
+    for (int age = 0; age < 5; age++) {
+      var coasting =
+          new Input(
+              speed,
+              false,
+              earlier,
+              age,
+              0.28 + age * speed / 20,
+              1.5,
+              emergencyDistance(speed),
+              1.0 / 3,
+              false,
+              false);
+      assertEquals(
+          Intervention.NONE, protection.evaluateTick(coasting, CONFIG, 4 + age).intervention());
+    }
+    var late =
+        protection.evaluateTick(
+            new Input(
+                speed,
+                false,
+                earlier,
+                5,
+                2.43,
+                1.5,
+                emergencyDistance(speed),
+                1.0 / 3,
+                false,
+                false),
+            CONFIG,
+            9);
+    assertEquals(immediate.permittedBps(), late.permittedBps(), 1e-6);
+    assertEquals(Intervention.SERVICE, late.scoredIntervention());
+  }
+
   /** HAS→OFL 复测中先突收至 41 格。建压抬高曲线的下一拍仍在制动，再收至 21 格不能补扣强停分。 */
   @Test
   void continuousBrakeKeepsAttributionWhenPressureBuildsBeforeSecondCut() {

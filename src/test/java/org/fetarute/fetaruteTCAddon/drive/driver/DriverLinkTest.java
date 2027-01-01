@@ -60,7 +60,7 @@ class DriverLinkTest {
     var next = Optional.of(target);
     var coast = new DriverGuidance.Advice(target, 10, DriverGuidance.Action.COAST, next);
     var brake = new DriverGuidance.Advice(target, 44 / 3.6, DriverGuidance.Action.BRAKE, next);
-    link.signalPreview().configureTraction(1.1, 22);
+    link.signalPreview().configureDynamics(1.1, 22, 1);
     link.guideTraction(coast, 49 / 3.6, true);
     clock.addAndGet(5);
     var held = link.guideTraction(brake, 46 / 3.6, true);

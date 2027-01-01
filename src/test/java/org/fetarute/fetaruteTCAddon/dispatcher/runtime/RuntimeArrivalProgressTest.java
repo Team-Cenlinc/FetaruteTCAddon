@@ -18,24 +18,32 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.bergerkiller.bukkit.tc.controller.components.RailState;
 import com.bergerkiller.bukkit.tc.signactions.SignActionType;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.Set;
 import java.util.UUID;
+import org.bukkit.Location;
+import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.company.model.RouteStopPassType;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.SignRailNode;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.SimpleRailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.RailNode;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
 import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteId;
@@ -46,6 +54,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyDecision;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequestBuilder;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspect;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspectPolicy;
@@ -842,11 +851,116 @@ class RuntimeArrivalProgressTest {
   }
 
   /** 使用真实进度与占用账本，从上一站进入 PASS，覆盖到达事实与下一跳授权的交接。 */
+  /** 同一前车占用，分别在过牌前巡检和过牌时首次拒绝延伸。两者都只沿原有硬授权刹车。 */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void movingPassKeepsItsBrakingPathUntilTheBlockerClears(boolean tickBeforePass) {
+    var f = passArrivalFixture(true, testConfigView(20, 130 / 3.6, 3, 2));
+    var route = f.route();
+    var from = route.waypoints().getFirst();
+    var pass = f.approach();
+    var end = f.platform();
+    var stops =
+        List.of(
+            routeStop(0, from, RouteStopPassType.STOP),
+            routeStop(1, pass, RouteStopPassType.PASS),
+            routeStop(2, end, RouteStopPassType.TERMINATE));
+    when(f.routes().listStops(route.id())).thenReturn(stops);
+    for (var stop : stops) {
+      when(f.routes().findStop(route.id(), stop.sequence())).thenReturn(Optional.of(stop));
+    }
+    var path =
+        List.of(from, pass, NodeId.of("a"), NodeId.of("b"), NodeId.of("c"), NodeId.of("d"), end);
+    Map<NodeId, RailNode> nodes = new LinkedHashMap<>();
+    Map<EdgeId, RailEdge> edges = new LinkedHashMap<>();
+    for (int i = 0; i < path.size(); i++) {
+      var id = path.get(i);
+      boolean station = route.waypoints().contains(id);
+      nodes.put(
+          id,
+          new SignRailNode(
+              id,
+              station ? NodeType.STATION : NodeType.AUTO_BLOCK,
+              new Vector((i - 1) * 124, 64, 0),
+              station ? Optional.of(id.value()) : Optional.empty(),
+              Optional.empty()));
+      if (i > 0) {
+        var key = EdgeId.undirected(path.get(i - 1), id);
+        edges.put(
+            key, new RailEdge(key, path.get(i - 1), id, 124, 130 / 3.6, true, Optional.empty()));
+      }
+    }
+    var graph =
+        RuntimeDispatchTestFixtures.sectionlessGraph(new SimpleRailGraph(nodes, edges, Set.of()));
+    when(f.graphs().getSnapshot(f.worldId()))
+        .thenReturn(Optional.of(new RailGraphService.RailGraphSnapshot(graph, Instant.now())));
+    var properties = f.train().properties();
+    properties.addTags("FTA_TRAIN_TYPE=metro", "FTA_TRAIN_DECEL_BPS2=1.5");
+    when(properties.getDestination()).thenReturn(pass.value());
+    var moving = new FakeTrain(f.worldId(), properties, true, 120 / 72.0);
+    var position = new Location(null, -60, 64, 0);
+    var rail = mock(RailState.class);
+    when(rail.positionLocation()).thenReturn(position);
+    moving.railState = Optional.of(rail);
+    var leader =
+        new OccupancyRequestBuilder(graph, 1, 0, 0, 0)
+            .buildContextFromNodes("front", Optional.empty(), path, 5, Instant.now(), 0)
+            .orElseThrow()
+            .request();
+    assertTrue(f.occupancy().acquire(leader).allowed());
+    f.service().handleSignalTick(moving, true);
+    var granted =
+        f.service()
+            .peekActiveMovementAuthority("incoming", Instant.now())
+            .orElseThrow(() -> new AssertionError(f.logs()));
+    assertEquals(Optional.of(path.get(4)), granted.authorityEndNode());
+    if (tickBeforePass) {
+      position.setX(-1.5);
+      f.service().handleSignalTick(moving, true);
+      assertTrue(
+          f.service()
+              .getActiveStopState("incoming")
+              .orElseThrow()
+              .detail()
+              .contains("braking=held-authority"));
+    }
+    position.setX(0);
+    when(f.event().getAction()).thenReturn(SignActionType.GROUP_ENTER);
+    f.service()
+        .handleProgressTrigger(
+            moving,
+            f.event(),
+            new SignNodeDefinition(pass, NodeType.STATION, Optional.empty(), Optional.empty()));
+    assertEquals(1, f.registry().get("incoming").orElseThrow().currentIndex());
+    assertEquals(0, moving.hardStopCalls);
+    var stop = f.service().getActiveStopState("incoming").orElseThrow();
+    assertFalse(stop.invalidatesAuthority());
+    assertTrue(stop.detail().contains("braking=held-authority"), stop::toString);
+    assertTrue(
+        f.occupancy().snapshotClaims().stream()
+            .anyMatch(
+                claim ->
+                    claim.trainName().equals("incoming")
+                        && claim.role() == ClaimRole.MOVEMENT_REQUIRED
+                        && claim.resource().equals(OccupancyResource.forNode(path.get(4)))));
+    assertTrue(f.service().peekActiveMovementAuthority("incoming", Instant.now()).isEmpty());
+    f.occupancy().releaseByTrain("front");
+    when(properties.getDestination()).thenReturn(end.value());
+    f.service().handleSignalTick(f.train(), true);
+    assertTrue(f.service().getActiveStopState("incoming").isEmpty());
+    assertEquals(SignalAspect.PROCEED, f.registry().get("incoming").orElseThrow().lastSignal());
+  }
+
   private PassArrivalFixture passArrivalFixture() {
     return passArrivalFixture(false);
   }
 
   private PassArrivalFixture passArrivalFixture(boolean stationExit) {
+    return passArrivalFixture(stationExit, testConfigView(20, 20.0));
+  }
+
+  private PassArrivalFixture passArrivalFixture(
+      boolean stationExit, ConfigManager.ConfigView settings) {
     NodeId station = NodeId.of("OP:S:RVS:1");
     NodeId approach = NodeId.of(stationExit ? "OP:S:MID:1" : "OP:PPK:RVS:1:001");
     NodeId platform = NodeId.of("OP:S:PPK:1");
@@ -863,7 +977,7 @@ class RuntimeArrivalProgressTest {
     UUID worldId = UUID.randomUUID();
     RailGraph graph = graphWithConflictFreeLinearPath(route.waypoints(), 80);
     ConfigManager config = mock(ConfigManager.class);
-    when(config.current()).thenReturn(testConfigView(20, 20.0));
+    when(config.current()).thenReturn(settings);
     RailGraphService graphs = mock(RailGraphService.class);
     when(graphs.getSnapshot(worldId))
         .thenReturn(Optional.of(new RailGraphService.RailGraphSnapshot(graph, Instant.now())));

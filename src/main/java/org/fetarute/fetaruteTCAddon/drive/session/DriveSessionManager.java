@@ -1690,6 +1690,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         attachAction(group, session);
       }
       alignHead(group, session, player, Bukkit.getCurrentTick());
+      refreshRollingSignal(session, group);
     } catch (RuntimeException ex) {
       plugin.getLogger().warning("开始驾驶失败: " + ex);
       // 控车动作可能已经挂上：结束会话让它自行退出，否则它会一直把列车按在原地、挡住队列里的其它动作。
@@ -4238,8 +4239,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     if (emergency) {
       session.forceEmergency();
     }
-    // 请调度层马上给出当前的行车许可。
-    refreshSignalLater(group);
+    // 停稳换模式也需要刷新起步许可。行驶中须等 enterManual 清掉旧样本后再准备。
+    if (session.isStopped()) {
+      refreshSignalLater(group);
+    } else {
+      refreshRollingSignal(session, group);
+    }
     traceSession(session, "转为人工驾驶" + (emergency ? "（紧急制动）" : ""));
   }
 
@@ -4285,6 +4290,13 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     }
     tasks.activeTaskOf(player.getUniqueId()).ifPresent(task -> task.setMode(mode));
     return mode == DrivingMode.ATO ? "drive.command.mode.ato" : "drive.command.mode.manual";
+  }
+
+  /** 手动控车动作可能在本 tick 执行，行驶中接管要在首次防护前按新控制权核验许可和前瞻。 */
+  private void refreshRollingSignal(DriveSession session, MinecartGroup group) {
+    if (session.prepareRollingTakeover()) {
+      plugin.getRuntimeDispatchService().ifPresent(dispatch -> dispatch.refreshSignal(group));
+    }
   }
 
   private void refreshSignalLater(MinecartGroup group) {

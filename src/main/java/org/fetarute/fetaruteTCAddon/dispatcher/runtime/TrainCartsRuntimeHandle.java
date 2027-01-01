@@ -159,26 +159,13 @@ public final class TrainCartsRuntimeHandle implements RuntimeTrainHandle {
   }
 
   /**
-   * 获取 head cart 的实际速度（blocks/tick）。
-   *
-   * <p>使用实体的物理速度（velocity）而非 TrainCarts 的 getRealSpeed()， 因为后者在 launch 期间会返回目标速度而非实际速度。
+   * 以整游戏刻为单位读取车头实速。TrainCarts 在高速物理子步内暂时缩放实体 velocity， 过牌回调此时直接读实体会低估制动距离。{@link
+   * MinecartMember#getRealSpeed()} 已按编组的本步倍率换算， 与物理更新结束后的信号巡检使用同一速度口径。
    */
   @Override
   public double currentSpeedBlocksPerTick() {
     MinecartMember<?> head = group.head();
-    if (head == null) {
-      return 0.0;
-    }
-    org.bukkit.entity.Entity entity =
-        head.getEntity() != null ? head.getEntity().getEntity() : null;
-    if (entity == null) {
-      return 0.0;
-    }
-    org.bukkit.util.Vector velocity = entity.getVelocity();
-    if (velocity == null) {
-      return 0.0;
-    }
-    return velocity.length();
+    return head == null || head.getEntity() == null ? 0.0 : head.getRealSpeed();
   }
 
   @Override

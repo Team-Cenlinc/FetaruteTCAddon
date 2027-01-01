@@ -620,8 +620,33 @@ public final class DriveSession implements DriveDoors.Cab {
     this.driverLink = link;
     if (link != null) {
       link.signalPreview()
-          .configureTraction(dynamics.params().accelBps2(), dynamics.params().maxSpeedBps());
+          .configureDynamics(
+              dynamics.params().accelBps2(),
+              dynamics.params().maxSpeedBps(),
+              config.driver().stopMarginBlocks());
     }
+  }
+
+  /**
+   * 接管行驶中的列车时，在首次调度取样前按实测车速和当前制动力准备前瞻。
+   *
+   * @return 是否需要安排一次完整刷新。与行驶中补查共用节流，等待期间仍按无许可防护。
+   */
+  boolean prepareRollingTakeover() {
+    if (driverLink == null || !driverLink.controlsPhysically() || isStopped()) {
+      return false;
+    }
+    driverLink.prepareSignalPreview(
+        speedBps(), serviceDecelBps2(), serviceResponseSeconds(), config.driver());
+    return driverLink.requestSignalRefresh(config.driver().directiveStaleTicks());
+  }
+
+  private double serviceDecelBps2() {
+    return dynamics.params().decelBps2() * config.brakeFraction(Notch.B4) * cab.brakeScale();
+  }
+
+  private double serviceResponseSeconds() {
+    return dynamics.serviceResponseSeconds() + cab.serviceApplyLagSeconds();
   }
 
   /** 是否在驾驶调度列车。 */
@@ -694,8 +719,6 @@ public final class DriveSession implements DriveDoors.Cab {
             ? List.of()
             : directive.envelope().edgeLimits();
     DriverLink.StationTarget station = link.stationTarget().orElse(null);
-    double serviceDecel =
-        dynamics.params().decelBps2() * config.brakeFraction(Notch.B4) * cab.brakeScale();
     double lead = directive == null ? 0 : config.guidanceLeadSeconds();
     DriverGuidance.Advice advice =
         DriverGuidance.evaluate(
@@ -708,8 +731,8 @@ public final class DriveSession implements DriveDoors.Cab {
                 station == null ? Double.NaN : station.remainingBlocks(),
                 edges,
                 link.travelledSinceDirective(),
-                serviceDecel,
-                dynamics.serviceResponseSeconds() + cab.serviceApplyLagSeconds(),
+                serviceDecelBps2(),
+                serviceResponseSeconds(),
                 config.driver().stopMarginBlocks(),
                 adviceBraking),
             guidance,
@@ -1241,8 +1264,6 @@ public final class DriveSession implements DriveDoors.Cab {
     if (stopped && link.emergencyLatched()) {
       link.releaseEmergency();
     }
-    double serviceDecel =
-        dynamics.params().decelBps2() * config.brakeFraction(Notch.B4) * cab.brakeScale();
     DriverLink.StationTarget station = link.stationTarget().orElse(null);
     DriverProtection.Decision decision =
         link.supervise(
@@ -1252,9 +1273,9 @@ public final class DriveSession implements DriveDoors.Cab {
                 link.directive(),
                 link.ticksSinceDirective(),
                 link.travelledSinceDirective(),
-                serviceDecel,
+                serviceDecelBps2(),
                 dynamics.emergencyStoppingDistanceBlocks(),
-                dynamics.serviceResponseSeconds() + cab.serviceApplyLagSeconds(),
+                serviceResponseSeconds(),
                 link.serviceStopRequested(),
                 link.serviceLatched(),
                 station == null ? Double.NaN : station.remainingBlocks(),

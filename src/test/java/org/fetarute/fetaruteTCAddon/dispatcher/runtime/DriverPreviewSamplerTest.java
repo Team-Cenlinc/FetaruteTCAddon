@@ -43,10 +43,92 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SignalAspectPo
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.SimpleOccupancyManager;
 import org.fetarute.fetaruteTCAddon.drive.DriveConfig;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverGuidance;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveDynamics;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveMode;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.DriveParams;
+import org.fetarute.fetaruteTCAddon.drive.dynamics.Notch;
 import org.junit.jupiter.api.Test;
 
 /** 人工驾驶预告的测距和只读边界。 */
 class DriverPreviewSamplerTest {
+  /** 低速跟驰到授权末边，司机等正式 STOP 才施加 B4。遍历整轮巡检相位，逐拍核对紧急停车距离。 */
+  @Test
+  void authorityCoversServiceBrakeEvenWhenExtensionIsDeniedAtNextPoll() {
+    var settings = testConfigView(20, 36, 3, 2).runtimeSettings();
+    var config = DriveConfig.defaults();
+    var train = new DriveDynamics(new DriveParams(DriveMode.MU, 1.1, 1.5, 130 / 3.6, .5), config);
+    var driver = new DriverSignalPreview(() -> 0, () -> 1);
+    driver.configureDynamics(1.1, 130 / 3.6, config.driver().stopMarginBlocks());
+    double speed = 8.6;
+    driver.update(speed, 1.5, train.serviceResponseSeconds(), 5, 40);
+    long window =
+        RuntimeDispatchService.hardAuthorityMinDistanceBlocks(
+            settings, speed, 1.5, true, Optional.of(driver));
+    assertEquals(
+        37,
+        RuntimeDispatchService.hardAuthorityMinDistanceBlocks(
+            settings, speed, 1.5, true, Optional.empty()));
+    assertEquals(49, window);
+    int interval = settings.dispatchTickIntervalTicks();
+    for (int phase = 0; phase < interval; phase++) {
+      double ahead = 123 - phase * speed / 20;
+      while (Math.round(ahead) >= window) {
+        ahead -= interval * speed / 20;
+      }
+      // 首次拒绝后到下一物理拍仍走一拍，后续按整格测距刷新，与实际里程取严。
+      double left = Math.round(ahead) - settings.movementAuthorityStopMarginBlocks() - speed / 20;
+      train.reset(speed);
+      for (int tick = 1; tick <= 200 && train.speedBps() > 0; tick++) {
+        assertTrue(
+            left > train.emergencyStoppingDistanceBlocks(), "巡检相位 " + phase + "，制动拍 " + tick);
+        double travel = train.step(.05, Notch.B4, speed) / 20;
+        ahead -= travel;
+        left -= travel;
+        if (tick % interval == 0) {
+          left =
+              Math.min(
+                  left,
+                  Math.round(ahead) - settings.movementAuthorityStopMarginBlocks() - speed / 20);
+        }
+      }
+      assertEquals(0, train.speedBps());
+      assertTrue(left > config.driver().stopMarginBlocks());
+    }
+  }
+
+  /** 只读提示是否开启、报了什么风险都不决定硬授权。停稳、换端和原有更严的制动要求保持不变。 */
+  @Test
+  void authorityUsesVehicleDynamicsIndependentlyOfIndications() {
+    var settings = testConfigView(20, 36, 3, 2).runtimeSettings();
+    var driver = new DriverSignalPreview(() -> 0, () -> 1);
+    driver.configureDynamics(1.1, 36, 1);
+    var manual = Optional.of(driver);
+    driver.update(8.6, 1.5, 1.0 / 3, 5, 40);
+    driver.observeStopRisk(OptionalLong.of(12), 2);
+    long baseline =
+        RuntimeDispatchService.hardAuthorityMinDistanceBlocks(settings, 8.6, 1.5, true, manual);
+    driver.update(8.6, 1.5, 1.0 / 3, 0, 40);
+    assertEquals(0, driver.scanBlocks());
+    assertEquals(
+        baseline,
+        RuntimeDispatchService.hardAuthorityMinDistanceBlocks(settings, 8.6, 1.5, true, manual));
+    assertTrue(driver.requiredStopBlocks(8.6, 0.5) < driver.requiredStopBlocks(8.6, 1));
+    driver.update(8.6, 1.0, 0.8, 5, 40);
+    assertTrue(
+        RuntimeDispatchService.hardAuthorityMinDistanceBlocks(settings, 8.6, 1.5, true, manual)
+            > baseline);
+    assertEquals(
+        RuntimeDispatchService.hardAuthorityMinDistanceBlocks(
+            settings, 8.6, 0.5, true, Optional.empty()),
+        RuntimeDispatchService.hardAuthorityMinDistanceBlocks(settings, 8.6, 0.5, true, manual));
+    assertEquals(
+        0, RuntimeDispatchService.hardAuthorityMinDistanceBlocks(settings, 0, 1.5, false, manual));
+    driver.reset();
+    assertEquals(
+        37,
+        RuntimeDispatchService.hardAuthorityMinDistanceBlocks(settings, 8.6, 1.5, true, manual));
+  }
+
   @Test
   void distantCautionAdvancesWithHeadAndStillCoversOverspeedBraking() {
     var settings = testConfigView(20, 16, 3, 2).runtimeSettings();
@@ -266,6 +348,62 @@ class DriverPreviewSamplerTest {
     assertEquals(22, next.speedBps());
   }
 
+  /** 两次巡检之间越过第一处边界，后续预告沿用原时钟、对应边速和硬授权上限。 */
+  @Test
+  void rollsForwardOnlyWithinTheSameConfirmedSample() {
+    var nodes =
+        List.of(NodeId.of("A"), NodeId.of("B"), NodeId.of("C"), NodeId.of("D"), NodeId.of("E"));
+    var graph = graphWithConflictFreeLinearPath(nodes, 70);
+    var path =
+        new OccupancyRequestBuilder(graph, 4, 0, 0, 0)
+            .buildContextFromNodes("driver", Optional.empty(), nodes, 0, Instant.EPOCH, 0)
+            .orElseThrow();
+    var hard =
+        new OccupancyRequestBuilder(graph, 3, 0, 0, 0)
+            .buildContextFromNodes("driver", Optional.empty(), nodes, 0, Instant.EPOCH, 0)
+            .orElseThrow()
+            .request();
+    var lookahead =
+        new SignalLookahead.LookaheadResult(
+            OptionalLong.empty(),
+            OptionalLong.empty(),
+            OptionalLong.empty(),
+            SignalAspect.PROCEED,
+            List.of(
+                new SignalLookahead.EdgeSpeedConstraint(0, 25),
+                new SignalLookahead.EdgeSpeedConstraint(70, 24),
+                new SignalLookahead.EdgeSpeedConstraint(140, 18),
+                new SignalLookahead.EdgeSpeedConstraint(210, 22)));
+    long[] tick = {0};
+    double[] odo = {0};
+    var preview = new DriverSignalPreview(() -> odo[0], () -> tick[0]);
+    var green =
+        new DriverDirective(SignalAspect.PROCEED, null, 25, 25, true, OptionalLong.empty(), null);
+    preview.update(25, 1, 0, 5, 20);
+    preview.observe(OptionalLong.empty(), 0);
+    RuntimeDispatchService.DriverPreviewSampler.confirmNextEdge(
+        preview, lookahead, path, hard, 58, OptionalLong.empty());
+    assertEquals(12, preview.next(green).orElseThrow().distanceBlocks());
+    odo[0] = 12;
+    var next = preview.next(green).orElseThrow();
+    assertEquals(18, next.speedBps());
+    assertEquals(70, next.distanceBlocks());
+    tick[0] = 21;
+    assertTrue(preview.next(green).isEmpty());
+    preview.observe(OptionalLong.empty(), 0);
+    RuntimeDispatchService.DriverPreviewSampler.confirmNextEdge(
+        preview, lookahead, path, hard, 58, OptionalLong.empty());
+    odo[0] += 82;
+    assertTrue(preview.next(green).isEmpty());
+    preview.observe(OptionalLong.empty(), 0);
+    RuntimeDispatchService.DriverPreviewSampler.confirmNextEdge(
+        preview, lookahead, path, hard, 58, OptionalLong.of(82));
+    odo[0] += 12;
+    assertTrue(preview.next(green).isEmpty());
+    preview.clearIndication();
+    assertTrue(preview.next(green).isEmpty());
+  }
+
   @Test
   void driverPreviewUsesEdgeLengthsAndReadOnlyClaimsBeforeNormalWindow() {
     var nodes =
@@ -458,7 +596,8 @@ class DriverPreviewSamplerTest {
             SignalAspect.CAUTION);
     var risk = OptionalLong.of(89);
     var remaining =
-        RuntimeDispatchService.DriverPreviewSampler.stopRiskDistance(risk, token, context, 103);
+        RuntimeDispatchService.DriverPreviewSampler.stopRiskDistance(
+            risk, token, context, 103, token.destinationNode());
     assertEquals(7, remaining.orElseThrow());
     var preview = new DriverSignalPreview(() -> 0, () -> 1);
     preview.update(9.4, 1.2, 0.3, 5, 40);
@@ -469,11 +608,11 @@ class DriverPreviewSamplerTest {
     assertEquals(
         OptionalLong.empty(),
         RuntimeDispatchService.DriverPreviewSampler.stopRiskDistance(
-            OptionalLong.empty(), token, context, 103));
+            OptionalLong.empty(), token, context, 103, token.destinationNode()));
     assertEquals(
         OptionalLong.of(3),
         RuntimeDispatchService.DriverPreviewSampler.stopRiskDistance(
-            OptionalLong.of(3), token, context, 103));
+            OptionalLong.of(3), token, context, 103, token.destinationNode()));
     var shorter =
         new MovementAuthorizationToken(
             "driver",
@@ -487,9 +626,11 @@ class DriverPreviewSamplerTest {
             SignalAspect.CAUTION);
     assertEquals(
         remaining,
-        RuntimeDispatchService.DriverPreviewSampler.stopRiskDistance(risk, shorter, context, 103));
+        RuntimeDispatchService.DriverPreviewSampler.stopRiskDistance(
+            risk, shorter, context, 103, shorter.destinationNode()));
     assertEquals(
         risk,
-        RuntimeDispatchService.DriverPreviewSampler.stopRiskDistance(risk, null, context, 103));
+        RuntimeDispatchService.DriverPreviewSampler.stopRiskDistance(
+            risk, null, context, 103, null));
   }
 }
