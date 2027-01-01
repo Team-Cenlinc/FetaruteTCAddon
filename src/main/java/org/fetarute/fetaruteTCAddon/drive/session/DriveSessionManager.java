@@ -1211,7 +1211,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   }
 
   /**
-   * 车掌被直接送进要换到的那一端：驾驶员也在换端、要去另一头时一起送进发车端。驾驶员还坐在车掌要去的那一端时先请下来，车掌入座后再送驾驶员。
+   * 车掌发起双人换端时，复用驾驶员发起的选座、移动与绑定流程。
    *
    * @return 车掌是否已入座
    */
@@ -1233,24 +1233,14 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
             != org.fetarute.fetaruteTCAddon.drive.guard.GuardCabChange.opposite(guardEnd)) {
       return seatGuard.getAsBoolean();
     }
-    MinecartGroup group = groupOpt.get();
-    CabSeats cabs = SeatLocator.cabSeats(group, config.driver().cabSeatNames());
-    boolean atGuardEnd =
-        SeatLocator.locate(driver)
-            .filter(seat -> seat.trainName().equals(group.getProperties().getTrainName()))
-            .filter(seat -> cabs.endOf(seat) == guardEnd)
-            .isPresent();
-    if (atGuardEnd) {
-      driver.leaveVehicle();
+    if (!moveToCab(session, groupOpt.get(), driver, change.target())) {
+      return false;
     }
-    boolean guardSeated = seatGuard.getAsBoolean();
-    if (seatInCab(session, group, driver, change.target())) {
-      sendTaskChat(
-          driver,
-          "drive.task.cab-change.moved-with-guard",
-          Map.of("car", String.valueOf(change.targetCar())));
-    }
-    return guardSeated;
+    sendTaskChat(
+        driver,
+        "drive.task.cab-change.moved-with-guard",
+        Map.of("car", String.valueOf(change.targetCar())));
+    return true;
   }
 
   /** 驾驶这列车的会话（按会话的车名，调度改名后按列车属性上的当前车名也认）。 */
@@ -1690,6 +1680,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         attachAction(group, session);
       }
       alignHead(group, session, player, Bukkit.getCurrentTick());
+      refreshRollingSignal(session, group);
     } catch (RuntimeException ex) {
       plugin.getLogger().warning("开始驾驶失败: " + ex);
       // 控车动作可能已经挂上：结束会话让它自行退出，否则它会一直把列车按在原地、挡住队列里的其它动作。
@@ -3747,7 +3738,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     } else if (seat.isEmpty()) {
       long lostTicks = session.markSeatLost(now);
       boolean sneaked = session.sneakedRecently(now);
-      boolean canReseat = SeatLocator.canReseat(player, group);
+      boolean canReseat = SeatLocator.canReseat(player, group, session.binding());
       if (lostTicks == 0) {
         traceSession(
             session,
@@ -4238,8 +4229,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     if (emergency) {
       session.forceEmergency();
     }
-    // 请调度层马上给出当前的行车许可。
-    refreshSignalLater(group);
+    // 停稳换模式也需要刷新起步许可。行驶中须等 enterManual 清掉旧样本后再准备。
+    if (session.isStopped()) {
+      refreshSignalLater(group);
+    } else {
+      refreshRollingSignal(session, group);
+    }
     traceSession(session, "转为人工驾驶" + (emergency ? "（紧急制动）" : ""));
   }
 
@@ -4285,6 +4280,13 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     }
     tasks.activeTaskOf(player.getUniqueId()).ifPresent(task -> task.setMode(mode));
     return mode == DrivingMode.ATO ? "drive.command.mode.ato" : "drive.command.mode.manual";
+  }
+
+  /** 手动控车动作可能在本 tick 执行，行驶中接管要在首次防护前按新控制权核验许可和前瞻。 */
+  private void refreshRollingSignal(DriveSession session, MinecartGroup group) {
+    if (session.prepareRollingTakeover()) {
+      plugin.getRuntimeDispatchService().ifPresent(dispatch -> dispatch.refreshSignal(group));
+    }
   }
 
   private void refreshSignalLater(MinecartGroup group) {
@@ -5399,9 +5401,9 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       if (!aboard) {
         continue;
       }
-      rider.leaveVehicle();
-      target.ifPresent(rider::teleport);
-      moved++;
+      if (target.isPresent() ? sendToPlatform(rider, target.get()) : rider.leaveVehicle()) {
+        moved++;
+      }
     }
     plugin
         .getLogger()
@@ -6090,37 +6092,43 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
         return key;
       }
     }
-    Optional<org.bukkit.Location> configured = tasks.takeoverStationConfigured(task);
-    if (configured.isPresent()) {
-      sendToTakeoverStation(player, task, configured.get());
-      return "drive.task.goto.station";
-    }
-    // 站台区块多半没加载：后台加载完再找落脚处，到了再告诉玩家。
+    // 已加载的区块也可能同步完成。先返回等待提示，回调时只认原任务与当前在线会话。
     UUID playerId = player.getUniqueId();
-    tasks.boardPlatformLocation(
-        task,
-        spot -> {
-          Player online = Bukkit.getPlayer(playerId);
-          if (online == null || !online.isOnline() || active.containsKey(playerId)) {
-            return;
-          }
-          if (spot.isEmpty()) {
-            online.sendMessage(
-                plugin.getLocaleManager().component("drive.task.goto.station-missing"));
-            return;
-          }
-          sendToTakeoverStation(online, task, spot.get());
-          online.sendMessage(plugin.getLocaleManager().component("drive.task.goto.station"));
-        });
+    Entity initialVehicle = player.getVehicle();
+    Bukkit.getScheduler()
+        .runTask(
+            plugin,
+            () ->
+                tasks.boardPlatformLocation(
+                    task,
+                    spot -> {
+                      Player online = Bukkit.getPlayer(playerId);
+                      if (online != player
+                          || !player.isOnline()
+                          || player.getVehicle() != initialVehicle
+                          || active.containsKey(playerId)
+                          || tasks.taskOf(playerId).orElse(null) != task
+                          || task.state() != DriverTask.State.CLAIMED) {
+                        return;
+                      }
+                      boolean moved = spot.isPresent() && sendToPlatform(online, spot.get());
+                      if (moved) {
+                        traceTask("前往接班站 " + online.getName() + " -> " + task.stationName());
+                      }
+                      online.sendMessage(
+                          plugin
+                              .getLocaleManager()
+                              .component(
+                                  moved
+                                      ? "drive.task.goto.station"
+                                      : "drive.task.goto.station-missing"));
+                    }));
     return "drive.task.goto.station-pending";
   }
 
-  private void sendToTakeoverStation(Player player, DriverTask task, org.bukkit.Location target) {
-    if (player.isInsideVehicle()) {
-      player.leaveVehicle();
-    }
-    player.teleportAsync(target);
-    traceTask("前往接班站 " + player.getName() + " -> " + task.stationName());
+  /** 岗位传送统一复核落脚处，并让 TrainCarts 下一拍的离座修正使用同一位置。传送取消时不主动拆座。 */
+  public boolean sendToPlatform(Player player, Location target) {
+    return PickupSpot.safe(target) && trainingReturn.move(player, Optional.of(target));
   }
 
   /** 送到列车车头（或车尾）驾驶室旁一处站得住的地方，不直接塞进座位。 */
@@ -6150,10 +6158,9 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     if (facing.lengthSquared() > 1.0e-6) {
       target.setDirection(facing);
     }
-    if (player.isInsideVehicle()) {
-      player.leaveVehicle();
+    if (!sendToPlatform(player, target)) {
+      return "drive.task.goto.no-spot";
     }
-    player.teleport(target);
     traceTask("前往接车 " + player.getName() + " -> " + trainName);
     return "drive.task.goto.teleported";
   }
@@ -6415,19 +6422,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
    */
   private boolean moveToCab(
       DriveSession session, MinecartGroup group, Player player, CabSeats.End end) {
-    org.fetarute.fetaruteTCAddon.drive.guard.GuardSessionManager crew = guards;
-    if (crew == null || end == CabSeats.End.NONE) {
-      return seatInCab(session, group, player, end);
-    }
-    // 车上有车掌：车掌坐在这一端时先请下来，驾驶员入座后车掌一起换到另一头。
-    return crew.moveWithDriver(group, end, () -> seatInCab(session, group, player, end));
-  }
-
-  /** 让驾驶员坐进那一端驾驶室的空座位（见 {@link #moveToCab}）。 */
-  private boolean seatInCab(
-      DriveSession session, MinecartGroup group, Player player, CabSeats.End end) {
+    var crew = guards;
     CabSeats cabs = SeatLocator.cabSeats(group, config.driver().cabSeatNames());
-    Optional<SeatBinding> seat = SeatLocator.enterCab(player, group, cabs, end);
+    Optional<SeatBinding> seat =
+        crew == null
+            ? SeatLocator.changeCab(player, group, cabs, end)
+            : crew.moveWithDriver(group, cabs, player, end);
     traceSession(session, "直接送进" + end + "端驾驶室: " + (seat.isPresent() ? "已入座" : "没有空的驾驶座或离列车太远"));
     if (seat.isEmpty()) {
       return false;
@@ -6459,7 +6459,9 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       return "drive.task.cab-change.switch-direction-unknown";
     }
     Optional<MinecartGroup> group = findSessionGroup(session);
-    if (group.isEmpty() || !moveToCab(session, group.get(), player, change.target())) {
+    if (group.isEmpty()
+        || group.get().isMoving()
+        || !moveToCab(session, group.get(), player, change.target())) {
       return "drive.task.cab-change.switch-failed";
     }
     return "drive.task.cab-change.switched";

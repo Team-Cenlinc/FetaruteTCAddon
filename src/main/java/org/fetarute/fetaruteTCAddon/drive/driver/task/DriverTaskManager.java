@@ -19,25 +19,28 @@ import java.util.function.Consumer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
-import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.api.FetaruteApi;
 import org.fetarute.fetaruteTCAddon.api.timetable.TimetableApi;
 import org.fetarute.fetaruteTCAddon.company.api.StationDirectory;
-import org.fetarute.fetaruteTCAddon.company.model.StationLocation;
+import org.fetarute.fetaruteTCAddon.company.model.Station;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.EtaService;
 import org.fetarute.fetaruteTCAddon.dispatcher.eta.TrainHold;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.RuntimeStopState;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.StationPresenceTracker;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.DriverStationStop;
+import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.StopMarkIndex;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.Timetable;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableAssignment;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableRoutePlan;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableService;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.timetable.TimetableTrip;
+import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry.SignNodeInfo;
 import org.fetarute.fetaruteTCAddon.drive.driver.CongestionProtection;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverCongestion;
 import org.fetarute.fetaruteTCAddon.drive.driver.DriverRecovery;
@@ -865,7 +868,11 @@ public final class DriverTaskManager {
       Player player, MinecartGroup group, DriverStationStop lastStop, long dueTick) {
     Location target =
         rescueTarget(lastStop)
-            .or(() -> activeOrLastTask(player.getUniqueId()).flatMap(this::takeoverStation))
+            .or(
+                () ->
+                    activeOrLastTask(player.getUniqueId())
+                        .flatMap(this::takeoverStation)
+                        .flatMap(PickupSpot::station))
             .orElse(null);
     Vector head = group.head().getEntity().getLocation().toVector();
     rescues.add(
@@ -885,7 +892,9 @@ public final class DriverTaskManager {
             () ->
                 playerId == null
                     ? Optional.empty()
-                    : activeOrLastTask(playerId).flatMap(this::takeoverStation));
+                    : activeOrLastTask(playerId)
+                        .flatMap(this::takeoverStation)
+                        .flatMap(PickupSpot::station));
   }
 
   /** 推进救援：到时仍卡着就送驾驶员去站台。 */
@@ -919,15 +928,14 @@ public final class DriverTaskManager {
         continue;
       }
       it.remove();
-      if (watch.target() == null) {
+      if (watch.target() == null
+          || !plugin.getDriveSessionManager().sendToPlatform(player, watch.target())) {
         // 找不到可以送去的站台：不把人放在区间轨道旁，只提示。
         notify.send(player, "drive.driver.rescue.no-target", Map.of("train", watch.trainName()));
         plugin.getLogger().warning("驾驶员列车 " + watch.trainName() + " 交还后仍未移动，且找不到可送达的站台；请检查该列车");
         continue;
       }
       trace.accept("救援 " + player.getName() + " 离开 " + watch.trainName());
-      player.leaveVehicle();
-      player.teleport(watch.target());
       notify.send(player, "drive.driver.rescue.rescued", Map.of("train", watch.trainName()));
       plugin
           .getLogger()
@@ -944,35 +952,53 @@ public final class DriverTaskManager {
     return Optional.ofNullable(byPlayer.get(playerId));
   }
 
-  /** 前往接班站时车站设置的位置；车站没设置位置时为空，改用 {@link #boardPlatformLocation}。 */
-  public Optional<Location> takeoverStationConfigured(DriverTask task) {
-    return takeoverStation(task);
-  }
-
-  /**
-   * 接班站台牌子所在的轨道旁一处站得住的地方。站台区块未加载时先在后台加载（不卡主线程），结果在主线程回调。
-   *
-   * @param done 主线程回调；找不到站台或落脚处时为空
-   */
-  public void boardPlatformLocation(
-      DriverTask task, java.util.function.Consumer<Optional<Location>> done) {
-    Optional<org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry.SignNodeInfo> info =
-        boardPlatformSign(task);
-    World world = info.map(found -> Bukkit.getWorld(found.worldId())).orElse(null);
-    if (info.isEmpty() || world == null) {
-      done.accept(Optional.empty());
+  /** 先检查车站登记点，不安全时按本次任务的实际站台牌找落脚处。区块按需异步加载，检查和回调都在主线程。 */
+  public void boardPlatformLocation(DriverTask task, Consumer<Optional<Location>> done) {
+    Optional<Location> station = takeoverStation(task);
+    if (station.isEmpty()) {
+      boardAtSign(task, done);
       return;
     }
-    int x = info.get().x();
-    int y = info.get().y();
-    int z = info.get().z();
+    loadAnchor(
+        station.get(),
+        loaded -> {
+          var spot = loaded.flatMap(PickupSpot::station);
+          if (spot.isPresent()) {
+            done.accept(spot);
+          } else {
+            boardAtSign(task, done);
+          }
+        });
+  }
+
+  private void boardAtSign(DriverTask task, Consumer<Optional<Location>> done) {
+    boardPlatformSign(task)
+        .flatMap(DriverTaskManager::signAnchor)
+        .ifPresentOrElse(
+            anchor ->
+                loadAnchor(
+                    anchor, loaded -> done.accept(loaded.flatMap(DriverTaskManager::platformSpot))),
+            () -> done.accept(Optional.empty()));
+  }
+
+  /** 只加载站点所在区块，不因侧向搜索同步加载相邻区块。 */
+  private void loadAnchor(Location anchor, Consumer<Optional<Location>> done) {
+    World world = anchor.getWorld();
+    int x = anchor.getBlockX() >> 4, z = anchor.getBlockZ() >> 4;
+    if (world.isChunkLoaded(x, z)) {
+      done.accept(Optional.of(anchor));
+      return;
+    }
     world
-        .getChunkAtAsync(x >> 4, z >> 4)
+        .getChunkAtAsync(x, z, false)
         .whenComplete(
             (chunk, error) -> {
               Runnable finish =
                   () ->
-                      done.accept(error != null ? Optional.empty() : platformSpot(world, x, y, z));
+                      done.accept(
+                          error == null && chunk != null && anchor.isWorldLoaded()
+                              ? Optional.of(anchor)
+                              : Optional.empty());
               if (Bukkit.isPrimaryThread()) {
                 finish.run();
               } else {
@@ -1005,24 +1031,22 @@ public final class DriverTaskManager {
   }
 
   /** 接班站台牌子：先认任务记下的站台节点，找不到时取同一车站的任一站台。 */
-  private Optional<org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry.SignNodeInfo>
-      boardPlatformSign(DriverTask task) {
+  private Optional<SignNodeInfo> boardPlatformSign(DriverTask task) {
     var registry = plugin.getSignNodeRegistry();
     if (registry == null) {
       return Optional.empty();
     }
-    Optional<org.fetarute.fetaruteTCAddon.dispatcher.sign.SignNodeRegistry.SignNodeInfo> info =
+    Optional<SignNodeInfo> info =
         Optional.ofNullable(task.takeoverNodeId())
             .filter(id -> !id.isBlank())
-            .flatMap(
-                id ->
-                    registry.findByNodeId(
-                        org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId.of(id), null));
+            .flatMap(id -> registry.findByNodeId(NodeId.of(id), null))
+            .filter(candidate -> candidate.definition().nodeType() == NodeType.STATION);
     if (info.isEmpty() && task.operatorCode() != null && task.stationCode() != null) {
       String prefix =
           (task.operatorCode() + ":S:" + task.stationCode() + ":").toLowerCase(Locale.ROOT);
       info =
           registry.snapshotInfos().values().stream()
+              .filter(candidate -> candidate.definition().nodeType() == NodeType.STATION)
               .filter(
                   candidate ->
                       candidate
@@ -1042,88 +1066,76 @@ public final class DriverTaskManager {
    * @param node 站台节点（车实际停靠的股道）
    * @return 都找不到时为空
    */
-  public Optional<Location> platformLocation(
-      org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId node) {
+  public Optional<Location> platformLocation(NodeId node) {
     if (node == null) {
       return Optional.empty();
     }
-    Optional<Location> station =
-        plugin
-            .getStationDirectory()
-            .flatMap(directory -> directory.snapshot().stationOfNode(node.value()))
-            .map(StationDirectory.StationEntry::station)
-            .flatMap(
-                entry ->
-                    entry
-                        .location()
-                        .flatMap(
-                            location ->
-                                entry
-                                    .world()
-                                    .map(Bukkit::getWorld)
-                                    .map(world -> toLocation(world, entry.world(), location))));
-    if (station.isPresent() && station.get().getWorld() != null) {
-      return station;
-    }
+    Optional<Location> station = stationOf(node).flatMap(PickupSpot::station);
     var registry = plugin.getSignNodeRegistry();
-    if (registry == null) {
-      return Optional.empty();
+    if (station.isPresent() || registry == null) {
+      return station;
     }
     return registry
         .findByNodeId(node, null)
-        .flatMap(
-            info -> {
-              World world = Bukkit.getWorld(info.worldId());
-              return world == null
-                  ? Optional.empty()
-                  : platformSpot(world, info.x(), info.y(), info.z());
+        .filter(info -> info.definition().nodeType() == NodeType.STATION)
+        .flatMap(DriverTaskManager::signAnchor)
+        .flatMap(DriverTaskManager::platformSpot);
+  }
+
+  /** 真实牌和虚拟站牌使用同一注册坐标，等区块可读后再查净空与轨道位置。 */
+  private static Optional<Location> signAnchor(SignNodeInfo info) {
+    return Optional.ofNullable(Bukkit.getWorld(info.worldId()))
+        .map(world -> new Location(world, info.x() + 0.5, info.y(), info.z() + 0.5));
+  }
+
+  /** 登记点没有净空时，在实际轨道两侧选点，朝向轨道。 */
+  private static Optional<Location> platformSpot(Location anchor) {
+    return PickupSpot.station(anchor)
+        .or(
+            () -> {
+              World world = anchor.getWorld();
+              Vector base =
+                  StopMarkIndex.stationRailOf(
+                          world, anchor.getBlockX(), anchor.getBlockY(), anchor.getBlockZ())
+                      .map(
+                          piece ->
+                              piece.block().getLocation().toVector().add(new Vector(0.5, 0.0, 0.5)))
+                      .orElseGet(anchor::toVector);
+              return PickupSpot.find(base, null, PickupSpot.standable(world))
+                  .map(spot -> spot.toLocation(world).setDirection(base.clone().subtract(spot)));
             });
   }
 
-  /** 站台牌子所在轨道旁的落脚处（区块须已加载）；朝向轨道。 */
-  private static Optional<Location> platformSpot(World world, int x, int y, int z) {
-    Vector base =
-        org.fetarute
-            .fetaruteTCAddon
-            .dispatcher
-            .runtime
-            .control
-            .StopMarkIndex
-            .stationRailOf(world, x, y, z)
-            .map(piece -> piece.block().getLocation().toVector().add(new Vector(0.5, 0.0, 0.5)))
-            .orElse(new Vector(x + 0.5, y, z + 0.5));
-    return PickupSpot.find(base, null, PickupSpot.standable(world))
-        .map(
-            spot -> {
-              Location target = new Location(world, spot.getX(), spot.getY(), spot.getZ());
-              Vector facing = base.clone().subtract(spot);
-              if (facing.lengthSquared() > 1.0e-6) {
-                target.setDirection(facing);
-              }
-              return target;
-            });
-  }
-
-  /** 任务接班站的位置（车站设置了位置时）。 */
   private Optional<Location> takeoverStation(DriverTask task) {
     return plugin
         .getStationDirectory()
         .flatMap(
             directory -> directory.snapshot().findStation(task.operatorCode(), task.stationCode()))
         .map(StationDirectory.StationEntry::station)
-        .flatMap(
-            station ->
-                station
-                    .location()
-                    .flatMap(
-                        location ->
-                            station
-                                .world()
-                                .map(Bukkit::getWorld)
-                                .map(world -> toLocation(world, station.world(), location))));
+        .flatMap(DriverTaskManager::anchor);
   }
 
-  /** 送到哪里：驾驶员最近停过的车站的站台位置，没有就是停车点旁站台侧两格半。 */
+  private Optional<Location> stationOf(NodeId node) {
+    return plugin
+        .getStationDirectory()
+        .flatMap(directory -> directory.snapshot().stationOfNode(node.value()))
+        .map(StationDirectory.StationEntry::station)
+        .flatMap(DriverTaskManager::anchor);
+  }
+
+  /** 登记坐标只用于定位，不能未经检查直接传送。 */
+  private static Optional<Location> anchor(Station station) {
+    return station
+        .world()
+        .map(Bukkit::getWorld)
+        .flatMap(
+            world ->
+                station
+                    .location()
+                    .map(p -> new Location(world, p.x(), p.y(), p.z(), p.yaw(), p.pitch())));
+  }
+
+  /** 救援优先尊重站台侧，不能将不安全的停车点直接加一格当作落脚点。 */
   private Optional<Location> rescueTarget(DriverStationStop stop) {
     if (stop == null) {
       return Optional.empty();
@@ -1132,33 +1144,17 @@ public final class DriverTaskManager {
     if (world == null) {
       return Optional.empty();
     }
-    Optional<Location> stationLocation =
-        plugin
-            .getStationDirectory()
-            .flatMap(directory -> directory.snapshot().stationOfNode(stop.node().value()))
-            .map(StationDirectory.StationEntry::station)
-            .flatMap(
-                station ->
-                    station
-                        .location()
-                        .map(location -> toLocation(world, station.world(), location)));
-    if (stationLocation.isPresent() && stationLocation.get().getWorld() != null) {
-      return stationLocation;
-    }
-    Vector point = stop.stopPoint();
-    BlockFace side = stop.platformFace().orElse(null);
-    if (side != null) {
-      Vector offset = side.getDirection().normalize().multiply(2.5);
-      point.add(offset);
-    }
-    return Optional.of(new Location(world, point.getX(), point.getY() + 1.0, point.getZ()));
-  }
-
-  private static Location toLocation(
-      World fallback, Optional<String> worldName, StationLocation location) {
-    World world = worldName.map(Bukkit::getWorld).orElse(fallback);
-    return new Location(
-        world, location.x(), location.y(), location.z(), location.yaw(), location.pitch());
+    return stationOf(stop.node())
+        .flatMap(PickupSpot::station)
+        .or(
+            () -> {
+              var test = PickupSpot.standable(world);
+              var side = stop.platformFace();
+              return (side.isPresent()
+                      ? PickupSpot.findOnSide(stop.stopPoint(), side.get().getDirection(), test)
+                      : PickupSpot.find(stop.stopPoint(), null, test))
+                  .map(spot -> spot.toLocation(world));
+            });
   }
 
   // ---- 拥堵保护 ----

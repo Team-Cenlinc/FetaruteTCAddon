@@ -32,6 +32,19 @@ import org.junit.jupiter.api.Test;
 @DisplayName("TrainCartsRuntimeHandle 实时轨道足迹")
 class TrainCartsRuntimeHandleTest {
 
+  /** 过牌回调可能在一次物理更新的第五分之一步执行，调度必须读整拍速度。 */
+  @Test
+  void usesWholeTickSpeedDuringPhysicsSubsteps() {
+    MinecartGroup group;
+    try (var ignored = mockConstruction(LongHashSet.class)) {
+      group = mock(MinecartGroup.class);
+    }
+    var head = member(mock(World.class), mock(PersistentDataContainer.class));
+    when(group.head()).thenAnswer(invocation -> head);
+    when(head.getRealSpeed()).thenReturn(120 / 72.0);
+    assertEquals(120 / 72.0, new TrainCartsRuntimeHandle(group).currentSpeedBlocksPerTick());
+  }
+
   /** 共享停车保留当前位置，其他强停仍撤销位移。两者都必须立即停车并保留驾驶动作。 */
   @Test
   void hardStopsPreserveReasonForDriver() {

@@ -8,7 +8,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -64,42 +63,20 @@ public final class TrainingReturn implements Listener {
     if (world == null) {
       return Optional.empty();
     }
-    return PickupSpot.find(base.toVector(), direction, (x, y, z) -> safe(world, x, y, z))
+    return PickupSpot.find(base.toVector(), direction, PickupSpot.standable(world))
         .map(position -> position.toLocation(world));
-  }
-
-  private static boolean safe(World world, int x, int y, int z) {
-    if (y <= world.getMinHeight()
-        || y + 1 >= world.getMaxHeight()
-        || !world.isChunkLoaded(x >> 4, z >> 4)
-        || !PickupSpot.standable(world).test(x, y, z)) {
-      return false;
-    }
-    Material floor = world.getBlockAt(x, y - 1, z).getType();
-    return floor != Material.MAGMA_BLOCK
-        && floor != Material.CACTUS
-        && floor != Material.CAMPFIRE
-        && floor != Material.SOUL_CAMPFIRE
-        && world.getBlockAt(x, y, z).getType().isAir()
-        && world.getBlockAt(x, y + 1, z).getType().isAir();
-  }
-
-  private static boolean safe(Location location) {
-    return location.isWorldLoaded()
-        && safe(
-            location.getWorld(), location.getBlockX(), location.getBlockY(), location.getBlockZ());
   }
 
   /** 排除已卸载或已被堵住的落脚点。没有有效车场或站台时，最后检查本世界出生点及其周围。 */
   static Optional<Location> target(
       Optional<Location> depot, Optional<Location> platform, World world) {
     return depot
-        .filter(TrainingReturn::safe)
-        .or(() -> platform.filter(TrainingReturn::safe))
+        .filter(PickupSpot::safe)
+        .or(() -> platform.filter(PickupSpot::safe))
         .or(
             () -> {
               Location spawn = world.getSpawnLocation();
-              return Optional.of(spawn).filter(TrainingReturn::safe).or(() -> beside(spawn, null));
+              return Optional.of(spawn).filter(PickupSpot::safe).or(() -> beside(spawn, null));
             });
   }
 

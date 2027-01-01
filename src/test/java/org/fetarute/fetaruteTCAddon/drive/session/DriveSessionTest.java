@@ -40,6 +40,30 @@ class DriveSessionTest {
 
   private final DriveConfig config = DriveConfig.defaults();
 
+  /** 上车和 ATO 交回都须在首个物理拍前提供制动视距。准备取样不替代调度授权。 */
+  @Test
+  void rollingTakeoverPrimesTheSamePreviewBeforeFirstSupervision() {
+    var session = newSession();
+    var link = new DriverLink(session.playerId(), "T1", null, session::odometerBlocks, () -> 1L);
+    session.attachDriverLink(link);
+    assertFalse(session.prepareRollingTakeover());
+    session.resetSpeed(21);
+    assertTrue(session.prepareRollingTakeover());
+    long range = link.signalPreview().scanBlocks();
+    assertTrue(range > 21 * config.driver().cautionLeadSeconds());
+    assertFalse(link.requestSignalRefresh(config.driver().directiveStaleTicks()));
+    assertNull(link.directive());
+    session.superviseDriver(Notch.N, 1);
+    assertEquals(range, link.signalPreview().scanBlocks());
+    link.enterAto();
+    assertFalse(session.prepareRollingTakeover());
+    assertEquals(0, link.signalPreview().scanBlocks());
+    link.enterManual();
+    assertTrue(session.prepareRollingTakeover());
+    assertEquals(range, link.signalPreview().scanBlocks());
+    assertNull(link.directive());
+  }
+
   /** 共享区调度可重复收紧到零速。控车动作立即停住，成绩只记录之后独立发生的普通强停。 */
   @Test
   void repeatedSectionStopsKeepEmergencyBrakeWithoutChargingDriver() {

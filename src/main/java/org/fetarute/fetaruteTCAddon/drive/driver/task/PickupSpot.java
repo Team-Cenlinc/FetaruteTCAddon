@@ -1,13 +1,12 @@
 package org.fetarute.fetaruteTCAddon.drive.driver.task;
 
 import java.util.Optional;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.util.Vector;
 
-/**
- * 前往接车：在车头驾驶室旁边找一处站得住的地方，把驾驶员送过去（不直接塞进座位，由驾驶员自己坐下并确认）。
- *
- * <p>本类不依赖服务器对象，便于单测。
- */
+/** 岗位传送和清客共用的落脚检查。只在主线程读取已加载方块，具体选点可独立测试。 */
 public final class PickupSpot {
 
   /** 离车头横向多远找落脚处（格），先近后远。 */
@@ -24,12 +23,56 @@ public final class PickupSpot {
 
   private PickupSpot() {}
 
-  /** 世界里的落脚判定：脚下实心，脚和头所在的两格可以通过。前往接车与前往接班站共用。 */
-  public static Standable standable(org.bukkit.World world) {
-    return (x, y, z) ->
-        world.getBlockAt(x, y - 1, z).getType().isSolid()
-            && world.getBlockAt(x, y, z).isPassable()
-            && world.getBlockAt(x, y + 1, z).isPassable();
+  /** 车站牌、铁轨与液体都可能允许碰撞穿过，不能只靠 isPassable 判断脚下与头顶。 */
+  public static Standable standable(World world) {
+    return (x, y, z) -> {
+      if (y <= world.getMinHeight()
+          || y + 1 >= world.getMaxHeight()
+          || !world.isChunkLoaded(x >> 4, z >> 4)) {
+        return false;
+      }
+      var ground = world.getBlockAt(x, y - 1, z);
+      Material floor = ground.getType();
+      return floor.isSolid()
+          && !ground.isPassable()
+          && floor != Material.MAGMA_BLOCK
+          && floor != Material.CACTUS
+          && floor != Material.CAMPFIRE
+          && floor != Material.SOUL_CAMPFIRE
+          && world.getBlockAt(x, y, z).getType().isAir()
+          && world.getBlockAt(x, y + 1, z).getType().isAir();
+    };
+  }
+
+  /** 延迟传送前复核落脚点，区块已卸载时不能同步加载。 */
+  public static boolean safe(Location location) {
+    return location.isWorldLoaded()
+        && standable(location.getWorld())
+            .test(location.getBlockX(), location.getBlockY(), location.getBlockZ());
+  }
+
+  /** 建图同步的车站坐标是牌子中心。保留安全的手工站点及朝向，否则在牌子上方找有支撑的两格净空。 最多跨过牌子、依附方块和站台面。找不到时由调用方按实际站台选侧面。 */
+  static Optional<Location> station(Location anchor) {
+    if (!anchor.isWorldLoaded()) {
+      return Optional.empty();
+    }
+    World world = anchor.getWorld();
+    Standable test = standable(world);
+    int x = anchor.getBlockX(), y = anchor.getBlockY(), z = anchor.getBlockZ();
+    for (int dy = 0; dy <= 3; dy++) {
+      if (test.test(x, y + dy, z)) {
+        // 玩家宽 0.6、高 1.8 格。偏移超出本格净空时回到方块底面中心。
+        if (dy == 0
+            && anchor.getY() - y <= 0.2
+            && Math.abs(anchor.getX() - x - 0.5) <= 0.2
+            && Math.abs(anchor.getZ() - z - 0.5) <= 0.2) {
+          return Optional.of(anchor);
+        }
+        return Optional.of(
+            new Location(world, x + 0.5, y + dy, z + 0.5, anchor.getYaw(), anchor.getPitch()));
+      }
+    }
+    return Optional.empty();
   }
 
   /**

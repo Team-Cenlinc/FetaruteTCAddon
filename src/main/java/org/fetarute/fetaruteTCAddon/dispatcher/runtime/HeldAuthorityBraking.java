@@ -7,15 +7,21 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.Set;
+import org.fetarute.fetaruteTCAddon.company.model.RouteStop;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeType;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinition;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteDefinitionCache;
+import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteStopDirectives;
 import org.fetarute.fetaruteTCAddon.dispatcher.runtime.control.TrainPositionResolver;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.ClaimRole;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.DirectedTraversalContext;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.MovementPlanSnapshot;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyClaim;
+import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyDecision;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyRequest;
 import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResource;
 
@@ -26,8 +32,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.schedule.occupancy.OccupancyResou
  * 只留当前边。可上一拍授予的窗口本来就覆盖了制动距离：那段路仍由本车以 {@code MOVEMENT_REQUIRED} 独占，别的车拿不到，沿它刹到终点前是安全的。
  * 这里给出刹车期间要继续保留的资源，以及车头到“授权终点 − 停车余量”的距离，交给 STOP 速度曲线逐拍收敛；停稳以后照旧收缩到当前位置。
  *
- * <p>授权终点取当前有效 token 的 {@link MovementAuthorizationToken#authorityEndNode()}；若下一个 route
- * 节点更近就停在它前面—— 越过 route 节点要由推进点改写 TrainCarts destination，刹车途中不做这件事，道岔寻路也只认 destination。
+ * <p>授权终点取当前有效 token 的 {@link MovementAuthorizationToken#authorityEndNode()} 与必须停车或重新选路的边界中更近的一处。
+ * 允许沿已锁定的直通段经过无动作 PASS，不提交新 destination，也不跨越前方道岔。
  *
  * <p>任一证据缺失都不刹车，退回当拍停车（fail-closed）：列车静止、没有有效 token、token 终点不在本拍行车计划前方、计划与车头所在边对不上、 token
  * 里前方的任一资源已不再由本车以 {@code MOVEMENT_REQUIRED} 持有、车头到终点的路径不全在 token 内、边长或车头位置读不到。 车头位置用 {@link
@@ -116,7 +122,7 @@ final class HeldAuthorityBraking {
    * @param token 列车当前的移动授权 token
    * @param refusedRequest 本拍被拒的硬授权请求，其行车计划从 {@code currentNode} 起算
    * @param currentNode 本拍窗口起点（最近经过的图节点）
-   * @param nextRouteNode 下一个 route 节点；刹车不越过它
+   * @param nextRouteNode 由停靠或选路决定的边界；刹车不越过它
    * @param selfClaims 本车此刻在账本里的全部 claim
    * @param graph 调度图
    * @param train 列车句柄，用于读速度与车头位置
@@ -181,6 +187,9 @@ final class HeldAuthorityBraking {
           || !tokenAhead.contains(OccupancyResource.forNode(edge.toNode()))) {
         return Decision.instant("path-outside-authority", true);
       }
+      if (graph.isBlocked(edge.edgeId())) {
+        return Decision.instant("path-blocked", true);
+      }
       OptionalLong length = edgeLength(graph, edge.fromNode(), edge.edgeId());
       if (length.isEmpty()) {
         return Decision.instant("edge-length-unknown", true);
@@ -204,6 +213,98 @@ final class HeldAuthorityBraking {
         Optional.of(new Plan(tokenAhead, stopDistance, nodes.get(endIndex))),
         "held-authority",
         true);
+  }
+
+  /** 过牌前和过牌时使用相同的直通判据。咽喉和分岔点即使标记为 PASS，也不能绕过选路。 */
+  static boolean throughPass(RailGraph graph, NodeId id, Optional<RouteStop> stop) {
+    if (stop.isEmpty() || !RouteStopDirectives.plainWaypointPass(stop.get(), id)) {
+      return false;
+    }
+    var node = graph.findNode(id);
+    return node.isPresent()
+        && (node.get().type() == NodeType.STATION
+            || PassageCheckpoint.simpleIntermediate(graph, id, node.get()));
+  }
+
+  /** 只有原目标处申请延伸遇到外车硬占用才可沿旧授权制动。原令牌内出现阻塞意味着证据矛盾，仍须撤权。 */
+  static boolean extensionDenied(
+      MovementAuthorizationToken token, NodeId current, OccupancyDecision decision) {
+    return token != null
+        && token.active()
+        && current.equals(token.destinationNode())
+        && LaunchAuthorizationService.hasHardBlockersForTrain(
+            token.trainName(), decision.blockers())
+        && !overlapsAuthority(token, decision.blockers());
+  }
+
+  /** 本车账本仍持有资源时也不能忽略同一资源上的外车硬阻塞。只检查本次拒绝给出的证据。 */
+  static boolean contradictsAuthority(
+      MovementAuthorizationToken token, List<OccupancyClaim> blockers) {
+    return token != null
+        && token.active()
+        && LaunchAuthorizationService.hasHardBlockersForTrain(token.trainName(), blockers)
+        && overlapsAuthority(token, blockers);
+  }
+
+  /** 混合拒绝中只要有资源落在原令牌内，就无法证明阻塞完全在延伸段。 */
+  private static boolean overlapsAuthority(
+      MovementAuthorizationToken token, List<OccupancyClaim> blockers) {
+    for (OccupancyClaim blocker : blockers) {
+      if (blocker == null
+          || blocker.resource() == null
+          || token.resources().contains(blocker.resource())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 只对已明确的无动作 PASS，复用本拍有向路径中无需重新选路的直通段。过牌后原目标可能已在窗口后方。 在下一声明点、道岔、咽喉或非普通中间点前截断。实际刹车还须由 {@link
+   * #resolve} 逐边核对持有凭据。
+   */
+  static NodeId routeBoundary(
+      MovementAuthorizationToken token,
+      OccupancyRequest request,
+      RailGraph graph,
+      RouteDefinition route,
+      int currentIndex,
+      NodeId next,
+      RouteDefinitionCache definitions) {
+    if (token == null
+        || next == null
+        || !token.hasPhysicalAuthorityBoundary()
+        || request.directedContext().isEmpty()) {
+      return next;
+    }
+    NodeId pass = token.destinationNode();
+    boolean approaching = next.equals(pass);
+    int index = approaching ? currentIndex + 1 : currentIndex;
+    if (index < 0
+        || index + 1 >= route.waypoints().size()
+        || !route.waypoints().get(index).equals(pass)) {
+      return next;
+    }
+    if (!throughPass(graph, pass, definitions.findStop(route.id(), index))) {
+      return next;
+    }
+    var nodes = request.directedContext().orElseThrow().expandedPathNodes();
+    int end = nodes.indexOf(token.authorityEndNode().orElseThrow());
+    int at = approaching ? nodes.indexOf(pass) : 0;
+    if (end <= at || (approaching && (at <= 0 || nodes.get(at - 1).equals(nodes.get(at + 1))))) {
+      return next;
+    }
+    NodeId following = approaching ? route.waypoints().get(index + 1) : next;
+    for (int i = at + 1; i < end; i++) {
+      NodeId id = nodes.get(i);
+      var node = graph.findNode(id);
+      if (id.equals(following)
+          || node.isEmpty()
+          || !PassageCheckpoint.simpleIntermediate(graph, id, node.get())) {
+        return id;
+      }
+    }
+    return nodes.get(end);
   }
 
   /** 沿既有授权制动和预告共用的终点。只取本次有向路径上第一次遇到的节点； 下一路由节点可能更近，但不能单独证明存在前方授权。返回 0 表示没有可用的前方边界。 */

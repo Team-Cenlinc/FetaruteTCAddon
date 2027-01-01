@@ -77,7 +77,7 @@ class DriverGuidanceTest {
     preview.update(7.4, 1.2, 0.3, 5, 40);
     long original = preview.scanBlocks();
     assertEquals(7.4, preview.reachableSpeedBps(7.4, 5));
-    preview.configureTraction(1.1, 12);
+    preview.configureDynamics(1.1, 12, 1);
     preview.observe(java.util.OptionalLong.empty(), 0);
     preview.update(7.4, 1.2, 0.3, 5, 40);
     assertEquals(12, preview.reachableSpeedBps(7.4, 5));
@@ -94,7 +94,7 @@ class DriverGuidanceTest {
   @Test
   void preparationCoversAccelerationOutOfSlowEdge() {
     var preview = new DriverSignalPreview(() -> 0, () -> 0);
-    preview.configureTraction(1.1, 80 / 3.6);
+    preview.configureDynamics(1.1, 80 / 3.6, 1);
     for (int phase = 0; phase < 5; phase++) {
       int prepare = -1;
       int brake = -1;
@@ -150,7 +150,7 @@ class DriverGuidanceTest {
   })
   void shortGreenDoesNotInviteAccelerationPastTheUpcomingLimit(double kmh, double distance) {
     var preview = new DriverSignalPreview(() -> 0, () -> 0);
-    preview.configureTraction(1.1, 80 / 3.6);
+    preview.configureDynamics(1.1, 80 / 3.6, 1);
     var recovery = new DriverGuidance.Recovery();
     var active =
         new DriverGuidance.Target(DriverGuidance.TargetKind.CAUTION_ACTIVE, Double.NaN, 10);
@@ -183,7 +183,7 @@ class DriverGuidanceTest {
   @Test
   void followingCoastsAndRecoversOnlyWhenThereIsRoom() {
     var preview = new DriverSignalPreview(() -> 0, () -> 0);
-    preview.configureTraction(1.1, 22);
+    preview.configureDynamics(1.1, 22, 1);
     var recovery = new DriverGuidance.Recovery();
     var in = input(10, 22, Double.NaN, Double.NaN, List.of(), 0, false);
     var near =

@@ -394,6 +394,17 @@ public final class DriverLink {
     return signalPreview;
   }
 
+  /** 接管首拍和后续物理拍共用同一前瞻范围，只提供取样参数，不签发或续期许可。 */
+  public void prepareSignalPreview(
+      double speedBps, double serviceDecelBps2, double responseSeconds, DriverConfig config) {
+    signalPreview.update(
+        speedBps,
+        serviceDecelBps2,
+        responseSeconds,
+        config.cautionLeadSeconds(),
+        config.directiveStaleTicks());
+  }
+
   /** 行驶中若完整巡检过慢，按最多一秒、至多半个过期周期补查。请求本身不续期，失败后仍按原规则过期。 */
   public boolean requestSignalRefresh(int staleTicks) {
     long interval = Math.max(1, Math.min(20, staleTicks / 2));
@@ -495,12 +506,11 @@ public final class DriverLink {
   /** 车辆自身更低的限速只用于收紧计分参照，不改变原有的防护判定。 */
   public DriverProtection.Decision supervise(
       DriverProtection.Input input, DriverConfig config, long nowTick, double vehicleCapBps) {
-    signalPreview.update(
+    prepareSignalPreview(
         input.stopped() ? 0 : input.speedBps(),
         input.serviceDecelBps2(),
         input.reactionSeconds(),
-        config.cautionLeadSeconds(),
-        config.directiveStaleTicks());
+        config);
     boolean scoredLatch =
         lastDecision != null
             && lastDecision.scoredIntervention() == DriverProtection.Intervention.SERVICE;

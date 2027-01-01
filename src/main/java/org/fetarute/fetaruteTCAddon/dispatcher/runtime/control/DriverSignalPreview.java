@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.runtime.control;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
@@ -18,6 +19,8 @@ public final class DriverSignalPreview {
       SignalAspect aspect, double speedBps, double distanceBlocks, boolean riskOnly) {}
 
   private Optional<Indication> sample = Optional.empty();
+  private List<SignalLookahead.EdgeSpeedConstraint> clearEdges = List.of();
+  private long headProgress;
   private double riskDistance;
   private double stopBoundary = Double.NaN;
   private double obstacle = Double.NaN;
@@ -25,6 +28,9 @@ public final class DriverSignalPreview {
   private final LongSupplier clock;
   private double accelBps2;
   private double maxSpeedBps;
+  private double serviceDecelBps2;
+  private double responseSeconds;
+  private double stopMarginBlocks;
   private double warningBlocks;
   private double scanBlocks;
   private double reactionBlocks;
@@ -39,8 +45,9 @@ public final class DriverSignalPreview {
     this.clock = clock;
   }
 
-  /** 绑定本车折算后的牵引能力。过慢速边后许可可以升高，预告不能拿当前限速当作车辆极速。 */
-  public void configureTraction(double accelBps2, double maxSpeedBps) {
+  /** 绑定本车折算后的牵引能力与司机停车余量。过慢速边后许可可以升高，预告不能拿当前限速当作车辆极速。 */
+  public void configureDynamics(double accelBps2, double maxSpeedBps, double stopMarginBlocks) {
+    this.stopMarginBlocks = stopMarginBlocks;
     this.accelBps2 = accelBps2;
     this.maxSpeedBps = maxSpeedBps;
   }
@@ -56,16 +63,36 @@ public final class DriverSignalPreview {
   /** 使用当前可保证的 B4 制动力。额外向前扫描一秒的行程，让两次取样之间也能准时亮灯。 */
   public void update(
       double speed, double decel, double responseSeconds, double leadSeconds, long validTicks) {
+    // 关闭提示只取消显示取样，不能丢掉调度申请下一段授权所需的实际制动能力。
+    serviceDecelBps2 = decel;
+    this.responseSeconds = responseSeconds;
     if (!(speed > 0 && decel > 0 && leadSeconds > 0)) {
-      reset();
+      clearSample();
       return;
     }
     this.validTicks = validTicks;
     reactionBlocks = speed * leadSeconds;
-    warningBlocks = speed * speed / (2 * decel) + speed * (responseSeconds + leadSeconds);
-    // 仍由一次有边数上限的前瞻完成。把下一次巡检前可能提起的速度也计入扫描距离。
-    double reach = reachableSpeedBps(speed, leadSeconds + 1);
-    scanBlocks = reach * reach / (2 * decel) + reach * (responseSeconds + leadSeconds + 1);
+    warningBlocks = brakingBlocks(speed, leadSeconds);
+    scanBlocks = brakingBlocks(reachableSpeedBps(speed, leadSeconds + 1), leadSeconds + 1);
+  }
+
+  /** B4 达到全制动力前的行程及其后刹停距离，与司机防护的常用制动线互为正反算。 */
+  private double brakingBlocks(double speed, double delaySeconds) {
+    return speed * speed / (2 * serviceDecelBps2) + speed * (responseSeconds + delaySeconds);
+  }
+
+  /**
+   * 从本拍车头量到下一轮调度被拒后仍能用 B4 停稳的位置。仅用车辆参数，不读取风险提示或司机预告秒数。
+   *
+   * <p>按运行曲线估算巡检间可达到的速度，并预留司机停车余量、整格测距误差和下一物理拍。 调度另计授权末端的净空。无有效制动参数时不增加距离，原有硬窗口仍生效。
+   */
+  public long requiredStopBlocks(double speedBps, double intervalSeconds) {
+    if (!(speedBps > 0 && serviceDecelBps2 > 0)) {
+      return 0;
+    }
+    double reach = reachableSpeedBps(speedBps, intervalSeconds);
+    return (long)
+        Math.ceil(brakingBlocks(reach, intervalSeconds) + stopMarginBlocks + 1 + reach / 20.0);
   }
 
   /** 不含线路安全余量的只读查询距离，0 表示无需预告。 */
@@ -137,6 +164,7 @@ public final class DriverSignalPreview {
     stopBoundary = Double.NaN;
     windowEntry = Double.NaN;
     sample = Optional.empty();
+    clearEdges = List.of();
     boundary = Double.NaN;
   }
 
@@ -161,10 +189,11 @@ public final class DriverSignalPreview {
     }
   }
 
-  /** 只有下一边已在本次硬授权内、沿途无风险时，才能报告继续通行。 */
-  public void proceed(double speedBps, long distance) {
-    if (!hasRisk() && distance > 0 && Double.isFinite(speedBps) && speedBps > 0) {
-      sample = Optional.of(new Indication(SignalAspect.PROCEED, speedBps, distance, false));
+  /** 复用本次前瞻的不可变限速表。第零条边是取样时所在边，沿途过点不刷新样本时钟。 */
+  public void proceed(SignalLookahead.LookaheadResult lookahead, int count, long headProgress) {
+    if (!hasRisk()) {
+      clearEdges = lookahead.edgeSpeedConstraints().subList(1, count);
+      this.headProgress = headProgress;
     }
   }
 
@@ -182,7 +211,23 @@ public final class DriverSignalPreview {
 
   /** 只按里程外推一份尚未越过的预告，禁止把过期样本或已越过的边界显示成下一信号。 */
   public Optional<Indication> next(DriverDirective directive) {
-    if (sample.isEmpty() || !fresh(directive)) {
+    if (!fresh(directive)) {
+      return Optional.empty();
+    }
+    if (sample.isEmpty()) {
+      if (directive.aspect() == SignalAspect.PROCEED && !clearEdges.isEmpty()) {
+        double progress = headProgress + traveled();
+        for (var edge : clearEdges) {
+          if (edge.distanceBlocks() > progress) {
+            return Optional.of(
+                new Indication(
+                    SignalAspect.PROCEED,
+                    edge.speedLimitBps(),
+                    edge.distanceBlocks() - progress,
+                    false));
+          }
+        }
+      }
       return Optional.empty();
     }
     Indication indication = sample.get();
@@ -231,6 +276,11 @@ public final class DriverSignalPreview {
 
   /** 停稳、换端或切换驾驶模式后不沿用原方向的距离。 */
   public void reset() {
+    serviceDecelBps2 = 0;
+    clearSample();
+  }
+
+  private void clearSample() {
     clearIndication();
     warningBlocks = 0;
     scanBlocks = 0;
