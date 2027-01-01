@@ -1978,7 +1978,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return DriverTaskManager.timetables()
         .flatMap(api -> api.getAssignment(trainName))
         .filter(trip -> trip.nextStopSequence().isPresent())
-        .map(trip -> new TaskKey(trip.timetableId(), trip.tripCode(), trip.serviceDate()))
+        .map(DriveSessionManager::keyOf)
         .or(
             () ->
                 plugin
@@ -4066,12 +4066,12 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       settleForDivision(session, link, task, trainName);
     }
     Continuation waiting = continuations.get(session.playerId());
-    if (waiting != null && tickCounter % TASK_TICKS == 0) {
-      if (!session.isStopped()) {
-        continueWithNextTrip(session, trainName);
-      } else if (tickCounter % NEXT_STOP_REFRESH_TICKS == 0) {
-        refreshReservation(session, trainName, waiting);
-      }
+    if (waiting != null
+        && !link.handbackRequested()
+        && tickCounter % (session.isStopped() ? NEXT_STOP_REFRESH_TICKS : TASK_TICKS) == 0
+        && !refreshContinuation(session, trainName, waiting.after())) {
+      requestHandback(session, "trip-reserved");
+      return session.phase() == DriveSession.Phase.ENDED;
     }
     // 终点待命和分行选择各有时限。换端只暂停卡住计时，不抵扣晚点。
     Wait wait = Wait.ROUTINE;
@@ -4399,17 +4399,40 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return reservation;
   }
 
-  /** 终点站结算后列车开出了下一趟：把这一趟记成新的驾驶中任务，单独计分。 */
-  private void continueWithNextTrip(DriveSession session, String trainName) {
-    Continuation waiting = continuations.get(session.playerId());
+  /**
+   * 待命时按最新派车更新预约，开出后才登记新任务。派车和起步可能在同一拍，车次绑定切换后仍要核对实际担当的班次。
+   *
+   * @return 还能继续驾驶时为 {@code true}，下一班已由别人领取或预留时须交还列车
+   */
+  boolean refreshContinuation(DriveSession session, String trainName, TaskKey after) {
     Optional<TimetableApi.TrainAssignment> assignment =
         DriverTaskManager.timetables().flatMap(api -> api.getAssignment(trainName));
-    if (waiting == null || assignment.isEmpty() || sameTrip(waiting.after(), assignment.get())) {
-      return;
+    if (assignment.isEmpty()) {
+      return true;
     }
+    if (sameTrip(after, assignment.get())) {
+      if (!session.isStopped()) {
+        return true;
+      }
+      Player player = Bukkit.getPlayer(session.playerId());
+      return player == null || reserveNext(session, player, trainName).taken().isEmpty();
+    }
+    TaskKey key = keyOf(assignment.get());
+    if (tasks
+        .claimantOf(key)
+        .filter(holder -> !holder.playerId().equals(session.playerId()))
+        .isPresent()) {
+      return false;
+    }
+    if (!session.isStopped()) {
+      continueWithNextTrip(session, trainName, key);
+    }
+    return true;
+  }
+
+  /** 终点站结算后列车开出了下一趟：把这一趟记成新的驾驶中任务，单独计分。 */
+  private void continueWithNextTrip(DriveSession session, String trainName, TaskKey key) {
     continuations.remove(session.playerId());
-    TimetableApi.TrainAssignment current = assignment.get();
-    TaskKey key = new TaskKey(current.timetableId(), current.tripCode(), current.serviceDate());
     // 从起点站记起：车次绑定晚于起步时，停靠进度可能已推进，但这一趟的发车仍是驾驶员开出的。adopt 同时放掉留着的班次。
     DriverTaskManager.ClaimOutcome outcome =
         adoptTrip(session, trainName, key, 0, DriverTask.SOURCE_CONTINUATION);
@@ -4938,7 +4961,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
       return;
     }
     TimetableApi.TrainAssignment current = assignment.get();
-    TaskKey key = new TaskKey(current.timetableId(), current.tripCode(), current.serviceDate());
+    TaskKey key = keyOf(current);
     if (current.nextStopSequence().isEmpty()) {
       // 这一趟已到终点：等列车开出下一趟时再记成任务。本次驾驶没结算过任何一趟，离开时不说“已结算”。
       continuations.put(
@@ -5164,16 +5187,6 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
   }
 
   /**
-   * 替驾驶员留下这列车按交路接续的下一班：先放掉他原来留着的，再留此刻查到的那一班。
-   *
-   * @return 留下的那一班；没有下一班或已被别人领走时为空
-   */
-  private Optional<TimetableService.DueTrip> reserveNextTrip(
-      DriveSession session, Player player, String trainName) {
-    return reserveNext(session, player, trainName).trip();
-  }
-
-  /**
    * 替驾驶员留下一班的结果。
    *
    * @param trip 留下的那一班
@@ -5184,7 +5197,7 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     static final Reservation NOT_OFFERED = new Reservation(Optional.empty(), Optional.empty());
   }
 
-  /** 同 {@link #reserveNextTrip}，并带回留不下时被别人领走的那一班。 */
+  /** 按交路更新接续预约。换班时释放旧预约，并区分没有下一班和下一班已被他人领取。 */
   private Reservation reserveNext(DriveSession session, Player player, String trainName) {
     Optional<TimetableService.DueTrip> due =
         plugin.getTimetableService().flatMap(service -> service.nextDepartureOf(trainName));
@@ -5203,15 +5216,8 @@ public final class DriveSessionManager implements DrivePacketListener.Host {
     return new Reservation(due, Optional.empty());
   }
 
-  /** 等接续期间（列车还绑着刚跑完的那一趟）重新核对留着的班次：接续车次被取消或换车担当时，放掉旧的、改留现在的那一班。 */
-  private void refreshReservation(DriveSession session, String trainName, Continuation waiting) {
-    Player player = Bukkit.getPlayer(session.playerId());
-    Optional<TimetableApi.TrainAssignment> assignment =
-        DriverTaskManager.timetables().flatMap(api -> api.getAssignment(trainName));
-    if (player == null || assignment.isEmpty() || !sameTrip(waiting.after(), assignment.get())) {
-      return;
-    }
-    reserveNextTrip(session, player, trainName);
+  private static TaskKey keyOf(TimetableApi.TrainAssignment trip) {
+    return new TaskKey(trip.timetableId(), trip.tripCode(), trip.serviceDate());
   }
 
   private static boolean sameTrip(TaskKey key, TimetableApi.TrainAssignment assignment) {

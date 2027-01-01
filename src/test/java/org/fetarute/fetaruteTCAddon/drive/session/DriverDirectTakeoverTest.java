@@ -1,6 +1,7 @@
 package org.fetarute.fetaruteTCAddon.drive.session;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -185,19 +186,54 @@ class DriverDirectTakeoverTest {
   void respectsNextReservationAtTerminal() {
     try (var api = mockStatic(DriverTaskManager.class)) {
       var current = assign(api);
-      var table = mock(Timetable.class);
-      when(table.id()).thenReturn(TRIP.timetableId());
-      var trip = mock(TimetableTrip.class);
-      when(trip.tripCode()).thenReturn("X2");
-      var next = new TimetableService.DueTrip(table, trip, TRIP.serviceDate(), Instant.now());
-      when(timetable.nextDepartureOf(TRAIN)).thenReturn(Optional.of(next));
-      var key = new TaskKey(TRIP.timetableId(), "X2", TRIP.serviceDate());
+      var key = nextDeparture("X2");
       assertTrue(drive.tasks().reserve(UUID.randomUUID(), "Bob", key));
       assertTrue(drive.takeoverRefusal(driver, TRAIN, false, false).isEmpty());
       when(current.nextStopSequence()).thenReturn(Optional.empty());
       assertEquals(
           Optional.of(StartOutcome.RESERVED_BY_OTHER),
           drive.takeoverRefusal(driver, TRAIN, false, false));
+    }
+  }
+
+  private TaskKey nextDeparture(String code) {
+    var table = mock(Timetable.class);
+    when(table.id()).thenReturn(TRIP.timetableId());
+    var trip = mock(TimetableTrip.class);
+    when(trip.tripCode()).thenReturn(code);
+    var next = new TimetableService.DueTrip(table, trip, TRIP.serviceDate(), Instant.now());
+    when(timetable.nextDepartureOf(TRAIN)).thenReturn(Optional.of(next));
+    return new TaskKey(TRIP.timetableId(), code, TRIP.serviceDate());
+  }
+
+  @Test
+  @DisplayName("待命中换班时释放原预约，改派到他人的车次必须交还，起步同拍换班也不能抢车")
+  void reassignmentWhileWaiting() {
+    try (var bukkit = mockStatic(Bukkit.class);
+        var api = mockStatic(DriverTaskManager.class)) {
+      UUID id = driver.getUniqueId();
+      bukkit.when(() -> Bukkit.getPlayer(id)).thenReturn(driver);
+      var current = assign(api);
+      when(current.nextStopSequence()).thenReturn(Optional.empty());
+      DriveSession session = mock(DriveSession.class);
+      when(session.playerId()).thenReturn(id);
+      when(session.isStopped()).thenReturn(true);
+      TaskKey original = nextDeparture("X2");
+      assertTrue(drive.refreshContinuation(session, TRAIN, TRIP));
+      assertEquals(Optional.of(original), drive.tasks().reservationOf(id));
+
+      UUID other = UUID.randomUUID();
+      TaskKey replacement = nextDeparture("X3");
+      assertTrue(drive.tasks().reserve(other, "Bob", replacement));
+      assertFalse(drive.refreshContinuation(session, TRAIN, TRIP));
+      assertTrue(drive.tasks().reservationOf(id).isEmpty());
+      assertEquals(Optional.of(replacement), drive.tasks().reservationOf(other));
+
+      when(current.tripCode()).thenReturn(replacement.tripCode());
+      when(session.isStopped()).thenReturn(false);
+      assertFalse(drive.refreshContinuation(session, TRAIN, TRIP));
+      assertTrue(drive.tasks().activeTaskOf(id).isEmpty());
+      assertEquals(Optional.of(replacement), drive.tasks().reservationOf(other));
     }
   }
 
