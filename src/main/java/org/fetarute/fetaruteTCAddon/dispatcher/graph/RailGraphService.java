@@ -1293,7 +1293,7 @@ public final class RailGraphService {
   public enum CellPlacement {
     /** 落在足迹进了方块索引的区间上：可以只封锁这些区间。 */
     INDEXED,
-    /** 不在索引里，但可能落在足迹没进索引的区间上：判不了。 */
+    /** 可能落在足迹没进索引的区间上，即使同一位置还命中了其他已索引区间也判不了。 */
     MAY_TOUCH_UNINDEXED,
     /** 与生效图里的任何区间都无关。 */
     OFF_GRAPH
@@ -1303,8 +1303,7 @@ public final class RailGraphService {
   public static final double UNINDEXED_REACH_MARGIN_BLOCKS = 2.0;
 
   /**
-   * 方块与生效图的关系：先查方块索引；查不到时，足迹没进索引的区间（不完整取证建的）只能用几何上界判断——长 L 的区间上任一点离较近一端不超过 L/2，离两端都超过
-   * L/2（加余量）的方块一定不在它上面。
+   * 方块与生效图的关系：先排除缺足迹的区间，以免平交处已索引的线路掩盖另一条线路。长 L 的区间上任一点离较近一端不超过 L/2，离两端都超过 L/2（加余量）的方块一定不在它上面。
    *
    * <p>生效图没有方块索引时，所有区间都按没进索引处理。世界没有生效图时为 {@link CellPlacement#OFF_GRAPH}。
    */
@@ -1315,17 +1314,18 @@ public final class RailGraphService {
     if (snapshot == null) {
       return CellPlacement.OFF_GRAPH;
     }
-    Optional<RailInterlockingState> index = cellIndexOf(snapshot.graph());
-    if (index.isPresent() && !index.get().edgesForCell(cell).isEmpty()) {
-      return CellPlacement.INDEXED;
-    }
     var graph = snapshot.graph();
     var missing = unindexedEdgeCache.get(worldId);
     if (missing == null || missing.graph() != graph) {
       missing = UnindexedEdges.of(graph);
       unindexedEdgeCache.put(worldId, missing);
     }
-    return missing.mayTouch(cell) ? CellPlacement.MAY_TOUCH_UNINDEXED : CellPlacement.OFF_GRAPH;
+    if (missing.mayTouch(cell)) {
+      return CellPlacement.MAY_TOUCH_UNINDEXED;
+    }
+    return cellIndexOf(graph).filter(index -> !index.edgesForCell(cell).isEmpty()).isPresent()
+        ? CellPlacement.INDEXED
+        : CellPlacement.OFF_GRAPH;
   }
 
   /** 区间的足迹是否进了生效图的方块索引。 */

@@ -124,6 +124,10 @@ class RailGraphServicePendingRebuildTest {
     var walked = graph(Map.of(AB, cells(0, 9)), A, B);
     var mixed = graph(Map.of(AB, cells(0, 9), CD, Set.of()), A, B, C, D);
     var pending = Set.of(trackEdit(5));
+    var service = serviceWith(mixed);
+    assertEquals(CellPlacement.MAY_TOUCH_UNINDEXED, service.placementOf(WORLD, cell(5)));
+    service.markPendingRebuild(WORLD, pending);
+    assertFalse(service.pendingRebuildLocatable(WORLD));
     org.junit.jupiter.api.Assertions.assertThrows(
         IllegalStateException.class,
         () -> RailGraphService.planReleases(mixed, Optional.of(walked), pending));

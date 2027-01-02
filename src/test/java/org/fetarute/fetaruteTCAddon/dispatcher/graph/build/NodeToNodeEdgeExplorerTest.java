@@ -19,6 +19,7 @@ import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
 import com.bergerkiller.bukkit.tc.rails.type.RailTypeRegular;
 import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -33,6 +34,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.ExploredRailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSettings;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfall;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplitter;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockTrackProbe;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.NodeToNodeEdgeExplorer.WalkerStep;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
@@ -433,6 +435,16 @@ final class NodeToNodeEdgeExplorerTest {
     } else {
       assertTrue(edge.autoBlockSplit().isPresent(), () -> edge.autoBlockShortfall().toString());
       assertEquals(1, edge.autoBlockSplit().orElseThrow().anchors().size());
+      var split = AutoBlockSplitter.apply(explorer.getExploredEdges(), Set.of(OTHER, START));
+      var anchor = edge.autoBlockSplit().orElseThrow().anchors().get(0).nodeId();
+      var near = split.edges().get(EdgeId.undirected(OTHER, anchor)).footprint().cells();
+      var far = split.edges().get(EdgeId.undirected(START, anchor)).footprint().cells();
+      var entrance = new RailFootprintCell(Math.min(0, neighborX), 0, 0);
+      assertTrue(near.contains(entrance), "切分后道岔端仍须包含所有入口足迹");
+      assertFalse(far.contains(entrance), "入口不属于另一端");
+      var union = new HashSet<>(near);
+      union.addAll(far);
+      assertEquals(edge.footprint().cells(), union);
     }
   }
 

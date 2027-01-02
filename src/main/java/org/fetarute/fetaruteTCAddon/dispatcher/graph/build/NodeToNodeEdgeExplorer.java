@@ -519,15 +519,17 @@ public final class NodeToNodeEdgeExplorer {
           ws.samples == null
               ? CandidateSplit.NONE
               : planAutoBlockSplit(ws.samples, startNodeId, measuredDistance, distance);
-      discoveredEdges
-          .computeIfAbsent(edgeId, ignored -> new ExploredRailEdgeAccumulator())
-          .recordCandidate(
-              distance,
-              ws.footprintCells,
-              ws.footprintCaptured,
-              split.split(),
-              split.shortfall(),
-              ws.interiorCells(currentTask.startAnchor));
+      var accumulator =
+          discoveredEdges.computeIfAbsent(edgeId, ignored -> new ExploredRailEdgeAccumulator());
+      var interior =
+          ws.recordEndpoints(accumulator, startNodeId, targetNodeId, currentTask.startAnchor);
+      accumulator.recordCandidate(
+          distance,
+          ws.footprintCells,
+          ws.footprintCaptured,
+          split.split(),
+          split.shortfall(),
+          interior);
       debugLogger.accept(
           "发现边: " + startNodeId + " ↔ " + targetNodeId + " len=" + distance + " blocks");
 
@@ -984,20 +986,27 @@ public final class NodeToNodeEdgeExplorer {
     }
 
     /**
-     * 仅供自动闭塞比较中间轨迹，不改实测里程、联锁足迹或切分方案。
+     * 记录自动闭塞切分后仍需保留的两端足迹，返回用于比较各候选的中间轨迹。
      *
      * <p>第 0 段预留给起点，TC 首次 moveFull 原地报告出发轨。道岔补探从邻轨起步时， 若第 1 段是该邻轨、第 2 段立即回到起点道岔，两段都在区间入口之前。
      * 直接向外走的邻轨仍属于区间。绕行后才回到起点也不能裁掉。
      */
-    Set<RailFootprintCell> interiorCells(RailBlockPos startAnchor) {
-      if (samples == null || samples.size() < 3) {
+    Set<RailFootprintCell> recordEndpoints(
+        ExploredRailEdgeAccumulator accumulator, NodeId from, NodeId to, RailBlockPos startAnchor) {
+      if (samples == null) {
         return Set.of();
       }
       boolean viaStart =
           neighborStart.isPresent()
+              && samples.size() >= 3
               && neighborStart.get().equals(samples.get(1).rail)
               && samples.get(2).rail.equals(startAnchor);
-      return cellsOf(samples, viaStart ? 3 : 1, samples.size() - 2);
+      int firstInterior = viaStart ? 3 : 1;
+      for (int i = 0; i < firstInterior; i++) {
+        accumulator.recordEndpoint(from, samples.get(i).cells);
+      }
+      accumulator.recordEndpoint(to, samples.get(samples.size() - 1).cells);
+      return cellsOf(samples, firstInterior, samples.size() - 2);
     }
   }
 
