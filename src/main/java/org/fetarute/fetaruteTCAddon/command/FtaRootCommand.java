@@ -108,6 +108,9 @@ public final class FtaRootCommand implements CommandExecutor, TabCompleter {
     options.add("help");
     options.add("company");
     options.add("operator");
+    if (sender instanceof org.bukkit.entity.Player && sender.hasPermission("fetarute.editor")) {
+      options.add("editor");
+    }
     options.add("line");
     options.add("route");
     options.add("station");

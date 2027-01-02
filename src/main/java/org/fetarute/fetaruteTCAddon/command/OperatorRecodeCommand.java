@@ -279,17 +279,7 @@ final class OperatorRecodeCommand {
   /** 改码共用同一套在途、排队和已领票检查，防止已下发的旧代码在提交后重新写回。 */
   static boolean activeServices(
       FetaruteTCAddon plugin, Set<UUID> routes, OperatorDispatchRename rename) {
-    return plugin.getRouteProgressRegistry().stream()
-            .flatMap(r -> r.snapshot().values().stream())
-            .anyMatch(
-                e ->
-                    e.routeUuid() != null
-                        ? routes.contains(e.routeUuid())
-                        : plugin
-                            .getRouteDefinitionCache()
-                            .flatMap(cache -> cache.findUuid(e.routeId()))
-                            .filter(routes::contains)
-                            .isPresent())
+    return FtaRouteCommand.hasActiveRoute(plugin, routes)
         || plugin.getSpawnManager().stream()
             .flatMap(m -> m.snapshotQueue().stream())
             .anyMatch(t -> t.source() != TripSource.ON_DEMAND && rename.affected(t))

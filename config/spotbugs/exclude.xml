@@ -29,6 +29,12 @@
         <Method name="getPortalLinks"/>
         <Bug pattern="EI_EXPOSE_REP"/>
     </Match>
+    <!-- 编辑器监听与主线程回调必须绑定 Bukkit 托管的原插件实例，只排除此句柄。 -->
+    <Match>
+        <Class name="org.fetarute.fetaruteTCAddon.editor.EditorService"/>
+        <Field name="plugin"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
     <!-- 待重建查询命令共享 Bukkit 托管的插件实例，句柄不能复制。 -->
     <Match>
         <Class name="org.fetarute.fetaruteTCAddon.command.FtaGraphRebuildCommand"/>

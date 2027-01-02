@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import org.fetarute.fetaruteTCAddon.storage.dialect.MySqlDialect;
 import org.fetarute.fetaruteTCAddon.storage.dialect.SqlDialect;
 import org.fetarute.fetaruteTCAddon.storage.dialect.SqliteDialect;
 
@@ -39,39 +40,96 @@ public final class StorageSchema {
     Objects.requireNonNull(dialect, "dialect");
     List<String> ddl = new ArrayList<>();
     ddl.add(playerIdentities(dialect));
-    ddl.add(uniqueIndex("player_identities_uuid", "player_identities", "player_uuid"));
+    ddl.add(uniqueIndex(dialect, "player_identities_uuid", "player_identities", "player_uuid"));
     ddl.add(companies(dialect));
-    ddl.add(uniqueIndex("companies_code", "companies", "code"));
+    ddl.add(uniqueIndex(dialect, "companies_code", "companies", "code"));
     ddl.add(companyMembers(dialect));
-    ddl.add(index("company_members_player", "company_members", "player_identity_id"));
+    ddl.add(index(dialect, "company_members_player", "company_members", "player_identity_id"));
     ddl.add(companyMemberInvites(dialect));
-    ddl.add(index("company_member_invites_player", "company_member_invites", "player_identity_id"));
+    ddl.add(
+        index(
+            dialect,
+            "company_member_invites_player",
+            "company_member_invites",
+            "player_identity_id"));
     ddl.add(operators(dialect));
     ddl.add(lines(dialect));
-    ddl.add(uniqueIndex("lines_code", "lines", "operator_id, code"));
+    ddl.add(uniqueIndex(dialect, "lines_code", "lines", "operator_id, code"));
     ddl.add(stations(dialect));
-    ddl.add(uniqueIndex("stations_code", "stations", "operator_id, code"));
+    ddl.add(uniqueIndex(dialect, "stations_code", "stations", "operator_id, code"));
     ddl.add(stationGroups(dialect));
     ddl.add(stationGroupMembers(dialect));
     ddl.add(controlZones(dialect));
     ddl.add(controlZoneMembers(dialect));
     ddl.add(routes(dialect));
-    ddl.add(uniqueIndex("routes_code", "routes", "line_id, code"));
+    ddl.add(uniqueIndex(dialect, "routes_code", "routes", "line_id, code"));
     ddl.add(routeStops(dialect));
-    ddl.add(index("route_stops_route", "route_stops", "route_id"));
+    ddl.add(
+        formatDdl(
+            """
+        CREATE TABLE IF NOT EXISTS %s (
+          preview_id %s PRIMARY KEY,
+          identity_id %s NOT NULL,
+          route_id %s NOT NULL,
+          stop_seq %s NOT NULL,
+          before_secs %s,
+          after_secs %s NOT NULL,
+          revision %s NOT NULL,
+          committed_at %s NOT NULL
+        );
+        """,
+            table("editor_dwell_receipts"),
+            dialect.uuidType(),
+            dialect.uuidType(),
+            dialect.uuidType(),
+            dialect.intType(),
+            dialect.intType(),
+            dialect.intType(),
+            dialect.stringType(),
+            dialect.timestampType()));
+    ddl.add(
+        formatDdl(
+            """
+        CREATE TABLE IF NOT EXISTS %s (
+          preview_id %s PRIMARY KEY,
+          identity_id %s NOT NULL,
+          route_id %s NOT NULL,
+          before_stop %s NOT NULL,
+          after_stop %s NOT NULL,
+          revision %s NOT NULL,
+          committed_at %s NOT NULL
+        );
+        """,
+            table("editor_stop_receipts"),
+            dialect.uuidType(),
+            dialect.uuidType(),
+            dialect.uuidType(),
+            dialect.textType(),
+            dialect.textType(),
+            dialect.stringType(),
+            dialect.timestampType()));
+    ddl.add(index(dialect, "route_stops_route", "route_stops", "route_id"));
     ddl.add(timetables(dialect));
-    ddl.add(uniqueIndex("timetables_code", "timetables", "line_id, code"));
-    ddl.add(index("timetables_status", "timetables", "status"));
+    ddl.add(uniqueIndex(dialect, "timetables_code", "timetables", "line_id, code"));
+    ddl.add(index(dialect, "timetables_status", "timetables", "status"));
     ddl.add(timetableTrips(dialect));
-    ddl.add(uniqueIndex("timetable_trips_code", "timetable_trips", "timetable_id, trip_code"));
-    ddl.add(index("timetable_trips_route", "timetable_trips", "route_id"));
+    ddl.add(
+        uniqueIndex(dialect, "timetable_trips_code", "timetable_trips", "timetable_id, trip_code"));
+    ddl.add(index(dialect, "timetable_trips_route", "timetable_trips", "route_id"));
     ddl.add(timetableDuties(dialect));
-    ddl.add(uniqueIndex("timetable_duties_code", "timetable_duties", "timetable_id, duty_code"));
+    ddl.add(
+        uniqueIndex(
+            dialect, "timetable_duties_code", "timetable_duties", "timetable_id, duty_code"));
     ddl.add(timetableBaselines(dialect));
     ddl.add(timetablePlatformPlans(dialect));
-    ddl.add(index("timetable_baselines_neighbor", "timetable_baselines", "neighbor_timetable_id"));
+    ddl.add(
+        index(
+            dialect,
+            "timetable_baselines_neighbor",
+            "timetable_baselines",
+            "neighbor_timetable_id"));
     ddl.add(hudTemplates(dialect));
-    ddl.add(uniqueIndex("hud_templates_key", "hud_templates", "company_id, type, name"));
+    ddl.add(uniqueIndex(dialect, "hud_templates_key", "hud_templates", "company_id, type, name"));
     ddl.add(hudLineBindings(dialect));
     ddl.add(consistPlans(dialect));
     ddl.add(timetablePlans(dialect));
@@ -80,19 +138,19 @@ public final class StorageSchema {
     ddl.add(pidsBulletins(dialect));
     ddl.add(pendingCalls(dialect));
     ddl.add(railNodes(dialect, "rail_nodes"));
-    ddl.add(index("rail_nodes_world", "rail_nodes", "world_id"));
+    ddl.add(index(dialect, "rail_nodes_world", "rail_nodes", "world_id"));
     // 拆牌、建牌同步按坐标查删节点（主线程同步执行），不能扫整个世界。
-    ddl.add(index("rail_nodes_position", "rail_nodes", "world_id, x, y, z"));
+    ddl.add(index(dialect, "rail_nodes_position", "rail_nodes", "world_id, x, y, z"));
     ddl.add(railNodes(dialect, "rail_snapshot_nodes"));
-    ddl.add(index("rail_snapshot_nodes_world", "rail_snapshot_nodes", "world_id"));
+    ddl.add(index(dialect, "rail_snapshot_nodes_world", "rail_snapshot_nodes", "world_id"));
     ddl.add(railPendingRebuildCells(dialect));
     ddl.add(railEdges(dialect));
-    ddl.add(index("rail_edges_world", "rail_edges", "world_id"));
+    ddl.add(index(dialect, "rail_edges_world", "rail_edges", "world_id"));
     ddl.add(railInterlockingSnapshots(dialect));
     ddl.add(railEdgeOverrides(dialect));
-    ddl.add(index("rail_edge_overrides_world", "rail_edge_overrides", "world_id"));
+    ddl.add(index(dialect, "rail_edge_overrides_world", "rail_edge_overrides", "world_id"));
     ddl.add(railComponentCautions(dialect));
-    ddl.add(index("rail_component_cautions_world", "rail_component_cautions", "world_id"));
+    ddl.add(index(dialect, "rail_component_cautions_world", "rail_component_cautions", "world_id"));
     ddl.add(railGraphSnapshots(dialect));
     ddl.add(railPortalLinks(dialect));
     ddl.add(
@@ -127,8 +185,13 @@ public final class StorageSchema {
         );
         """,
             table("passport_duty_credits"), dialect.uuidType(), table("drive_task_records")));
-    ddl.add(index("drive_task_records_player", "drive_task_records", "player_uuid, finished_at"));
-    ddl.add(index("drive_task_records_finished", "drive_task_records", "finished_at"));
+    ddl.add(
+        index(
+            dialect,
+            "drive_task_records_player",
+            "drive_task_records",
+            "player_uuid, finished_at"));
+    ddl.add(index(dialect, "drive_task_records_finished", "drive_task_records", "finished_at"));
     ddl.add(driveLicenses(dialect));
     ddl.add(driveLicenseTraining(dialect));
     return Collections.unmodifiableList(ddl);
@@ -1245,20 +1308,21 @@ public final class StorageSchema {
     return template.replace("\n", "%n").formatted(args);
   }
 
-  private String uniqueIndex(String name, String table, String columns) {
-    return indexInternal(name, table, columns, true);
+  private String uniqueIndex(SqlDialect dialect, String name, String table, String columns) {
+    return indexInternal(dialect, name, table, columns, true);
   }
 
-  private String index(String name, String table, String columns) {
-    return indexInternal(name, table, columns, false);
+  private String index(SqlDialect dialect, String name, String table, String columns) {
+    return indexInternal(dialect, name, table, columns, false);
   }
 
-  private String indexInternal(String name, String table, String columns, boolean unique) {
+  private String indexInternal(
+      SqlDialect dialect, String name, String table, String columns, boolean unique) {
     Objects.requireNonNull(name, "name");
     String qualifier = unique ? "UNIQUE " : "";
     return "CREATE "
         + qualifier
-        + "INDEX IF NOT EXISTS "
+        + (dialect instanceof MySqlDialect ? "INDEX " : "INDEX IF NOT EXISTS ")
         + indexName(name)
         + " ON "
         + table(table)

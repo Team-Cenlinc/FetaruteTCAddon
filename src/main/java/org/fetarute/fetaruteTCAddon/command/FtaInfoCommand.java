@@ -61,6 +61,13 @@ public final class FtaInfoCommand {
         locale.component("command.help.entry-help"),
         ClickEvent.runCommand("/fta help"),
         locale.component("command.help.hover-help"));
+    if (sender instanceof org.bukkit.entity.Player && sender.hasPermission("fetarute.editor")) {
+      sendHelpEntry(
+          sender,
+          locale.component("command.help.entry-editor"),
+          ClickEvent.runCommand("/fta editor"),
+          locale.component("command.help.hover-editor"));
+    }
     if (sender.hasPermission("fetarute.passport")) {
       sendHelpEntry(
           sender,

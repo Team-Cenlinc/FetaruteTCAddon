@@ -1,7 +1,9 @@
 package org.fetarute.fetaruteTCAddon.storage;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.SQLException;
 import java.util.List;
 import org.fetarute.fetaruteTCAddon.storage.dialect.MySqlDialect;
 import org.fetarute.fetaruteTCAddon.storage.dialect.PostgresDialect;
@@ -9,6 +11,27 @@ import org.fetarute.fetaruteTCAddon.storage.schema.StorageSchema;
 import org.junit.jupiter.api.Test;
 
 final class StorageSchemaDialectTest {
+
+  /** 重启会重复建索引。只允许忽略 MySQL 重名，不能吞掉唯一性冲突或建表错误。 */
+  @Test
+  void mysqlCreatesIndexesAndOnlyAcceptsExistingNames() {
+    var schema = new StorageSchema();
+    var mysql = new MySqlDialect();
+    var statements = schema.statements(mysql);
+    assertTrue(statements.stream().noneMatch(s -> s.contains("INDEX IF NOT EXISTS")));
+    var index =
+        statements.stream()
+            .filter(s -> s.startsWith("CREATE UNIQUE INDEX "))
+            .findFirst()
+            .orElseThrow();
+    var duplicate = new SQLException("duplicate key name", "42000", 1061);
+    assertTrue(StorageManager.existingIndex(mysql, index, duplicate));
+    assertFalse(StorageManager.existingIndex(mysql, statements.getFirst(), duplicate));
+    assertFalse(StorageManager.existingIndex(new PostgresDialect(), index, duplicate));
+    assertFalse(
+        StorageManager.existingIndex(
+            mysql, index, new SQLException("duplicate entry", "23000", 1062)));
+  }
 
   /** 未派出叫车表三种方言都建得出来，列与可空约束一致。 */
   @Test

@@ -111,6 +111,7 @@ public final class HikariDataSourceFactory {
 
   private static void configureMySql(
       HikariConfig config, ConfigManager.MySqlSettings mysql, LoggerManager logger) {
+    // Connector/J 的 characterEncoding 接受 Java 字符集名称，不能填 MySQL 的 utf8mb4。
     String jdbcUrl =
         "jdbc:mysql://"
             + mysql.address()
@@ -118,7 +119,7 @@ public final class HikariDataSourceFactory {
             + mysql.port()
             + "/"
             + mysql.database()
-            + "?useSSL=false&allowPublicKeyRetrieval=true&useUnicode=true&characterEncoding=utf8mb4"
+            + "?useSSL=false&allowPublicKeyRetrieval=true&useUnicode=true&characterEncoding=UTF-8"
             + "&serverTimezone=UTC";
     config.setJdbcUrl(jdbcUrl);
     config.setUsername(mysql.username());
