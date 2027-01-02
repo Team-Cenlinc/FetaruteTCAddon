@@ -1,6 +1,9 @@
 package org.fetarute.fetaruteTCAddon.dispatcher.graph;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -9,6 +12,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockShortfal
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.autoblock.AutoBlockSplit;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailEdgeFootprint;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
+import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 
 /**
  * 汇总同一 {@link EdgeId} 的多条成功探索候选。
@@ -25,12 +29,23 @@ public final class ExploredRailEdgeAccumulator {
 
   private int shortestLengthBlocks = Integer.MAX_VALUE;
   private final Set<RailFootprintCell> cells = new TreeSet<>();
+  private final Map<NodeId, Set<RailFootprintCell>> endpointCells = new HashMap<>();
   private boolean hasCandidate;
   private boolean everyCandidateCaptured = true;
   private Set<RailFootprintCell> firstInteriorCells;
   private boolean singleTrack = true;
   private Optional<AutoBlockSplit> shortestSplit = Optional.empty();
   private Optional<AutoBlockShortfall> shortestShortfall = Optional.empty();
+
+  /**
+   * 按有名端点汇总候选在中间轨迹之外的足迹。反向探索时起终点互换，不能按候选到达顺序决定归属。
+   *
+   * @param endpoint 当前候选的起点或终点
+   * @param footprint 已计入候选总足迹的端部轨道段
+   */
+  public void recordEndpoint(NodeId endpoint, Collection<RailFootprintCell> footprint) {
+    endpointCells.computeIfAbsent(endpoint, ignored -> new TreeSet<>()).addAll(footprint);
+  }
 
   /**
    * 记录一条已到达目标节点的候选进路。
@@ -127,8 +142,27 @@ public final class ExploredRailEdgeAccumulator {
     return new ExploredRailEdge(
         shortestLengthBlocks,
         new RailEdgeFootprint(RailEdgeFootprint.CURRENT_FORMAT_VERSION, footprintComplete, cells),
-        splitKept ? shortestSplit : Optional.empty(),
+        splitKept ? shortestSplit.map(this::includeEndpoints) : Optional.empty(),
         splitKept || shortestSplit.isEmpty() ? shortestShortfall : Optional.of(abandoned()));
+  }
+
+  /** 最短走行决定里程和切点。其他走行多出的端部足迹仅并入同一端的子区间，保留中间各段的独立联锁范围。 */
+  private AutoBlockSplit includeEndpoints(AutoBlockSplit split) {
+    var segments = new ArrayList<>(split.cells());
+    boolean changed = false;
+    for (var entry : endpointCells.entrySet()) {
+      int index = split.from().equals(entry.getKey()) ? 0 : segments.size() - 1;
+      var original = segments.get(index);
+      if (!original.containsAll(entry.getValue())) {
+        var merged = new TreeSet<>(original);
+        merged.addAll(entry.getValue());
+        segments.set(index, merged);
+        changed = true;
+      }
+    }
+    return changed
+        ? new AutoBlockSplit(split.from(), split.anchors(), split.lengths(), segments)
+        : split;
   }
 
   /**

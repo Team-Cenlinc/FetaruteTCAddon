@@ -311,6 +311,42 @@ class AutoBlockPlannerTest {
     assertEquals(OptionalInt.of(1), plan.firstMissedPiece());
   }
 
+  /** TCC 换段时 TC 会向前挪一个浮点刻度，连续一格的轨段仍能在中点设点。 */
+  @Test
+  void oneBlockTccPiecesKeepTheirMidpointsAfterSmallAdvance() {
+    double step = 1.0 - Math.ulp(2048.0);
+    var pieces = new ArrayList<Piece>();
+    for (int i = 0; i < 512; i++) {
+      pieces.add(new Piece(i * step, (i + 1) * step, true));
+    }
+    var plan = AutoBlockPlanner.plan(pieces, 512 * step, SPACING_128, AnchorCheck.ACCEPT_ALL);
+    assertEquals(3, plan.cuts().size());
+    for (Cut cut : plan.cuts()) {
+      assertEquals((cut.pieceIndex() + 0.5) * step, cut.distance(), EPSILON);
+    }
+    var ambiguous =
+        AutoBlockPlanner.plan(
+            pieces,
+            512 * step,
+            SPACING_128,
+            (index, position) -> Optional.of(AutoBlockShortfall.Reason.ANCHOR_AMBIGUOUS));
+    assertTrue(ambiguous.cuts().isEmpty());
+    assertTrue(ambiguous.reasons().contains(AutoBlockShortfall.Reason.ANCHOR_AMBIGUOUS));
+  }
+
+  /** 确实短于一格的轨段不能靠浮点容差放点。 */
+  @Test
+  void shortTccPieceStillRequiresBothMargins() {
+    var pieces =
+        List.of(
+            new Piece(0, 99.5, false),
+            new Piece(99.5, 100.499, true),
+            new Piece(100.499, 200, false));
+    var plan = AutoBlockPlanner.plan(pieces, 200, SPACING_128, AnchorCheck.ACCEPT_ALL);
+    assertTrue(plan.cuts().isEmpty());
+    assertEquals(Set.of(AutoBlockShortfall.Reason.NO_ROOM), plan.reasons());
+  }
+
   /** 一格一段的平直轨只能在本格中心设点。现场碰到支线时在同一窗口另选。 */
   @Test
   void ordinaryRailsKeepLengthAndRetryOnlyNearbyAnchors() {

@@ -24,6 +24,9 @@ public final class AutoBlockPlanner {
   /** 闭塞点离所在轨道段两端的最小距离（格）：段边界上的点按方块反查时会落到相邻段。 */
   public static final double PIECE_MARGIN_BLOCKS = 0.5;
 
+  /** TC 换段时沿运动方向前移一个浮点刻度，给一格轨段两侧余量相交的判定留出坐标尾差。 */
+  private static final double PIECE_LENGTH_EPSILON = 1.0e-8;
+
   /** 换位置重试的步长（格）：锚点按方块记，挪一格就换一个方块。 */
   static final double RETRY_STEP_BLOCKS = 1.0;
 
@@ -229,8 +232,15 @@ public final class AutoBlockPlanner {
         blocked.add(piece.blocker().orElseThrow());
         continue;
       }
-      double from = Math.max(low, piece.entryDistance() + PIECE_MARGIN_BLOCKS);
-      double to = Math.min(high, piece.exitDistance() - PIECE_MARGIN_BLOCKS);
+      double from = piece.entryDistance() + PIECE_MARGIN_BLOCKS;
+      double to = piece.exitDistance() - PIECE_MARGIN_BLOCKS;
+      if (from > to && from - to <= PIECE_LENGTH_EPSILON) {
+        // 只补回被舍入误差挤掉的中点，再按原窗口与最小间距筛选。
+        from = (from + to) / 2.0;
+        to = from;
+      }
+      from = Math.max(low, from);
+      to = Math.min(high, to);
       if (usedPieces.contains(pieceIndex) || from > to) {
         blocked.add(AutoBlockShortfall.Reason.NO_ROOM);
         continue;

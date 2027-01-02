@@ -83,6 +83,29 @@ final class ExploredRailEdgeAccumulatorTest {
   }
 
   @Test
+  void reverseWinnerKeepsTheOtherCandidatesEntranceAtTheCorrectEnd() {
+    var forward = split(210);
+    var reverse =
+        new AutoBlockSplit(
+            NodeId.of("B"),
+            forward.anchors(),
+            List.of(100, 100),
+            List.of(Set.of(END, MIDDLE_1), Set.of(MIDDLE_1)));
+    var accumulator = new ExploredRailEdgeAccumulator();
+    accumulator.recordEndpoint(forward.from(), Set.of(START));
+    accumulator.recordEndpoint(reverse.from(), Set.of(END));
+    accumulator.recordCandidate(
+        210, Set.of(START, MIDDLE_1, END), true, Optional.of(forward), Set.of(MIDDLE_1));
+    accumulator.recordCandidate(
+        200, Set.of(MIDDLE_1, END), true, Optional.of(reverse), Set.of(MIDDLE_1));
+
+    var kept = accumulator.snapshot(true).autoBlockSplit().orElseThrow();
+    assertEquals(reverse.from(), kept.from());
+    assertEquals(reverse.lengths(), kept.lengths());
+    assertEquals(List.of(Set.of(END, MIDDLE_1), Set.of(MIDDLE_1, START)), kept.cells());
+  }
+
+  @Test
   void shortestSplitIsKeptRegardlessOfArrivalOrder() {
     AutoBlockSplit shorter = split(200);
     AutoBlockSplit longer = split(210);

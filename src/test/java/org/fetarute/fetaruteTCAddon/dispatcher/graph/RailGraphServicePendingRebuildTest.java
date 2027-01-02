@@ -108,6 +108,37 @@ class RailGraphServicePendingRebuildTest {
   }
 
   @Test
+  void refreshKeepsTheSignBlockWhenOnlyTheRegistryContainsTheNode() {
+    var fresh = graph(Map.of(AB, cells(0, 9)), A, B, C);
+    var track = trackEdit(5);
+    var missed = PendingRebuildCell.signChange(cell(5), C);
+    var reached = PendingRebuildCell.signChange(cell(5), A);
+    assertEquals(
+        Set.of(track, reached),
+        RailGraphService.planReleases(fresh, Optional.of(fresh), Set.of(track, missed, reached)));
+  }
+
+  /** 已索引的股道不能替同一处缺足迹的股道证明安全。直接建图和重试激活都须拒绝。 */
+  @Test
+  void indexedCrossingDoesNotHideAnUnindexedLine() {
+    var walked = graph(Map.of(AB, cells(0, 9)), A, B);
+    var mixed = graph(Map.of(AB, cells(0, 9), CD, Set.of()), A, B, C, D);
+    var pending = Set.of(trackEdit(5));
+    var service = serviceWith(mixed);
+    assertEquals(CellPlacement.MAY_TOUCH_UNINDEXED, service.placementOf(WORLD, cell(5)));
+    service.markPendingRebuild(WORLD, pending);
+    assertFalse(service.pendingRebuildLocatable(WORLD));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class,
+        () -> RailGraphService.planReleases(mixed, Optional.of(walked), pending));
+    org.junit.jupiter.api.Assertions.assertThrows(
+        IllegalStateException.class,
+        () -> RailGraphService.planReleases(mixed, Optional.empty(), pending));
+    assertEquals(
+        pending, RailGraphService.planReleases(withUnindexedEdge(), Optional.of(walked), pending));
+  }
+
+  @Test
   void rebuildThatWalkedTheCellUnblocksIt() {
     RailGraphService service = serviceWith(twoEdges());
     service.markPendingRebuild(WORLD, Set.of(trackEdit(5)));
