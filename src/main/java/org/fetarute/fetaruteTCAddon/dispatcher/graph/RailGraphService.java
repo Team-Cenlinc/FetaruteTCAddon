@@ -1461,7 +1461,11 @@ public final class RailGraphService {
     return removePendingIf(worldId, cell -> cell.cause().filter(cause::equals).isPresent());
   }
 
-  /** 完整建图在后台按候选图预判这次能解除的封锁。仅重走的位置与确已离图的位置可以撤销。 无法在新图上定位剩余封锁时保留原图，不能先发布再把整个世界移出服务。 */
+  /**
+   * 换图前在后台核准重走或确已离图的位置。刷新会把没有找到锚点的牌子也放进探索图， 因此必须用实际测得的邻边确认本轮走到了牌子。不能定位的封锁会阻止换图。
+   *
+   * @param explored 未合并旧边的本轮探索图。缺失时只清理确已离图的位置
+   */
   public static Set<PendingRebuildCell> planReleases(
       RailGraph next, Optional<RailGraph> explored, Set<PendingRebuildCell> pending) {
     if (pending.isEmpty()) {
@@ -1473,12 +1477,12 @@ public final class RailGraphService {
     Set<PendingRebuildCell> released = new HashSet<>();
     for (var entry : pending) {
       var cell = entry.cell();
-      // 一处平交可能同时承载多家运营商。只重走其中一条边不能替其余边解除封锁。
+      // 平交处即便能查到一条边，也不能排除另一条缺足迹的边经过这里。
+      if (missing.mayTouch(cell)) {
+        throw new IllegalStateException("新图不能定位待重建封锁，请完整重扫 " + cell);
+      }
       var retained = index.map(state -> state.edgesForCell(cell)).orElse(Set.of());
       if (retained.isEmpty()) {
-        if (missing.mayTouch(cell)) {
-          throw new IllegalStateException("新图不能定位待重建封锁，请完整重扫 " + cell);
-        }
         released.add(entry);
       } else if (walked.filter(state -> state.edgesForCell(cell).containsAll(retained)).isPresent()
           && entry
@@ -1486,7 +1490,7 @@ public final class RailGraphService {
               .filter(
                   id ->
                       next.findNode(id).isPresent()
-                          && explored.orElseThrow().findNode(id).isEmpty())
+                          && explored.orElseThrow().edgesFrom(id).isEmpty())
               .isEmpty()) {
         released.add(entry);
       }
