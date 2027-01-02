@@ -357,7 +357,15 @@ public final class EditorService implements Listener {
       boolean editing = "draft.preview".equals(request.type());
       boolean edits = !editing && query.has("stopEdits");
       if (edits) {
-        fields(query, "routeId", "stopEdits");
+        if (query.has("platforms")) {
+          fields(query, "routeId", "stopEdits", "platforms");
+          require(
+              query.get("platforms").isJsonPrimitive()
+                  && query.getAsJsonPrimitive("platforms").isBoolean()
+                  && query.get("platforms").getAsBoolean());
+        } else {
+          fields(query, "routeId", "stopEdits");
+        }
         require(
             query.get("stopEdits").isJsonPrimitive()
                 && query.getAsJsonPrimitive("stopEdits").isBoolean()
@@ -380,7 +388,7 @@ public final class EditorService implements Listener {
       var route = target.get();
       var directory = plugin.getStationDirectory().orElseThrow().snapshot();
       if (!editing) {
-        return route.data(scope, directory, edits);
+        return route.data(scope, directory, edits, query.has("platforms"));
       }
       if (!scope.managed().contains(route.company().id())) {
         return EditorReply.error("FORBIDDEN");
@@ -577,6 +585,7 @@ public final class EditorService implements Listener {
               if (manages) {
                 capabilities.add("route.stop.setDwell");
                 capabilities.add("route.stop.edit");
+                capabilities.add("route.stop.batch");
               }
               if (all) {
                 capabilities.add("graph.all");

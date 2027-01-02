@@ -27,7 +27,7 @@ import org.fetarute.fetaruteTCAddon.dispatcher.route.RouteTerminals;
 import org.fetarute.fetaruteTCAddon.dispatcher.sign.SignTextParser;
 import org.fetarute.fetaruteTCAddon.storage.api.StorageProvider;
 
-/** 网页只提交一项停站修改。预览、提交都从本服正式交路重建候选，不接收整张停靠表。 */
+/** 网页提交有序的停靠修改。预览、提交都从本服正式交路重建候选，不接收整张停靠表。 */
 final class EditorRoutes {
   private EditorRoutes() {}
 
@@ -36,29 +36,46 @@ final class EditorRoutes {
       StationDirectory.Snapshot directory,
       RailGraphService graph,
       Predicate<List<RouteStop>> valid) {
-    boolean platform(String node, Scope scope) {
+    /** 同一组动态候选必须全都能在同一世界唯一解析，不能静默丢掉无权或失效的股道。 */
+    boolean platform(StopChange.Platform change, Scope scope) {
+      if (change.nodeId().isPresent()) {
+        return platform(change.nodeId().get(), scope).isPresent();
+      }
+      var spec = change.spec().orElseThrow();
+      var worlds =
+          spec.tracks().firstTracks(DynamicStopMatcher.MAX_TRACK_CANDIDATES).stream()
+              .map(track -> platform(spec.nodeIdForTrack(track).value(), scope))
+              .distinct()
+              .toList();
+      return worlds.size() == 1 && worlds.getFirst().isPresent();
+    }
+
+    private Optional<UUID> platform(String node, Scope scope) {
+      var id = NodeId.of(node);
       var matches =
           graph.snapshotAll().entrySet().stream()
-              .filter(entry -> entry.getValue().graph().findNode(NodeId.of(node)).isPresent())
+              .filter(entry -> entry.getValue().graph().findNode(id).isPresent())
               .limit(2)
               .toList();
       if (matches.size() != 1
           || graph.isServingRetainedStaleSnapshot(matches.getFirst().getKey())) {
-        return false;
+        return Optional.empty();
       }
-      var point = matches.getFirst().getValue().graph().findNode(NodeId.of(node)).orElseThrow();
+      var point = matches.getFirst().getValue().graph().findNode(id).orElseThrow();
       return point.type() == NodeType.STATION
-          && EditorGraph.owned(
-              point,
-              code ->
-                  directory
-                      .uniqueOperator(code)
-                      .filter(op -> scope.managed().contains(op.companyId()))
-                      .isPresent())
-          && directory
-              .stationOfNode(node)
-              .map(s -> scope.managed().contains(s.companyId()))
-              .orElse(true);
+              && EditorGraph.owned(
+                  point,
+                  code ->
+                      directory
+                          .uniqueOperator(code)
+                          .filter(op -> scope.managed().contains(op.companyId()))
+                          .isPresent())
+              && directory
+                  .stationOfNode(node)
+                  .map(s -> scope.managed().contains(s.companyId()))
+                  .orElse(true)
+          ? Optional.of(matches.getFirst().getKey())
+          : Optional.empty();
     }
   }
 
@@ -143,7 +160,7 @@ final class EditorRoutes {
                       .isPresent());
     }
 
-    /** 动态站台仅解析到车站，不把候选股道、动作或备注暴露给网页。 */
+    /** 按车站引用查找可读目录条目，不解析或透传无关的作业指令。 */
     private static Optional<StationDirectory.StationEntry> station(
         RouteStop stop, Scope scope, StationDirectory.Snapshot directory) {
       return stop.stationId()
@@ -189,7 +206,8 @@ final class EditorRoutes {
       return Optional.of(StopChange.removable(stop) ? "station" : "keep");
     }
 
-    EditorReply data(Scope scope, StationDirectory.Snapshot directory, boolean edits) {
+    EditorReply data(
+        Scope scope, StationDirectory.Snapshot directory, boolean edits, boolean platforms) {
       var body = new JsonObject();
       body.addProperty("routeId", route.id().toString());
       body.addProperty("revision", revision());
@@ -214,7 +232,12 @@ final class EditorRoutes {
                                 row.addProperty(
                                     "stationKey", s.operator().code() + ":S:" + s.code())));
         if (edits && scope.managed().contains(company.id())) {
-          edit(stop, scope, directory).ifPresent(mode -> row.addProperty("edit", mode));
+          var mode = edit(stop, scope, directory);
+          mode.ifPresent(value -> row.addProperty("edit", value));
+          if (platforms && mode.filter("station"::equals).isPresent()) {
+            DynamicStopMatcher.parseDynamicSpec(stop)
+                .ifPresent(spec -> row.addProperty("dynamic", spec.payload()));
+          }
         }
         rows.add(row);
       }
@@ -238,34 +261,62 @@ final class EditorRoutes {
       if (!scope.managed().contains(company.id())) {
         return Optional.empty();
       }
-      var rows = change.apply(this);
-      if (rows.isEmpty()) {
+      var steps =
+          change instanceof StopChange.Batch batch
+              ? batch.steps()
+              : List.of((StopChange.Step) change);
+      Target current = this;
+      boolean structural = false;
+      for (var step : steps) {
+        var rows = step.apply(current);
+        if (rows.isEmpty()) {
+          return Optional.empty();
+        }
+        var next = new Target(company, operator, line, route, rows.get());
+        if (!(step instanceof StopChange.Dwell)) {
+          structural = true;
+          if (step instanceof StopChange.Add add) {
+            if (rules.platform(add.node(), scope).isEmpty()) {
+              return Optional.empty();
+            }
+          } else {
+            int index = step.index();
+            var old = current.stops.get(index);
+            if (edit(old, scope, rules.directory())
+                .filter(mode -> !mode.equals("anchor"))
+                .isEmpty()) {
+              return Optional.empty();
+            }
+            if (step instanceof StopChange.Platform platform) {
+              var replacement = next.stops.get(index);
+              var original = station(old, scope, rules.directory());
+              if (original.isEmpty()
+                  || !original.equals(station(replacement, scope, rules.directory()))
+                  || !rules.platform(platform, scope)) {
+                return Optional.empty();
+              }
+            }
+          }
+        }
+        current = next;
+      }
+      // 中间步骤并不运行列车。只对最终结果做一次完整的交路校验。
+      if (StopChange.unchanged(stops, current.stops)
+          || (structural && !rules.valid().test(current.stops))) {
         return Optional.empty();
       }
-      var result = new Target(company, operator, line, route, rows.get());
-      if (!(change instanceof StopChange.Dwell)) {
-        if (change instanceof StopChange.Add add) {
-          if (!rules.platform(add.node(), scope)) {
-            return Optional.empty();
-          }
-        } else if (edit(stops.get(change.index()), scope, rules.directory())
-            .filter(mode -> !mode.equals("anchor"))
-            .isEmpty()) {
-          return Optional.empty();
-        }
-        if (!rules.valid().test(result.stops())) {
-          return Optional.empty();
-        }
-      }
-      return result.data(scope, rules.directory(), true).type().equals("route.data")
-          ? Optional.of(result)
+      return current.data(scope, rules.directory(), true, true).type().equals("route.data")
+          ? Optional.of(current)
           : Optional.empty();
     }
 
     private String summary(int index, Scope scope, StationDirectory.Snapshot directory) {
       var row = stops.get(index);
       String ref =
-          node(row, scope, directory)
+          DynamicStopMatcher.parseDynamicSpec(row)
+              .filter(spec -> edit(row, scope, directory).isPresent())
+              .map(spec -> "DYNAMIC:" + spec.payload())
+              .or(() -> node(row, scope, directory))
               .or(
                   () ->
                       station(row, scope, directory)
@@ -281,7 +332,46 @@ final class EditorRoutes {
         Scope scope,
         StationDirectory.Snapshot directory,
         long expiresAt) {
-      int index = change.index();
+      if (change instanceof StopChange.Batch batch) {
+        // 每步使用当时的行号和服务端实际值，不能用最终站序反推早先操作的对象。
+        Target current = this;
+        var lines = new java.util.ArrayList<String>();
+        for (var step : batch.steps()) {
+          var next = new Target(company, operator, line, route, step.apply(current).orElseThrow());
+          int at = step.index();
+          String from =
+              step instanceof StopChange.Add ? "—" : current.summary(at, scope, directory);
+          int dest = step instanceof StopChange.Move move ? move.to() : at;
+          String to =
+              step instanceof StopChange.Remove ? "—" : next.summary(dest, scope, directory);
+          if (step instanceof StopChange.Dwell dwell) {
+            from +=
+                " "
+                    + current
+                        .stops
+                        .get(at)
+                        .dwellSeconds()
+                        .map(String::valueOf)
+                        .orElse("~" + RouteStop.DEFAULT_DWELL_SECONDS)
+                    + "s";
+            to = dwell.seconds() + "s";
+          }
+          lines.add(from + " → " + to);
+          current = next;
+        }
+        return new Draft(
+            id,
+            route.id(),
+            revision(),
+            change,
+            name(),
+            "×" + lines.size(),
+            Optional.empty(),
+            Integer.toString(stops.size()),
+            updated.stops.size() + "\n" + String.join("\n", lines),
+            expiresAt);
+      }
+      int index = ((StopChange.Step) change).index();
       boolean adding = change instanceof StopChange.Add;
       boolean dwell = change instanceof StopChange.Dwell;
       int to = change instanceof StopChange.Move move ? move.to() : index;

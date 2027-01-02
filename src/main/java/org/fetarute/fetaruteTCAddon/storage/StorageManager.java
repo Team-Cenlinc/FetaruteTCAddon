@@ -152,6 +152,13 @@ public final class StorageManager {
         StorageProviderFactory.create(storageSettings, storageSchema, dialect, logger, dataFolder);
   }
 
+  /** MySQL 不支持 CREATE INDEX IF NOT EXISTS。仅建索引时允许重名（ER_DUP_KEYNAME）， 建表重名和存量数据违反唯一约束仍须中止初始化。 */
+  static boolean existingIndex(SqlDialect dialect, String sql, SQLException ex) {
+    return dialect instanceof MySqlDialect
+        && ex.getErrorCode() == 1061
+        && (sql.startsWith("CREATE INDEX ") || sql.startsWith("CREATE UNIQUE INDEX "));
+  }
+
   private void applySchemaIfReady() {
     if (!(storageProvider
         instanceof org.fetarute.fetaruteTCAddon.storage.jdbc.JdbcStorageProvider jdbcProvider)) {
@@ -160,7 +167,13 @@ public final class StorageManager {
     try (var connection = jdbcProvider.dataSource().getConnection();
         var statement = connection.createStatement()) {
       for (String sql : storageSchema.statements(dialect)) {
-        statement.execute(sql);
+        try {
+          statement.execute(sql);
+        } catch (SQLException ex) {
+          if (!existingIndex(dialect, sql, ex)) {
+            throw ex;
+          }
+        }
       }
       applyCompatibilityMigrations(connection);
       if (!connection.getAutoCommit()) {

@@ -3656,10 +3656,28 @@ public final class FtaRouteCommand {
     return Optional.empty();
   }
 
-  /** 网页编辑复用书本的动作、动态站台和相邻节点可达性校验。无图时不允许改动站序。 */
+  /** 优先按在途交路 UUID 判断。只有代码的列车用运行缓存反查，避免同名交路互相阻塞。 */
+  static boolean hasActiveRoute(FetaruteTCAddon plugin, Set<UUID> routes) {
+    return plugin.getRouteProgressRegistry().stream()
+        .flatMap(r -> r.snapshot().values().stream())
+        .anyMatch(
+            e ->
+                e.routeUuid() != null
+                    ? routes.contains(e.routeUuid())
+                    : plugin
+                        .getRouteDefinitionCache()
+                        .flatMap(cache -> cache.findUuid(e.routeId()))
+                        .filter(routes::contains)
+                        .isPresent());
+  }
+
+  /** 结构编辑在预览和事务重放时都从主线程进入。列车进度绑定旧表下标，不能在有车时替换定义。 纯停时修改不会改变下标，由编辑器直接校验秒数。 */
   public boolean validEditorStops(StorageProvider provider, List<RouteStop> stops) {
+    if (stops.isEmpty() || hasActiveRoute(plugin, Set.of(stops.getFirst().routeId()))) {
+      return false;
+    }
     var result = validateRouteStops(provider, stops, true);
-    return !stops.isEmpty() && result.issues().isEmpty() && !result.reachabilitySkipped();
+    return result.issues().isEmpty() && !result.reachabilitySkipped();
   }
 
   private RouteValidationResult validateRouteStops(
@@ -3727,13 +3745,10 @@ public final class FtaRouteCommand {
     boolean missingNode = false;
     // 每个 stop 对应的可用 NodeId 列表（普通 stop 只有 1 个，DYNAMIC 可能有多个）
     List<List<NodeId>> nodeOptions = new ArrayList<>();
-    // 每个 stop 的 DYNAMIC spec（用于后续可达性检查）
-    List<DynamicSpec> dynamicSpecs = new ArrayList<>();
 
     for (RouteStop stop : stops) {
       if (stop == null) {
         nodeOptions.add(List.of());
-        dynamicSpecs.add(null);
         continue;
       }
 
@@ -3746,12 +3761,10 @@ public final class FtaRouteCommand {
                 "command.route.define.dynamic-invalid",
                 Map.of("seq", String.valueOf(stop.sequence()))));
         nodeOptions.add(List.of());
-        dynamicSpecs.add(null);
         continue;
       }
       if (dynamicSpecOpt.isPresent()) {
         DynamicSpec spec = dynamicSpecOpt.get();
-        dynamicSpecs.add(spec);
         // 验证 DYNAMIC 范围内的可用轨道节点。未显式写范围时，按图中真实站台候选扫描，
         // 避免只检查 :1 导致 graph build 后误报。
         List<NodeId> validNodes = findDynamicGraphNodes(spec);
@@ -3805,7 +3818,6 @@ public final class FtaRouteCommand {
         }
         nodeOptions.add(validNodes);
       } else {
-        dynamicSpecs.add(null);
         // 普通 stop：解析单个 NodeId
         Optional<NodeId> nodeIdOpt = RouteStopResolver.resolveNodeId(provider, stop);
         if (nodeIdOpt.isEmpty()) {
@@ -3824,32 +3836,29 @@ public final class FtaRouteCommand {
           || plugin.getRailGraphService().snapshotCount() <= 0) {
         reachabilitySkipped = true;
       } else if (!missingNode) {
-        // 检查相邻 stop 之间的可达性
-        for (int i = 0; i < nodeOptions.size() - 1; i++) {
-          List<NodeId> fromNodes = nodeOptions.get(i);
-          List<NodeId> toNodes = nodeOptions.get(i + 1);
+        // 每一站只把从前缀实际可达的股道传给下一站。不能从 B:1 到达后凭空从 B:2 出发。
+        var graph = plugin.getRailGraphService();
+        List<NodeId> reachable = nodeOptions.getFirst();
+        for (int i = 1; i < nodeOptions.size(); i++) {
+          var fromNodes = reachable;
+          var toNodes = nodeOptions.get(i);
           if (fromNodes.isEmpty() || toNodes.isEmpty()) {
             reachabilitySkipped = true;
+            reachable = toNodes;
             continue;
           }
-          // 检查是否存在任意一条可达路径
-          boolean anyReachable = false;
-          for (NodeId from : fromNodes) {
-            for (NodeId to : toNodes) {
-              if (plugin
-                  .getRailGraphService()
-                  .findNetworkWorldForConnectedPair(from, to)
-                  .isPresent()) {
-                anyReachable = true;
-                break;
-              }
-            }
-            if (anyReachable) {
-              break;
-            }
-          }
-          if (!anyReachable) {
-            // 构建错误信息
+          reachable =
+              toNodes.stream()
+                  .filter(
+                      to ->
+                          fromNodes.stream()
+                              .anyMatch(
+                                  from ->
+                                      graph.findNetworkWorldForConnectedPair(from, to).isPresent()))
+                  .toList();
+          if (reachable.isEmpty()) {
+            // 断点已记为校验错误。从断点后重新起算，继续报告后续独立的错误。
+            reachable = toNodes;
             String fromDesc =
                 fromNodes.size() == 1
                     ? fromNodes.get(0).value()

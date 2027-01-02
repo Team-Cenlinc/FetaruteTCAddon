@@ -1,5 +1,6 @@
 package org.fetarute.fetaruteTCAddon.editor;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.Strictness;
 import com.google.gson.stream.JsonReader;
@@ -55,6 +56,18 @@ final class EditorJson {
       require(!obj.has(name) && obj.size() < 32);
       switch (reader.peek()) {
         case BEGIN_OBJECT -> obj.add(name, object(reader, depth + 1));
+        case BEGIN_ARRAY -> {
+          // 仅停靠表批次可带数组。逐项限长，子动作不允许再嵌套批次。
+          require(depth == 2 && name.equals("changes"));
+          var changes = new JsonArray();
+          reader.beginArray();
+          while (reader.hasNext()) {
+            require(changes.size() < StopChange.LIMIT && reader.peek() == JsonToken.BEGIN_OBJECT);
+            changes.add(object(reader, depth + 1));
+          }
+          reader.endArray();
+          obj.add(name, changes);
+        }
         case NUMBER -> obj.addProperty(name, Long.parseLong(reader.nextString()));
         case BOOLEAN -> obj.addProperty(name, reader.nextBoolean());
         case STRING -> obj.addProperty(name, reader.nextString());

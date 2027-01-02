@@ -55,12 +55,16 @@ class EditorRoutesTest {
                   manager,
                   () -> db.provider().routeStops().listByRoute(route.id()))
               .orElseThrow();
-      var rows = target.data(manager, names.snapshot(), false).body().getAsJsonArray("stops");
+      var rows =
+          target.data(manager, names.snapshot(), false, false).body().getAsJsonArray("stops");
       assertEquals("东站", rows.get(0).getAsJsonObject().get("label").getAsString());
       assertEquals("OP:S:A:1", rows.get(0).getAsJsonObject().get("nodeId").getAsString());
       assertEquals("OP:S:A", rows.get(1).getAsJsonObject().get("stationKey").getAsString());
       var view =
-          target.data(new Scope(allowed, Set.of()), names.snapshot(), false).body().toString();
+          target
+              .data(new Scope(allowed, Set.of()), names.snapshot(), false, false)
+              .body()
+              .toString();
       assertTrue(view.contains("东站"));
       assertFalse(view.contains("OP:S:") || view.contains("DYNAMIC"));
     }
