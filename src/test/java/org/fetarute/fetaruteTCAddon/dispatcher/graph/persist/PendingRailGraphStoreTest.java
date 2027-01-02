@@ -11,6 +11,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.build.RailGraphBuildResult;
@@ -281,6 +282,89 @@ class PendingRailGraphStoreTest {
         legacy.result().nodes().stream().allMatch(node -> node.doorDirection().isEmpty()),
         "旧缓存读回没有开门方向");
     assertEquals(2, legacy.result().graph().nodes().size());
+  }
+
+  /** 只重走一条线。平交方块、旁线和未重访的牌子都不能借合并图里的旧足迹解封。 */
+  @Test
+  void retryOnlyReleasesTheSameRecordsProvenByTheOriginalWalk() throws Exception {
+    UUID world = UUID.randomUUID();
+    var rows = twoNodeResult(world).nodes();
+    var a = rows.get(0).nodeId();
+    var b = rows.get(1).nodeId();
+    var c = NodeId.of("OP:S:C:1");
+    var d = NodeId.of("OP:S:D:1");
+    var nodes =
+        List.of(
+            rows.get(0),
+            rows.get(1),
+            new RailNodeRecord(
+                world, c, NodeType.WAYPOINT, 5, 64, -5, Optional.empty(), Optional.empty()),
+            new RailNodeRecord(
+                world, d, NodeType.WAYPOINT, 5, 64, 5, Optional.empty(), Optional.empty()));
+    var walked = new RailFootprintCell(4, 64, 0);
+    var shared = new RailFootprintCell(5, 64, 0);
+    var other = new RailFootprintCell(5, 64, 1);
+    var ab =
+        new RailEdgeRecord(world, EdgeId.undirected(a, b), 10, 8, true, Set.of(walked, shared));
+    var cd = new RailEdgeRecord(world, EdgeId.undirected(c, d), 10, 8, true, Set.of(shared, other));
+    var merged = RailGraphService.buildGraphFromRecords(nodes, List.of(ab, cd));
+    var explored = RailGraphService.buildGraphFromRecords(rows, List.of(ab));
+    var result =
+        new RailGraphBuildResult(
+            merged,
+            Instant.EPOCH,
+            RailGraphSignature.signatureForNodes(nodes),
+            nodes,
+            List.of(),
+            List.of());
+    var track = PendingRebuildCell.trackEdit(walked);
+    var sign = PendingRebuildCell.signChange(walked, a);
+    var pending =
+        Set.of(
+            track,
+            sign,
+            PendingRebuildCell.signChange(walked, c),
+            PendingRebuildCell.trackEdit(shared),
+            PendingRebuildCell.trackEdit(other));
+    var reviewed = RailGraphService.planReleases(merged, Optional.of(explored), pending);
+    assertEquals(Set.of(track, sign), reviewed);
+    var store = new PendingRailGraphStore(directory);
+    store.save(
+        world,
+        new PendingRailGraphStore.Candidate(
+            result, Optional.empty(), "", Optional.empty(), reviewed));
+    var restored = store.load(world).orElseThrow();
+    assertEquals(reviewed, restored.planReleases(pending));
+    var replacement =
+        new PendingRebuildCell(
+            walked, sign.cause(), Optional.of(sign.firstSeen().orElseThrow().plusNanos(1)));
+    assertTrue(
+        restored
+            .planReleases(Set.of(replacement, PendingRebuildCell.signChange(walked, b)))
+            .isEmpty());
+    var gone = PendingRebuildCell.trackEdit(new RailFootprintCell(500, 64, 0));
+    assertEquals(Set.of(gone), restored.planReleases(Set.of(gone)));
+  }
+
+  /** v5 只有合并足迹；v6 的重扫记录也必须与恢复出的足迹一致。 */
+  @Test
+  void legacyOrInconsistentCoverageCannotUnlockAnEdge() throws Exception {
+    UUID world = UUID.randomUUID();
+    var store = new PendingRailGraphStore(directory);
+    var pending = Set.of(PendingRebuildCell.trackEdit(new RailFootprintCell(5, 64, 0)));
+    store.save(
+        world,
+        new PendingRailGraphStore.Candidate(
+            twoNodeResult(world), Optional.empty(), "", Optional.empty(), pending));
+    var file = directory.resolve(world + ".json");
+    var json = com.google.gson.JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+    json.getAsJsonArray("reviewed").get(0).getAsJsonObject().getAsJsonArray("edges").remove(0);
+    Files.writeString(file, json.toString());
+    assertThrows(java.io.IOException.class, () -> store.load(world));
+    json.addProperty("version", 5);
+    json.remove("reviewed");
+    Files.writeString(file, json.toString());
+    assertTrue(store.load(world).orElseThrow().planReleases(pending).isEmpty());
   }
 
   /** 状态显示只读文件开头的元数据：后面的拓扑与联锁即使损坏也不去解码。 */

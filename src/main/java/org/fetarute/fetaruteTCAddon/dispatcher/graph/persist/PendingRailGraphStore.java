@@ -10,14 +10,17 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphService;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.TrackSourceStamp;
@@ -34,13 +37,14 @@ import org.fetarute.fetaruteTCAddon.dispatcher.node.WaypointMetadata;
 /**
  * 未激活调度图的本地缓存，与生效中的 SQL 快照隔离。
  *
- * <p>格式 v2 起写盘；v3 加逐边足迹与开头的计数；v4 加原始来源会话与 epoch。旧格式仍可显示，但没有来源凭据，必须重建后才能激活。 节点的开门方向是可选栏；缺失时读回为空。
+ * <p>格式 v2 起写盘；v3 加逐边足迹与开头的计数；v4 加原始来源会话与 epoch；v5 加几何凭据；v6 加本次重扫已核准的待重建记录。v2、v3
+ * 只能查看摘要，缺少来源凭据时必须重建。 节点的开门方向是可选栏；缺失时读回为空。
  *
  * <p>线程：{@link #save} 可在后台线程调用；落盘那一步与 {@link #delete} 互斥，{@code stillWanted} 在同一把锁里判定，
  * 被取代的保存不会在清理之后再写出文件。
  */
 public final class PendingRailGraphStore {
-  private static final int FORMAT_VERSION = 5;
+  private static final int FORMAT_VERSION = 6;
   private static final int OLDEST_READABLE_VERSION = 2;
   private static final Gson GSON = new Gson();
 
@@ -54,12 +58,26 @@ public final class PendingRailGraphStore {
     this.directory = Objects.requireNonNull(directory, "directory");
   }
 
-  /** 候选及其合并基线；基线变化后必须重新构建，不能覆盖后来更新的图。 */
+  /**
+   * 候选及其合并基线；基线变化后必须重新构建，不能覆盖后来更新的图。
+   *
+   * @param reviewed 本次探索通过解封检查的记录。合并图还含旁线旧足迹，不能用整张候选图充当探索图。
+   */
   public record Candidate(
       RailGraphBuildResult result,
       Optional<Instant> baseBuiltAt,
       String baseNodeSignature,
-      Optional<TrackSourceStamp> sourceStamp) {
+      Optional<TrackSourceStamp> sourceStamp,
+      Set<PendingRebuildCell> reviewed) {
+    /** 没有重扫凭据的候选只能清理已离图的位置。 */
+    public Candidate(
+        RailGraphBuildResult result,
+        Optional<Instant> baseBuiltAt,
+        String baseNodeSignature,
+        Optional<TrackSourceStamp> sourceStamp) {
+      this(result, baseBuiltAt, baseNodeSignature, sourceStamp, Set.of());
+    }
+
     /** 旧格式没有来源凭据，只能用于显示摘要，激活时必须要求重建。 */
     public Candidate(
         RailGraphBuildResult result, Optional<Instant> baseBuiltAt, String baseNodeSignature) {
@@ -71,6 +89,28 @@ public final class PendingRailGraphStore {
       Objects.requireNonNull(baseBuiltAt, "baseBuiltAt");
       Objects.requireNonNull(baseNodeSignature, "baseNodeSignature");
       Objects.requireNonNull(sourceStamp, "sourceStamp");
+      reviewed = Set.copyOf(reviewed);
+    }
+
+    /**
+     * 来源和合并基线核对通过后，按激活时的封锁重新生成写入清单。离图位置仍走通用检查。 {@link PendingRebuildCell#equals}
+     * 只比较位置和原因，还须比对首次记录时间，避免解除同位置后来重新登记的封锁。
+     */
+    public Set<PendingRebuildCell> planReleases(Set<PendingRebuildCell> pending) {
+      var offGraph = RailGraphService.planReleases(result.graph(), Optional.empty(), pending);
+      if (reviewed.isEmpty() || pending.isEmpty()) {
+        return offGraph;
+      }
+      var times =
+          reviewed.stream()
+              .collect(Collectors.toMap(entry -> entry, PendingRebuildCell::firstSeen));
+      var released = new HashSet<>(offGraph);
+      for (var entry : pending) {
+        if (entry.firstSeen().equals(times.get(entry))) {
+          released.add(entry);
+        }
+      }
+      return Set.copyOf(released);
     }
 
     /** 按 SQL 的毫秒精度校验生效图版本，并确认等待期间节点注册表未变化。 */
@@ -158,7 +198,11 @@ public final class PendingRailGraphStore {
             candidate.sourceStamp().map(TrackSourceStamp::epoch).orElse(null),
             nodes,
             edges,
-            RailInterlockingSnapshotCodec.encode(snapshot));
+            RailInterlockingSnapshotCodec.encode(snapshot),
+            candidate.reviewed().stream()
+                .filter(entry -> !state.edgesForCell(entry.cell()).isEmpty())
+                .map(entry -> RebuildData.from(entry, state.edgesForCell(entry.cell())))
+                .toList());
     Files.createDirectories(directory);
     Path temp = Files.createTempFile(directory, "candidate-", ".tmp");
     try {
@@ -287,7 +331,12 @@ public final class PendingRailGraphStore {
               result,
               Optional.ofNullable(data.baseBuiltAt()).map(Instant::parse),
               data.baseNodeSignature(),
-              sourceStamp(data)));
+              sourceStamp(data),
+              data.version() < 6
+                  ? Set.of()
+                  : data.reviewed().stream()
+                      .map(row -> row.restore(restoredState.edgesForCell(row.cell())))
+                      .collect(Collectors.toUnmodifiableSet())));
     } catch (RuntimeException ex) {
       throw new IOException("候选图缓存损坏: " + file, ex);
     }
@@ -331,7 +380,30 @@ public final class PendingRailGraphStore {
       Long sourceEpoch,
       List<NodeData> nodes,
       List<EdgeData> edges,
-      String interlocking) {}
+      String interlocking,
+      List<RebuildData> reviewed) {}
+
+  /** 只保存原建图已逐方块核过全部共用边和关联牌子的记录。离图位置不存，激活时重新判断。 原因和首次记录时间用空串显式表示缺失，字段损坏时不能把牌子封锁读成改轨封锁。 */
+  private record RebuildData(
+      RailFootprintCell cell, String cause, String firstSeen, Set<EdgeId> edges) {
+    static RebuildData from(PendingRebuildCell entry, Set<EdgeId> edges) {
+      return new RebuildData(
+          entry.cell(),
+          entry.cause().map(NodeId::value).orElse(""),
+          entry.firstSeen().map(Instant::toString).orElse(""),
+          edges);
+    }
+
+    PendingRebuildCell restore(Set<EdgeId> retained) {
+      if (retained.isEmpty() || !retained.equals(edges)) {
+        throw new IllegalArgumentException("候选图重扫记录与区间足迹不符");
+      }
+      return new PendingRebuildCell(
+          cell,
+          cause.isEmpty() ? Optional.empty() : Optional.of(NodeId.of(cause)),
+          firstSeen.isEmpty() ? Optional.empty() : Optional.of(Instant.parse(firstSeen)));
+    }
+  }
 
   /**
    * @param door 开门方向（{@link RailNodeRecord#doorDirection()}）；没有开门方向时不写出，旧缓存没有这一栏，读回为空

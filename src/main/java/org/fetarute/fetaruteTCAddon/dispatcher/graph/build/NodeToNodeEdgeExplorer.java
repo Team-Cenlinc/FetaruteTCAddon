@@ -381,16 +381,20 @@ public final class NodeToNodeEdgeExplorer {
       }
       state.setMotionVector(away);
       state.initEnterDirection();
-      task.walkers.add(createWalker(state));
+      task.walkers.add(createWalker(state, Optional.of(neighborPos)));
       RailState reversed = state.cloneAndInvertMotion();
-      task.walkers.add(createWalker(reversed));
+      task.walkers.add(createWalker(reversed, Optional.of(neighborPos)));
     }
   }
 
   private WalkerState createWalker(RailState state) {
+    return createWalker(state, Optional.empty());
+  }
+
+  private WalkerState createWalker(RailState state, Optional<RailBlockPos> neighborStart) {
     TrackWalkingPoint walker = new TrackWalkingPoint(state);
     walker.setLoopFilter(true); // 防止环路
-    return new WalkerState(walker, autoBlockSettings.enabled());
+    return new WalkerState(walker, autoBlockSettings.enabled(), neighborStart);
   }
 
   private boolean stepCurrentTask() {
@@ -515,10 +519,6 @@ public final class NodeToNodeEdgeExplorer {
           ws.samples == null
               ? CandidateSplit.NONE
               : planAutoBlockSplit(ws.samples, startNodeId, measuredDistance, distance);
-      Set<RailFootprintCell> interior =
-          ws.samples == null || ws.samples.size() < 3
-              ? Set.of()
-              : cellsOf(ws.samples, 1, ws.samples.size() - 2);
       discoveredEdges
           .computeIfAbsent(edgeId, ignored -> new ExploredRailEdgeAccumulator())
           .recordCandidate(
@@ -527,7 +527,7 @@ public final class NodeToNodeEdgeExplorer {
               ws.footprintCaptured,
               split.split(),
               split.shortfall(),
-              interior);
+              ws.interiorCells(currentTask.startAnchor));
       debugLogger.accept(
           "发现边: " + startNodeId + " ↔ " + targetNodeId + " len=" + distance + " blocks");
 
@@ -974,9 +974,30 @@ public final class NodeToNodeEdgeExplorer {
     RailBlockPos previousRailPos;
     int railBlockSteps;
 
-    WalkerState(TrackWalkingPoint walker, boolean recordSamples) {
+    private final Optional<RailBlockPos> neighborStart;
+
+    WalkerState(
+        TrackWalkingPoint walker, boolean recordSamples, Optional<RailBlockPos> neighborStart) {
+      this.neighborStart = neighborStart;
       this.walker = walker;
       this.samples = recordSamples ? new ArrayList<>() : null;
+    }
+
+    /**
+     * 仅供自动闭塞比较中间轨迹，不改实测里程、联锁足迹或切分方案。
+     *
+     * <p>第 0 段预留给起点，TC 首次 moveFull 原地报告出发轨。道岔补探从邻轨起步时， 若第 1 段是该邻轨、第 2 段立即回到起点道岔，两段都在区间入口之前。
+     * 直接向外走的邻轨仍属于区间。绕行后才回到起点也不能裁掉。
+     */
+    Set<RailFootprintCell> interiorCells(RailBlockPos startAnchor) {
+      if (samples == null || samples.size() < 3) {
+        return Set.of();
+      }
+      boolean viaStart =
+          neighborStart.isPresent()
+              && neighborStart.get().equals(samples.get(1).rail)
+              && samples.get(2).rail.equals(startAnchor);
+      return cellsOf(samples, viaStart ? 3 : 1, samples.size() - 2);
     }
   }
 

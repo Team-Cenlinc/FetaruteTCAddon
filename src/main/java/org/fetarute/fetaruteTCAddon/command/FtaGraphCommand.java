@@ -50,6 +50,7 @@ import org.fetarute.fetaruteTCAddon.company.model.Station;
 import org.fetarute.fetaruteTCAddon.config.ConfigManager;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.ExploredRailEdge;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphConflictSupport;
@@ -6657,15 +6658,27 @@ public final class FtaGraphCommand {
     Publication prepare(
         GraphDelta.Stored stored, RailGraphBuildResult result, Optional<RailGraph> explored) {
       var graph = result.graph();
-      var prepared = service.prepareSnapshot(world, graph);
       var released =
           RailGraphService.planReleases(graph, explored, service.pendingRebuildCells(world));
+      return prepare(
+          stored,
+          result,
+          released,
+          explored.map(walked -> freshlyCaptured(walked, graph)).orElse(Set.of()));
+    }
+
+    /** 直接建图和候选重试共用同一份差异写入与回滚逻辑。几何核验独立于待重建封锁。 */
+    Publication prepare(
+        GraphDelta.Stored stored,
+        RailGraphBuildResult result,
+        Set<PendingRebuildCell> released,
+        Set<EdgeId> captured) {
       return new Publication(
           this,
           result,
-          prepared,
+          service.prepareSnapshot(world, result.graph()),
           GraphDelta.full(stored, result, released),
-          explored.map(walked -> freshlyCaptured(walked, graph)).orElse(Set.of()),
+          captured,
           RailGraphSignature.signatureForNodes(List.copyOf(stored.signs())));
     }
   }
@@ -8408,7 +8421,8 @@ public final class FtaGraphCommand {
                 result,
                 input.builtAt(plan.delta().before()),
                 plan.baseSignature(),
-                Optional.of(source)),
+                Optional.of(source),
+                plan.delta().released()),
             locale);
       }
       onBlockedOrAborted.accept(true);
@@ -8611,8 +8625,9 @@ public final class FtaGraphCommand {
               RailGraphSignature.signatureForNodes(List.copyOf(stored.signs())))) {
             throw new TrackSourceChangedException("候选图基线已变化");
           }
+          var released = candidate.planReleases(input.service().pendingRebuildCells(id));
           return Optional.of(
-              new Pending(input.prepare(stored, candidate.result(), Optional.empty()), source));
+              new Pending(input.prepare(stored, candidate.result(), released, Set.of()), source));
         } catch (java.io.IOException ex) {
           throw new java.io.UncheckedIOException(ex);
         }

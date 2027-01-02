@@ -3,6 +3,8 @@ package org.fetarute.fetaruteTCAddon.dispatcher.graph.build;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
@@ -14,15 +16,18 @@ import com.bergerkiller.bukkit.tc.controller.components.RailPath;
 import com.bergerkiller.bukkit.tc.controller.components.RailPiece;
 import com.bergerkiller.bukkit.tc.controller.components.RailState;
 import com.bergerkiller.bukkit.tc.rails.RailLookup.TrackedSign;
+import com.bergerkiller.bukkit.tc.rails.type.RailTypeRegular;
 import com.bergerkiller.bukkit.tc.utils.TrackWalkingPoint;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.ExploredRailEdge;
@@ -34,6 +39,8 @@ import org.fetarute.fetaruteTCAddon.dispatcher.graph.explore.RailBlockPos;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.interlocking.RailFootprintCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.node.NodeId;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 
@@ -331,6 +338,102 @@ final class NodeToNodeEdgeExplorerTest {
     }
 
     return explorer.getExploredEdges().get(EdgeId.undirected(START, OTHER));
+  }
+
+  /** 道岔从西邻轨经起点向东、从东邻轨直接向东，都与起点向东的直轨相同。中途绕行仍须放弃切分。 */
+  @ParameterizedTest
+  @CsvSource({"-1,false", "1,false", "-1,true", "1,true"})
+  void switcherApproachIsOutsideTheSection(int neighborX, boolean detour) throws Exception {
+    World world = mock(World.class);
+    when(world.getName()).thenReturn("Towny");
+    when(world.isChunkLoaded(anyInt(), anyInt())).thenReturn(true);
+    Block start = mock(Block.class);
+    Block adjacent = mock(Block.class);
+    when(adjacent.getX()).thenReturn(neighborX);
+    when(start.getRelative(any(BlockFace.class))).thenReturn(start);
+    when(start.getRelative(neighborX < 0 ? BlockFace.WEST : BlockFace.EAST)).thenReturn(adjacent);
+    when(world.getBlockAt(0, 0, 0)).thenReturn(start);
+    RailPiece piece = mock(RailPiece.class);
+    RailPiece neighbor = mock(RailPiece.class);
+    when(piece.block()).thenReturn(start);
+    when(neighbor.block()).thenReturn(adjacent);
+    var regular = mock(RailTypeRegular.class);
+    when(piece.type()).thenReturn(regular);
+    when(neighbor.type()).thenReturn(regular);
+    RailState direct = mock(RailState.class);
+    RailState fallback = mock(RailState.class);
+    when(direct.clone()).thenReturn(direct);
+    when(direct.position()).thenReturn(new RailPath.Position());
+    when(fallback.cloneAndInvertMotion()).thenReturn(fallback);
+    var origin = new RailBlockPos(0, 0, 0);
+    var probe = mock(AutoBlockTrackProbe.class);
+    when(probe.resolvesUniquely(any(), any())).thenReturn(true);
+    var explorer =
+        new NodeToNodeEdgeExplorer(
+            world,
+            Map.of(origin, OTHER, new RailBlockPos(48, 0, 0), START),
+            Set.of(OTHER),
+            LIMIT,
+            ignored -> {},
+            ignored -> {},
+            new AutoBlockSettings(true, 32),
+            probe);
+    explorer.addNode(OTHER, Set.of(origin));
+    RailPath path = RailPath.create(new Vector(0.1, 0.5, 0.5), new Vector(0.9, 0.5, 0.5));
+    try (var pieces = mockStatic(RailPiece.class);
+        var states = mockStatic(RailState.class);
+        var walkers =
+            mockConstruction(
+                TrackWalkingPoint.class,
+                (walker, context) -> {
+                  // TC 第一次 moveFull 原地报告起点。分别从 0 和相邻轨道启动，到 48 停止。
+                  boolean approach = context.arguments().get(0) == fallback;
+                  var state = mock(RailState.class);
+                  var stateField = TrackWalkingPoint.class.getField("state");
+                  assertTrue(stateField.trySetAccessible());
+                  stateField.set(walker, state);
+                  walker.currentRailPath = path;
+                  var block = mock(Block.class);
+                  int from = approach ? neighborX : 0;
+                  var x = new AtomicInteger(from);
+                  when(state.railBlock()).thenReturn(block);
+                  when(state.railPiece()).thenReturn(piece);
+                  when(block.getX()).thenAnswer(call -> x.get());
+                  when(block.getZ())
+                      .thenAnswer(call -> approach && detour && x.get() == 20 ? 1 : 0);
+                  var steps = new AtomicInteger();
+                  when(walker.moveFull())
+                      .thenAnswer(
+                          call -> {
+                            int step = steps.getAndIncrement();
+                            x.set(from + step);
+                            walker.movedTotal = step;
+                            return x.get() <= 48;
+                          });
+                })) {
+      pieces.when(() -> RailPiece.create(start)).thenReturn(piece);
+      pieces.when(() -> RailPiece.create(adjacent)).thenReturn(neighbor);
+      states.when(() -> RailState.getSpawnState(piece)).thenReturn(direct);
+      states.when(() -> RailState.getSpawnState(neighbor)).thenReturn(fallback);
+      explorer.step(Long.MAX_VALUE);
+      assertEquals(4, walkers.constructed().size());
+    }
+    var edge = explorer.getExploredEdges().get(EdgeId.undirected(START, OTHER));
+    assertEquals(48 - Math.max(0, neighborX), edge.lengthBlocks());
+    assertTrue(
+        edge.footprint().cells().contains(new RailFootprintCell(neighborX, 0, 0)),
+        "联锁仍保留每条探索候选的原始足迹");
+    if (detour) {
+      assertTrue(edge.autoBlockSplit().isEmpty());
+      assertTrue(
+          edge.autoBlockShortfall()
+              .orElseThrow()
+              .reasons()
+              .contains(AutoBlockShortfall.Reason.TRACKS_DIFFER));
+    } else {
+      assertTrue(edge.autoBlockSplit().isPresent(), () -> edge.autoBlockShortfall().toString());
+      assertEquals(1, edge.autoBlockSplit().orElseThrow().anchors().size());
+    }
   }
 
   /** 走到的 TCC 分岔上一块道岔牌子都没有就记下它的轨道方块；挂了寻路道岔、或不是 TCC 轨道都不记。 */

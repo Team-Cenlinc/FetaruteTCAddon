@@ -32,6 +32,7 @@ import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
 import org.fetarute.fetaruteTCAddon.FetaruteTCAddon;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.EdgeId;
+import org.fetarute.fetaruteTCAddon.dispatcher.graph.PendingRebuildCell;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailEdge;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraph;
 import org.fetarute.fetaruteTCAddon.dispatcher.graph.RailGraphInterlockingSupport;
@@ -84,6 +85,9 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     when(world.getUID()).thenReturn(worldId);
     var nodes = List.of(nodeRecord(worldId, "A", 1), nodeRecord(worldId, "B", 2));
     EdgeId edgeId = EdgeId.undirected(NodeId.of("A"), NodeId.of("B"));
+    var walked = new RailFootprintCell(1, 64, 1);
+    var track = PendingRebuildCell.trackEdit(walked);
+    var sign = PendingRebuildCell.signChange(walked, NodeId.of("A"));
     RailGraph old =
         graph(
             Set.of(node("A", 1), node("B", 2)),
@@ -94,11 +98,11 @@ final class FtaGraphCommandApplyBuildSuccessTest {
             worldId,
             Set.of(node("A", 1), node("B", 2)),
             Set.of(edge("A", "B", 12)),
-            Map.of(
-                edgeId, new RailEdgeFootprint(1, true, Set.of(new RailFootprintCell(1, 64, 1)))));
+            Map.of(edgeId, new RailEdgeFootprint(1, true, Set.of(walked))));
     RailGraphService service = new RailGraphService();
     Instant baseTime = Instant.parse("2026-10-12T00:00:00Z");
     service.putSnapshot(world, old, baseTime);
+    service.markPendingRebuild(worldId, Set.of(track, sign));
     service.setSnapshotActivationGuard(scope -> java.util.Optional.of("t1"));
     var provider = mock(StorageProvider.class);
     var nodeRepo = mock(RailNodeRepository.class);
@@ -165,12 +169,17 @@ final class FtaGraphCommandApplyBuildSuccessTest {
     command.activatePendingGraph(sender, world, locale);
     scheduled.runAll();
     verify(locale).component("command.graph.pending.still-blocked");
+    assertEquals(Set.of(track, sign), service.pendingRebuildCells(worldId));
+    verify(provider.railPendingRebuildCells(), never()).remove(any(), any());
     assertTrue(scheduled.isEmpty(), "重试仍被拦下时候选原样保留，不再重写");
     assertSame(old, service.getSnapshot(world).orElseThrow().graph());
     service.setSnapshotActivationGuard(scope -> java.util.Optional.empty());
     command.activatePendingGraph(sender, world, locale);
     scheduled.runAll();
     verify(locale).component("command.graph.pending.activated");
+    verify(provider.railPendingRebuildCells()).remove(worldId, Set.of(track, sign));
+    assertTrue(service.pendingRebuildCells(worldId).isEmpty());
+    assertTrue(service.pendingRebuildBlockedEdges(worldId).isEmpty());
     assertEquals(result.builtAt(), service.getSnapshot(world).orElseThrow().builtAt());
     verify(nodeRepo, never()).replaceWorld(any(), any());
     verify(edgeRepo)
